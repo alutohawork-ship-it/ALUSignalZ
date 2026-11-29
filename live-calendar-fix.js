@@ -54,16 +54,24 @@
     render();
   }
 
+
+  // Tempat tampil: tab News di frontend. Tidak ada tab -> tidak tampil di Signal.
+  function newsHost() {
+    const sel = ['#tab-news', '#news', '#page-news', '#view-news', '[data-tab="news"]', '[data-page="news"]', '[data-view="news"]'];
+    for (const q of sel) { const el = document.querySelector(q); if (el) return el; }
+    return null;
+  }
   function render() {
     if (!window.AluI18n) return;
-    const anchor = document.getElementById('alu-news') || [...document.querySelectorAll('button')].find(b => /Analisa Signal/i.test(b.textContent || ''));
-    if (!anchor) return;
+    const host = newsHost();
+    if (!host) return;
     const tmp = document.createElement('div');
     tmp.innerHTML = buildCalHtml(state.items, Date.now());
     const node = tmp.firstElementChild;
     const old = document.getElementById('alu-cal');
     if (old) old.replaceWith(node);
-    else (anchor.id === 'alu-news' ? anchor.insertAdjacentElement('afterend', node) : anchor.parentNode.insertBefore(node, anchor));
+    else { const news = document.getElementById('alu-news'); if (news && host.contains(news)) news.insertAdjacentElement('afterend', node); else host.insertBefore(node, host.firstChild); }
+    document.querySelectorAll('#alu-cal').forEach(n => { if (n !== node && !host.contains(n)) n.remove(); });
     node.addEventListener('change', e => {
       const k = e.target.getAttribute && e.target.getAttribute('data-k');
       if (k === 'lang') I().setLang(e.target.value);
