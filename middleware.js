@@ -1,6 +1,17 @@
 // middleware.js — menyisipkan script tambahan ke halaman utama tanpa mengubah index.html
 export const config = { matcher: ['/'] };
 
+export const ADDED_PAIRS = ['ETHUSD', 'GBPJPY', 'USDJPY', 'EURUSD', 'XAGUSD', 'GBPUSD'];
+export const SUPPORTED_PAIRS = ['XAUUSD', 'BTCUSD', ...ADDED_PAIRS];
+
+export function normalizePairSymbol(rawPair = 'XAUUSD') {
+  const cleaned = String(rawPair || 'XAUUSD')
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, '')
+    .trim();
+  return cleaned || 'XAUUSD';
+}
+
 const SCRIPTS = [
   'notif-fix.js',
   'vision-fix.js',
@@ -24,6 +35,10 @@ export default async function middleware(request) {
   if (add) html = html.replace('</body>', add + '\n</body>');
   return new Response(html, {
     status: res.status,
-    headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' },
+    headers: {
+      'content-type': 'text/html; charset=utf-8',
+      'cache-control': 'no-store',
+      'x-supported-pairs': SUPPORTED_PAIRS.join(',')
+    },
   });
 }
