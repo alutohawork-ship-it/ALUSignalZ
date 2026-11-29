@@ -1,11 +1,11 @@
-// api/candles.js — v12 (FXOpen TickTrader, bid) + mode 'live' (harga live). Satu file = satu fungsi (batas Hobby 12).
+// api/candles.js — v12 (FXOpen TickTrader, bid) + mode 'live' + mode 'news'
+// Satu file = satu fungsi (batas Hobby 12).
 // Kontrak sama dengan v10: POST {email,value,symbol,interval,limit} -> {ok,candles:[{t,o,h,l,c}],source,stale}
-// - Sumber: FXOpen REST /quotehistory/{symbol}/{tf}/bars/bid (native M1..D1, tanpa agregasi).
-// - Cache memori + KV (bersama antar instance). TTL per timeframe.
-// - 429/401/5xx/timeout -> sajikan candle terakhir yang valid (stale:true).
-// Env: FXOPEN_WEB_API_ID, FXOPEN_WEB_API_KEY, FXOPEN_WEB_API_SECRET, KV_REST_API_URL, KV_REST_API_TOKEN (opsional)
+// Mode 'live': POST {email,value,mode:'live',symbols} -> {ok,quotes,at,stale}
+// Mode 'news': POST {email,value,mode:'news',source,limit} -> {ok,data:{items}}
 import { checkAccess } from '../lib/access.js';
 import { getBidCandles, getBidSnapshot, SYMBOL_MAP as FX_SYMBOL, TF_MAP } from '../lib/fxopen.js';
+import { getNews } from '../lib/news.js';
 
 export const config = { maxDuration: 60 };
 
@@ -29,7 +29,12 @@ const lastGood = new Map();   // key -> rows terakhir yang valid
 async function kvCmd(args) {
   if (!kvOn) return null;
   try {
-    const r = await fetch(KV_URL, { method: 'POST', headers: { Authorization: 'Bearer ' + KV_TOKEN, 'Content-Type': 'application/json' }, body: JSON.stringify(args), signal: AbortSignal.timeout(3000) });
+    const r = await fetch(KV_URL, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer ' + KV_TOKEN, 'Content-Type': 'application/json' },
+      body: JSON.stringify(args),
+      signal: AbortSignal.timeout(3000)
+    });
     if (!r.ok) return null;
     const j = await r.json();
     return j && j.result !== undefined ? j.result : null;
@@ -41,12 +46,22 @@ async function cacheGet(key) {
   if (hit && Date.now() < hit.exp) return hit.value;
   const raw = await kvCmd(['GET', key]);
   if (raw == null) return null;
-  try { const v = JSON.parse(raw); if (Array.isArray(v) && v.length) { memCache.set(key, { exp: Date.now() + 15000, value: v }); return v; } } catch {}
+  try {
+    const v = JSON.parse(raw);
+    if (Array.isArray(v) && v.length) {
+      memCache.set(key, { exp: Date.now() + 15000, value: v });
+      return v;
+    }
+  } catch {}
   return null;
 }
 
 async function cacheSet(key, rows, ttlSec) {
-  if (memCache.size > 300) for (const [k, v] of memCache) if (Date.now() > v.exp) memCache.delete(k);
+  if (memCache.size > 300) {
+    for (const [k, v] of memCache) {
+      if (Date.now() > v.exp) memCache.delete(k);
+    }
+  }
   memCache.set(key, { exp: Date.now() + ttlSec * 1000, value: rows });
   lastGood.set(key, rows);
   await kvCmd(['SET', key, JSON.stringify(rows), 'EX', String(Math.max(ttlSec * 4, 120))]);
@@ -67,7 +82,9 @@ function sanitize(rows) {
 
 function stale(key, lim, reason, retryInSec = 30) {
   const good = lastGood.get(key);
-  if (Array.isArray(good) && good.length) return { ok: true, candles: good.slice(-lim), source: 'stale-cache', stale: true, retryInSec, note: reason };
+  if (Array.isArray(good) && good.length) {
+    return { ok: true, candles: good.slice(-lim), source: 'stale-cache', stale: true, retryInSec, note: reason };
+  }
   return null;
 }
 
@@ -90,14 +107,23 @@ async function liveFresh() {
   if (Date.now() < liveSnap.exp) return liveSnap;
   if (!liveInflight) {
     liveInflight = getBidSnapshot(LIVE_SYMS)
-      .then(rows => { if (rows.length) liveSnap = { exp: Date.now() + LIVE_TTL_MS, rows, at: Date.now() }; return liveSnap; })
+      .then(rows => {
+        if (rows.length) liveSnap = { exp: Date.now() + LIVE_TTL_MS, rows, at: Date.now() };
+        return liveSnap;
+      })
       .finally(() => { liveInflight = null; });
   }
   return liveInflight;
 }
 
 function liveQuotes(rows, keys) {
-  return rows.filter(r => keys.has(r.symbol)).map(r => ({ symbol: r.symbol, bid: r.bid, ask: r.ask, price: r.bid, t: r.t }));
+  return rows.filter(r => keys.has(r.symbol)).map(r => ({
+    symbol: r.symbol,
+    bid: r.bid,
+    ask: r.ask,
+    price: r.bid,
+    t: r.t
+  }));
 }
 
 async function handleLive(body, res) {
@@ -105,13 +131,42 @@ async function handleLive(body, res) {
   const keys = new Set(want.map(s => LIVE_ALIAS[String(s).toUpperCase().replace(/[^A-Z0-9]/g, '')]).filter(Boolean));
   try {
     const s = await liveFresh();
-    return res.status(200).json({ ok: true, quotes: liveQuotes(s.rows, keys), at: s.at, stale: Date.now() - s.at > 5000 });
+    return res.status(200).json({
+      ok: true,
+      quotes: liveQuotes(s.rows, keys),
+      at: s.at,
+      stale: Date.now() - s.at > 5000
+    });
   } catch (err) {
     const rate = /HTTP 429/.test(String(err.message || ''));
     if (liveSnap.rows.length) {
-      return res.status(200).json({ ok: true, stale: true, retryInSec: rate ? 5 : 2, quotes: liveQuotes(liveSnap.rows, keys), at: liveSnap.at });
+      return res.status(200).json({
+        ok: true,
+        stale: true,
+        retryInSec: rate ? 5 : 2,
+        quotes: liveQuotes(liveSnap.rows, keys),
+        at: liveSnap.at
+      });
     }
-    return res.status(rate ? 429 : 503).json({ error: rate ? 'Batas request FXOpen tercapai' : 'Upstream FXOpen tidak tersedia' });
+    return res.status(rate ? 429 : 503).json({
+      error: rate ? 'Batas request FXOpen tercapai' : 'Upstream FXOpen tidak tersedia'
+    });
+  }
+}
+
+// ---- mode 'news': berita RSS dari lib/news.js (CoinDesk, Cointelegraph, Decrypt)
+async function handleNews(body, res) {
+  try {
+    const source = String(body.source || '').trim();
+    const limit = Math.min(Math.max(parseInt(body.limit, 10) || 20, 1), 50);
+    const items = await getNews({ source, limit });
+    return res.status(200).json({ ok: true, data: { items } });
+  } catch (err) {
+    return res.status(200).json({
+      ok: true,
+      data: { items: [] },
+      note: err?.message || 'Gagal memuat berita'
+    });
   }
 }
 
@@ -119,7 +174,9 @@ export default async function handler(req, res) {
   if (req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed' });
 
   let body = req.body || {};
-  if (typeof body === 'string') { try { body = JSON.parse(body); } catch { body = {}; } }
+  if (typeof body === 'string') {
+    try { body = JSON.parse(body); } catch { body = {}; }
+  }
 
   const email = String(body.email || body.value || '').trim().toLowerCase();
   const access = await checkAccess(email, false);
@@ -129,6 +186,7 @@ export default async function handler(req, res) {
   }
 
   if (body.mode === 'live') return handleLive(body, res);
+  if (body.mode === 'news') return handleNews(body, res);
 
   const { symbol, interval, limit } = body;
   if (!symbol || !interval) return res.status(400).json({ error: 'Symbol & interval required' });
@@ -169,6 +227,9 @@ export default async function handler(req, res) {
     const st = stale(cacheKey, lim, reason, isRate ? 10 : 20);
     if (st) return res.status(200).json(st);
     const status = isRate ? 429 : 503;
-    return res.status(status).json({ error: isRate ? 'Batas request FXOpen tercapai' : 'Upstream FXOpen tidak tersedia', detail: msg });
+    return res.status(status).json({
+      error: isRate ? 'Batas request FXOpen tercapai' : 'Upstream FXOpen tidak tersedia',
+      detail: msg
+    });
   }
 }
