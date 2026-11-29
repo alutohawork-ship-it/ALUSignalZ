@@ -9,9 +9,17 @@ import { getNews } from '../lib/news.js';
 
 export const config = { maxDuration: 60 };
 
+export const ADDED_PAIRS = ['ETHUSD', 'GBPJPY', 'USDJPY', 'EURUSD', 'XAGUSD', 'GBPUSD'];
+
 const SYMBOL_ALIAS = {
   XAUUSD: 'XAUUSD', GOLD: 'XAUUSD',
   BTCUSD: 'BTCUSD', BTCUSDT: 'BTCUSD', BTC: 'BTCUSD',
+  ETHUSD: 'ETHUSD', ETHUSDT: 'ETHUSD', ETH: 'ETHUSD',
+  GBPJPY: 'GBPJPY',
+  USDJPY: 'USDJPY',
+  EURUSD: 'EURUSD',
+  XAGUSD: 'XAGUSD', SILVER: 'XAGUSD',
+  GBPUSD: 'GBPUSD',
 };
 // interval (dari index.html) -> kunci TF_MAP (lib/fxopen.js)
 const INTERVAL_TF = { '1m': 'm1', '5m': 'm5', '15m': 'm15', '30m': 'm30', '1h': 'h1', '4h': 'h4', '1d': 'd1' };
@@ -98,8 +106,8 @@ const ACCESS_MSG = {
 
 // ---- mode 'live': snapshot bid untuk banyak simbol, cache 1 detik (dibagi ke semua browser)
 const LIVE_TTL_MS = 1000;
-const LIVE_SYMS = ['XAUUSD', 'BTCUSD'];
-const LIVE_ALIAS = { XAUUSD: 'XAUUSD', GOLD: 'XAUUSD', BTCUSD: 'BTCUSD', BTCUSDT: 'BTCUSD', BTC: 'BTCUSD' };
+const LIVE_SYMS = ['XAUUSD', 'BTCUSD', ...ADDED_PAIRS];
+const LIVE_ALIAS = { ...SYMBOL_ALIAS };
 let liveSnap = { exp: 0, rows: [], at: 0 };
 let liveInflight = null;
 
