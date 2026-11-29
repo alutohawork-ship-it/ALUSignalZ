@@ -1,9 +1,8 @@
-// ui-luxury-fix.js — Luxury UI, Header Control, Navigasi 7 Tab (Chart-Z, Signal Z, Vision Z) & Running Signal
+// ui-luxury-fix.js — Branding Logo Z Biru, Responsive Landscape/Desktop Layout, 7-Tab Nav & Running Signal
 (function () {
   if (window.__UI_LUXURY_INIT__) return;
   window.__UI_LUXURY_INIT__ = true;
 
-  // Cegah promise rejection "aliases" memenuhi layar
   window.addEventListener('unhandledrejection', function (event) {
     const msg = String(event?.reason?.message || event?.reason || '');
     if (msg.includes('aliases')) {
@@ -36,6 +35,17 @@
     return String(raw || '').toUpperCase().replace(/[^A-Z0-9]/g, '').trim();
   }
 
+  function buildBlueZLogoHTML(sizePx = 38) {
+    return `
+      <div class="alu-z-badge-logo" style="width:${sizePx}px;height:${sizePx}px;border-radius:12px;background:linear-gradient(135deg,#0ea5e9 0%,#2563eb 100%);border:1px solid rgba(125,211,252,0.55);box-shadow:0 4px 16px rgba(14,165,233,0.4);display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;">
+        <svg width="${Math.round(sizePx * 0.58)}" height="${Math.round(sizePx * 0.58)}" viewBox="0 0 24 24" fill="none">
+          <path d="M4 5H20L8.5 19H20" stroke="#ffffff" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>
+          <path d="M15.5 5H20L17.5 8" stroke="#bae6fd" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+      </div>
+    `;
+  }
+
   function injectStyles() {
     if (document.getElementById('luxury-ui-css')) return;
     const style = document.createElement('style');
@@ -44,17 +54,17 @@
       body {
         background-color: #05070a !important;
         color: #f1f5f9 !important;
-        padding-bottom: 84px !important;
+        padding-bottom: 76px !important;
         font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", sans-serif;
       }
       #mainApp header {
-        background: rgba(11, 14, 20, 0.88);
+        background: rgba(11, 14, 20, 0.9);
         backdrop-filter: blur(12px);
         -webkit-backdrop-filter: blur(12px);
         position: sticky;
         top: 0;
         z-index: 35;
-        padding: 10px 12px;
+        padding: 10px 14px;
         border-bottom: 1px solid rgba(255, 255, 255, 0.08) !important;
         border-radius: 0 0 16px 16px;
       }
@@ -73,35 +83,45 @@
         background: #080b10 !important;
         border-color: rgba(255, 255, 255, 0.07) !important;
       }
+      #luxMainContainer {
+        width: 100%;
+        max-width: 540px;
+        margin: 0 auto;
+        flex: 1;
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+        padding: 8px 8px 0 8px;
+      }
       #luxBottomNav {
         position: fixed;
         bottom: 0;
         left: 0;
         right: 0;
         z-index: 45;
-        background: rgba(10, 13, 19, 0.95);
+        background: rgba(10, 13, 19, 0.96);
         backdrop-filter: blur(16px);
         -webkit-backdrop-filter: blur(16px);
         border-top: 1px solid rgba(255, 255, 255, 0.08);
-        padding: 6px 2px calc(6px + env(safe-area-inset-bottom));
+        padding: 5px 4px calc(5px + env(safe-area-inset-bottom));
       }
       .lux-nav-inner {
-        max-width: 720px;
+        max-width: 820px;
         margin: 0 auto;
         display: grid;
         grid-template-columns: repeat(7, 1fr);
-        gap: 1px;
+        gap: 2px;
       }
       .lux-nav-btn {
         display: flex;
         flex-direction: column;
         align-items: center;
         justify-content: center;
-        gap: 3px;
-        padding: 6px 1px;
+        gap: 2px;
+        padding: 5px 2px;
         border-radius: 10px;
         color: #64748b;
-        font-size: 8.8px;
+        font-size: 9px;
         font-weight: 700;
         transition: all 0.2s ease;
         background: transparent;
@@ -110,16 +130,14 @@
         white-space: nowrap;
       }
       .lux-nav-btn i {
-        font-size: 14px;
-        transition: transform 0.2s ease;
+        font-size: 13.5px;
       }
       .lux-nav-btn.active {
-        color: #fbbf24;
-        background: rgba(251, 191, 36, 0.12);
+        color: #38bdf8;
+        background: rgba(56, 189, 248, 0.14);
       }
       .lux-nav-btn.active i {
-        transform: translateY(-1px);
-        color: #fbbf24;
+        color: #38bdf8;
       }
       .lux-tab-pane {
         display: none;
@@ -131,9 +149,9 @@
         display: flex;
       }
       .lux-cd-badge {
-        background: rgba(251, 191, 36, 0.12);
-        border: 1px solid rgba(251, 191, 36, 0.35);
-        color: #fbbf24;
+        background: rgba(56, 189, 248, 0.12);
+        border: 1px solid rgba(56, 189, 248, 0.35);
+        color: #38bdf8;
         font-family: ui-monospace, monospace;
         font-size: 9px;
         font-weight: 800;
@@ -166,32 +184,189 @@
       .lux-marquee-wrap:active .lux-marquee-track {
         animation-play-state: paused;
       }
+
+      /* =====================================================================
+         RESPONSIVE LANDSCAPE & DESKTOP / TABLET / HP DESKTOP MODE
+         ===================================================================== */
+      @media (min-width: 768px), (orientation: landscape) and (min-width: 560px) {
+        body {
+          padding-bottom: 52px !important;
+        }
+        #luxMainContainer {
+          max-width: 100% !important;
+          width: 100% !important;
+          padding: 6px 12px 0 12px !important;
+        }
+        #luxBottomNav {
+          padding: 4px 10px calc(4px + env(safe-area-inset-bottom));
+        }
+        .lux-nav-btn {
+          flex-direction: row;
+          gap: 6px;
+          padding: 6px 8px;
+          font-size: 11px;
+        }
+        .lux-nav-btn i {
+          font-size: 13px;
+        }
+
+        /* HOME: Grid lebar 2 kolom utama + multi-kolom pair */
+        #pane-home.active {
+          display: grid !important;
+          grid-template-columns: 1fr 1fr;
+          align-items: start;
+          gap: 12px;
+        }
+        #luxExtraPairsStreamList {
+          display: grid !important;
+          grid-template-columns: repeat(2, minmax(0, 1fr));
+          gap: 8px;
+          space-y: 0;
+        }
+        #luxExtraPairsStreamList > div {
+          margin-top: 0 !important;
+        }
+        #pane-home > #sessionPanel {
+          grid-column: 1 / -1;
+        }
+
+        /* CHART-Z: Full Layar Penuh */
+        #pane-chart.active {
+          width: 100% !important;
+          max-width: 100% !important;
+        }
+
+        /* SIGNAL Z: Split 2 Kolom Kiri (Kontrol & Kartu Signal) & Kanan (Chart, SMC, Rekap, Running) */
+        #pane-signal.active {
+          display: grid !important;
+          grid-template-columns: minmax(310px, 42%) minmax(0, 58%);
+          align-items: start;
+          gap: 12px;
+        }
+        #sigLeftCol, #sigRightCol {
+          display: flex;
+          flex-direction: column;
+          gap: 10px;
+          min-width: 0;
+        }
+
+        /* VISION Z: Split 2 Kolom */
+        #pane-vision.active {
+          display: grid !important;
+          grid-template-columns: 1fr 1fr;
+          align-items: start;
+          gap: 12px;
+        }
+
+        /* HISTORY: Split 2 Kolom */
+        #pane-history.active {
+          display: grid !important;
+          grid-template-columns: minmax(290px, 42%) minmax(0, 58%);
+          align-items: start;
+          gap: 12px;
+        }
+        #histRightCol {
+          display: flex;
+          flex-direction: column;
+          gap: 10px;
+          min-width: 0;
+        }
+
+        /* NEWS & BOT: Lebar nyaman di tengah layar besar */
+        #pane-news.active,
+        #pane-bot.active {
+          max-width: 1180px;
+          margin: 0 auto;
+        }
+      }
+
+      /* Mode Fullscreen Chart-Z Manual */
+      body.alu-chart-fullscreen #luxBottomNav {
+        display: none !important;
+      }
+      body.alu-chart-fullscreen {
+        padding-bottom: 4px !important;
+      }
     `;
     document.head.appendChild(style);
   }
 
-  // Ganti subtitle header "smc ict" -> "Trading Anywhere with AI"
-  function patchHeaderBrandSubtitle() {
-    const header = document.querySelector('#mainApp header');
-    if (!header) return;
+  // Perbarui Logo Z Biru, Warna Teks Biru "Alu Signal Z", & Subtitle "Trading Anywhere with AI" di Header & Login
+  function patchHeaderAndLoginBranding() {
+    const roots = [
+      document.querySelector('#mainApp header'),
+      document.getElementById('loginView'),
+      document.getElementById('loginScreen'),
+      document.getElementById('authScreen'),
+      document.body,
+    ].filter(Boolean);
 
-    const applyText = () => {
-      const candidates = header.querySelectorAll('p, span, small, div');
-      candidates.forEach(el => {
+    roots.forEach(root => {
+      // 1. Cari semua heading / elemen teks yang bertuliskan "Alu Signal Z"
+      const allNodes = root.querySelectorAll('h1, h2, h3, p, span, div');
+      allNodes.forEach(el => {
         if (el.children.length === 0) {
           const txt = (el.textContent || '').trim();
-          if (/smc[\s•/|&-]*ict/i.test(txt)) {
+          if (/^alu\s*signal\s*z$/i.test(txt)) {
+            el.style.color = '#38bdf8';
+            el.style.setProperty('color', '#38bdf8', 'important');
+
+            // Ubah subtitle di bawahnya (mis. "SMC x ICT x Alchemist (XAUUSD & BTCUSD)")
+            const parent = el.parentElement;
+            if (parent) {
+              parent.querySelectorAll('p, span, small, div').forEach(sub => {
+                if (sub !== el && sub.children.length === 0) {
+                  const stxt = (sub.textContent || '').trim();
+                  if (/smc|ict|alchemist|xauusd/i.test(stxt)) {
+                    sub.textContent = 'Trading Anywhere with AI';
+                    sub.style.color = '#94a3b8';
+                  }
+                }
+              });
+
+              // Ganti kotak ikon emas + bitcoin di sebelah kiri judul menjadi Logo Z Biru
+              const rowParent = parent.parentElement;
+              if (rowParent) {
+                const iconBox = rowParent.firstElementChild;
+                if (iconBox && iconBox !== parent && !iconBox.querySelector('.alu-z-badge-logo')) {
+                  iconBox.innerHTML = buildBlueZLogoHTML(40);
+                  iconBox.style.background = 'transparent';
+                  iconBox.style.border = 'none';
+                  iconBox.style.padding = '0';
+                }
+              }
+            }
+          } else if (/smc\s*x\s*ict|smc[\s•/|&-]*ict|alchemist\s*\(xauusd/i.test(txt)) {
             el.textContent = 'Trading Anywhere with AI';
           }
         }
       });
-    };
 
-    applyText();
-    if (!header.dataset.brandObserved) {
-      header.dataset.brandObserved = '1';
-      const obs = new MutationObserver(() => applyText());
-      obs.observe(header, { childList: true, subtree: true, characterData: true });
+      // 2. Pastikan di halaman Login jika kotak ikon emas+bitcoin terpisah dari teks judul tetap diganti Logo Z Biru
+      const loginView = document.getElementById('loginView') || document.querySelector('[id*="login" i]');
+      if (loginView && !loginView.dataset.zLogoPatched) {
+        const iconHolders = loginView.querySelectorAll('div, span');
+        iconHolders.forEach(box => {
+          if (box.querySelector('.alu-z-badge-logo')) return;
+          const hasBtc = box.querySelector('.fa-bitcoin, .fa-btc, [class*="bitcoin"]');
+          const hasCoins = box.querySelector('.fa-coins, .fa-gem, svg');
+          if ((hasBtc || hasCoins) && box.offsetWidth > 20 && box.offsetWidth < 130 && box.offsetHeight < 90) {
+            box.innerHTML = buildBlueZLogoHTML(52);
+            box.style.background = 'transparent';
+            box.style.border = 'none';
+            loginView.dataset.zLogoPatched = '1';
+          }
+        });
+      }
+    });
+  }
+
+  function startBrandingObserver() {
+    patchHeaderAndLoginBranding();
+    if (!document.body.dataset.aluBrandObs) {
+      document.body.dataset.aluBrandObs = '1';
+      const obs = new MutationObserver(() => patchHeaderAndLoginBranding());
+      obs.observe(document.body, { childList: true, subtree: true, characterData: true });
     }
   }
 
@@ -234,7 +409,7 @@
     const mainEl = mainApp ? mainApp.querySelector('main') : null;
     if (!mainEl) return;
 
-    patchHeaderBrandSubtitle();
+    startBrandingObserver();
 
     const streamPanel = document.getElementById('streamPanel');
     const highlightList = document.getElementById('highlightList');
@@ -257,7 +432,8 @@
     const histFilter = document.getElementById('histFilter');
     const historyCard = histFilter ? histFilter.closest('.bg-cardbg') : null;
 
-    mainEl.className = 'max-w-md md:max-w-2xl mx-auto w-full flex-1 flex flex-col gap-2.5 pt-2 px-1';
+    mainEl.id = 'luxMainContainer';
+    mainEl.className = '';
 
     const panes = {
       home: createPane('pane-home'),
@@ -313,12 +489,12 @@
     extraPairsRowsBox.id = 'luxExtraPairsStreamList';
     extraPairsRowsBox.className = 'lux-card p-2.5 space-y-2';
     extraPairsRowsBox.innerHTML = EXTRA_PAIRS.map(sym => `
-      <div id="lux-row-${sym}" onclick="window.luxGoSignal('${sym}')" class="bg-darkbg border border-panelborder/80 rounded-xl px-3 py-2 flex items-center justify-between gap-2.5 cursor-pointer hover:border-yellow-500/40 active:scale-[0.99] transition">
-        <div class="flex items-center gap-1.5 min-w-[78px]">
+      <div id="lux-row-${sym}" onclick="window.luxGoSignal('${sym}')" class="bg-darkbg border border-panelborder/80 rounded-xl px-3 py-2 flex items-center justify-between gap-2.5 cursor-pointer hover:border-sky-500/40 active:scale-[0.99] transition">
+        <div style="display:flex !important;align-items:center;gap:6px;min-width:82px;opacity:1 !important;visibility:visible !important;">
           <span id="lux-dot-${sym}" class="inline-block w-1.5 h-1.5 rounded-full bg-gray-500 shrink-0"></span>
-          <span class="text-[11px] font-mono font-extrabold text-white tracking-tight">${sym}</span>
+          <span style="color:#ffffff !important;font-size:11px;font-family:ui-monospace,monospace;font-weight:800;letter-spacing:-0.01em;">${sym}</span>
         </div>
-        <div class="flex-1 h-[28px] min-w-[70px]">
+        <div class="flex-1 h-[28px] min-w-[65px]">
           <canvas id="lux-spark-${sym}" class="w-full h-full block"></canvas>
         </div>
         <div class="text-right min-w-[74px]">
@@ -339,9 +515,9 @@
     newsWrapper.innerHTML = `
       <div class="flex items-center justify-between border-b border-panelborder pb-2">
         <span class="text-[10px] font-extrabold text-white tracking-wider flex items-center gap-1.5">
-          <i class="fa-solid fa-newspaper text-yellow-400"></i> ECONOMIC CALENDAR & MARKET NEWS
+          <i class="fa-solid fa-newspaper text-sky-400"></i> ECONOMIC CALENDAR & MARKET NEWS
         </span>
-        <span class="text-[8px] font-mono px-2 py-0.5 rounded bg-yellow-500/15 text-yellow-400 border border-yellow-500/30">LIVE FEED</span>
+        <span class="text-[8px] font-mono px-2 py-0.5 rounded bg-sky-500/15 text-sky-400 border border-sky-500/30">LIVE FEED</span>
       </div>
       <div id="newsReleaseMount" class="space-y-2 text-xs text-gray-300">
         <div id="newsList" class="space-y-2">
@@ -354,7 +530,7 @@
     // --- TAB 3: CHART-Z ---
     panes.chart.dataset.chartHost = '1';
 
-    // --- TAB 4: SIGNAL Z ---
+    // --- TAB 4: SIGNAL Z (2 Kolom Kiri & Kanan untuk Landscape / Desktop) ---
     if (marketCard && marketSelect) {
       const existingOpts = new Set(Array.from(marketSelect.options).map(o => normalizePair(o.value)));
       PAIRS_LIST.forEach(p => {
@@ -372,7 +548,7 @@
         <div class="relative flex items-center">
           <i class="fa-solid fa-magnifying-glass text-gray-400 text-[10px] absolute left-2.5"></i>
           <input id="pairSearchInput" type="text" autocomplete="off" placeholder="Ketik pair (XAUUSD, BTCUSD, ETHUSD, GBPJPY, USDJPY, EURUSD, XAGUSD, GBPUSD)..."
-            class="w-full bg-darkbg border border-panelborder rounded-lg pl-7 pr-7 py-2 text-xs font-mono font-bold text-white focus:outline-none focus:border-yellow-500">
+            class="w-full bg-darkbg border border-panelborder rounded-lg pl-7 pr-7 py-2 text-xs font-mono font-bold text-white focus:outline-none focus:border-sky-500">
           <button type="button" id="clearPairSearch" class="hidden absolute right-2 text-gray-400 hover:text-white text-xs"><i class="fa-solid fa-xmark"></i></button>
         </div>
         <div id="pairDropdownList" class="hidden absolute left-0 right-0 top-full mt-1 bg-cardbg border border-panelborder rounded-lg shadow-2xl z-30 max-h-40 overflow-y-auto"></div>
@@ -388,19 +564,18 @@
     signalDailyRecap.className = 'lux-card p-2.5 space-y-1.5';
     signalDailyRecap.innerHTML = `
       <div class="flex justify-between items-center">
-        <span class="text-[9px] font-bold text-gray-400 flex items-center gap-1"><i class="fa-solid fa-calendar-day text-yellow-400"></i> REKAP HARIAN (TODAY)</span>
-        <button onclick="window.luxSwitchTab('history')" class="text-[8px] font-mono text-accentblue hover:underline">Lihat Kalender & Detail →</button>
+        <span class="text-[9px] font-bold text-gray-400 flex items-center gap-1"><i class="fa-solid fa-calendar-day text-sky-400"></i> REKAP HARIAN (TODAY)</span>
+        <button onclick="window.luxSwitchTab('history')" class="text-[8px] font-mono text-sky-400 hover:underline">Lihat Kalender & Detail →</button>
       </div>
       <div id="sigDailyStatsGrid" class="grid grid-cols-4 gap-1.5 text-center font-mono"></div>
     `;
 
-    // Running Signal Berjalan di bawah history/rekap di Tab Signal Z
     const runningSignalBox = document.createElement('div');
     runningSignalBox.id = 'signalRunningMarqueeBox';
-    runningSignalBox.className = 'lux-card p-2.5 space-y-1.5 border border-yellow-500/25';
+    runningSignalBox.className = 'lux-card p-2.5 space-y-1.5 border border-sky-500/25';
     runningSignalBox.innerHTML = `
       <div class="flex items-center justify-between">
-        <span class="text-[9px] font-extrabold text-yellow-400 tracking-wider flex items-center gap-1.5">
+        <span class="text-[9px] font-extrabold text-sky-400 tracking-wider flex items-center gap-1.5">
           <span class="inline-block w-2 h-2 rounded-full bg-emerald-400 animate-ping"></span>
           RUNNING SIGNAL Z • LIVE TICKER
         </span>
@@ -411,14 +586,26 @@
       </div>
     `;
 
-    if (marketCard) panes.signal.appendChild(marketCard);
-    if (biasPanel) panes.signal.appendChild(biasPanel);
-    if (signalBtn) panes.signal.appendChild(signalBtn);
-    if (signalCard) panes.signal.appendChild(signalCard);
-    if (chartPanel) panes.signal.appendChild(chartPanel);
-    if (smcPanel) panes.signal.appendChild(smcPanel);
-    panes.signal.appendChild(signalDailyRecap);
-    panes.signal.appendChild(runningSignalBox);
+    const sigLeftCol = document.createElement('div');
+    sigLeftCol.id = 'sigLeftCol';
+    sigLeftCol.className = 'flex flex-col gap-2.5';
+
+    const sigRightCol = document.createElement('div');
+    sigRightCol.id = 'sigRightCol';
+    sigRightCol.className = 'flex flex-col gap-2.5';
+
+    if (marketCard) sigLeftCol.appendChild(marketCard);
+    if (biasPanel) sigLeftCol.appendChild(biasPanel);
+    if (signalBtn) sigLeftCol.appendChild(signalBtn);
+    if (signalCard) sigLeftCol.appendChild(signalCard);
+
+    if (chartPanel) sigRightCol.appendChild(chartPanel);
+    if (smcPanel) sigRightCol.appendChild(smcPanel);
+    sigRightCol.appendChild(signalDailyRecap);
+    sigRightCol.appendChild(runningSignalBox);
+
+    panes.signal.appendChild(sigLeftCol);
+    panes.signal.appendChild(sigRightCol);
 
     // --- TAB 5: VISION Z ---
     const visionDrawBox = document.createElement('div');
@@ -426,7 +613,7 @@
     visionDrawBox.className = 'hidden lux-card p-2.5 space-y-2';
     visionDrawBox.innerHTML = `
       <div class="flex justify-between items-center">
-        <span class="text-[9px] font-bold text-yellow-400 flex items-center gap-1">
+        <span class="text-[9px] font-bold text-sky-400 flex items-center gap-1">
           <i class="fa-solid fa-pen-ruler"></i> VISUAL RE-DRAWING ENTRY / SL / TP (LTF)
         </span>
         <button onclick="window.redrawVisionOverlay()" class="text-[8px] font-mono px-2 py-0.5 rounded bg-darkbg border border-panelborder text-gray-300 hover:text-white">
@@ -447,10 +634,18 @@
     visionSlotCard.id = 'visionSlotCard';
     visionSlotCard.className = 'space-y-2';
 
-    if (visionPanel) panes.vision.appendChild(visionPanel);
-    panes.vision.appendChild(visionSlotTop);
-    panes.vision.appendChild(visionDrawBox);
-    panes.vision.appendChild(visionSlotCard);
+    const visLeft = document.createElement('div');
+    visLeft.className = 'flex flex-col gap-2.5';
+    if (visionPanel) visLeft.appendChild(visionPanel);
+    visLeft.appendChild(visionSlotTop);
+
+    const visRight = document.createElement('div');
+    visRight.className = 'flex flex-col gap-2.5';
+    visRight.appendChild(visionDrawBox);
+    visRight.appendChild(visionSlotCard);
+
+    panes.vision.appendChild(visLeft);
+    panes.vision.appendChild(visRight);
 
     // --- TAB 6: BOT ---
     if (botPanel) {
@@ -463,8 +658,12 @@
       calCard.classList.remove('hidden');
       panes.history.appendChild(calCard);
     }
-    if (recapCard) panes.history.appendChild(recapCard);
-    if (historyCard) panes.history.appendChild(historyCard);
+    const histRightCol = document.createElement('div');
+    histRightCol.id = 'histRightCol';
+    histRightCol.className = 'flex flex-col gap-2.5';
+    if (recapCard) histRightCol.appendChild(recapCard);
+    if (historyCard) histRightCol.appendChild(historyCard);
+    panes.history.appendChild(histRightCol);
 
     mainEl.innerHTML = '';
     Object.values(panes).forEach(p => mainEl.appendChild(p));
@@ -501,6 +700,9 @@
 
   function switchTab(tab) {
     currentTab = tab;
+    if (tab !== 'chart') {
+      document.body.classList.remove('alu-chart-fullscreen');
+    }
     updateMainHeaderVisibility(tab);
 
     document.querySelectorAll('.lux-tab-pane').forEach(p => p.classList.remove('active'));
@@ -574,7 +776,7 @@
       if (typeof renderRecap === 'function') renderRecap();
       if (typeof renderHistory === 'function') renderHistory();
     } else if (tab === 'home') {
-      patchHeaderBrandSubtitle();
+      patchHeaderAndLoginBranding();
       updateHomeSparklines();
     }
 
@@ -701,7 +903,6 @@
     }
   }
 
-  // Running Signal Ticker di Tab Signal Z
   let lastTickerHash = '';
   function updateRunningSignalTicker() {
     const track = document.getElementById('signalRunningTrack');
@@ -710,7 +911,6 @@
 
     const items = [];
 
-    // 1. Cek Sinyal Aktif di layar (#activeCard)
     const activeCard = document.getElementById('activeCard');
     if (activeCard && !activeCard.classList.contains('hidden')) {
       const pair = document.getElementById('cardMarket')?.textContent?.trim() ||
@@ -729,7 +929,6 @@
       });
     }
 
-    // 2. Cek Riwayat dari variabel global / localStorage
     try {
       const rawHist = (typeof tradeHistory !== 'undefined' && Array.isArray(tradeHistory))
         ? tradeHistory
@@ -751,7 +950,6 @@
       }
     } catch (e) {}
 
-    // 3. Fallback: baca dari DOM #historyList jika ada
     if (items.length <= 1) {
       const histEls = document.querySelectorAll('#historyList > div');
       histEls.forEach((el, idx) => {
@@ -769,7 +967,6 @@
       });
     }
 
-    // 4. Jika belum ada history sama sekali, tampilkan live stream harga pair utama
     if (!items.length) {
       ['XAUUSD', 'BTCUSD', 'GBPJPY', 'EURUSD', 'XAGUSD'].forEach(sym => {
         const pObj = (typeof prices !== 'undefined' && prices && prices[sym]) ? prices[sym] : null;
@@ -791,7 +988,7 @@
         ? 'text-emerald-400 border-emerald-500/30 bg-emerald-500/10'
         : it.tone === 'lose' || it.tone === 'bear'
           ? 'text-red-400 border-red-500/30 bg-red-500/10'
-          : 'text-yellow-400 border-yellow-500/30 bg-yellow-500/10';
+          : 'text-sky-400 border-sky-500/30 bg-sky-500/10';
       return `
         <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border ${colorCls}">
           <strong class="text-white">${it.pair}</strong>
@@ -805,7 +1002,6 @@
     const hash = items.map(i => `${i.pair}:${i.dir}:${i.detail}:${i.status}`).join('|');
     if (hash !== lastTickerHash) {
       lastTickerHash = hash;
-      // Gandakan konten agar loop marquee mulus tanpa putus
       track.innerHTML = pillHtml + pillHtml;
     }
   }
@@ -859,7 +1055,7 @@
         </div>
         <div class="bg-darkbg border border-panelborder rounded-lg p-1.5">
           <p class="text-[7px] text-gray-400">WIN RATE</p>
-          <p class="text-[10px] font-bold text-accentblue">${wr}</p>
+          <p class="text-[10px] font-bold text-sky-400">${wr}</p>
         </div>
       `;
     }
@@ -1128,6 +1324,7 @@
 
   function init() {
     injectStyles();
+    startBrandingObserver();
     buildLuxuryLayout();
     switchTab('home');
     setInterval(() => {
