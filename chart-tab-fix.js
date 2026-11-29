@@ -1,6 +1,6 @@
-// chart-tab-fix.js — Chart-Z Pro (TradingView-style: Dynamic Axis Zoom, Countdown, Chart Types, 7 Indicators, Grouped Tools, Edit Modal & GitHub Sync)
+// chart-tab-fix.js — Chart-Z Pro v3 (1:1 Dynamic Pointer Pan/Zoom, Unlimited Click-to-Add Indicators + Settings, Fullscreen Landscape/Desktop, Grouped Tools & GitHub Sync)
 (function () {
-  const STATE_KEY = 'alu_chart_z_state_v2';
+  const STATE_KEY = 'alu_chart_z_state_v3';
   const TFS = ['m1', 'm5', 'm15', 'm30', 'h1', 'h4', 'd1'];
   const TF_MS = { m1: 60e3, m5: 300e3, m15: 900e3, m30: 1800e3, h1: 3600e3, h4: 14400e3, d1: 86400e3 };
 
@@ -13,14 +13,14 @@
     { id: 'area', label: 'Area' },
   ];
 
-  const INDICATORS_LIST = [
-    { id: 'ma', label: 'Moving Average (EMA 20 / SMA 50)', type: 'overlay' },
-    { id: 'bb', label: 'Bollinger Bands (20, 2)', type: 'overlay' },
-    { id: 'vwap', label: 'VWAP (Daily Session)', type: 'overlay' },
-    { id: 'vol', label: 'Volume Histogram', type: 'overlay' },
-    { id: 'rsi', label: 'RSI (14)', type: 'sub' },
-    { id: 'stoch', label: 'Stochastic (14, 3, 3)', type: 'sub' },
-    { id: 'macd', label: 'MACD (12, 26, 9)', type: 'sub' },
+  const INDICATOR_CATALOG = [
+    { type: 'ma', name: 'Moving Average (MA / EMA)', pane: 'overlay' },
+    { type: 'bb', name: 'Bollinger Bands (BB)', pane: 'overlay' },
+    { type: 'vwap', name: 'VWAP (Session)', pane: 'overlay' },
+    { type: 'vol', name: 'Volume Histogram', pane: 'overlay' },
+    { type: 'rsi', name: 'RSI (Relative Strength)', pane: 'sub' },
+    { type: 'stoch', name: 'Stochastic Oscillator', pane: 'sub' },
+    { type: 'macd', name: 'MACD (12, 26, 9)', pane: 'sub' },
   ];
 
   const TOOL_GROUPS = [
@@ -66,7 +66,13 @@
     },
   ];
 
-  const PALETTE = ['#f59e0b', '#10b981', '#ef4444', '#38bdf8', '#a855f7', '#ffffff'];
+  const PALETTE = ['#38bdf8', '#fbbf24', '#10b981', '#ef4444', '#a855f7', '#f97316', '#ffffff'];
+
+  const DEFAULT_INDICATORS = [
+    { uid: 'ind-def-1', type: 'ma', params: { period: 20, method: 'EMA' }, color: '#38bdf8' },
+    { uid: 'ind-def-2', type: 'ma', params: { period: 50, method: 'SMA' }, color: '#f59e0b' },
+    { uid: 'ind-def-3', type: 'vol', params: { heightPct: 18 }, color: '#10b981' },
+  ];
 
   let savedState = {};
   try { savedState = JSON.parse(localStorage.getItem(STATE_KEY) || '{}'); } catch (e) {}
@@ -75,17 +81,14 @@
     symbol: savedState.symbol || 'XAUUSD',
     tf: savedState.tf || 'm15',
     chartType: savedState.chartType || 'candle',
-    indicators: Object.assign(
-      { ma: true, bb: false, vwap: false, vol: true, rsi: false, stoch: false, macd: false },
-      savedState.indicators || {}
-    ),
+    activeIndicators: Array.isArray(savedState.activeIndicators) ? savedState.activeIndicators : DEFAULT_INDICATORS,
     candles: [],
     bid: 0,
     ask: 0,
     wsStatus: 'CONNECTING',
     syncStatus: 'SYNCED',
     tool: 'cursor',
-    color: savedState.color || '#f59e0b',
+    color: savedState.color || '#38bdf8',
     drawingsBySymbol: {},
     selectedId: null,
     draft: null,
@@ -94,7 +97,7 @@
     priceScaleZoom: 1,
     pricePanOffset: 0,
     crosshair: null,
-    activeAxisDrag: null, // 'price' | 'time' | null
+    activeAxisDrag: null,
   };
 
   function saveLocalState() {
@@ -103,7 +106,7 @@
         symbol: st.symbol,
         tf: st.tf,
         chartType: st.chartType,
-        indicators: st.indicators,
+        activeIndicators: st.activeIndicators,
         color: st.color,
       }));
     } catch (e) {}
@@ -122,6 +125,60 @@
   function fmtPrice(p) {
     if (!Number.isFinite(p)) return '-';
     return p.toFixed(meta().digits);
+  }
+
+  function formatIndicatorTitle(ind) {
+    const p = ind.params || {};
+    if (ind.type === 'ma') return `${p.method || 'EMA'}(${p.period || 20})`;
+    if (ind.type === 'bb') return `BB(${p.period || 20},${p.mult || 2})`;
+    if (ind.type === 'vwap') return 'VWAP';
+    if (ind.type === 'vol') return 'VOL';
+    if (ind.type === 'rsi') return `RSI(${p.period || 14})`;
+    if (ind.type === 'stoch') return `STOCH(${p.kPeriod || 14},${p.smoothK || 3},${p.dPeriod || 3})`;
+    if (ind.type === 'macd') return `MACD(${p.fast || 12},${p.slow || 26},${p.sig || 9})`;
+    return ind.type.toUpperCase();
+  }
+
+  function addIndicatorInstance(type) {
+    const existingOfType = st.activeIndicators.filter(x => x.type === type);
+    const uid = 'ind-' + Date.now() + '-' + Math.floor(Math.random() * 999);
+    const col = PALETTE[st.activeIndicators.length % PALETTE.length];
+
+    let inst = { uid, type, params: {}, color: col };
+    if (type === 'ma') {
+      const smartPeriods = [20, 50, 100, 200, 9, 21];
+      const nextP = smartPeriods[existingOfType.length % smartPeriods.length];
+      inst.params = { period: nextP, method: existingOfType.length % 2 === 0 ? 'EMA' : 'SMA' };
+    } else if (type === 'bb') {
+      inst.params = { period: 20, mult: 2 };
+    } else if (type === 'vwap') {
+      inst.params = {};
+      inst.color = '#c084fc';
+    } else if (type === 'vol') {
+      inst.params = { heightPct: 18 };
+      inst.color = '#10b981';
+    } else if (type === 'rsi') {
+      inst.params = { period: existingOfType.length ? 7 : 14, ob: 70, os: 30 };
+      inst.color = '#c084fc';
+    } else if (type === 'stoch') {
+      inst.params = { kPeriod: 14, smoothK: 3, dPeriod: 3, dColor: '#f97316' };
+      inst.color = '#38bdf8';
+    } else if (type === 'macd') {
+      inst.params = { fast: 12, slow: 26, sig: 9, sigColor: '#f59e0b' };
+      inst.color = '#38bdf8';
+    }
+
+    st.activeIndicators.push(inst);
+    saveLocalState();
+    renderIndicatorLegend();
+    resizeCanvas();
+  }
+
+  function removeIndicatorInstance(uid) {
+    st.activeIndicators = st.activeIndicators.filter(x => x.uid !== uid);
+    saveLocalState();
+    renderIndicatorLegend();
+    resizeCanvas();
   }
 
   // ---- GitHub Drawings Sync (drawings.json) ----
@@ -378,25 +435,41 @@
   }
 
   function calcSMA(vals, period) {
+    const p = Math.max(1, Math.round(period || 20));
     const out = new Array(vals.length).fill(null);
     let sum = 0;
     for (let i = 0; i < vals.length; i++) {
       sum += vals[i];
-      if (i >= period) sum -= vals[i - period];
-      if (i >= period - 1) out[i] = sum / period;
+      if (i >= p) sum -= vals[i - p];
+      if (i >= p - 1) out[i] = sum / p;
+    }
+    return out;
+  }
+
+  function calcWMA(vals, period) {
+    const p = Math.max(1, Math.round(period || 20));
+    const out = new Array(vals.length).fill(null);
+    const denom = (p * (p + 1)) / 2;
+    for (let i = p - 1; i < vals.length; i++) {
+      let sum = 0;
+      for (let j = 0; j < p; j++) {
+        sum += vals[i - j] * (p - j);
+      }
+      out[i] = sum / denom;
     }
     return out;
   }
 
   function calcEMA(vals, period) {
+    const p = Math.max(1, Math.round(period || 20));
     const out = new Array(vals.length).fill(null);
-    if (vals.length < period) return out;
+    if (vals.length < p) return out;
     let sum = 0;
-    for (let i = 0; i < period; i++) sum += vals[i];
-    let prev = sum / period;
-    out[period - 1] = prev;
-    const k = 2 / (period + 1);
-    for (let i = period; i < vals.length; i++) {
+    for (let i = 0; i < p; i++) sum += vals[i];
+    let prev = sum / p;
+    out[p - 1] = prev;
+    const k = 2 / (p + 1);
+    for (let i = p; i < vals.length; i++) {
       prev = vals[i] * k + prev * (1 - k);
       out[i] = prev;
     }
@@ -404,17 +477,18 @@
   }
 
   function calcBB(closes, period = 20, mult = 2) {
-    const basis = calcSMA(closes, period);
+    const p = Math.max(2, Math.round(period || 20));
+    const basis = calcSMA(closes, p);
     const upper = new Array(closes.length).fill(null);
     const lower = new Array(closes.length).fill(null);
-    for (let i = period - 1; i < closes.length; i++) {
+    for (let i = p - 1; i < closes.length; i++) {
       const m = basis[i];
       let sq = 0;
-      for (let j = 0; j < period; j++) {
+      for (let j = 0; j < p; j++) {
         const d = closes[i - j] - m;
         sq += d * d;
       }
-      const sd = Math.sqrt(sq / period);
+      const sd = Math.sqrt(sq / p);
       upper[i] = m + mult * sd;
       lower[i] = m - mult * sd;
     }
@@ -442,32 +516,36 @@
   }
 
   function calcRSI(closes, period = 14) {
+    const p = Math.max(2, Math.round(period || 14));
     const out = new Array(closes.length).fill(null);
-    if (closes.length <= period) return out;
+    if (closes.length <= p) return out;
     let gainSum = 0, lossSum = 0;
-    for (let i = 1; i <= period; i++) {
+    for (let i = 1; i <= p; i++) {
       const diff = closes[i] - closes[i - 1];
       if (diff >= 0) gainSum += diff;
       else lossSum -= diff;
     }
-    let avgGain = gainSum / period;
-    let avgLoss = lossSum / period;
-    out[period] = avgLoss === 0 ? 100 : 100 - 100 / (1 + avgGain / avgLoss);
-    for (let i = period + 1; i < closes.length; i++) {
+    let avgGain = gainSum / p;
+    let avgLoss = lossSum / p;
+    out[p] = avgLoss === 0 ? 100 : 100 - 100 / (1 + avgGain / avgLoss);
+    for (let i = p + 1; i < closes.length; i++) {
       const diff = closes[i] - closes[i - 1];
       const g = diff > 0 ? diff : 0;
       const l = diff < 0 ? -diff : 0;
-      avgGain = (avgGain * (period - 1) + g) / period;
-      avgLoss = (avgLoss * (period - 1) + l) / period;
+      avgGain = (avgGain * (p - 1) + g) / p;
+      avgLoss = (avgLoss * (p - 1) + l) / p;
       out[i] = avgLoss === 0 ? 100 : 100 - 100 / (1 + avgGain / avgLoss);
     }
     return out;
   }
 
   function calcStoch(bars, kPeriod = 14, smoothK = 3, dPeriod = 3) {
+    const kp = Math.max(2, Math.round(kPeriod || 14));
+    const sk = Math.max(1, Math.round(smoothK || 3));
+    const dp = Math.max(1, Math.round(dPeriod || 3));
     const rawK = new Array(bars.length).fill(50);
     for (let i = 0; i < bars.length; i++) {
-      const start = Math.max(0, i - kPeriod + 1);
+      const start = Math.max(0, i - kp + 1);
       let hh = -Infinity, ll = Infinity;
       for (let j = start; j <= i; j++) {
         if (bars[j].h > hh) hh = bars[j].h;
@@ -475,9 +553,9 @@
       }
       rawK[i] = hh === ll ? 50 : ((bars[i].c - ll) / (hh - ll)) * 100;
     }
-    const kLine = calcSMA(rawK, smoothK);
-    const dLine = calcSMA(kLine.map(v => v ?? 50), dPeriod);
-    for (let i = 0; i < kPeriod - 1; i++) {
+    const kLine = calcSMA(rawK, sk);
+    const dLine = calcSMA(kLine.map(v => v ?? 50), dp);
+    for (let i = 0; i < kp - 1; i++) {
       kLine[i] = null;
       dLine[i] = null;
     }
@@ -485,14 +563,17 @@
   }
 
   function calcMACD(closes, fast = 12, slow = 26, sig = 9) {
-    const emaFast = calcEMA(closes, fast);
-    const emaSlow = calcEMA(closes, slow);
+    const f = Math.max(2, Math.round(fast || 12));
+    const s = Math.max(f + 1, Math.round(slow || 26));
+    const g = Math.max(2, Math.round(sig || 9));
+    const emaFast = calcEMA(closes, f);
+    const emaSlow = calcEMA(closes, s);
     const macdLine = closes.map((_, i) =>
       emaFast[i] != null && emaSlow[i] != null ? emaFast[i] - emaSlow[i] : null
     );
     const validMacd = macdLine.map(v => v ?? 0);
-    const rawSig = calcEMA(validMacd, sig);
-    const sigLine = macdLine.map((v, i) => (v != null && i >= slow + sig - 2 ? rawSig[i] : null));
+    const rawSig = calcEMA(validMacd, g);
+    const sigLine = macdLine.map((v, i) => (v != null && i >= s + g - 2 ? rawSig[i] : null));
     const hist = macdLine.map((v, i) => (v != null && sigLine[i] != null ? v - sigLine[i] : null));
     return { macdLine, sigLine, hist };
   }
@@ -502,19 +583,15 @@
   const PAD_RIGHT = 68;
   const PAD_BOTTOM = 24;
 
-  function getActiveSubPanes() {
-    const list = [];
-    if (st.indicators.rsi) list.push('rsi');
-    if (st.indicators.stoch) list.push('stoch');
-    if (st.indicators.macd) list.push('macd');
-    return list;
+  function getActiveSubIndicators() {
+    return st.activeIndicators.filter(x => x.type === 'rsi' || x.type === 'stoch' || x.type === 'macd');
   }
 
   function getLayoutMetrics() {
     const w = Math.max(100, width - PAD_RIGHT);
     const totalH = Math.max(120, height - PAD_BOTTOM);
-    const subs = getActiveSubPanes();
-    const subH = subs.length ? Math.max(48, Math.min(72, Math.floor(totalH * 0.19))) : 0;
+    const subs = getActiveSubIndicators();
+    const subH = subs.length ? Math.max(44, Math.min(68, Math.floor((totalH * 0.44) / subs.length))) : 0;
     const mainH = Math.max(90, totalH - subs.length * subH);
     return { w, totalH, mainH, subH, subs };
   }
@@ -523,7 +600,7 @@
     const { w } = getLayoutMetrics();
     const total = st.candles.length;
     if (!total) return { startIdx: 0, endIdx: 0, startFloat: 0, endFloat: 1, minP: 0, maxP: 1 };
-    const visibleBars = Math.max(8, Math.floor(w / st.barWidth));
+    const visibleBars = Math.max(6, w / st.barWidth);
     const endFloat = total + st.rightOffset;
     const startFloat = endFloat - visibleBars;
     const startIdx = Math.max(0, Math.floor(startFloat));
@@ -532,6 +609,7 @@
     let minP = Infinity, maxP = -Infinity;
     for (let i = startIdx; i <= endIdx; i++) {
       const c = st.candles[i];
+      if (!c) continue;
       if (c.l < minP) minP = c.l;
       if (c.h > maxP) maxP = c.h;
     }
@@ -595,7 +673,6 @@
     return vr.minP + ((mainH - y) / mainH) * (vr.maxP - vr.minP);
   }
 
-  // ---- Countdown Helper ----
   function formatCandleCountdown() {
     const tfMs = TF_MS[st.tf] || 900e3;
     const remSec = Math.max(0, Math.floor((tfMs - (Date.now() % tfMs)) / 1000));
@@ -614,7 +691,7 @@
     ctx.rect(0, 0, width, mainH);
     ctx.clip();
 
-    const col = d.color || '#f59e0b';
+    const col = d.color || '#38bdf8';
     ctx.strokeStyle = col;
     ctx.fillStyle = col;
     ctx.lineWidth = d.lineWidth || (isSelected ? 2.2 : 1.5);
@@ -635,7 +712,7 @@
       ctx.fillStyle = '#090d16';
       ctx.font = 'bold 10px monospace';
       ctx.fillText(fmtPrice(d.p1), w + 5, y + 3);
-      if (isSelected) drawHandle(w * 0.5, y, 'p1');
+      if (isSelected) drawHandle(w * 0.5, y);
     } else if (d.type === 'vline') {
       const x = timeToX(d.t1, vr);
       ctx.beginPath();
@@ -647,7 +724,7 @@
         ctx.font = 'bold 10px sans-serif';
         ctx.fillText(d.label, x + 5, 14);
       }
-      if (isSelected) drawHandle(x, mainH * 0.5, 't1');
+      if (isSelected) drawHandle(x, mainH * 0.5);
     } else if (d.type === 'trend' || d.type === 'ray') {
       const x1 = timeToX(d.t1, vr), y1 = priceToY(d.p1, vr);
       let x2 = timeToX(d.t2, vr), y2 = priceToY(d.p2, vr);
@@ -667,8 +744,8 @@
         ctx.fillText(d.label, (x1 + x2) / 2, (y1 + y2) / 2 - 5);
       }
       if (isSelected) {
-        drawHandle(x1, y1, 'h1');
-        drawHandle(timeToX(d.t2, vr), priceToY(d.p2, vr), 'h2');
+        drawHandle(x1, y1);
+        drawHandle(timeToX(d.t2, vr), priceToY(d.p2, vr));
       }
     } else if (d.type === 'regchannel') {
       const i1 = Math.max(0, Math.min(st.candles.length - 1, Math.round(timeToIndexFloat(d.t1))));
@@ -716,13 +793,11 @@
         ctx.fill();
         ctx.restore();
 
-        // Upper & Lower
         ctx.beginPath();
         ctx.moveTo(xStart, yUp1); ctx.lineTo(xEnd, yUp2);
         ctx.moveTo(xStart, yDn1); ctx.lineTo(xEnd, yDn2);
         ctx.stroke();
 
-        // Midline dashed
         ctx.save();
         ctx.setLineDash([4, 4]);
         ctx.beginPath();
@@ -734,8 +809,8 @@
         ctx.font = 'bold 10px sans-serif';
         ctx.fillText(d.label || `Reg Channel (±${mult}σ)`, xStart + 4, yUp1 - 4);
         if (isSelected) {
-          drawHandle(xStart, yMid1, 'h1');
-          drawHandle(xEnd, yMid2, 'h2');
+          drawHandle(xStart, yMid1);
+          drawHandle(xEnd, yMid2);
         }
       }
     } else if (d.type === 'vp') {
@@ -800,8 +875,8 @@
         ctx.restore();
 
         if (isSelected) {
-          drawHandle(xLeft, (yTop + yBot) / 2, 'h1');
-          drawHandle(xRight, (yTop + yBot) / 2, 'h2');
+          drawHandle(xLeft, (yTop + yBot) / 2);
+          drawHandle(xRight, (yTop + yBot) / 2);
         }
       }
     } else if (d.type === 'box') {
@@ -820,8 +895,8 @@
         ctx.fillText(d.label, rx + 5, ry + 13);
       }
       if (isSelected) {
-        drawHandle(x1, y1, 'h1');
-        drawHandle(x2, y2, 'h2');
+        drawHandle(x1, y1);
+        drawHandle(x2, y2);
       }
     } else if (d.type === 'fib') {
       const x1 = timeToX(d.t1, vr), x2 = timeToX(d.t2, vr);
@@ -846,8 +921,8 @@
         ctx.fillText(d.label, left + 4, priceToY(Math.max(d.p1, d.p2), vr) - 14);
       }
       if (isSelected) {
-        drawHandle(x1, priceToY(d.p1, vr), 'h1');
-        drawHandle(x2, priceToY(d.p2, vr), 'h2');
+        drawHandle(x1, priceToY(d.p1, vr));
+        drawHandle(x2, priceToY(d.p2, vr));
       }
     } else if (d.type === 'long' || d.type === 'short') {
       const x1 = timeToX(d.t1, vr), x2 = timeToX(d.t2, vr);
@@ -870,19 +945,16 @@
 
       ctx.save();
       ctx.setLineDash([]);
-      // TP Reward Box
       ctx.fillStyle = 'rgba(16, 185, 129, 0.24)';
       ctx.fillRect(left, Math.min(yEntry, yTp), rw, Math.abs(yTp - yEntry));
       ctx.strokeStyle = 'rgba(16, 185, 129, 0.75)';
       ctx.strokeRect(left, Math.min(yEntry, yTp), rw, Math.abs(yTp - yEntry));
 
-      // SL Risk Box
       ctx.fillStyle = 'rgba(239, 68, 68, 0.24)';
       ctx.fillRect(left, Math.min(yEntry, ySl), rw, Math.abs(ySl - yEntry));
       ctx.strokeStyle = 'rgba(239, 68, 68, 0.75)';
       ctx.strokeRect(left, Math.min(yEntry, ySl), rw, Math.abs(ySl - yEntry));
 
-      // Entry Line
       ctx.strokeStyle = '#ffffff';
       ctx.lineWidth = 1.6;
       ctx.beginPath();
@@ -898,11 +970,10 @@
       ctx.restore();
 
       if (isSelected) {
-        // 4 Handle Dinamis: Kiri (lebar/pendek + entry), Kanan (lebar/pendek + entry), Atas/Bawah TP, Atas/Bawah SL
-        drawHandle(left, yEntry, 'pos_left');
-        drawHandle(right, yEntry, 'pos_right');
-        drawHandle(midX, yTp, 'pos_tp');
-        drawHandle(midX, ySl, 'pos_sl');
+        drawHandle(left, yEntry);
+        drawHandle(right, yEntry);
+        drawHandle(midX, yTp);
+        drawHandle(midX, ySl);
       }
     } else if (d.type === 'text' || d.type === 'callout') {
       const x = timeToX(d.t1, vr), y = priceToY(d.p1, vr);
@@ -918,7 +989,7 @@
       ctx.strokeRect(x, y - 15, tw, 20);
       ctx.fillStyle = col;
       ctx.fillText(label, x + 6, y - 1);
-      if (isSelected) drawHandle(x, y, 'h1');
+      if (isSelected) drawHandle(x, y);
     }
 
     ctx.restore();
@@ -965,36 +1036,40 @@
       ctx.fillText(fmtPrice(p), w + 5, y + 3);
     }
 
-    // Highlight axis saat sedang di-drag untuk zoom
     if (st.activeAxisDrag === 'price') {
-      ctx.fillStyle = 'rgba(56, 189, 248, 0.14)';
+      ctx.fillStyle = 'rgba(56, 189, 248, 0.15)';
       ctx.fillRect(w, 0, PAD_RIGHT, totalH);
     } else if (st.activeAxisDrag === 'time') {
-      ctx.fillStyle = 'rgba(251, 191, 36, 0.14)';
+      ctx.fillStyle = 'rgba(56, 189, 248, 0.15)';
       ctx.fillRect(0, totalH, w, PAD_BOTTOM);
     }
 
-    // Volume Overlay (bawah main chart)
-    if (st.indicators.vol && dispBars.length) {
+    // Volume Overlay Instances
+    const volInds = st.activeIndicators.filter(x => x.type === 'vol');
+    if (volInds.length && dispBars.length) {
+      const vInd = volInds[volInds.length - 1];
       let maxV = 0;
       for (let i = vr.startIdx; i <= vr.endIdx; i++) {
+        if (!dispBars[i]) continue;
         const v = getBarVolume(dispBars[i]);
         if (v > maxV) maxV = v;
       }
       if (maxV > 0) {
-        const maxVolH = mainH * 0.18;
+        const pct = Math.max(5, Math.min(45, Number(vInd.params?.heightPct) || 18)) / 100;
+        const maxVolH = mainH * pct;
         const bw = Math.max(1.5, st.barWidth * 0.65);
         for (let i = vr.startIdx; i <= vr.endIdx; i++) {
           const c = dispBars[i];
+          if (!c) continue;
           const x = indexToX(i, vr);
           const vh = (getBarVolume(c) / maxV) * maxVolH;
-          ctx.fillStyle = c.c >= c.o ? 'rgba(16, 185, 129, 0.24)' : 'rgba(239, 68, 68, 0.24)';
+          ctx.fillStyle = c.c >= c.o ? 'rgba(16, 185, 129, 0.26)' : 'rgba(239, 68, 68, 0.26)';
           ctx.fillRect(x - bw / 2, mainH - vh, bw, vh);
         }
       }
     }
 
-    // Price Series Render (Candles, Heikin, Hollow, Bars, Line, Area)
+    // Price Series Render
     ctx.save();
     ctx.beginPath();
     ctx.rect(0, 0, w, mainH);
@@ -1067,52 +1142,39 @@
       }
     }
 
-    // Overlay Indicators (MA, Bollinger Bands, VWAP)
+    // Overlay Indicators (Multiple MA, BB, VWAP supported)
     const closes = dispBars.map(c => c.c);
-    const legendParts = [];
-
-    if (st.indicators.ma && closes.length) {
-      const ema20 = calcEMA(closes, 20);
-      const sma50 = calcSMA(closes, 50);
-      drawLineSeries(ema20, vr, '#38bdf8', 1.5);
-      drawLineSeries(sma50, vr, '#f59e0b', 1.5);
-      const lastE = ema20[ema20.length - 1];
-      const lastS = sma50[sma50.length - 1];
-      if (lastE != null) legendParts.push(`EMA20:${fmtPrice(lastE)}`);
-      if (lastS != null) legendParts.push(`SMA50:${fmtPrice(lastS)}`);
-    }
-
-    if (st.indicators.bb && closes.length) {
-      const bb = calcBB(closes, 20, 2);
-      drawLineSeries(bb.upper, vr, 'rgba(56, 189, 248, 0.75)', 1.2);
-      drawLineSeries(bb.basis, vr, 'rgba(251, 191, 36, 0.75)', 1.1, [3, 3]);
-      drawLineSeries(bb.lower, vr, 'rgba(56, 189, 248, 0.75)', 1.2);
-      const lastU = bb.upper[bb.upper.length - 1];
-      if (lastU != null) legendParts.push(`BB(20,2)`);
-    }
-
-    if (st.indicators.vwap && dispBars.length) {
-      const vwap = calcVWAP(dispBars);
-      drawLineSeries(vwap, vr, '#c084fc', 1.8);
-      const lastV = vwap[vwap.length - 1];
-      if (lastV != null) legendParts.push(`VWAP:${fmtPrice(lastV)}`);
+    if (closes.length) {
+      st.activeIndicators.forEach(ind => {
+        const p = ind.params || {};
+        if (ind.type === 'ma') {
+          const method = (p.method || 'EMA').toUpperCase();
+          const period = Number(p.period) || 20;
+          const series = method === 'SMA' ? calcSMA(closes, period)
+            : method === 'WMA' ? calcWMA(closes, period)
+            : calcEMA(closes, period);
+          drawLineSeries(series, vr, ind.color || '#38bdf8', 1.6);
+        } else if (ind.type === 'bb') {
+          const bb = calcBB(closes, Number(p.period) || 20, Number(p.mult) || 2);
+          const c = ind.color || '#38bdf8';
+          drawLineSeries(bb.upper, vr, c, 1.2);
+          drawLineSeries(bb.basis, vr, c, 1.0, [3, 3]);
+          drawLineSeries(bb.lower, vr, c, 1.2);
+        } else if (ind.type === 'vwap') {
+          const vwap = calcVWAP(dispBars);
+          drawLineSeries(vwap, vr, ind.color || '#c084fc', 1.8);
+        }
+      });
     }
 
     ctx.restore();
-
-    // Legend Overlay di Kiri Atas Chart
-    if (legendParts.length) {
-      ctx.fillStyle = '#94a3b8';
-      ctx.font = 'bold 9.5px monospace';
-      ctx.fillText(legendParts.join('  '), 8, 14);
-    }
 
     // Drawings Layer
     const list = getDrawings();
     for (const d of list) drawItem(d, vr, d.id === st.selectedId);
     if (st.draft) drawItem(st.draft, vr, true);
 
-    // Live Bid Line + Price Badge + Candle Countdown Badge
+    // Live Bid Line + Price Badge + Candle Countdown
     if (st.bid > 0) {
       const yBid = Math.max(10, Math.min(mainH - 22, priceToY(st.bid, vr)));
       ctx.save();
@@ -1124,30 +1186,28 @@
       ctx.stroke();
       ctx.setLineDash([]);
 
-      // Price Box
       ctx.fillStyle = '#0284c7';
       ctx.fillRect(w + 1, yBid - 9, PAD_RIGHT - 2, 17);
       ctx.fillStyle = '#ffffff';
       ctx.font = 'bold 10px monospace';
       ctx.fillText(fmtPrice(st.bid), w + 4, yBid + 3);
 
-      // Countdown Box right below Bid Price
       const cdTxt = formatCandleCountdown();
       ctx.fillStyle = '#0f172a';
       ctx.fillRect(w + 1, yBid + 8, PAD_RIGHT - 2, 14);
       ctx.strokeStyle = '#0284c7';
       ctx.lineWidth = 1;
       ctx.strokeRect(w + 1, yBid + 8, PAD_RIGHT - 2, 14);
-      ctx.fillStyle = '#fbbf24';
+      ctx.fillStyle = '#38bdf8';
       ctx.font = 'bold 9px monospace';
       ctx.fillText(cdTxt, w + 6, yBid + 18);
       ctx.restore();
     }
 
-    // Render Sub-Pane Oscillators (RSI, Stochastic, MACD)
-    subs.forEach((subType, idx) => {
+    // Sub-Pane Oscillators
+    subs.forEach((ind, idx) => {
       const topY = mainH + idx * subH;
-      renderSubPane(subType, topY, subH, w, vr, dispBars, closes);
+      renderSubPane(ind, topY, subH, w, vr, dispBars, closes);
     });
 
     // Borders Axis Kanan & Bawah
@@ -1216,7 +1276,8 @@
     ctx.restore();
   }
 
-  function renderSubPane(type, topY, subH, w, vr, bars, closes) {
+  function renderSubPane(ind, topY, subH, w, vr, bars, closes) {
+    const p = ind.params || {};
     ctx.save();
     ctx.fillStyle = '#070b13';
     ctx.fillRect(0, topY, width, subH);
@@ -1231,21 +1292,24 @@
 
     const yVal = (val, minV, maxV) => topY + subH - 6 - ((val - minV) / (maxV - minV || 1)) * (subH - 16);
 
-    if (type === 'rsi') {
-      const rsi = calcRSI(closes, 14);
-      const y70 = yVal(70, 0, 100);
-      const y30 = yVal(30, 0, 100);
-      ctx.fillStyle = 'rgba(168, 85, 247, 0.08)';
-      ctx.fillRect(0, y70, w, y30 - y70);
+    if (ind.type === 'rsi') {
+      const period = Number(p.period) || 14;
+      const ob = Number(p.ob) || 70;
+      const os = Number(p.os) || 30;
+      const rsi = calcRSI(closes, period);
+      const yOb = yVal(ob, 0, 100);
+      const yOs = yVal(os, 0, 100);
+      ctx.fillStyle = 'rgba(56, 189, 248, 0.08)';
+      ctx.fillRect(0, yOb, w, yOs - yOb);
       ctx.strokeStyle = 'rgba(148, 163, 184, 0.28)';
       ctx.setLineDash([3, 3]);
       ctx.beginPath();
-      ctx.moveTo(0, y70); ctx.lineTo(w, y70);
-      ctx.moveTo(0, y30); ctx.lineTo(w, y30);
+      ctx.moveTo(0, yOb); ctx.lineTo(w, yOb);
+      ctx.moveTo(0, yOs); ctx.lineTo(w, yOs);
       ctx.stroke();
       ctx.setLineDash([]);
 
-      ctx.strokeStyle = '#c084fc';
+      ctx.strokeStyle = ind.color || '#c084fc';
       ctx.lineWidth = 1.5;
       ctx.beginPath();
       let started = false;
@@ -1258,14 +1322,17 @@
       ctx.restore();
 
       const lastRsi = rsi[rsi.length - 1];
-      ctx.fillStyle = '#c084fc';
+      ctx.fillStyle = ind.color || '#c084fc';
       ctx.font = 'bold 9px monospace';
-      ctx.fillText(`RSI(14): ${lastRsi != null ? lastRsi.toFixed(1) : '-'}`, 6, topY + 11);
+      ctx.fillText(`RSI(${period}): ${lastRsi != null ? lastRsi.toFixed(1) : '-'}`, 6, topY + 11);
       ctx.fillStyle = '#94a3b8';
-      ctx.fillText('70', w + 6, y70 + 3);
-      ctx.fillText('30', w + 6, y30 + 3);
-    } else if (type === 'stoch') {
-      const { kLine, dLine } = calcStoch(bars, 14, 3, 3);
+      ctx.fillText(String(ob), w + 6, yOb + 3);
+      ctx.fillText(String(os), w + 6, yOs + 3);
+    } else if (ind.type === 'stoch') {
+      const kp = Number(p.kPeriod) || 14;
+      const sk = Number(p.smoothK) || 3;
+      const dp = Number(p.dPeriod) || 3;
+      const { kLine, dLine } = calcStoch(bars, kp, sk, dp);
       const y80 = yVal(80, 0, 100);
       const y20 = yVal(20, 0, 100);
       ctx.strokeStyle = 'rgba(148, 163, 184, 0.28)';
@@ -1276,8 +1343,7 @@
       ctx.stroke();
       ctx.setLineDash([]);
 
-      // %K
-      ctx.strokeStyle = '#38bdf8';
+      ctx.strokeStyle = ind.color || '#38bdf8';
       ctx.lineWidth = 1.4;
       ctx.beginPath();
       let s1 = false;
@@ -1288,8 +1354,7 @@
       }
       ctx.stroke();
 
-      // %D
-      ctx.strokeStyle = '#f97316';
+      ctx.strokeStyle = p.dColor || '#f97316';
       ctx.lineWidth = 1.4;
       ctx.beginPath();
       let s2 = false;
@@ -1303,14 +1368,17 @@
 
       const lk = kLine[kLine.length - 1];
       const ld = dLine[dLine.length - 1];
-      ctx.fillStyle = '#38bdf8';
+      ctx.fillStyle = ind.color || '#38bdf8';
       ctx.font = 'bold 9px monospace';
-      ctx.fillText(`STOCH: ${lk != null ? lk.toFixed(1) : '-'} / ${ld != null ? ld.toFixed(1) : '-'}`, 6, topY + 11);
+      ctx.fillText(`STOCH(${kp},${sk},${dp}): ${lk != null ? lk.toFixed(1) : '-'}/${ld != null ? ld.toFixed(1) : '-'}`, 6, topY + 11);
       ctx.fillStyle = '#94a3b8';
       ctx.fillText('80', w + 6, y80 + 3);
       ctx.fillText('20', w + 6, y20 + 3);
-    } else if (type === 'macd') {
-      const { macdLine, sigLine, hist } = calcMACD(closes, 12, 26, 9);
+    } else if (ind.type === 'macd') {
+      const fast = Number(p.fast) || 12;
+      const slow = Number(p.slow) || 26;
+      const sig = Number(p.sig) || 9;
+      const { macdLine, sigLine, hist } = calcMACD(closes, fast, slow, sig);
       let minM = Infinity, maxM = -Infinity;
       for (let i = vr.startIdx; i <= vr.endIdx; i++) {
         [macdLine[i], sigLine[i], hist[i]].forEach(v => {
@@ -1334,7 +1402,7 @@
         ctx.fillRect(x - bw / 2, Math.min(yZero, yh), bw, Math.max(1, Math.abs(yh - yZero)));
       }
 
-      ctx.strokeStyle = '#38bdf8';
+      ctx.strokeStyle = ind.color || '#38bdf8';
       ctx.lineWidth = 1.4;
       ctx.beginPath();
       let sm = false;
@@ -1345,7 +1413,7 @@
       }
       ctx.stroke();
 
-      ctx.strokeStyle = '#f59e0b';
+      ctx.strokeStyle = p.sigColor || '#f59e0b';
       ctx.lineWidth = 1.4;
       ctx.beginPath();
       let ss = false;
@@ -1358,9 +1426,9 @@
       ctx.restore();
 
       const lm = macdLine[macdLine.length - 1];
-      ctx.fillStyle = '#38bdf8';
+      ctx.fillStyle = ind.color || '#38bdf8';
       ctx.font = 'bold 9px monospace';
-      ctx.fillText(`MACD(12,26,9): ${lm != null ? lm.toFixed(meta().digits) : '-'}`, 6, topY + 11);
+      ctx.fillText(`MACD(${fast},${slow},${sig}): ${lm != null ? lm.toFixed(meta().digits) : '-'}`, 6, topY + 11);
     }
   }
 
@@ -1378,10 +1446,10 @@
         const yTp = priceToY(d.p2, vr);
         const ySl = priceToY(d.sl ?? d.p1, vr);
 
-        if (Math.hypot(x - left, y - yEntry) < 18) return { item: d, handle: 'pos_left' };
-        if (Math.hypot(x - right, y - yEntry) < 18) return { item: d, handle: 'pos_right' };
-        if (Math.hypot(x - midX, y - yTp) < 18) return { item: d, handle: 'pos_tp' };
-        if (Math.hypot(x - midX, y - ySl) < 18) return { item: d, handle: 'pos_sl' };
+        if (Math.hypot(x - left, y - yEntry) < 20) return { item: d, handle: 'pos_left' };
+        if (Math.hypot(x - right, y - yEntry) < 20) return { item: d, handle: 'pos_right' };
+        if (Math.hypot(x - midX, y - yTp) < 20) return { item: d, handle: 'pos_tp' };
+        if (Math.hypot(x - midX, y - ySl) < 20) return { item: d, handle: 'pos_sl' };
 
         const minY = Math.min(yEntry, yTp, ySl) - 8;
         const maxY = Math.max(yEntry, yTp, ySl) + 8;
@@ -1389,15 +1457,15 @@
           return { item: d, handle: 'move' };
         }
       } else if (d.type === 'hline') {
-        if (Math.abs(priceToY(d.p1, vr) - y) < 15) return { item: d, handle: 'move' };
+        if (Math.abs(priceToY(d.p1, vr) - y) < 16) return { item: d, handle: 'move' };
       } else if (d.type === 'vline') {
-        if (Math.abs(timeToX(d.t1, vr) - x) < 15) return { item: d, handle: 'move' };
+        if (Math.abs(timeToX(d.t1, vr) - x) < 16) return { item: d, handle: 'move' };
       } else {
         const x1 = timeToX(d.t1, vr), y1 = priceToY(d.p1, vr);
         const x2 = d.t2 != null ? timeToX(d.t2, vr) : x1;
         const y2 = d.p2 != null ? priceToY(d.p2, vr) : y1;
-        if (Math.hypot(x - x1, y - y1) < 18) return { item: d, handle: 'h1' };
-        if (d.t2 != null && Math.hypot(x - x2, y - y2) < 18) return { item: d, handle: 'h2' };
+        if (Math.hypot(x - x1, y - y1) < 20) return { item: d, handle: 'h1' };
+        if (d.t2 != null && Math.hypot(x - x2, y - y2) < 20) return { item: d, handle: 'h2' };
         const minX = Math.min(x1, x2) - 10, maxX = Math.max(x1, x2) + 10;
         const minY = Math.min(y1, y2) - 10, maxY = Math.max(y1, y2) + 10;
         if (x >= minX && x <= maxX && y >= minY && y <= maxY) return { item: d, handle: 'move' };
@@ -1406,80 +1474,43 @@
     return null;
   }
 
-  // ---- Touch & Pointer Events (Termasuk Zoom Axis Price & Time) ----
+  // ---- 1:1 Dynamic Pointer Events (Smooth Pan, Pinch Zoom & Axis Zoom) ----
   function bindCanvasEvents() {
+    const pointers = new Map();
     let dragging = false;
-    let dragMode = null; // 'pan' | 'zoom_price' | 'zoom_time' | 'draw' | 'move' | handleName
+    let dragMode = null;
     let startX = 0, startY = 0;
-    let startOffset = 0, startPricePan = 0, startPriceZoom = 1, startBarW = 8.5;
-    let pinchDist = 0;
+    let startOffset = 0, startPricePan = 0, startPriceSpan = 1, startPriceZoom = 1, startBarW = 8.5;
+    let pinchStartDist = 0;
     let moveOrig = null;
     let lastTapTime = 0, lastTapZone = '';
 
     function getPos(ev) {
       const rect = canvas.getBoundingClientRect();
-      const t = ev.touches ? ev.touches[0] : ev;
-      return { x: t.clientX - rect.left, y: t.clientY - rect.top };
+      return { x: ev.clientX - rect.left, y: ev.clientY - rect.top };
     }
 
-    canvas.addEventListener('touchstart', ev => {
-      if (ev.touches.length === 2) {
-        const dx = ev.touches[0].clientX - ev.touches[1].clientX;
-        const dy = ev.touches[0].clientY - ev.touches[1].clientY;
-        pinchDist = Math.hypot(dx, dy);
+    canvas.addEventListener('pointerdown', ev => {
+      closeAllPopovers();
+      const pos = getPos(ev);
+      pointers.set(ev.pointerId, pos);
+      try { canvas.setPointerCapture(ev.pointerId); } catch (e) {}
+
+      // 2-jari pinch zoom
+      if (pointers.size === 2) {
+        const pts = Array.from(pointers.values());
+        pinchStartDist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
         startBarW = st.barWidth;
+        dragMode = 'pinch';
         return;
       }
-      const pos = getPos(ev);
-      onDown(pos.x, pos.y);
-    }, { passive: true });
 
-    canvas.addEventListener('touchmove', ev => {
-      if (ev.touches.length === 2 && pinchDist > 0) {
-        const dx = ev.touches[0].clientX - ev.touches[1].clientX;
-        const dy = ev.touches[0].clientY - ev.touches[1].clientY;
-        const dist = Math.hypot(dx, dy);
-        st.barWidth = Math.max(2.5, Math.min(32, startBarW * (dist / pinchDist)));
-        renderCanvas();
-        return;
-      }
-      const pos = getPos(ev);
-      onMove(pos.x, pos.y);
-    }, { passive: true });
-
-    canvas.addEventListener('touchend', () => {
-      pinchDist = 0;
-      onUp();
-    });
-
-    canvas.addEventListener('mousedown', ev => {
-      const pos = getPos(ev);
-      onDown(pos.x, pos.y);
-    });
-    window.addEventListener('mousemove', ev => {
-      if (!canvas) return;
-      const pos = getPos(ev);
-      if (dragging) onMove(pos.x, pos.y);
-      else if (isChartTabActive()) {
-        st.crosshair = pos;
-        renderCanvas();
-      }
-    });
-    window.addEventListener('mouseup', () => { if (dragging) onUp(); });
-    canvas.addEventListener('wheel', ev => {
-      ev.preventDefault();
-      const factor = ev.deltaY < 0 ? 1.12 : 0.88;
-      st.barWidth = Math.max(2.5, Math.min(32, st.barWidth * factor));
-      renderCanvas();
-    }, { passive: false });
-
-    function onDown(x, y) {
-      const { w, totalH, mainH } = getLayoutMetrics();
+      const { w, totalH } = getLayoutMetrics();
       const now = Date.now();
-      const zone = x >= w ? 'price' : y >= totalH ? 'time' : 'main';
+      const zone = pos.x >= w ? 'price' : pos.y >= totalH ? 'time' : 'main';
 
       // Double-tap pada Price Axis atau Time Axis untuk Auto-Reset Zoom
-      if (now - lastTapTime < 300 && lastTapZone === zone) {
+      if (now - lastTapTime < 280 && lastTapZone === zone) {
         if (zone === 'price') {
           st.priceScaleZoom = 1;
           st.pricePanOffset = 0;
@@ -1498,12 +1529,12 @@
       lastTapZone = zone;
 
       dragging = true;
-      startX = x;
-      startY = y;
-      st.crosshair = { x, y };
+      startX = pos.x;
+      startY = pos.y;
+      st.crosshair = { x: pos.x, y: pos.y };
 
       // 1. Sentuh pinggir kanan (Price Axis) -> Vertical Zoom In/Out
-      if (x >= w) {
+      if (pos.x >= w) {
         dragMode = 'zoom_price';
         st.activeAxisDrag = 'price';
         startPriceZoom = st.priceScaleZoom;
@@ -1512,7 +1543,7 @@
       }
 
       // 2. Sentuh bagian bawah (Time Axis) -> Horizontal Zoom In/Out
-      if (y >= totalH) {
+      if (pos.y >= totalH) {
         dragMode = 'zoom_time';
         st.activeAxisDrag = 'time';
         startBarW = st.barWidth;
@@ -1521,11 +1552,11 @@
       }
 
       const vr = getVisibleRange();
-      const t = xToTime(x, vr);
-      const p = yToPrice(y, vr);
+      const t = xToTime(pos.x, vr);
+      const p = yToPrice(pos.y, vr);
 
       if (st.tool === 'cursor') {
-        const hit = hitTestDrawing(x, y, vr);
+        const hit = hitTestDrawing(pos.x, pos.y, vr);
         if (hit) {
           st.selectedId = hit.item.id;
           dragMode = hit.handle;
@@ -1536,6 +1567,7 @@
           dragMode = 'pan';
           startOffset = st.rightOffset;
           startPricePan = st.pricePanOffset;
+          startPriceSpan = vr.maxP - vr.minP;
           updateSelectionToolbar();
         }
       } else if (st.tool === 'hline') {
@@ -1587,39 +1619,60 @@
         };
       }
       renderCanvas();
-    }
+    });
 
-    function onMove(x, y) {
-      if (!dragging) return;
-      st.crosshair = { x, y };
-      const { mainH } = getLayoutMetrics();
+    canvas.addEventListener('pointermove', ev => {
+      const pos = getPos(ev);
+      if (pointers.has(ev.pointerId)) {
+        pointers.set(ev.pointerId, pos);
+      }
+
+      if (pointers.size === 2 && pinchStartDist > 0) {
+        const pts = Array.from(pointers.values());
+        const dist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+        st.barWidth = Math.max(2, Math.min(42, startBarW * (dist / pinchStartDist)));
+        renderCanvas();
+        return;
+      }
+
+      st.crosshair = { x: pos.x, y: pos.y };
+      if (!dragging) {
+        if (isChartTabActive()) renderCanvas();
+        return;
+      }
+
+      const { w, mainH } = getLayoutMetrics();
 
       if (dragMode === 'zoom_price') {
-        const dy = y - startY;
-        const factor = Math.exp(dy * 0.008);
-        st.priceScaleZoom = Math.max(0.2, Math.min(5, startPriceZoom * factor));
+        const dy = pos.y - startY;
+        const factor = Math.exp(dy * 0.0085);
+        st.priceScaleZoom = Math.max(0.15, Math.min(6, startPriceZoom * factor));
         renderCanvas();
         return;
       }
 
       if (dragMode === 'zoom_time') {
-        const dx = x - startX;
-        const factor = Math.exp(-dx * 0.008);
-        st.barWidth = Math.max(2.5, Math.min(32, startBarW * factor));
+        const dx = pos.x - startX;
+        const factor = Math.exp(-dx * 0.0085);
+        st.barWidth = Math.max(2, Math.min(42, startBarW * factor));
+        renderCanvas();
+        return;
+      }
+
+      if (dragMode === 'pan') {
+        const dx = pos.x - startX;
+        const dy = pos.y - startY;
+        const visibleBars = Math.max(6, w / st.barWidth);
+        st.rightOffset = Math.max(-visibleBars * 0.85, Math.min(st.candles.length + visibleBars * 0.4, startOffset + dx / st.barWidth));
+        st.pricePanOffset = startPricePan + (dy / mainH) * startPriceSpan;
         renderCanvas();
         return;
       }
 
       const vr = getVisibleRange();
-      if (dragMode === 'pan') {
-        const dx = x - startX;
-        const dy = y - startY;
-        st.rightOffset = Math.max(-15, Math.min(st.candles.length - 4, startOffset + dx / st.barWidth));
-        const priceSpan = vr.maxP - vr.minP;
-        st.pricePanOffset = startPricePan + (dy / mainH) * priceSpan;
-      } else if (dragMode === 'draw' && st.draft) {
-        st.draft.t2 = xToTime(x, vr);
-        st.draft.p2 = yToPrice(y, vr);
+      if (dragMode === 'draw' && st.draft) {
+        st.draft.t2 = xToTime(pos.x, vr);
+        st.draft.p2 = yToPrice(pos.y, vr);
         if (st.draft.type === 'long' || st.draft.type === 'short') {
           const risk = Math.max(Math.abs(st.draft.p2 - st.draft.p1) * 0.5, meta().pip * 5);
           st.draft.sl = st.draft.type === 'long' ? st.draft.p1 - risk : st.draft.p1 + risk;
@@ -1627,8 +1680,8 @@
       } else if (moveOrig) {
         const d = getDrawings().find(item => item.id === moveOrig.id);
         if (d) {
-          const curT = xToTime(x, vr);
-          const curP = yToPrice(y, vr);
+          const curT = xToTime(pos.x, vr);
+          const curP = yToPrice(pos.y, vr);
           const dt = curT - moveOrig.startT;
           const dp = curP - moveOrig.startP;
 
@@ -1645,12 +1698,10 @@
             d.t2 = curT;
             d.p2 = curP;
           } else if (dragMode === 'pos_left') {
-            // Lebar/pendekkan sisi kiri + geser Entry
             if (moveOrig.t1 <= moveOrig.t2) d.t1 = curT;
             else d.t2 = curT;
             d.p1 = curP;
           } else if (dragMode === 'pos_right') {
-            // Lebar/pendekkan sisi kanan + geser Entry
             if (moveOrig.t2 >= moveOrig.t1) d.t2 = curT;
             else d.t1 = curT;
             d.p1 = curP;
@@ -1662,29 +1713,220 @@
         }
       }
       renderCanvas();
+    });
+
+    function endPointer(ev) {
+      pointers.delete(ev.pointerId);
+      try { canvas.releasePointerCapture(ev.pointerId); } catch (e) {}
+      if (pointers.size < 2) pinchStartDist = 0;
+
+      if (pointers.size === 0) {
+        st.activeAxisDrag = null;
+        if (dragMode === 'draw' && st.draft) {
+          getDrawings().push(st.draft);
+          st.selectedId = st.draft.id;
+          st.draft = null;
+          st.tool = 'cursor';
+          updateToolButtons();
+          updateSelectionToolbar();
+          scheduleSaveDrawings();
+        } else if (dragMode && dragMode !== 'pan' && dragMode !== 'pinch' && dragMode !== 'zoom_price' && dragMode !== 'zoom_time' && moveOrig) {
+          scheduleSaveDrawings();
+        }
+        dragging = false;
+        dragMode = null;
+        moveOrig = null;
+        renderCanvas();
+      }
     }
 
-    function onUp() {
-      st.activeAxisDrag = null;
-      if (dragMode === 'draw' && st.draft) {
-        getDrawings().push(st.draft);
-        st.selectedId = st.draft.id;
-        st.draft = null;
-        st.tool = 'cursor';
-        updateToolButtons();
-        updateSelectionToolbar();
-        scheduleSaveDrawings();
-      } else if (dragMode && dragMode !== 'pan' && dragMode !== 'zoom_price' && dragMode !== 'zoom_time' && moveOrig) {
-        scheduleSaveDrawings();
-      }
-      dragging = false;
-      dragMode = null;
-      moveOrig = null;
+    canvas.addEventListener('pointerup', endPointer);
+    canvas.addEventListener('pointercancel', endPointer);
+
+    canvas.addEventListener('wheel', ev => {
+      ev.preventDefault();
+      const factor = ev.deltaY < 0 ? 1.12 : 0.88;
+      st.barWidth = Math.max(2, Math.min(42, st.barWidth * factor));
       renderCanvas();
-    }
+    }, { passive: false });
   }
 
-  // ---- Edit Tool Modal (Seperti TradingView) ----
+  // ---- Indicator Settings Modal ----
+  function openIndicatorSettingsModal(uid) {
+    const ind = st.activeIndicators.find(x => x.uid === uid);
+    if (!ind) return;
+
+    let modal = document.getElementById('alu-ct-indset-modal');
+    if (modal) modal.remove();
+
+    const p = ind.params || {};
+    let fieldsHtml = '';
+
+    if (ind.type === 'ma') {
+      fieldsHtml = `
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+          <div>
+            <label style="color:#94a3b8;display:block;margin-bottom:3px;">Tipe MA</label>
+            <select id="alu-iset-method" style="width:100%;padding:7px;border-radius:8px;border:1px solid #334155;background:#090d16;color:#fff;">
+              <option value="EMA" ${(p.method || 'EMA') === 'EMA' ? 'selected' : ''}>EMA (Exponential)</option>
+              <option value="SMA" ${p.method === 'SMA' ? 'selected' : ''}>SMA (Simple)</option>
+              <option value="WMA" ${p.method === 'WMA' ? 'selected' : ''}>WMA (Weighted)</option>
+            </select>
+          </div>
+          <div>
+            <label style="color:#94a3b8;display:block;margin-bottom:3px;">Period</label>
+            <input id="alu-iset-period" type="number" min="1" max="500" value="${p.period || 20}" style="width:100%;box-sizing:border-box;padding:7px;border-radius:8px;border:1px solid #334155;background:#090d16;color:#fff;font-family:monospace;">
+          </div>
+        </div>
+      `;
+    } else if (ind.type === 'bb') {
+      fieldsHtml = `
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+          <div>
+            <label style="color:#94a3b8;display:block;margin-bottom:3px;">Length (Period)</label>
+            <input id="alu-iset-period" type="number" min="2" max="300" value="${p.period || 20}" style="width:100%;box-sizing:border-box;padding:7px;border-radius:8px;border:1px solid #334155;background:#090d16;color:#fff;font-family:monospace;">
+          </div>
+          <div>
+            <label style="color:#94a3b8;display:block;margin-bottom:3px;">StdDev Multiplier</label>
+            <input id="alu-iset-mult" type="number" step="0.1" min="0.5" max="6" value="${p.mult || 2}" style="width:100%;box-sizing:border-box;padding:7px;border-radius:8px;border:1px solid #334155;background:#090d16;color:#fff;font-family:monospace;">
+          </div>
+        </div>
+      `;
+    } else if (ind.type === 'rsi') {
+      fieldsHtml = `
+        <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px;">
+          <div>
+            <label style="color:#94a3b8;display:block;margin-bottom:3px;">Period</label>
+            <input id="alu-iset-period" type="number" min="2" max="100" value="${p.period || 14}" style="width:100%;box-sizing:border-box;padding:7px;border-radius:8px;border:1px solid #334155;background:#090d16;color:#fff;font-family:monospace;">
+          </div>
+          <div>
+            <label style="color:#94a3b8;display:block;margin-bottom:3px;">Overbought</label>
+            <input id="alu-iset-ob" type="number" min="50" max="95" value="${p.ob || 70}" style="width:100%;box-sizing:border-box;padding:7px;border-radius:8px;border:1px solid #334155;background:#090d16;color:#fff;font-family:monospace;">
+          </div>
+          <div>
+            <label style="color:#94a3b8;display:block;margin-bottom:3px;">Oversold</label>
+            <input id="alu-iset-os" type="number" min="5" max="50" value="${p.os || 30}" style="width:100%;box-sizing:border-box;padding:7px;border-radius:8px;border:1px solid #334155;background:#090d16;color:#fff;font-family:monospace;">
+          </div>
+        </div>
+      `;
+    } else if (ind.type === 'stoch') {
+      fieldsHtml = `
+        <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px;">
+          <div>
+            <label style="color:#94a3b8;display:block;margin-bottom:3px;">%K Length</label>
+            <input id="alu-iset-kp" type="number" min="2" max="100" value="${p.kPeriod || 14}" style="width:100%;box-sizing:border-box;padding:7px;border-radius:8px;border:1px solid #334155;background:#090d16;color:#fff;font-family:monospace;">
+          </div>
+          <div>
+            <label style="color:#94a3b8;display:block;margin-bottom:3px;">Smooth %K</label>
+            <input id="alu-iset-sk" type="number" min="1" max="50" value="${p.smoothK || 3}" style="width:100%;box-sizing:border-box;padding:7px;border-radius:8px;border:1px solid #334155;background:#090d16;color:#fff;font-family:monospace;">
+          </div>
+          <div>
+            <label style="color:#94a3b8;display:block;margin-bottom:3px;">%D Length</label>
+            <input id="alu-iset-dp" type="number" min="1" max="50" value="${p.dPeriod || 3}" style="width:100%;box-sizing:border-box;padding:7px;border-radius:8px;border:1px solid #334155;background:#090d16;color:#fff;font-family:monospace;">
+          </div>
+        </div>
+      `;
+    } else if (ind.type === 'macd') {
+      fieldsHtml = `
+        <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px;">
+          <div>
+            <label style="color:#94a3b8;display:block;margin-bottom:3px;">Fast</label>
+            <input id="alu-iset-fast" type="number" min="2" max="100" value="${p.fast || 12}" style="width:100%;box-sizing:border-box;padding:7px;border-radius:8px;border:1px solid #334155;background:#090d16;color:#fff;font-family:monospace;">
+          </div>
+          <div>
+            <label style="color:#94a3b8;display:block;margin-bottom:3px;">Slow</label>
+            <input id="alu-iset-slow" type="number" min="3" max="200" value="${p.slow || 26}" style="width:100%;box-sizing:border-box;padding:7px;border-radius:8px;border:1px solid #334155;background:#090d16;color:#fff;font-family:monospace;">
+          </div>
+          <div>
+            <label style="color:#94a3b8;display:block;margin-bottom:3px;">Signal</label>
+            <input id="alu-iset-sig" type="number" min="2" max="100" value="${p.sig || 9}" style="width:100%;box-sizing:border-box;padding:7px;border-radius:8px;border:1px solid #334155;background:#090d16;color:#fff;font-family:monospace;">
+          </div>
+        </div>
+      `;
+    } else if (ind.type === 'vol') {
+      fieldsHtml = `
+        <div>
+          <label style="color:#94a3b8;display:block;margin-bottom:3px;">Tinggi Histogram (% layar)</label>
+          <input id="alu-iset-hpct" type="number" min="5" max="45" value="${p.heightPct || 18}" style="width:100%;box-sizing:border-box;padding:7px;border-radius:8px;border:1px solid #334155;background:#090d16;color:#fff;font-family:monospace;">
+        </div>
+      `;
+    }
+
+    modal = document.createElement('div');
+    modal.id = 'alu-ct-indset-modal';
+    modal.style.cssText = 'position:fixed;inset:0;z-index:99999;background:rgba(2,6,23,0.85);display:flex;align-items:center;justify-content:center;padding:16px;font-family:sans-serif;';
+    modal.innerHTML = `
+      <div style="width:100%;max-width:340px;background:#0f172a;border:1px solid #334155;border-radius:16px;padding:14px;color:#f8fafc;box-shadow:0 20px 40px rgba(0,0,0,0.65);">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;border-bottom:1px solid #1e293b;padding-bottom:8px;">
+          <strong style="font-size:13px;color:#38bdf8;">⚙ Setting ${formatIndicatorTitle(ind)}</strong>
+          <button id="alu-iset-close" style="background:#1e293b;color:#fff;border:none;border-radius:6px;padding:4px 9px;font-weight:700;">✕</button>
+        </div>
+
+        <div style="display:flex;flex-direction:column;gap:10px;font-size:11px;">
+          ${fieldsHtml}
+          <div>
+            <label style="color:#94a3b8;display:block;margin-bottom:4px;">Warna Garis Utama</label>
+            <div style="display:flex;gap:7px;">
+              ${PALETTE.map(c => `<button type="button" class="alu-iset-col" data-c="${c}" style="width:22px;height:22px;border-radius:50%;border:2px solid ${(ind.color || '#38bdf8') === c ? '#fff' : '#334155'};background:${c};"></button>`).join('')}
+            </div>
+          </div>
+
+          <div style="display:flex;gap:8px;margin-top:4px;">
+            <button id="alu-iset-save" style="flex:1;padding:8px;border-radius:8px;border:none;background:#38bdf8;color:#090d16;font-weight:800;font-size:12px;">Terapkan</button>
+            <button id="alu-iset-del" style="padding:8px 12px;border-radius:8px;border:1px solid #7f1d1d;background:#450a0a;color:#fca5a5;font-weight:700;font-size:12px;">Hapus</button>
+          </div>
+        </div>
+      </div>
+    `;
+    document.body.appendChild(modal);
+
+    let pickedCol = ind.color || '#38bdf8';
+    modal.querySelectorAll('.alu-iset-col').forEach(btn => {
+      btn.onclick = () => {
+        pickedCol = btn.dataset.c;
+        modal.querySelectorAll('.alu-iset-col').forEach(b => {
+          b.style.borderColor = b.dataset.c === pickedCol ? '#fff' : '#334155';
+        });
+      };
+    });
+
+    modal.querySelector('#alu-iset-close').onclick = () => modal.remove();
+    modal.querySelector('#alu-iset-del').onclick = () => {
+      removeIndicatorInstance(uid);
+      modal.remove();
+    };
+    modal.querySelector('#alu-iset-save').onclick = () => {
+      ind.color = pickedCol;
+      if (ind.type === 'ma') {
+        ind.params.method = modal.querySelector('#alu-iset-method').value;
+        ind.params.period = Math.max(1, parseInt(modal.querySelector('#alu-iset-period').value, 10) || 20);
+      } else if (ind.type === 'bb') {
+        ind.params.period = Math.max(2, parseInt(modal.querySelector('#alu-iset-period').value, 10) || 20);
+        ind.params.mult = parseFloat(modal.querySelector('#alu-iset-mult').value) || 2;
+      } else if (ind.type === 'rsi') {
+        ind.params.period = Math.max(2, parseInt(modal.querySelector('#alu-iset-period').value, 10) || 14);
+        ind.params.ob = parseInt(modal.querySelector('#alu-iset-ob').value, 10) || 70;
+        ind.params.os = parseInt(modal.querySelector('#alu-iset-os').value, 10) || 30;
+      } else if (ind.type === 'stoch') {
+        ind.params.kPeriod = Math.max(2, parseInt(modal.querySelector('#alu-iset-kp').value, 10) || 14);
+        ind.params.smoothK = Math.max(1, parseInt(modal.querySelector('#alu-iset-sk').value, 10) || 3);
+        ind.params.dPeriod = Math.max(1, parseInt(modal.querySelector('#alu-iset-dp').value, 10) || 3);
+      } else if (ind.type === 'macd') {
+        ind.params.fast = Math.max(2, parseInt(modal.querySelector('#alu-iset-fast').value, 10) || 12);
+        ind.params.slow = Math.max(3, parseInt(modal.querySelector('#alu-iset-slow').value, 10) || 26);
+        ind.params.sig = Math.max(2, parseInt(modal.querySelector('#alu-iset-sig').value, 10) || 9);
+      } else if (ind.type === 'vol') {
+        ind.params.heightPct = Math.max(5, Math.min(45, parseInt(modal.querySelector('#alu-iset-hpct').value, 10) || 18));
+      }
+
+      saveLocalState();
+      renderIndicatorLegend();
+      renderCanvas();
+      modal.remove();
+    };
+  }
+
+  // ---- Edit Tool Modal ----
   function openEditToolModal() {
     if (!st.selectedId) return;
     const d = getDrawings().find(item => item.id === st.selectedId);
@@ -1703,7 +1945,7 @@
     modal.innerHTML = `
       <div style="width:100%;max-width:340px;background:#0f172a;border:1px solid #334155;border-radius:16px;padding:14px;color:#f8fafc;box-shadow:0 20px 40px rgba(0,0,0,0.6);">
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;border-bottom:1px solid #1e293b;padding-bottom:8px;">
-          <strong style="font-size:13px;color:#fbbf24;">✎ Edit Tool (${d.type.toUpperCase()})</strong>
+          <strong style="font-size:13px;color:#38bdf8;">✎ Edit Tool (${d.type.toUpperCase()})</strong>
           <button id="alu-ed-close" style="background:#1e293b;color:#fff;border:none;border-radius:6px;padding:4px 9px;font-weight:700;">✕</button>
         </div>
 
@@ -1748,7 +1990,7 @@
             <label style="color:#94a3b8;display:block;margin-bottom:4px;">Warna & Gaya Garis</label>
             <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
               <div style="display:flex;gap:6px;">
-                ${PALETTE.map(c => `<button type="button" class="alu-ed-col" data-c="${c}" style="width:22px;height:22px;border-radius:50%;border:2px solid ${(d.color || '#f59e0b') === c ? '#fff' : '#334155'};background:${c};"></button>`).join('')}
+                ${PALETTE.map(c => `<button type="button" class="alu-ed-col" data-c="${c}" style="width:22px;height:22px;border-radius:50%;border:2px solid ${(d.color || '#38bdf8') === c ? '#fff' : '#334155'};background:${c};"></button>`).join('')}
               </div>
               <label style="display:flex;align-items:center;gap:4px;color:#cbd5e1;cursor:pointer;">
                 <input id="alu-ed-dash" type="checkbox" ${d.dashed ? 'checked' : ''}> Dashed
@@ -1757,7 +1999,7 @@
           </div>
 
           <div style="display:flex;gap:8px;margin-top:6px;">
-            <button id="alu-ed-save" style="flex:1;padding:8px;border-radius:8px;border:none;background:#fbbf24;color:#090d16;font-weight:800;font-size:12px;">Simpan</button>
+            <button id="alu-ed-save" style="flex:1;padding:8px;border-radius:8px;border:none;background:#38bdf8;color:#090d16;font-weight:800;font-size:12px;">Simpan</button>
             <button id="alu-ed-del" style="padding:8px 12px;border-radius:8px;border:1px solid #7f1d1d;background:#450a0a;color:#fca5a5;font-weight:700;font-size:12px;">Hapus</button>
           </div>
         </div>
@@ -1765,7 +2007,7 @@
     `;
     document.body.appendChild(modal);
 
-    let pickedColor = d.color || '#f59e0b';
+    let pickedColor = d.color || '#38bdf8';
     modal.querySelectorAll('.alu-ed-col').forEach(btn => {
       btn.onclick = () => {
         pickedColor = btn.dataset.c;
@@ -1824,6 +2066,24 @@
   }
 
   // ---- UI DOM & Popover Menus ----
+  function renderIndicatorLegend() {
+    const box = document.getElementById('alu-ct-indlegend');
+    if (!box) return;
+    box.innerHTML = st.activeIndicators.map(ind => `
+      <span style="display:inline-flex;align-items:center;gap:4px;background:rgba(15,23,42,0.84);border:1px solid rgba(51,65,85,0.85);border-radius:6px;padding:2px 5px;font-size:9px;font-family:monospace;color:${ind.color || '#38bdf8'};">
+        <span data-iset-open="${ind.uid}" style="cursor:pointer;font-weight:700;">${formatIndicatorTitle(ind)} ⚙</span>
+        <span data-iset-rm="${ind.uid}" style="cursor:pointer;color:#94a3b8;padding-left:2px;">✕</span>
+      </span>
+    `).join('');
+
+    box.querySelectorAll('[data-iset-open]').forEach(el => {
+      el.onclick = e => { e.stopPropagation(); openIndicatorSettingsModal(el.dataset.isetOpen); };
+    });
+    box.querySelectorAll('[data-iset-rm]').forEach(el => {
+      el.onclick = e => { e.stopPropagation(); removeIndicatorInstance(el.dataset.isetRm); };
+    });
+  }
+
   function updatePriceHeader() {
     const symEl = document.getElementById('alu-ct-sym');
     const bidEl = document.getElementById('alu-ct-bid');
@@ -1838,7 +2098,7 @@
     const syncEl = document.getElementById('alu-ct-sync');
     if (wsEl) {
       wsEl.textContent = st.wsStatus;
-      wsEl.style.color = st.wsStatus === 'WS LIVE' ? '#10b981' : '#f59e0b';
+      wsEl.style.color = st.wsStatus === 'WS LIVE' ? '#10b981' : '#38bdf8';
     }
     if (syncEl) syncEl.textContent = st.syncStatus;
   }
@@ -1846,7 +2106,7 @@
   function updateTfButtons() {
     document.querySelectorAll('.alu-ct-tf').forEach(btn => {
       const active = btn.dataset.tf === st.tf;
-      btn.style.background = active ? '#fbbf24' : 'rgba(30,41,59,0.8)';
+      btn.style.background = active ? '#38bdf8' : 'rgba(30,41,59,0.8)';
       btn.style.color = active ? '#090d16' : '#cbd5e1';
       btn.style.fontWeight = active ? '800' : '600';
     });
@@ -1887,9 +2147,9 @@
 
     const pop = document.createElement('div');
     pop.id = 'alu-ct-type-pop';
-    pop.style.cssText = 'position:absolute;top:44px;left:110px;z-index:60;background:#0f172a;border:1px solid #334155;border-radius:12px;padding:6px;display:flex;flex-direction:column;gap:4px;min-width:130px;box-shadow:0 12px 28px rgba(0,0,0,0.65);';
+    pop.style.cssText = 'position:absolute;top:42px;left:105px;z-index:60;background:#0f172a;border:1px solid #334155;border-radius:12px;padding:6px;display:flex;flex-direction:column;gap:4px;min-width:130px;box-shadow:0 12px 28px rgba(0,0,0,0.65);';
     pop.innerHTML = CHART_TYPES.map(t => `
-      <button data-ctype="${t.id}" style="text-align:left;padding:7px 10px;border-radius:8px;border:none;background:${st.chartType === t.id ? '#fbbf24' : 'transparent'};color:${st.chartType === t.id ? '#090d16' : '#f1f5f9'};font-size:11px;font-weight:700;cursor:pointer;">
+      <button data-ctype="${t.id}" style="text-align:left;padding:7px 10px;border-radius:8px;border:none;background:${st.chartType === t.id ? '#38bdf8' : 'transparent'};color:${st.chartType === t.id ? '#090d16' : '#f1f5f9'};font-size:11px;font-weight:700;cursor:pointer;">
         ${t.label}
       </button>
     `).join('');
@@ -1914,25 +2174,61 @@
 
     const pop = document.createElement('div');
     pop.id = 'alu-ct-ind-pop';
-    pop.style.cssText = 'position:absolute;top:44px;right:10px;z-index:60;background:#0f172a;border:1px solid #334155;border-radius:12px;padding:8px;display:flex;flex-direction:column;gap:5px;min-width:225px;box-shadow:0 12px 28px rgba(0,0,0,0.65);';
-    pop.innerHTML = `
-      <div style="font-size:10px;font-weight:800;color:#fbbf24;padding:2px 4px;border-bottom:1px solid #1e293b;">INDIKATOR TEKNIKAL</div>
-      ${INDICATORS_LIST.map(ind => `
-        <label style="display:flex;align-items:center;justify-content:space-between;padding:6px 8px;border-radius:8px;background:#090d16;font-size:11px;color:#e2e8f0;cursor:pointer;">
-          <span>${ind.label}</span>
-          <input type="checkbox" data-ind="${ind.id}" ${st.indicators[ind.id] ? 'checked' : ''} style="accent-color:#fbbf24;width:15px;height:15px;">
-        </label>
-      `).join('')}
-    `;
-    document.getElementById('alu-ct-root').appendChild(pop);
+    pop.style.cssText = 'position:absolute;top:42px;right:10px;z-index:60;background:#0f172a;border:1px solid #334155;border-radius:12px;padding:8px;display:flex;flex-direction:column;gap:6px;width:255px;max-height:72vh;overflow-y:auto;box-shadow:0 12px 28px rgba(0,0,0,0.75);';
 
-    pop.querySelectorAll('[data-ind]').forEach(chk => {
-      chk.onchange = () => {
-        st.indicators[chk.dataset.ind] = chk.checked;
-        saveLocalState();
-        resizeCanvas();
-      };
-    });
+    const renderPopContent = () => {
+      pop.innerHTML = `
+        <div style="font-size:10px;font-weight:800;color:#38bdf8;padding-bottom:3px;border-bottom:1px solid #1e293b;">
+          + KLIK UNTUK TAMBAH INDIKATOR
+        </div>
+        <div style="display:flex;flex-direction:column;gap:4px;">
+          ${INDICATOR_CATALOG.map(cat => `
+            <button type="button" data-add-ind="${cat.type}" style="display:flex;align-items:center;justify-content:space-between;padding:7px 9px;border-radius:8px;border:1px solid #1e293b;background:#090d16;color:#f1f5f9;font-size:11px;font-weight:600;text-align:left;cursor:pointer;">
+              <span>${cat.name}</span>
+              <span style="color:#38bdf8;font-weight:900;font-size:13px;">+</span>
+            </button>
+          `).join('')}
+        </div>
+
+        <div style="font-size:10px;font-weight:800;color:#94a3b8;padding-top:4px;border-top:1px solid #1e293b;">
+          TERPASANG DI CHART (${st.activeIndicators.length})
+        </div>
+        <div style="display:flex;flex-direction:column;gap:4px;">
+          ${st.activeIndicators.length ? st.activeIndicators.map(ind => `
+            <div style="display:flex;align-items:center;justify-content:space-between;padding:5px 8px;border-radius:8px;background:#1e293b;font-size:10.5px;">
+              <span style="color:${ind.color || '#38bdf8'};font-weight:700;font-family:monospace;">${formatIndicatorTitle(ind)}</span>
+              <div style="display:flex;gap:4px;">
+                <button type="button" data-cfg-ind="${ind.uid}" style="padding:3px 7px;border-radius:6px;border:none;background:#0f172a;color:#38bdf8;font-size:10px;font-weight:700;">⚙ Setting</button>
+                <button type="button" data-del-ind="${ind.uid}" style="padding:3px 7px;border-radius:6px;border:none;background:#450a0a;color:#fca5a5;font-size:10px;font-weight:700;">✕</button>
+              </div>
+            </div>
+          `).join('') : '<div style="font-size:10px;color:#64748b;text-align:center;padding:6px;">Belum ada indikator aktif</div>'}
+        </div>
+      `;
+
+      pop.querySelectorAll('[data-add-ind]').forEach(btn => {
+        btn.onclick = () => {
+          addIndicatorInstance(btn.dataset.addInd);
+          renderPopContent();
+        };
+      });
+      pop.querySelectorAll('[data-cfg-ind]').forEach(btn => {
+        btn.onclick = () => {
+          const uid = btn.dataset.cfgInd;
+          closeAllPopovers();
+          openIndicatorSettingsModal(uid);
+        };
+      });
+      pop.querySelectorAll('[data-del-ind]').forEach(btn => {
+        btn.onclick = () => {
+          removeIndicatorInstance(btn.dataset.delInd);
+          renderPopContent();
+        };
+      });
+    };
+
+    renderPopContent();
+    document.getElementById('alu-ct-root').appendChild(pop);
   }
 
   function toggleToolGroupPopover(grpId) {
@@ -1947,7 +2243,7 @@
     const pop = document.createElement('div');
     pop.id = 'alu-ct-grp-pop';
     pop.dataset.grp = grpId;
-    pop.style.cssText = 'position:absolute;bottom:48px;left:10px;z-index:60;background:#0f172a;border:1px solid #334155;border-radius:12px;padding:6px;display:flex;flex-direction:column;gap:4px;min-width:190px;box-shadow:0 12px 28px rgba(0,0,0,0.7);';
+    pop.style.cssText = 'position:absolute;bottom:46px;left:10px;z-index:60;background:#0f172a;border:1px solid #334155;border-radius:12px;padding:6px;display:flex;flex-direction:column;gap:4px;min-width:190px;box-shadow:0 12px 28px rgba(0,0,0,0.7);';
     pop.innerHTML = grp.items.map(it => `
       <button data-pick-tool="${it.id}" style="display:flex;align-items:center;gap:8px;padding:8px 10px;border-radius:8px;border:none;background:${st.tool === it.id ? '#38bdf8' : '#090d16'};color:${st.tool === it.id ? '#090d16' : '#f8fafc'};font-size:11.5px;font-weight:700;text-align:left;cursor:pointer;">
         <span style="width:18px;text-align:center;">${it.icon}</span>
@@ -1975,7 +2271,7 @@
     modal.style.cssText = 'position:fixed;inset:0;z-index:99999;background:rgba(2,6,23,0.94);display:flex;flex-direction:column;padding:14px;color:#f8fafc;font-family:sans-serif;';
     modal.innerHTML = `
       <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
-        <strong style="font-size:15px;">Chart-Z • Pilih Pair FXOpen (<span id="alu-ct-count">0</span>)</strong>
+        <strong style="font-size:15px;color:#38bdf8;">Chart-Z • Pilih Pair FXOpen (<span id="alu-ct-count">0</span>)</strong>
         <button id="alu-ct-close" style="background:#1e293b;color:#fff;border:none;border-radius:8px;padding:6px 12px;font-weight:700;">✕</button>
       </div>
       <input id="alu-ct-search" type="text" placeholder="Cari 685 pair (XAUUSD, US30, EURJPY, AAPL, BTCUSD)..."
@@ -2023,12 +2319,12 @@
       const m = reg ? reg.getMeta(sym) : { category: '', desc: sym };
       const isFav = favs.has(sym);
       return `
-        <div class="alu-ct-row" data-sym="${sym}" style="display:flex;justify-content:space-between;align-items:center;padding:10px 12px;border-radius:10px;background:#0f172a;border:1px solid ${sym === st.symbol ? '#fbbf24' : '#1e293b'};">
+        <div class="alu-ct-row" data-sym="${sym}" style="display:flex;justify-content:space-between;align-items:center;padding:10px 12px;border-radius:10px;background:#0f172a;border:1px solid ${sym === st.symbol ? '#38bdf8' : '#1e293b'};">
           <div>
             <div style="font-weight:700;font-size:14px;">${sym} <span style="font-size:10px;color:#94a3b8;font-weight:400;">${m.category}</span></div>
             <div style="font-size:11px;color:#64748b;">${m.desc}</div>
           </div>
-          <button class="alu-ct-fav" data-fav="${sym}" style="background:none;border:none;font-size:18px;color:${isFav ? '#fbbf24' : '#475569'};padding:4px 8px;">★</button>
+          <button class="alu-ct-fav" data-fav="${sym}" style="background:none;border:none;font-size:18px;color:${isFav ? '#38bdf8' : '#475569'};padding:4px 8px;">★</button>
         </div>
       `;
     }).join('');
@@ -2051,8 +2347,15 @@
   }
 
   function resizeCanvas() {
+    const root = document.getElementById('alu-ct-root');
     const wrap = document.getElementById('alu-ct-wrap');
-    if (!wrap || !canvas || !ctx) return;
+    if (!root || !wrap || !canvas || !ctx) return;
+
+    const isFs = document.body.classList.contains('alu-chart-fullscreen');
+    const isWideOrLandscape = window.innerWidth >= 768 || window.innerWidth > window.innerHeight;
+    const navOffset = isFs ? 10 : isWideOrLandscape ? 58 : 78;
+    root.style.height = `calc(100dvh - ${navOffset}px)`;
+
     const rect = wrap.getBoundingClientRect();
     if (rect.width > 0 && rect.height > 0) {
       const dpr = window.devicePixelRatio || 1;
@@ -2073,61 +2376,63 @@
     const curTypeLabel = CHART_TYPES.find(x => x.id === st.chartType)?.label || 'Candles';
 
     container.innerHTML = `
-      <div id="alu-ct-root" style="position:relative;display:flex;flex-direction:column;height:calc(100dvh - 78px);min-height:460px;background:#090d16;color:#f8fafc;font-family:sans-serif;user-select:none;border-radius:16px;overflow:hidden;border:1px solid rgba(255,255,255,0.08);">
+      <div id="alu-ct-root" style="position:relative;display:flex;flex-direction:column;height:calc(100dvh - 78px);min-height:320px;background:#090d16;color:#f8fafc;font-family:sans-serif;user-select:none;border-radius:14px;overflow:hidden;border:1px solid rgba(255,255,255,0.08);">
         <!-- Header Bar Chart-Z -->
-        <div style="display:flex;justify-content:space-between;align-items:center;padding:7px 9px;background:#0f172a;border-bottom:1px solid #1e293b;gap:6px;">
-          <div style="display:flex;align-items:center;gap:5px;">
-            <button id="alu-ct-picker" style="display:flex;align-items:center;gap:5px;background:#1e293b;color:#fff;border:1px solid #334155;border-radius:8px;padding:5px 9px;font-weight:800;font-size:12px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;padding:5px 8px;background:#0f172a;border-bottom:1px solid #1e293b;gap:5px;flex-wrap:nowrap;">
+          <div style="display:flex;align-items:center;gap:4px;overflow-x:auto;">
+            <button id="alu-ct-picker" style="display:flex;align-items:center;gap:4px;background:#1e293b;color:#fff;border:1px solid #334155;border-radius:7px;padding:4px 8px;font-weight:800;font-size:11.5px;white-space:nowrap;">
               <span id="alu-ct-sym">${st.symbol}</span>
-              <span id="alu-ct-cat" style="font-size:8.5px;padding:1px 4px;border-radius:4px;background:#334155;color:#cbd5e1;">FXOPEN</span>
+              <span id="alu-ct-cat" style="font-size:8px;padding:1px 4px;border-radius:4px;background:#334155;color:#cbd5e1;">FXOPEN</span>
               <span>▾</span>
             </button>
-            <button id="alu-ct-typebtn" style="background:#1e293b;color:#e2e8f0;border:1px solid #334155;border-radius:8px;padding:5px 8px;font-size:11px;font-weight:700;">
+            <button id="alu-ct-typebtn" style="background:#1e293b;color:#e2e8f0;border:1px solid #334155;border-radius:7px;padding:4px 7px;font-size:10.5px;font-weight:700;white-space:nowrap;">
               ${curTypeLabel} ▾
             </button>
-            <button id="alu-ct-indbtn" style="background:#1e293b;color:#fbbf24;border:1px solid #334155;border-radius:8px;padding:5px 8px;font-size:11px;font-weight:700;">
+            <button id="alu-ct-indbtn" style="background:#1e293b;color:#38bdf8;border:1px solid #334155;border-radius:7px;padding:4px 7px;font-size:10.5px;font-weight:700;white-space:nowrap;">
               ƒx Indikator
             </button>
+            ${TFS.map(tf => `<button class="alu-ct-tf" data-tf="${tf}" style="padding:3.5px 6.5px;border-radius:6px;border:none;font-size:10px;text-transform:uppercase;">${tf}</button>`).join('')}
           </div>
-          <div style="text-align:right;">
-            <div id="alu-ct-bid" style="font-family:monospace;font-weight:800;font-size:13.5px;color:#38bdf8;line-height:1.1;">-</div>
-            <div style="font-size:8px;display:flex;gap:5px;justify-content:flex-end;">
-              <span id="alu-ct-ws" style="color:#f59e0b;font-weight:700;">CONNECTING</span>
-              <span id="alu-ct-sync" style="color:#94a3b8;">SYNCED</span>
+          <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
+            <div style="text-align:right;">
+              <div id="alu-ct-bid" style="font-family:monospace;font-weight:800;font-size:12.5px;color:#38bdf8;line-height:1.1;">-</div>
+              <div style="font-size:7.5px;display:flex;gap:4px;justify-content:flex-end;">
+                <span id="alu-ct-ws" style="color:#38bdf8;font-weight:700;">CONNECTING</span>
+                <span id="alu-ct-sync" style="color:#94a3b8;">SYNCED</span>
+              </div>
             </div>
+            <button id="alu-ct-reset" title="Auto Fit" style="padding:4px 6px;border-radius:6px;border:1px solid #334155;background:#1e293b;color:#cbd5e1;font-size:10px;font-weight:700;">Auto</button>
+            <button id="alu-ct-fsbtn" title="Fullscreen" style="padding:4px 7px;border-radius:6px;border:1px solid #334155;background:#1e293b;color:#38bdf8;font-size:11px;font-weight:800;">⛶</button>
           </div>
-        </div>
-
-        <!-- Timeframe Bar -->
-        <div style="display:flex;gap:4px;padding:5px 8px;background:#0b1120;border-bottom:1px solid #1e293b;overflow-x:auto;align-items:center;">
-          ${TFS.map(tf => `<button class="alu-ct-tf" data-tf="${tf}" style="padding:3.5px 8px;border-radius:6px;border:none;font-size:10.5px;text-transform:uppercase;">${tf}</button>`).join('')}
-          <button id="alu-ct-reset" style="margin-left:auto;padding:3.5px 8px;border-radius:6px;border:1px solid #334155;background:transparent;color:#94a3b8;font-size:10px;font-weight:700;">Auto</button>
         </div>
 
         <!-- Main Canvas Wrap -->
         <div id="alu-ct-wrap" style="flex:1;position:relative;overflow:hidden;">
           <canvas id="alu-ct-canvas" style="display:block;width:100%;height:100%;touch-action:none;"></canvas>
 
+          <!-- Interactive Indicator Legend (Klik untuk Setting / Hapus) -->
+          <div id="alu-ct-indlegend" style="position:absolute;top:5px;left:6px;z-index:20;display:flex;flex-wrap:wrap;gap:4px;max-width:calc(100% - 76px);"></div>
+
           <!-- Floating Edit/Clone/Delete Toolbar saat Tool Dipilih -->
-          <div id="alu-ct-selbar" style="display:none;position:absolute;top:24px;left:8px;z-index:25;background:rgba(15,23,42,0.95);border:1px solid #38bdf8;border-radius:10px;padding:4px 6px;gap:5px;align-items:center;box-shadow:0 8px 20px rgba(0,0,0,0.6);">
-            <button id="alu-ct-editbtn" style="padding:4px 8px;border-radius:6px;border:none;background:#fbbf24;color:#090d16;font-size:10.5px;font-weight:800;">✎ Edit</button>
+          <div id="alu-ct-selbar" style="display:none;position:absolute;top:32px;left:8px;z-index:25;background:rgba(15,23,42,0.95);border:1px solid #38bdf8;border-radius:10px;padding:4px 6px;gap:5px;align-items:center;box-shadow:0 8px 20px rgba(0,0,0,0.6);">
+            <button id="alu-ct-editbtn" style="padding:4px 8px;border-radius:6px;border:none;background:#38bdf8;color:#090d16;font-size:10.5px;font-weight:800;">✎ Edit</button>
             <button id="alu-ct-clonebtn" style="padding:4px 8px;border-radius:6px;border:1px solid #334155;background:#1e293b;color:#e2e8f0;font-size:10.5px;font-weight:700;">⧉ Clone</button>
             <button id="alu-ct-del" style="padding:4px 8px;border-radius:6px;border:1px solid #7f1d1d;background:#450a0a;color:#fca5a5;font-size:10.5px;font-weight:700;">🗑</button>
           </div>
         </div>
 
-        <!-- Grouped Drawing Toolbar (TradingView-Style) -->
-        <div style="display:flex;align-items:center;gap:4px;padding:5px 7px;background:#0f172a;border-top:1px solid #1e293b;overflow-x:auto;">
-          <button id="alu-ct-cursor-btn" style="padding:5px 8px;border-radius:8px;border:1px solid #334155;font-size:11px;font-weight:700;white-space:nowrap;">✛</button>
+        <!-- Grouped Drawing Toolbar -->
+        <div style="display:flex;align-items:center;gap:4px;padding:4px 7px;background:#0f172a;border-top:1px solid #1e293b;overflow-x:auto;">
+          <button id="alu-ct-cursor-btn" style="padding:4px 8px;border-radius:7px;border:1px solid #334155;font-size:11px;font-weight:700;white-space:nowrap;">✛</button>
           ${TOOL_GROUPS.map(g => `
-            <button class="alu-ct-grpbtn" data-grp="${g.id}" style="padding:5px 8px;border-radius:8px;border:1px solid #334155;font-size:10.5px;font-weight:700;white-space:nowrap;">
+            <button class="alu-ct-grpbtn" data-grp="${g.id}" style="padding:4px 7px;border-radius:7px;border:1px solid #334155;font-size:10px;font-weight:700;white-space:nowrap;">
               ${g.icon} ${g.label} ▴
             </button>
           `).join('')}
           <div style="display:flex;gap:3px;margin-left:3px;">
-            ${PALETTE.slice(0, 4).map(c => `<button class="alu-ct-col" data-col="${c}" style="width:16px;height:16px;border-radius:50%;border:1px solid #475569;background:${c};"></button>`).join('')}
+            ${PALETTE.slice(0, 4).map(c => `<button class="alu-ct-col" data-col="${c}" style="width:15px;height:15px;border-radius:50%;border:1px solid #475569;background:${c};"></button>`).join('')}
           </div>
-          <button id="alu-ct-clear" style="margin-left:auto;padding:5px 8px;border-radius:8px;border:1px solid #334155;background:#1e293b;color:#cbd5e1;font-size:10px;white-space:nowrap;">Clear</button>
+          <button id="alu-ct-clear" style="margin-left:auto;padding:4px 7px;border-radius:7px;border:1px solid #334155;background:#1e293b;color:#cbd5e1;font-size:10px;white-space:nowrap;">Clear</button>
         </div>
       </div>
     `;
@@ -2135,10 +2440,16 @@
     canvas = document.getElementById('alu-ct-canvas');
     ctx = canvas.getContext('2d');
     new ResizeObserver(resizeCanvas).observe(document.getElementById('alu-ct-wrap'));
+    window.addEventListener('resize', resizeCanvas);
+    window.addEventListener('orientationchange', () => setTimeout(resizeCanvas, 120));
 
     document.getElementById('alu-ct-picker').onclick = openSymbolModal;
     document.getElementById('alu-ct-typebtn').onclick = e => toggleChartTypePopover(e.currentTarget);
     document.getElementById('alu-ct-indbtn').onclick = toggleIndicatorsPopover;
+    document.getElementById('alu-ct-fsbtn').onclick = () => {
+      document.body.classList.toggle('alu-chart-fullscreen');
+      resizeCanvas();
+    };
     document.getElementById('alu-ct-reset').onclick = () => {
       st.barWidth = 8.5;
       st.rightOffset = 7;
@@ -2185,12 +2496,12 @@
       renderCanvas();
     };
 
-    // Update countdown setiap 250ms agar detik selalu akurat
     setInterval(() => {
       if (isChartTabActive() && st.bid > 0) renderCanvas();
     }, 250);
 
     bindCanvasEvents();
+    renderIndicatorLegend();
     updateTfButtons();
     updateToolButtons();
     updatePriceHeader();
@@ -2203,7 +2514,7 @@
     mount: mountChartTab,
     onShow() {
       mountChartTab();
-      setTimeout(resizeCanvas, 50);
+      setTimeout(resizeCanvas, 60);
       if (!st.candles.length) loadCandles();
     },
     selectSymbol,
