@@ -7,6 +7,7 @@
 //  - diag.vision menampilkan status hybrid: ok / http-xxx / parse / throw / render-error / no-key / disabled.
 // Membawa seluruh fitur v220: entry tepi zona, TP1 >= 0.8R gate, NOW hanya saat momentum LTF searah,
 // 3 TP semua mode, forced binary, TF pairs M15/M5/M1 · H4/M30/M5 · D1/H4/H1.
+// Integrasi pair tambahan: ETHUSD, GBPJPY, USDJPY, EURUSD, XAGUSD, GBPUSD.
 
 import { checkAccess, markTrialBotUsed } from '../lib/access.js';
 import { planBot } from '../lib/bot-ict.js';
@@ -32,8 +33,14 @@ const VIS_MODEL = process.env.AI_VISION_MODEL || 'gpt-6-luna';
 const VIS_KEY = process.env.OPENAI_API_KEY || AI_KEYS[0] || '';
 const TL_KEYS = ['TICKERLAYER_API_KEY', ...Array.from({ length: 19 }, (_, i) => 'TICKERLAYER_API_KEY_' + (i + 1))].map(n => process.env[n] || '').filter(Boolean);
 
-const DEC = { XAUUSD: 2, XAGUSD: 3, BTCUSD: 2, ETHUSD: 2, SOLUSD: 2, XRPUSD: 4, BNBUSD: 2, DXY: 2, US30: 2, NAS100: 2, SPX500: 2, GER40: 2, UK100: 2, JPN225: 0, EURUSD: 5, GBPUSD: 5, USDJPY: 3, AUDUSD: 5, USDCAD: 5, USDCHF: 5, NZDUSD: 5 };
-const PIP = { XAUUSD: 0.1, BTCUSD: 1, DXY: 0.01, US30: 1, NAS100: 1 };
+export const ADDED_PAIRS = ['ETHUSD', 'GBPJPY', 'USDJPY', 'EURUSD', 'XAGUSD', 'GBPUSD'];
+
+const DEC = {
+  XAUUSD: 2, XAGUSD: 3, BTCUSD: 2, ETHUSD: 2, SOLUSD: 2, XRPUSD: 4, BNBUSD: 2,
+  DXY: 2, US30: 2, NAS100: 2, SPX500: 2, GER40: 2, UK100: 2, JPN225: 0,
+  EURUSD: 5, GBPUSD: 5, USDJPY: 3, GBPJPY: 3, AUDUSD: 5, USDCAD: 5, USDCHF: 5, NZDUSD: 5
+};
+const PIP = { XAUUSD: 0.1, XAGUSD: 0.01, BTCUSD: 1, ETHUSD: 0.1, DXY: 0.01, US30: 1, NAS100: 1 };
 const PIP_DISPLAY = { BTCUSD: 0.1 };
 const pipOf = (s, d) => PIP[s] ?? Math.pow(10, -(d - 1));
 const pipScaleOf = s => PIP_DISPLAY[s] ?? 1;
@@ -163,7 +170,7 @@ function clean(rows) {
 async function tlRows(sym, tf, need) {
   const sp = TFSPAN[tf];
   if (!sp || !TL_KEYS.length) return [];
-  const route = isGold(sym) ? ['commodities', 'XAUUSD'] : ['forex', sym];
+  const route = isGold(sym) ? ['commodities', 'XAUUSD'] : (sym === 'XAGUSD' ? ['commodities', 'XAGUSD'] : ['forex', sym]);
   if (['BTCUSD', 'ETHUSD', 'SOLUSD', 'XRPUSD', 'BNBUSD'].includes(sym)) route[0] = 'crypto';
   const now = Date.now();
   const win = Math.max(need * 1.3 * sp[2] * 6e4, 6048e5) + 864e5;
@@ -447,7 +454,7 @@ function sigOf(p, ctx, style) {
     cancelDistPips: p.cancelDistPips || 50,
     hybrid: !!p.hybrid,
     visionStatus: p.visionStatus || 'rule',
-    forced: !!p.forced, symbol: ctx.symbol, style, role: 'main',
+    forced: !!p.forced, symbol: ctx.symbol, pair: ctx.symbol, style, role: 'main',
     createdAt: Date.now(), lastTickAt: Date.now(),
     filledAt: p.type === 'MARKET' ? Date.now() : null,
     expiresAt: p.expiresAt || Date.now() + (EXPMS[style] || 18e5),
@@ -460,7 +467,7 @@ function sigOf(p, ctx, style) {
 }
 function standby(ctx, style, why, steps = []) {
   return {
-    signal: { signal: 'NONE', status: 'STANDBY', state: 'STANDBY', orderType: 'NONE', symbol: ctx.symbol, style, entry: null, sl: null, tp1: null, tp2: null, tp3: null, tp4: null, tp5: null, tpCount: 0, checklist: steps.map(s => s.tf + ': ' + s.text), reason: '', reasons: { id: '', en: '' } },
+    signal: { signal: 'NONE', status: 'STANDBY', state: 'STANDBY', orderType: 'NONE', symbol: ctx.symbol, pair: ctx.symbol, style, entry: null, sl: null, tp1: null, tp2: null, tp3: null, tp4: null, tp5: null, tpCount: 0, checklist: steps.map(s => s.tf + ': ' + s.text), reason: '', reasons: { id: '', en: '' } },
     facts: { symbol: ctx.symbol, style, status: 'STANDBY', why, steps, dec: ctx.dec, price: ctx.f(ctx.price) },
   };
 }
@@ -520,7 +527,7 @@ async function aiVisionImg(sys, text, dataUrl, ms) {
   return null;
 }
 
-const SYS_HYB = `Anda analis trading XAUUSD/BTCUSD membaca gambar chart 3 panel bertumpuk (HTF/MTF/LTF) dengan gridline harga ber-label, zona transparan, dan garis kolam likuiditas ber-label. Keluarkan SATU sinyal.
+const SYS_HYB = `Anda analis trading XAUUSD/BTCUSD/ETHUSD/GBPJPY/USDJPY/EURUSD/XAGUSD/GBPUSD membaca gambar chart 3 panel bertumpuk (HTF/MTF/LTF) dengan gridline harga ber-label, zona transparan, dan garis kolam likuiditas ber-label. Keluarkan SATU sinyal.
 ATURAN:
 1. Wajib pilih BUY atau SELL (dilarang HOLD/WAIT). Choppy/tipis → tetap pilih, conviction LOW.
 2. NOW hanya bila momentum LTF SEARAH dan harga di titik reaksi; selain itu LIMIT di tepi zona (kuartil terjauh dari SL) agar SL dekat dan R:R layak.
@@ -835,7 +842,7 @@ async function runManual(ctx, d, style) {
       hybrid = vHit.v;
       if (hybrid) lastVision = { status: 'ok', err: '' };
     } else {
-      const poolLines = pools.filter(x => x.strength >= 4 || x.ahead).sort((a, b2) => b2.strength - a.strength).slice(0, 4).map(x => ({ price: x.price, label: x.type }));
+      const poolLines = pools.filter(x => x.strength >= 4 || x.ahead).sort((a, b2) => b2.strength - a2.strength).slice(0, 4).map(x => ({ price: x.price, label: x.type }));
       let img = null;
       try {
         img = renderSignalChart({
@@ -1103,7 +1110,7 @@ function normStyle(raw) {
 }
 
 async function handleCandles(body, lang, res, isBot, email) {
-  const symbol = String(body.symbol || 'XAUUSD').toUpperCase();
+  const symbol = String(body.symbol || body.pair || 'XAUUSD').toUpperCase().replace(/[^A-Z0-9]/g, '') || 'XAUUSD';
   const style = isBot ? 'scalperbot' : normStyle(body.style || body.mode);
   const price = Number(body.price ?? body.livePrice ?? 0);
   if (!(price > 0)) return res.status(200).json({ ok: false, reason: 'Harga live belum tersedia.' });
@@ -1150,7 +1157,7 @@ async function handleCandles(body, lang, res, isBot, email) {
   if (life && life.dead && String(life.out).startsWith('TP') && life.patch && life.patch.finished) {
     const fin = norm3TP(repairTPs({ ...life.prev, ...life.patch, sticky: true, finished: true }, ctx.f, ctx.pip));
     if (!fin.reason && fin.reasons) fin.reason = lang === 'en' ? (fin.reasons.en || fin.reasons.id) : (fin.reasons.id || fin.reasons.en);
-    return res.status(200).json({ ok: true, mode: isBot ? 'bot' : 'candles', symbol, style, price, signal: fin, diag: { version: VERSION, lifecycle: life.out, store: kvOn ? 'KV' : 'MEM' } });
+    return res.status(200).json({ ok: true, mode: isBot ? 'bot' : 'candles', symbol, pair: symbol, style, price, signal: fin, diag: { version: VERSION, lifecycle: life.out, store: kvOn ? 'KV' : 'MEM' } });
   }
   if (life && !life.dead) {
     const managed = norm3TP(repairTPs({ ...life.prev, ...life.patch, sticky: true }, ctx.f, ctx.pip));
@@ -1158,7 +1165,7 @@ async function handleCandles(body, lang, res, isBot, email) {
     if (!(body.forceNew && opp)) {
       await saveSignal(managed);
       if (!managed.reason && managed.reasons) managed.reason = lang === 'en' ? (managed.reasons.en || managed.reasons.id) : (managed.reasons.id || managed.reasons.en);
-      return res.status(200).json({ ok: true, mode: isBot ? 'bot' : 'candles', symbol, style, price, signal: managed, diag: { version: VERSION, lifecycle: managed.state, tpHits: managed.tpHits, sticky: true, restored, store: kvOn ? 'KV' : 'MEM', vision: managed.visionStatus || 'sticky' } });
+      return res.status(200).json({ ok: true, mode: isBot ? 'bot' : 'candles', symbol, pair: symbol, style, price, signal: managed, diag: { version: VERSION, lifecycle: managed.state, tpHits: managed.tpHits, sticky: true, restored, store: kvOn ? 'KV' : 'MEM', vision: managed.visionStatus || 'sticky' } });
     }
   }
   if (isBot && out.signal.status !== 'STANDBY') { try { await markTrialBotUsed(email); } catch {} }
@@ -1171,9 +1178,9 @@ async function handleCandles(body, lang, res, isBot, email) {
     stories.set(ck, story);
     if (stories.size > 200) stories.delete(stories.keys().next().value);
   }
-  const signal = norm3TP({ ...out.signal, reason: lang === 'en' ? story.v.en : story.v.id, reasons: { id: story.v.id, en: story.v.en }, reasonSource: f.vReason ? 'VISION_HYBRID' : (story.v.ai ? 'AI' : 'RULES'), aiReasoning: !!story.v.ai || !!f.vReason });
+  const signal = norm3TP({ ...out.signal, symbol, pair: symbol, reason: lang === 'en' ? story.v.en : story.v.id, reasons: { id: story.v.id, en: story.v.en }, reasonSource: f.vReason ? 'VISION_HYBRID' : (story.v.ai ? 'AI' : 'RULES'), aiReasoning: !!story.v.ai || !!f.vReason });
   if (signal.status !== 'STANDBY') await saveSignal(signal);
-  return res.status(200).json({ ok: true, mode: isBot ? 'bot' : 'candles', symbol, style, price, signal, diag: { version: VERSION, status: signal.status, hybrid: !!signal.hybrid, vision: f.visionStatus || (signal.hybrid ? 'ok' : 'rule'), session: f.session || null, liquidity: f.liquidity || null, biasMode: f.biasMode || null, conviction: f.conviction || 0, setup: f.setup || null, scenario: f.scenarioName || null, tpCount: signal.tpCount || 0, chartTf: signal.chart ? signal.chart.tf : null, spanPips: signal.chart ? signal.chart.range.spanPips : null, store: kvOn ? 'KV' : 'MEM' } });
+  return res.status(200).json({ ok: true, mode: isBot ? 'bot' : 'candles', symbol, pair: symbol, style, price, signal, diag: { version: VERSION, status: signal.status, hybrid: !!signal.hybrid, vision: f.visionStatus || (signal.hybrid ? 'ok' : 'rule'), session: f.session || null, liquidity: f.liquidity || null, biasMode: f.biasMode || null, conviction: f.conviction || 0, setup: f.setup || null, scenario: f.scenarioName || null, tpCount: signal.tpCount || 0, chartTf: signal.chart ? signal.chart.tf : null, spanPips: signal.chart ? signal.chart.range.spanPips : null, store: kvOn ? 'KV' : 'MEM' } });
 }
 
 export default async function handler(req, res) {
@@ -1181,12 +1188,12 @@ export default async function handler(req, res) {
   res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type, x-user-email');
   if (req.method === 'OPTIONS') return res.status(204).end();
-  if (req.method === 'GET') return res.status(200).json({ ok: true, version: VERSION, store: kvOn ? 'KV' : 'MEM', hybrid: HYBRID });
+  if (req.method === 'GET') return res.status(200).json({ ok: true, version: VERSION, store: kvOn ? 'KV' : 'MEM', hybrid: HYBRID, addedPairs: ADDED_PAIRS });
   if (req.method !== 'POST') return res.status(200).json({ ok: false, reason: 'Method not allowed' });
   try {
     let body = req.body || {};
     if (typeof body === 'string') body = JSON.parse(body);
-    if (body.probe) return res.status(200).json({ ok: true, version: VERSION, store: kvOn ? 'KV' : 'MEM', hybrid: HYBRID });
+    if (body.probe) return res.status(200).json({ ok: true, version: VERSION, store: kvOn ? 'KV' : 'MEM', hybrid: HYBRID, addedPairs: ADDED_PAIRS });
     const lang = body.lang === 'en' ? 'en' : 'id';
     const email = String(body.email || body.value || '').trim().toLowerCase();
     const isBot = !!(body.auto || body.bot || body.mode === 'bot' || body.source === 'bot');
