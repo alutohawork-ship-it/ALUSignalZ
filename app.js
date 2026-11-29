@@ -1,11 +1,33 @@
 // =========================================================================
 // TERMINAL UTAMA & WEBSOCKET XBTFX
 // =========================================================================
+const EXTRA_PAIRS = ['ETHUSD', 'GBPJPY', 'USDJPY', 'EURUSD', 'XAGUSD', 'GBPUSD'];
+
 const MARKETS = {
   XAUUSD: { aliases: ['XAUUSD', 'GOLD'], min: 1000, max: 5000, pip: 0.1 },
   BTCUSD: { aliases: ['BTCUSD', 'BTCUSDT', 'BTC'], min: 1000, max: 1000000, pip: 1 },
+  ETHUSD: { aliases: ['ETHUSD', 'ETHUSDT', 'ETH'], min: 10, max: 100000, pip: 0.01 },
+  GBPJPY: { aliases: ['GBPJPY'], min: 50, max: 500, pip: 0.01 },
+  USDJPY: { aliases: ['USDJPY'], min: 50, max: 500, pip: 0.01 },
+  EURUSD: { aliases: ['EURUSD'], min: 0.1, max: 10, pip: 0.0001 },
+  XAGUSD: { aliases: ['XAGUSD', 'SILVER'], min: 1, max: 500, pip: 0.01 },
+  GBPUSD: { aliases: ['GBPUSD'], min: 0.1, max: 10, pip: 0.0001 },
   VISION: { aliases: ['VISION', 'IMAGE'], min: 0, max: 0, pip: 1 }
 };
+
+// Proxy aman agar akses MARKETS[sym].aliases tidak pernah melempar TypeError walau sym belum terdaftar
+window.MARKETS = new Proxy(MARKETS, {
+  get(target, prop, receiver) {
+    if (prop in target) return Reflect.get(target, prop, receiver);
+    if (typeof prop === 'string' && prop.trim()) {
+      const clean = prop.toUpperCase().replace(/[^A-Z0-9]/g, '').trim();
+      if (clean && clean in target) return target[clean];
+      if (clean) return { aliases: [clean], min: 0, max: 1e9, pip: 0.01 };
+    }
+    return undefined;
+  }
+});
+
 const KEYS = Object.keys(MARKETS);
 const WS_URL = 'wss://ws.xbtfx.com/v1/ws';
 const STORE_KEY = 'aluGold_history_v1';
@@ -154,7 +176,7 @@ async function generateSignal() {
 
   const res = await post('/api/generate', payload);
   if (!res.ok || !res.data || !res.data.ok) return alert('Belum ada setup valid.');
-  
+
   const sig = res.data.signal;
   const trade = {
     id: Date.now().toString(),
