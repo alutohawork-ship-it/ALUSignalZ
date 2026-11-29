@@ -3,13 +3,30 @@
   if (window.__UI_LUXURY_INIT__) return;
   window.__UI_LUXURY_INIT__ = true;
 
+  const EXTRA_PAIRS = ['ETHUSD', 'GBPJPY', 'USDJPY', 'EURUSD', 'XAGUSD', 'GBPUSD'];
+
   const PAIRS_LIST = [
     { val: 'XAUUSD', label: 'XAUUSD / Gold (Spot)' },
-    { val: 'BTCUSD', label: 'BTCUSD / Bitcoin' }
+    { val: 'BTCUSD', label: 'BTCUSD / Bitcoin' },
+    { val: 'ETHUSD', label: 'ETHUSD / Ethereum' },
+    { val: 'GBPJPY', label: 'GBPJPY / Pound Yen' },
+    { val: 'USDJPY', label: 'USDJPY / Dollar Yen' },
+    { val: 'EURUSD', label: 'EURUSD / Euro Dollar' },
+    { val: 'XAGUSD', label: 'XAGUSD / Silver (Spot)' },
+    { val: 'GBPUSD', label: 'GBPUSD / Pound Dollar' }
   ];
 
+  const ALL_TRACKED_PAIRS = PAIRS_LIST.map(p => p.val);
+
   let currentTab = 'home';
-  const prevPx = { XAUUSD: null, BTCUSD: null };
+  const prevPx = ALL_TRACKED_PAIRS.reduce((acc, sym) => {
+    acc[sym] = null;
+    return acc;
+  }, {});
+
+  function normalizePair(raw) {
+    return String(raw || '').toUpperCase().replace(/[^A-Z0-9]/g, '').trim();
+  }
 
   function injectStyles() {
     if (document.getElementById('luxury-ui-css')) return;
@@ -165,7 +182,6 @@
       history: createPane('pane-history')
     };
 
-    // Simpan streamPanel tersembunyi (tidak dihapus agar referensi DOM tetap ada & bebas null error)
     const hiddenStore = document.createElement('div');
     hiddenStore.id = 'luxHiddenStore';
     hiddenStore.className = 'hidden';
@@ -174,7 +190,6 @@
       hiddenStore.appendChild(streamPanel);
     }
 
-    // --- TAB 1: HOME ---
     const homeSparkGrid = document.createElement('div');
     homeSparkGrid.id = 'luxHomeSparkGrid';
     homeSparkGrid.className = 'grid grid-cols-2 gap-2.5';
@@ -206,7 +221,6 @@
     if (highlightList) panes.home.appendChild(highlightList);
     if (sessionPanel) panes.home.appendChild(sessionPanel);
 
-    // --- TAB 2: NEWS ---
     const newsWrapper = document.createElement('div');
     newsWrapper.id = 'newsTabContainer';
     newsWrapper.className = 'lux-card p-3 space-y-2.5';
@@ -225,14 +239,23 @@
     `;
     panes.news.appendChild(newsWrapper);
 
-    // --- TAB 3: SIGNAL ---
     if (marketCard && marketSelect) {
+      const existingOpts = new Set(Array.from(marketSelect.options).map(o => normalizePair(o.value)));
+      PAIRS_LIST.forEach(p => {
+        if (!existingOpts.has(p.val)) {
+          const opt = document.createElement('option');
+          opt.value = p.val;
+          opt.textContent = p.label;
+          marketSelect.appendChild(opt);
+        }
+      });
+
       const searchWrap = document.createElement('div');
       searchWrap.className = 'relative mb-1.5';
       searchWrap.innerHTML = `
         <div class="relative flex items-center">
           <i class="fa-solid fa-magnifying-glass text-gray-400 text-[10px] absolute left-2.5"></i>
-          <input id="pairSearchInput" type="text" autocomplete="off" placeholder="Ketik pair (contoh: XAUUSD, BTCUSD)..."
+          <input id="pairSearchInput" type="text" autocomplete="off" placeholder="Ketik pair (XAUUSD, BTCUSD, ETHUSD, GBPJPY, USDJPY, EURUSD, XAGUSD, GBPUSD)..."
             class="w-full bg-darkbg border border-panelborder rounded-lg pl-7 pr-7 py-2 text-xs font-mono font-bold text-white focus:outline-none focus:border-yellow-500">
           <button type="button" id="clearPairSearch" class="hidden absolute right-2 text-gray-400 hover:text-white text-xs"><i class="fa-solid fa-xmark"></i></button>
         </div>
@@ -263,7 +286,6 @@
     if (smcPanel) panes.signal.appendChild(smcPanel);
     panes.signal.appendChild(signalDailyRecap);
 
-    // --- TAB 4: VISION ---
     const visionDrawBox = document.createElement('div');
     visionDrawBox.id = 'visionDrawingCard';
     visionDrawBox.className = 'hidden lux-card p-2.5 space-y-2';
@@ -295,13 +317,11 @@
     panes.vision.appendChild(visionDrawBox);
     panes.vision.appendChild(visionSlotCard);
 
-    // --- TAB 5: BOT ---
     if (botPanel) {
       botPanel.classList.remove('hidden');
       panes.bot.appendChild(botPanel);
     }
 
-    // --- TAB 6: HISTORY ---
     if (calCard) {
       calCard.classList.remove('hidden');
       panes.history.appendChild(calCard);
@@ -360,10 +380,18 @@
       if (signalBtn && biasPanel) biasPanel.after(signalBtn);
       if (signalCard && signalBtn) signalBtn.after(signalCard);
 
-      const savedPair = document.getElementById('pairSearchInput')?.dataset.val || 'XAUUSD';
-      if (marketSel && marketSel.value !== savedPair) {
-        marketSel.value = savedPair;
-        if (typeof syncMarket === 'function') syncMarket();
+      const savedPair = normalizePair(document.getElementById('pairSearchInput')?.dataset.val) || 'XAUUSD';
+      if (marketSel) {
+        if (!Array.from(marketSel.options).some(o => normalizePair(o.value) === savedPair)) {
+          const opt = document.createElement('option');
+          opt.value = savedPair;
+          opt.textContent = savedPair;
+          marketSel.appendChild(opt);
+        }
+        if (marketSel.value !== savedPair) {
+          marketSel.value = savedPair;
+          if (typeof syncMarket === 'function') syncMarket();
+        }
       }
       if (botPanel) botPanel.classList.add('hidden');
       if (styleContainer) styleContainer.classList.remove('hidden');
@@ -404,10 +432,11 @@
 
   window.luxSwitchTab = switchTab;
   window.luxGoSignal = function (pair) {
+    const clean = normalizePair(pair) || 'XAUUSD';
     const inp = document.getElementById('pairSearchInput');
     if (inp) {
-      inp.value = pair;
-      inp.dataset.val = pair;
+      inp.value = clean;
+      inp.dataset.val = clean;
     }
     switchTab('signal');
   };
@@ -422,8 +451,25 @@
     inp.value = 'XAUUSD';
     inp.dataset.val = 'XAUUSD';
 
+    const applyPair = (rawVal) => {
+      const val = normalizePair(rawVal);
+      if (!val) return;
+      if (!Array.from(sel.options).some(o => normalizePair(o.value) === val)) {
+        const opt = document.createElement('option');
+        opt.value = val;
+        opt.textContent = val;
+        sel.appendChild(opt);
+      }
+      inp.value = val;
+      inp.dataset.val = val;
+      dd.classList.add('hidden');
+      if (clr) clr.classList.add('hidden');
+      sel.value = val;
+      if (typeof syncMarket === 'function') syncMarket();
+    };
+
     const renderList = (q) => {
-      const term = (q || '').trim().toUpperCase();
+      const term = normalizePair(q);
       const filtered = PAIRS_LIST.filter(p => p.val.includes(term) || p.label.toUpperCase().includes(term));
       if (!filtered.length) {
         dd.innerHTML = `<div class="p-2.5 text-[10px] font-mono text-gray-400">Pair "${term}" tidak tersedia.</div>`;
@@ -439,19 +485,33 @@
     };
 
     inp.addEventListener('focus', () => { inp.select(); renderList(''); });
-    inp.addEventListener('input', () => { clr.classList.toggle('hidden', !inp.value); renderList(inp.value); });
-    clr.addEventListener('click', () => { inp.value = ''; clr.classList.add('hidden'); inp.focus(); renderList(''); });
+    inp.addEventListener('input', () => {
+      if (clr) clr.classList.toggle('hidden', !inp.value);
+      renderList(inp.value);
+    });
+    inp.addEventListener('keydown', e => {
+      if (e.key === 'Enter') {
+        const term = normalizePair(inp.value);
+        const match = PAIRS_LIST.find(p => p.val === term || p.val.includes(term));
+        if (match) {
+          e.preventDefault();
+          applyPair(match.val);
+        }
+      }
+    });
+    if (clr) {
+      clr.addEventListener('click', () => {
+        inp.value = '';
+        clr.classList.add('hidden');
+        inp.focus();
+        renderList('');
+      });
+    }
 
     dd.addEventListener('click', e => {
       const item = e.target.closest('[data-pick-pair]');
       if (!item) return;
-      const val = item.dataset.pickPair;
-      inp.value = val;
-      inp.dataset.val = val;
-      dd.classList.add('hidden');
-      clr.classList.add('hidden');
-      sel.value = val;
-      if (typeof syncMarket === 'function') syncMarket();
+      applyPair(item.dataset.pickPair);
     });
 
     document.addEventListener('click', e => {
@@ -551,7 +611,8 @@
       const origAddTick = window.addTick;
       window.addTick = function (k, p) {
         const res = origAddTick.apply(this, arguments);
-        if (currentTab === 'home' && (k === 'XAUUSD' || k === 'BTCUSD')) {
+        const cleanK = normalizePair(k);
+        if (currentTab === 'home' && ALL_TRACKED_PAIRS.includes(cleanK)) {
           updateHomeSparklines();
         }
         return res;
@@ -798,6 +859,8 @@
     };
     img.src = ltfImgSrc;
   };
+
+  window.SignalZExtraPairs = EXTRA_PAIRS;
 
   function init() {
     injectStyles();
