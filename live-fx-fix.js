@@ -1,8 +1,9 @@
-// live-fx-fix.js — harga live dari FXOpen (bid) lewat /api/live setiap 1 detik.
+// live-fx-fix.js — harga live dari FXOpen (bid) lewat /api/candles { mode: 'live' } setiap 1 detik.
 // Menggantikan WebSocket XBTFX di browser. Tanpa edit index.html: memakai fungsi global
 // onQuote() dan post() yang sudah ada di index.
 (function () {
   const POLL_MS = 1000;
+  const ALL_PAIRS = ['XAUUSD', 'BTCUSD', 'ETHUSD', 'GBPJPY', 'USDJPY', 'EURUSD', 'XAGUSD', 'GBPUSD'];
   let timer = null, running = false, lastOk = 0;
 
   // Matikan koneksi XBTFX dan cegah reconnect
@@ -15,12 +16,28 @@
 
   function badge(t, c) { try { if (typeof wsBadge === 'function') wsBadge(t, c); } catch (e) {} }
 
+  function requestedSymbols() {
+    const out = new Set(ALL_PAIRS);
+    try {
+      if (typeof market !== 'undefined' && market) {
+        const clean = String(market).toUpperCase().replace(/[^A-Z0-9]/g, '').trim();
+        if (clean && clean !== 'VISION' && clean !== 'AUTOBOT') out.add(clean);
+      }
+      const sel = document.getElementById('marketSelect');
+      if (sel && sel.value) {
+        const cleanSel = String(sel.value).toUpperCase().replace(/[^A-Z0-9]/g, '').trim();
+        if (cleanSel && cleanSel !== 'VISION' && cleanSel !== 'AUTOBOT') out.add(cleanSel);
+      }
+    } catch (e) {}
+    return Array.from(out);
+  }
+
   async function tick() {
     if (!running) return;
     try {
       const email = (typeof K !== 'undefined' && localStorage.getItem(K.email)) || '';
       if (!email) { badge('LOGIN DULU', 'gray'); return schedule(); }
-      const r = await post('/api/candles', { value: email, email: email, mode: 'live', symbols: ['XAUUSD', 'BTCUSD'] });
+      const r = await post('/api/candles', { value: email, email: email, mode: 'live', symbols: requestedSymbols() });
       if (r && r.ok && r.data && Array.isArray(r.data.quotes)) {
         for (const q of r.data.quotes) {
           if (!(q.bid > 0)) continue;
