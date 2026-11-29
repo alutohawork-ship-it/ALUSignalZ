@@ -1,4 +1,4 @@
-// ui-luxury-fix.js — Transformasi UI Luxury Fintech, Navigasi Tab & Live Tick Card
+// ui-luxury-fix.js — Transformasi UI Luxury Fintech, Navigasi 7 Tab (termasuk Chart) & Live Tick Card
 (function () {
   if (window.__UI_LUXURY_INIT__) return;
   window.__UI_LUXURY_INIT__ = true;
@@ -83,14 +83,14 @@
         backdrop-filter: blur(16px);
         -webkit-backdrop-filter: blur(16px);
         border-top: 1px solid rgba(255, 255, 255, 0.08);
-        padding: 6px 4px calc(6px + env(safe-area-inset-bottom));
+        padding: 6px 2px calc(6px + env(safe-area-inset-bottom));
       }
       .lux-nav-inner {
-        max-width: 680px;
+        max-width: 720px;
         margin: 0 auto;
         display: grid;
-        grid-template-columns: repeat(6, 1fr);
-        gap: 2px;
+        grid-template-columns: repeat(7, 1fr);
+        gap: 1px;
       }
       .lux-nav-btn {
         display: flex;
@@ -98,10 +98,10 @@
         align-items: center;
         justify-content: center;
         gap: 3px;
-        padding: 6px 2px;
-        border-radius: 12px;
+        padding: 6px 1px;
+        border-radius: 10px;
         color: #64748b;
-        font-size: 9.5px;
+        font-size: 9px;
         font-weight: 700;
         transition: all 0.2s ease;
         background: transparent;
@@ -109,7 +109,7 @@
         cursor: pointer;
       }
       .lux-nav-btn i {
-        font-size: 15px;
+        font-size: 14px;
         transition: transform 0.2s ease;
       }
       .lux-nav-btn.active {
@@ -200,6 +200,7 @@
     const panes = {
       home: createPane('pane-home'),
       news: createPane('pane-news'),
+      chart: createPane('pane-chart'),
       signal: createPane('pane-signal'),
       vision: createPane('pane-vision'),
       bot: createPane('pane-bot'),
@@ -213,7 +214,6 @@
       streamPanel.classList.add('hidden');
       hiddenStore.appendChild(streamPanel);
     }
-    // Buang/sembunyikan baris XAUUSD & BTCUSD yang ada M1..D1 agar diganti urutan pair tambahan
     if (highlightList) {
       highlightList.classList.add('hidden');
       hiddenStore.appendChild(highlightList);
@@ -247,7 +247,6 @@
       </div>
     `).join('');
 
-    // Baris pair tambahan berurutan: nama pair - line tick - harga stream
     const extraPairsRowsBox = document.createElement('div');
     extraPairsRowsBox.id = 'luxExtraPairsStreamList';
     extraPairsRowsBox.className = 'lux-card p-2.5 space-y-2';
@@ -290,7 +289,10 @@
     `;
     panes.news.appendChild(newsWrapper);
 
-    // --- TAB 3: SIGNAL ---
+    // --- TAB 3: CHART (diisi otomatis oleh chart-tab-fix.js) ---
+    panes.chart.dataset.chartHost = '1';
+
+    // --- TAB 4: SIGNAL ---
     if (marketCard && marketSelect) {
       const existingOpts = new Set(Array.from(marketSelect.options).map(o => normalizePair(o.value)));
       PAIRS_LIST.forEach(p => {
@@ -338,7 +340,7 @@
     if (smcPanel) panes.signal.appendChild(smcPanel);
     panes.signal.appendChild(signalDailyRecap);
 
-    // --- TAB 4: VISION ---
+    // --- TAB 5: VISION ---
     const visionDrawBox = document.createElement('div');
     visionDrawBox.id = 'visionDrawingCard';
     visionDrawBox.className = 'hidden lux-card p-2.5 space-y-2';
@@ -370,13 +372,13 @@
     panes.vision.appendChild(visionDrawBox);
     panes.vision.appendChild(visionSlotCard);
 
-    // --- TAB 5: BOT ---
+    // --- TAB 6: BOT ---
     if (botPanel) {
       botPanel.classList.remove('hidden');
       panes.bot.appendChild(botPanel);
     }
 
-    // --- TAB 6: HISTORY ---
+    // --- TAB 7: HISTORY ---
     if (calCard) {
       calCard.classList.remove('hidden');
       panes.history.appendChild(calCard);
@@ -394,6 +396,7 @@
       <div class="lux-nav-inner">
         <button class="lux-nav-btn active" data-lux-tab="home"><i class="fa-solid fa-house"></i><span>Home</span></button>
         <button class="lux-nav-btn" data-lux-tab="news"><i class="fa-solid fa-newspaper"></i><span>News</span></button>
+        <button class="lux-nav-btn" data-lux-tab="chart"><i class="fa-solid fa-chart-line"></i><span>Chart</span></button>
         <button class="lux-nav-btn" data-lux-tab="signal"><i class="fa-solid fa-bolt"></i><span>Signal</span></button>
         <button class="lux-nav-btn" data-lux-tab="vision"><i class="fa-solid fa-eye"></i><span>Vision</span></button>
         <button class="lux-nav-btn" data-lux-tab="bot"><i class="fa-solid fa-robot"></i><span>Bot</span></button>
@@ -410,6 +413,9 @@
     setupSearchablePair();
     hookVisionReDraw();
     hookLiveTickUpdates();
+    if (window.__aluChartTab && typeof window.__aluChartTab.mount === 'function') {
+      window.__aluChartTab.mount();
+    }
   }
 
   function switchTab(tab) {
@@ -429,7 +435,12 @@
     const botPanel = document.getElementById('botPanel');
     const visionPanel = document.getElementById('visionPanel');
 
-    if (tab === 'signal') {
+    if (tab === 'chart') {
+      if (window.__aluChartTab) {
+        if (typeof window.__aluChartTab.mount === 'function') window.__aluChartTab.mount();
+        if (typeof window.__aluChartTab.onShow === 'function') window.__aluChartTab.onShow();
+      }
+    } else if (tab === 'signal') {
       if (marketCard && styleContainer) marketCard.appendChild(styleContainer);
       const biasPanel = document.getElementById('biasPanel');
       if (signalBtn && biasPanel) biasPanel.after(signalBtn);
