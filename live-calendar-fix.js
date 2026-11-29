@@ -1,0 +1,77 @@
+// live-calendar-fix.js — Kalender Ekonomi: zona waktu & bahasa pengguna (lewat AluI18n), banner rilis High.
+(function () {
+  const I = () => window.AluI18n;
+  const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const dot = imp => (String(imp).toLowerCase() === 'high' ? '#ef4444' : String(imp).toLowerCase() === 'medium' ? '#f59e0b' : '#64748b');
+
+  function selects() {
+    const i = I();
+    const langOpts = i.LANGS.map(l => `<option value="${l}" ${l === i.lang() ? 'selected' : ''}>${l === 'id' ? 'Indonesia' : 'English'}</option>`).join('');
+    const tzOpts = [`<option value="" ${!localStorage.getItem('alu_tz') ? 'selected' : ''}>${esc(i.t('auto'))}</option>`]
+      .concat(i.TZ_LIST.map(z => `<option value="${z}" ${localStorage.getItem('alu_tz') === z ? 'selected' : ''}>${z}</option>`)).join('');
+    const sel = 'font-size:11px;background:#0b1220;color:#cbd5e1;border:1px solid #334155;border-radius:8px;padding:4px 6px;max-width:150px';
+    return `<div style="display:flex;gap:6px;flex-wrap:wrap;margin:6px 0 8px">
+      <select data-k="lang" style="${sel}" aria-label="${esc(i.t('lang'))}">${langOpts}</select>
+      <select data-k="tz" style="${sel}" aria-label="${esc(i.t('tz'))}">${tzOpts}</select></div>`;
+  }
+
+  // now: ms; items dari server berisi t (UTC ms). Semua tampilan waktu dibuat di browser.
+  function buildCalHtml(items, now) {
+    const i = I();
+    now = now || Date.now();
+    const list = (items || []).slice(0, 12);
+    const soon = (items || []).find(x => String(x.impact).toLowerCase() === 'high' && x.t && x.t - now > 0 && x.t - now <= 60 * 60000);
+    const banner = soon ? `<div style="margin:8px 0;padding:10px 12px;border-radius:10px;background:#3b0d0d;border:1px solid #7f1d1d;color:#fecaca;font-size:13px">
+        ⚠️ ${esc(i.t('warn'))} ${esc(i.countryName(soon.country))}: ${esc(i.eventTitle(soon.title))} · ${esc(i.rel(soon.t, now))}. ${esc(i.t('careful'))}</div>` : '';
+    const rows = list.map(x => {
+      const when = x.t ? i.fmtTime(x.t) + ' ' + i.tzShort() : i.t('allDay');
+      const cd = x.t ? i.rel(x.t, now) : '';
+      return `<div style="display:flex;align-items:center;gap:10px;padding:10px 0;border-bottom:1px solid #1e293b">
+        <div style="width:8px;height:8px;border-radius:50%;background:${dot(x.impact)};flex:0 0 8px"></div>
+        <div style="min-width:0;flex:1">
+          <div style="font-size:13px;color:#f1f5f9;font-weight:600">${esc(i.countryName(x.country))} · ${esc(i.eventTitle(x.title))}</div>
+          <div style="font-size:12px;color:#94a3b8;margin-top:3px">${esc(when)} · ${esc(cd)} · ${esc(i.t('prev'))} ${esc(x.previous || '-')} · ${esc(i.t('fcst'))} ${esc(x.forecast || '-')}</div>
+        </div></div>`;
+    }).join('');
+    return `<div id="alu-cal" style="margin:14px 0;padding:16px;border-radius:16px;background:#0f172a;border:1px solid #1e293b">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px">
+        <div style="font-weight:700;font-size:16px;color:#f1f5f9">${esc(i.t('calTitle'))}</div>
+        <div style="font-size:12px;color:#64748b">${esc(i.tzShort())}</div></div>
+      ${selects()}
+      ${banner}
+      ${rows || `<div style="padding:12px 0;color:#64748b;font-size:13px">${esc(i.t('noEvents'))}</div>`}
+    </div>`;
+  }
+
+  let state = { items: [], at: 0 };
+  async function load() {
+    const email = (typeof K !== 'undefined' && localStorage.getItem(K.email)) || '';
+    if (!email) return;
+    try {
+      const r = await post('/api/candles', { value: email, email: email, mode: 'calendar', impact: 'High,Medium', limit: 30 });
+      if (r && r.ok && r.data && Array.isArray(r.data.items)) { state.items = r.data.items.map(x => ({ ...x, t: Number(x.t) })); state.at = Date.now(); }
+    } catch (e) {}
+    render();
+  }
+
+  function render() {
+    if (!window.AluI18n) return;
+    const anchor = document.getElementById('alu-news') || [...document.querySelectorAll('button')].find(b => /Analisa Signal/i.test(b.textContent || ''));
+    if (!anchor) return;
+    const tmp = document.createElement('div');
+    tmp.innerHTML = buildCalHtml(state.items, Date.now());
+    const node = tmp.firstElementChild;
+    const old = document.getElementById('alu-cal');
+    if (old) old.replaceWith(node);
+    else (anchor.id === 'alu-news' ? anchor.insertAdjacentElement('afterend', node) : anchor.parentNode.insertBefore(node, anchor));
+    node.addEventListener('change', e => {
+      const k = e.target.getAttribute && e.target.getAttribute('data-k');
+      if (k === 'lang') I().setLang(e.target.value);
+      if (k === 'tz') I().setTz(e.target.value);
+      if (k) { if (window.__aluNews && typeof window.__aluNews.rerender === 'function') window.__aluNews.rerender(); render(); }
+    });
+  }
+
+  window.__aluCal = { buildCalHtml };
+  window.addEventListener('load', () => { setTimeout(() => { load(); setInterval(load, 15 * 60000); setInterval(render, 30000); }, 2200); });
+})();
