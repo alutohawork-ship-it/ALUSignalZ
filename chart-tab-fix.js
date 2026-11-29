@@ -1,4 +1,4 @@
-// chart-tab-fix.js — Chart-Z Pro v7 (Clean Header, Auto-Hide Disclaimer, 1-Click Installed Indicators Shortcut, MA OHLC Source, Custom RSI OB/OS, PNG Capture)
+// chart-tab-fix.js — Chart-Z Pro v8 (Clean Buy/Sell Right Labels, No Entry Line, Exact Geometric Tool Hit-Test, Clean Header, Auto-Hide Disclaimer)
 (function () {
   const STATE_KEY = 'alu_chart_z_state_v5';
   const FAV_TOOLS_KEY = 'alu_chart_z_fav_tools_v1';
@@ -1219,49 +1219,50 @@
       const slPips = Math.round(Math.abs(sl - entry) / pipUnit);
       const rr = slPips > 0 ? (tpPips / slPips).toFixed(2) : '0.00';
 
-      const livePx = st.bid > 0 ? st.bid : entry;
-      const rawRun = !isShort ? (livePx - entry) / pipUnit : (entry - livePx) / pipUnit;
-      const runPips = Math.round(rawRun);
-      const runSign = runPips >= 0 ? '+' : '';
-      const isProfit = runPips >= 0;
-
       ctx.save();
       ctx.setLineDash([]);
+
+      // Zona Profit (Hijau)
       ctx.fillStyle = 'rgba(16, 185, 129, 0.22)';
       ctx.fillRect(left, Math.min(yEntry, yTp), rw, Math.abs(yTp - yEntry));
       ctx.strokeStyle = 'rgba(16, 185, 129, 0.8)';
       ctx.strokeRect(left, Math.min(yEntry, yTp), rw, Math.abs(yTp - yEntry));
 
+      // Zona Stop Loss (Merah)
       ctx.fillStyle = 'rgba(239, 68, 68, 0.22)';
       ctx.fillRect(left, Math.min(yEntry, ySl), rw, Math.abs(ySl - yEntry));
       ctx.strokeStyle = 'rgba(239, 68, 68, 0.8)';
       ctx.strokeRect(left, Math.min(yEntry, ySl), rw, Math.abs(ySl - yEntry));
 
-      ctx.strokeStyle = '#ffffff';
-      ctx.lineWidth = lw;
-      ctx.beginPath();
-      ctx.moveTo(left, yEntry);
-      ctx.lineTo(right, yEntry);
-      ctx.stroke();
-
+      // Tanpa garis entry putih — batas zona hijau & merah sudah bersih
+      // Semua teks (TP, SL, dan BUY/SELL Entry) di posisi KANAN
+      ctx.textAlign = 'right';
       ctx.font = 'bold 9.5px monospace';
+
       ctx.fillStyle = '#34d399';
-      ctx.fillText(`TP: +${tpPips}p (1:${rr})`, left + 4, !isShort ? yTp + 12 : yTp - 4);
+      ctx.fillText(`TP: +${tpPips}p (1:${rr})`, right - 5, !isShort ? yTp + 12 : yTp - 5);
 
       ctx.fillStyle = '#f87171';
-      ctx.fillText(`SL: -${slPips}p`, left + 4, !isShort ? ySl - 4 : ySl + 12);
+      ctx.fillText(`SL: -${slPips}p`, right - 5, !isShort ? ySl - 5 : ySl + 12);
 
-      const sideLbl = d.label || (!isShort ? 'BUY' : 'SELL');
-      const runBadge = `${sideLbl} • Run: ${runSign}${runPips} pip`;
+      // Badge BUY / SELL (menggantikan running pip) di posisi kanan garis entry
+      const sideLbl = d.label ? d.label : (!isShort ? 'BUY' : 'SELL');
       ctx.font = `bold ${Math.max(10, fSize - 1)}px monospace`;
-      const bw = ctx.measureText(runBadge).width + 12;
-      ctx.fillStyle = isProfit ? '#059669' : '#dc2626';
-      ctx.fillRect(left + 4, yEntry - 10, bw, 19);
-      ctx.strokeStyle = '#ffffff';
+      const bw = ctx.measureText(sideLbl).width + 12;
+      const bh = 18;
+      const bx = right - bw - 4;
+      const by = yEntry - bh / 2;
+
+      ctx.fillStyle = !isShort ? 'rgba(5, 150, 105, 0.92)' : 'rgba(220, 38, 38, 0.92)';
+      ctx.fillRect(bx, by, bw, bh);
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.78)';
       ctx.lineWidth = 0.8;
-      ctx.strokeRect(left + 4, yEntry - 10, bw, 19);
+      ctx.strokeRect(bx, by, bw, bh);
+
+      ctx.textAlign = 'center';
       ctx.fillStyle = '#ffffff';
-      ctx.fillText(runBadge, left + 10, yEntry + 3);
+      ctx.fillText(sideLbl, bx + bw / 2, yEntry + 3.5);
+      ctx.textAlign = 'left';
       ctx.restore();
 
       if (isSelected) {
@@ -1883,11 +1884,46 @@
     };
   }
 
-  // ---- Hit Test untuk Seleksi Tool & Handle Dinamis ----
+  // ---- Hit Test Geometris Ketat (Hanya Tersentuh Jika Tepat Mengenai Tool) ----
+  function distToSegment(px, py, x1, y1, x2, y2) {
+    const dx = x2 - x1;
+    const dy = y2 - y1;
+    const lenSq = dx * dx + dy * dy;
+    if (lenSq === 0) return Math.hypot(px - x1, py - y1);
+    let t = ((px - x1) * dx + (py - y1) * dy) / lenSq;
+    t = Math.max(0, Math.min(1, t));
+    return Math.hypot(px - (x1 + t * dx), py - (y1 + t * dy));
+  }
+
+  function distToRay(px, py, x1, y1, x2, y2) {
+    const dx = x2 - x1;
+    const dy = y2 - y1;
+    const lenSq = dx * dx + dy * dy;
+    if (lenSq === 0) return Math.hypot(px - x1, py - y1);
+    let t = ((px - x1) * dx + (py - y1) * dy) / lenSq;
+    t = Math.max(0, t);
+    return Math.hypot(px - (x1 + t * dx), py - (y1 + t * dy));
+  }
+
+  function distToInfiniteLine(px, py, x1, y1, x2, y2) {
+    const dx = x2 - x1;
+    const dy = y2 - y1;
+    const lenSq = dx * dx + dy * dy;
+    if (lenSq === 0) return Math.hypot(px - x1, py - y1);
+    const t = ((px - x1) * dx + (py - y1) * dy) / lenSq;
+    return Math.hypot(px - (x1 + t * dx), py - (y1 + t * dy));
+  }
+
   function hitTestDrawing(x, y, vr) {
+    const { w } = getLayoutMetrics();
     const list = getDrawings();
+    const LINE_TOL = 9.5;
+    const HANDLE_TOL = 14;
+
     for (let i = list.length - 1; i >= 0; i--) {
       const d = list[i];
+      const isSel = d.id === st.selectedId;
+
       if (d.type === 'long' || d.type === 'short' || d.type === 'forecast') {
         const x1 = timeToX(d.t1, vr), x2 = timeToX(d.t2, vr);
         const left = Math.min(x1, x2);
@@ -1897,29 +1933,138 @@
         const yTp = priceToY(d.p2, vr);
         const ySl = priceToY(d.sl ?? d.p1, vr);
 
-        if (Math.hypot(x - left, y - yEntry) < 20) return { item: d, handle: 'pos_left' };
-        if (Math.hypot(x - right, y - yEntry) < 20) return { item: d, handle: 'pos_right' };
-        if (Math.hypot(x - midX, y - yTp) < 20) return { item: d, handle: 'pos_tp' };
-        if (Math.hypot(x - midX, y - ySl) < 20) return { item: d, handle: 'pos_sl' };
+        if (isSel) {
+          if (Math.hypot(x - left, y - yEntry) <= HANDLE_TOL) return { item: d, handle: 'pos_left' };
+          if (Math.hypot(x - right, y - yEntry) <= HANDLE_TOL) return { item: d, handle: 'pos_right' };
+          if (Math.hypot(x - midX, y - yTp) <= HANDLE_TOL) return { item: d, handle: 'pos_tp' };
+          if (Math.hypot(x - midX, y - ySl) <= HANDLE_TOL) return { item: d, handle: 'pos_sl' };
+        }
 
-        const minY = Math.min(yEntry, yTp, ySl) - 8;
-        const maxY = Math.max(yEntry, yTp, ySl) + 8;
-        if (x >= left - 8 && x <= right + 8 && y >= minY && y <= maxY) {
+        const minY = Math.min(yEntry, yTp, ySl);
+        const maxY = Math.max(yEntry, yTp, ySl);
+        const inX = x >= left - 6 && x <= right + 6;
+        const inY = y >= minY - 6 && y <= maxY + 6;
+
+        // Tersentuh jika mengenai garis batas TP/SL/Entry, tepi kiri/kanan, atau badge BUY/SELL di kanan
+        const nearHorizBorder = inX && (
+          Math.abs(y - yEntry) <= LINE_TOL ||
+          Math.abs(y - yTp) <= LINE_TOL ||
+          Math.abs(y - ySl) <= LINE_TOL
+        );
+        const nearVertBorder = inY && (
+          Math.abs(x - left) <= LINE_TOL ||
+          Math.abs(x - right) <= LINE_TOL
+        );
+        const onRightLabel = x >= right - 58 && x <= right + 4 && Math.abs(y - yEntry) <= 13;
+
+        if (nearHorizBorder || nearVertBorder || onRightLabel) {
           return { item: d, handle: 'move' };
         }
-      } else if (d.type === 'hline' || d.type === 'hray') {
-        if (Math.abs(priceToY(d.p1, vr) - y) < 16) return { item: d, handle: 'move' };
+        // Jika posisi sudah dipilih (selected), menyentuh bagian dalam kotak juga bisa menggesernya
+        if (isSel && x >= left && x <= right && y >= minY && y <= maxY) {
+          return { item: d, handle: 'move' };
+        }
+      } else if (d.type === 'hline') {
+        if (x <= w && Math.abs(priceToY(d.p1, vr) - y) <= LINE_TOL) {
+          return { item: d, handle: 'move' };
+        }
+      } else if (d.type === 'hray') {
+        const startX = d.t1 != null ? timeToX(d.t1, vr) : 0;
+        if (x >= startX - 8 && x <= w && Math.abs(priceToY(d.p1, vr) - y) <= LINE_TOL) {
+          return { item: d, handle: 'move' };
+        }
       } else if (d.type === 'vline' || d.type === 'cyclical') {
-        if (Math.abs(timeToX(d.t1, vr) - x) < 16) return { item: d, handle: 'move' };
-      } else {
+        if (Math.abs(timeToX(d.t1, vr) - x) <= LINE_TOL) {
+          return { item: d, handle: 'move' };
+        }
+      } else if (d.type === 'crossline') {
+        const cx = timeToX(d.t1, vr), cy = priceToY(d.p1, vr);
+        if (Math.abs(cx - x) <= LINE_TOL || Math.abs(cy - y) <= LINE_TOL) {
+          return { item: d, handle: 'move' };
+        }
+      } else if (['trend', 'ray', 'extline', 'infoline', 'angle', 'arrow', 'sineline'].includes(d.type)) {
         const x1 = timeToX(d.t1, vr), y1 = priceToY(d.p1, vr);
-        const x2 = d.t2 != null ? timeToX(d.t2, vr) : x1;
-        const y2 = d.p2 != null ? priceToY(d.p2, vr) : y1;
-        if (Math.hypot(x - x1, y - y1) < 20) return { item: d, handle: 'h1' };
-        if (d.t2 != null && Math.hypot(x - x2, y - y2) < 20) return { item: d, handle: 'h2' };
-        const minX = Math.min(x1, x2) - 10, maxX = Math.max(x1, x2) + 10;
-        const minY = Math.min(y1, y2) - 10, maxY = Math.max(y1, y2) + 10;
-        if (x >= minX && x <= maxX && y >= minY && y <= maxY) return { item: d, handle: 'move' };
+        const x2 = timeToX(d.t2, vr), y2 = priceToY(d.p2, vr);
+        if (Math.hypot(x - x1, y - y1) <= HANDLE_TOL) return { item: d, handle: 'h1' };
+        if (Math.hypot(x - x2, y - y2) <= HANDLE_TOL) return { item: d, handle: 'h2' };
+
+        const dist = d.type === 'ray' ? distToRay(x, y, x1, y1, x2, y2)
+          : d.type === 'extline' ? distToInfiniteLine(x, y, x1, y1, x2, y2)
+          : distToSegment(x, y, x1, y1, x2, y2);
+        if (dist <= LINE_TOL) return { item: d, handle: 'move' };
+      } else if (['channel', 'disjoint', 'flattop', 'fibchannel'].includes(d.type)) {
+        const x1 = timeToX(d.t1, vr), y1 = priceToY(d.p1, vr);
+        const x2 = timeToX(d.t2, vr), y2 = priceToY(d.p2, vr);
+        const offsetY = d.chOffsetY != null ? d.chOffsetY : -38;
+        if (Math.hypot(x - x1, y - y1) <= HANDLE_TOL) return { item: d, handle: 'h1' };
+        if (Math.hypot(x - x2, y - y2) <= HANDLE_TOL) return { item: d, handle: 'h2' };
+
+        const d1 = distToSegment(x, y, x1, y1, x2, y2);
+        const d2 = distToSegment(x, y, x1, y1 + offsetY, x2, y2 + offsetY);
+        const dMid = distToSegment(x, y, x1, y1 + offsetY / 2, x2, y2 + offsetY / 2);
+        if (Math.min(d1, d2, dMid) <= LINE_TOL) return { item: d, handle: 'move' };
+      } else if (['fib', 'fibext', 'fibfan', 'gannfan', 'pitchfork'].includes(d.type)) {
+        const x1 = timeToX(d.t1, vr), y1 = priceToY(d.p1, vr);
+        const x2 = timeToX(d.t2, vr), y2 = priceToY(d.p2, vr);
+        if (Math.hypot(x - x1, y - y1) <= HANDLE_TOL) return { item: d, handle: 'h1' };
+        if (Math.hypot(x - x2, y - y2) <= HANDLE_TOL) return { item: d, handle: 'h2' };
+
+        const left = Math.min(x1, x2), right = Math.max(x1, x2, left + 85);
+        if (x >= left - 4 && x <= right + 4) {
+          const fibLevels = Array.isArray(d.fibLevels) && d.fibLevels.length ? d.fibLevels : defaultFibLevels;
+          for (const lvObj of fibLevels) {
+            if (lvObj.enabled === false) continue;
+            const p = d.p1 + (d.p2 - d.p1) * Number(lvObj.ratio);
+            if (Math.abs(y - priceToY(p, vr)) <= 8) {
+              return { item: d, handle: 'move' };
+            }
+          }
+        }
+      } else if (['box', 'gannbox', 'pricerange', 'daterange', 'datepricerange', 'brush', 'highlighter', 'vp', 'regchannel'].includes(d.type)) {
+        const x1 = timeToX(d.t1, vr), y1 = priceToY(d.p1, vr);
+        const x2 = timeToX(d.t2, vr), y2 = priceToY(d.p2, vr);
+        if (Math.hypot(x - x1, y - y1) <= HANDLE_TOL) return { item: d, handle: 'h1' };
+        if (Math.hypot(x - x2, y - y2) <= HANDLE_TOL) return { item: d, handle: 'h2' };
+
+        const rx = Math.min(x1, x2), ry = Math.min(y1, y2);
+        const rw = Math.abs(x2 - x1), rh = Math.abs(y2 - y1);
+        const inX = x >= rx - 6 && x <= rx + rw + 6;
+        const inY = y >= ry - 6 && y <= ry + rh + 6;
+        const onEdge = (inX && (Math.abs(y - ry) <= LINE_TOL || Math.abs(y - (ry + rh)) <= LINE_TOL)) ||
+                       (inY && (Math.abs(x - rx) <= LINE_TOL || Math.abs(x - (rx + rw)) <= LINE_TOL));
+        if (onEdge) return { item: d, handle: 'move' };
+        if (isSel && x >= rx && x <= rx + rw && y >= ry && y <= ry + rh) return { item: d, handle: 'move' };
+      } else if (['circle', 'ellipse', 'fibcircle'].includes(d.type)) {
+        const x1 = timeToX(d.t1, vr), y1 = priceToY(d.p1, vr);
+        const x2 = timeToX(d.t2, vr), y2 = priceToY(d.p2, vr);
+        if (Math.hypot(x - x1, y - y1) <= HANDLE_TOL) return { item: d, handle: 'h1' };
+        if (Math.hypot(x - x2, y - y2) <= HANDLE_TOL) return { item: d, handle: 'h2' };
+
+        const rx = Math.abs(x2 - x1) / 2 || 20;
+        const ry = d.type === 'circle' ? rx : (Math.abs(y2 - y1) / 2 || 20);
+        const cx = (x1 + x2) / 2, cy = (y1 + y2) / 2;
+        const norm = Math.hypot((x - cx) / rx, (y - cy) / ry);
+        if (Math.abs(norm - 1) <= 0.22 || (isSel && norm <= 1)) return { item: d, handle: 'move' };
+      } else if (['triangle', 'triangle_pat', 'xabcd', 'cypher', 'hns', 'abcd', 'elliott15', 'elliottabc'].includes(d.type)) {
+        const x1 = timeToX(d.t1, vr), y1 = priceToY(d.p1, vr);
+        const x2 = timeToX(d.t2, vr), y2 = priceToY(d.p2, vr);
+        const xm = (x1 + x2) / 2, ym = (y1 + y2) / 2;
+        if (Math.hypot(x - x1, y - y1) <= HANDLE_TOL) return { item: d, handle: 'h1' };
+        if (Math.hypot(x - x2, y - y2) <= HANDLE_TOL) return { item: d, handle: 'h2' };
+
+        const dA = distToSegment(x, y, x1, y1, xm, y2);
+        const dB = distToSegment(x, y, xm, y2, x2, ym);
+        const dC = distToSegment(x, y, x2, ym, x1, y1);
+        if (Math.min(dA, dB, dC) <= LINE_TOL) return { item: d, handle: 'move' };
+      } else {
+        // Anotasi Teks / Callout / Pin / Flag
+        const x1 = timeToX(d.t1, vr), y1 = priceToY(d.p1, vr);
+        const fSize = Number(d.fontSize) || 11;
+        const boxH = fSize + 10;
+        const approxW = Math.max(48, ((d.label || d.text || 'Note').length + 4) * (fSize * 0.62));
+        if (x >= x1 - 4 && x <= x1 + approxW + 4 && y >= y1 - boxH && y <= y1 + 8) {
+          return { item: d, handle: 'move' };
+        }
       }
     }
     return null;
