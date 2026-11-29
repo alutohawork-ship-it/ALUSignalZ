@@ -12,7 +12,8 @@ export function normalizePairSymbol(rawPair = 'XAUUSD') {
   return cleaned || 'XAUUSD';
 }
 
-// Urutan penting: pendaftaran i18n sebelum fitur berita/kalender; pendaftaran pair paling akhir.
+// Urutan penting: ui-luxury-fix menyiapkan #pane-chart, lalu chart-markets-fix & chart-tab-fix;
+// markets-fix.js tetap paling akhir khusus untuk tab Signal.
 const SCRIPTS = [
   'notif-fix.js',
   'vision-fix.js',
@@ -24,6 +25,8 @@ const SCRIPTS = [
   'state-fix.js',
   'live-fx-fix.js',
   'ui-luxury-fix.js',
+  'chart-markets-fix.js',
+  'chart-tab-fix.js',
   'live-i18n.js',
   'live-news-fix.js',
   'live-calendar-fix.js',
