@@ -1,9 +1,9 @@
-// ui-luxury-fix.js — Transformasi UI Luxury Fintech, Navigasi 7 Tab (termasuk Chart) & Live Tick Card
+// ui-luxury-fix.js — Luxury UI, Header Control, Navigasi 7 Tab (Chart-Z, Signal Z, Vision Z) & Running Signal
 (function () {
   if (window.__UI_LUXURY_INIT__) return;
   window.__UI_LUXURY_INIT__ = true;
 
-  // Cegah promise rejection "Cannot read properties of undefined (reading 'aliases')" memenuhi layar
+  // Cegah promise rejection "aliases" memenuhi layar
   window.addEventListener('unhandledrejection', function (event) {
     const msg = String(event?.reason?.message || event?.reason || '');
     if (msg.includes('aliases')) {
@@ -101,12 +101,13 @@
         padding: 6px 1px;
         border-radius: 10px;
         color: #64748b;
-        font-size: 9px;
+        font-size: 8.8px;
         font-weight: 700;
         transition: all 0.2s ease;
         background: transparent;
         border: none;
         cursor: pointer;
+        white-space: nowrap;
       }
       .lux-nav-btn i {
         font-size: 14px;
@@ -142,8 +143,67 @@
         align-items: center;
         gap: 4px;
       }
+      @keyframes luxMarqueeScroll {
+        0% { transform: translateX(0%); }
+        100% { transform: translateX(-50%); }
+      }
+      .lux-marquee-wrap {
+        overflow: hidden;
+        position: relative;
+        width: 100%;
+        mask-image: linear-gradient(to right, transparent, black 4%, black 96%, transparent);
+        -webkit-mask-image: linear-gradient(to right, transparent, black 4%, black 96%, transparent);
+      }
+      .lux-marquee-track {
+        display: inline-flex;
+        align-items: center;
+        gap: 12px;
+        white-space: nowrap;
+        width: max-content;
+        animation: luxMarqueeScroll 26s linear infinite;
+      }
+      .lux-marquee-wrap:hover .lux-marquee-track,
+      .lux-marquee-wrap:active .lux-marquee-track {
+        animation-play-state: paused;
+      }
     `;
     document.head.appendChild(style);
+  }
+
+  // Ganti subtitle header "smc ict" -> "Trading Anywhere with AI"
+  function patchHeaderBrandSubtitle() {
+    const header = document.querySelector('#mainApp header');
+    if (!header) return;
+
+    const applyText = () => {
+      const candidates = header.querySelectorAll('p, span, small, div');
+      candidates.forEach(el => {
+        if (el.children.length === 0) {
+          const txt = (el.textContent || '').trim();
+          if (/smc[\s•/|&-]*ict/i.test(txt)) {
+            el.textContent = 'Trading Anywhere with AI';
+          }
+        }
+      });
+    };
+
+    applyText();
+    if (!header.dataset.brandObserved) {
+      header.dataset.brandObserved = '1';
+      const obs = new MutationObserver(() => applyText());
+      obs.observe(header, { childList: true, subtree: true, characterData: true });
+    }
+  }
+
+  function updateMainHeaderVisibility(tab) {
+    const header = document.querySelector('#mainApp header');
+    if (!header) return;
+    if (tab === 'home') {
+      header.style.display = '';
+      header.classList.remove('hidden');
+    } else {
+      header.style.display = 'none';
+    }
   }
 
   function createPane(id) {
@@ -174,6 +234,8 @@
     const mainEl = mainApp ? mainApp.querySelector('main') : null;
     if (!mainEl) return;
 
+    patchHeaderBrandSubtitle();
+
     const streamPanel = document.getElementById('streamPanel');
     const highlightList = document.getElementById('highlightList');
     const sessionPanel = document.getElementById('sessionPanel');
@@ -195,7 +257,7 @@
     const histFilter = document.getElementById('histFilter');
     const historyCard = histFilter ? histFilter.closest('.bg-cardbg') : null;
 
-    mainEl.className = 'max-w-md md:max-w-2xl mx-auto w-full flex-1 flex flex-col gap-2.5 pt-2.5 px-1';
+    mainEl.className = 'max-w-md md:max-w-2xl mx-auto w-full flex-1 flex flex-col gap-2.5 pt-2 px-1';
 
     const panes = {
       home: createPane('pane-home'),
@@ -283,16 +345,16 @@
       </div>
       <div id="newsReleaseMount" class="space-y-2 text-xs text-gray-300">
         <div id="newsList" class="space-y-2">
-          <p class="text-[10px] text-gray-400 font-mono text-center py-6">Wadah Berita Rilis siap. Sambungkan kode news Anda ke <code>#newsList</code>.</p>
+          <p class="text-[10px] text-gray-400 font-mono text-center py-6">Memuat jadwal rilis berita...</p>
         </div>
       </div>
     `;
     panes.news.appendChild(newsWrapper);
 
-    // --- TAB 3: CHART (diisi otomatis oleh chart-tab-fix.js) ---
+    // --- TAB 3: CHART-Z ---
     panes.chart.dataset.chartHost = '1';
 
-    // --- TAB 4: SIGNAL ---
+    // --- TAB 4: SIGNAL Z ---
     if (marketCard && marketSelect) {
       const existingOpts = new Set(Array.from(marketSelect.options).map(o => normalizePair(o.value)));
       PAIRS_LIST.forEach(p => {
@@ -332,6 +394,23 @@
       <div id="sigDailyStatsGrid" class="grid grid-cols-4 gap-1.5 text-center font-mono"></div>
     `;
 
+    // Running Signal Berjalan di bawah history/rekap di Tab Signal Z
+    const runningSignalBox = document.createElement('div');
+    runningSignalBox.id = 'signalRunningMarqueeBox';
+    runningSignalBox.className = 'lux-card p-2.5 space-y-1.5 border border-yellow-500/25';
+    runningSignalBox.innerHTML = `
+      <div class="flex items-center justify-between">
+        <span class="text-[9px] font-extrabold text-yellow-400 tracking-wider flex items-center gap-1.5">
+          <span class="inline-block w-2 h-2 rounded-full bg-emerald-400 animate-ping"></span>
+          RUNNING SIGNAL Z • LIVE TICKER
+        </span>
+        <span id="runningSignalCountBadge" class="text-[8px] font-mono text-gray-400">LIVE</span>
+      </div>
+      <div class="lux-marquee-wrap bg-darkbg border border-panelborder/80 rounded-xl py-2 px-2">
+        <div id="signalRunningTrack" class="lux-marquee-track text-[10px] font-mono"></div>
+      </div>
+    `;
+
     if (marketCard) panes.signal.appendChild(marketCard);
     if (biasPanel) panes.signal.appendChild(biasPanel);
     if (signalBtn) panes.signal.appendChild(signalBtn);
@@ -339,8 +418,9 @@
     if (chartPanel) panes.signal.appendChild(chartPanel);
     if (smcPanel) panes.signal.appendChild(smcPanel);
     panes.signal.appendChild(signalDailyRecap);
+    panes.signal.appendChild(runningSignalBox);
 
-    // --- TAB 5: VISION ---
+    // --- TAB 5: VISION Z ---
     const visionDrawBox = document.createElement('div');
     visionDrawBox.id = 'visionDrawingCard';
     visionDrawBox.className = 'hidden lux-card p-2.5 space-y-2';
@@ -396,9 +476,9 @@
       <div class="lux-nav-inner">
         <button class="lux-nav-btn active" data-lux-tab="home"><i class="fa-solid fa-house"></i><span>Home</span></button>
         <button class="lux-nav-btn" data-lux-tab="news"><i class="fa-solid fa-newspaper"></i><span>News</span></button>
-        <button class="lux-nav-btn" data-lux-tab="chart"><i class="fa-solid fa-chart-line"></i><span>Chart</span></button>
-        <button class="lux-nav-btn" data-lux-tab="signal"><i class="fa-solid fa-bolt"></i><span>Signal</span></button>
-        <button class="lux-nav-btn" data-lux-tab="vision"><i class="fa-solid fa-eye"></i><span>Vision</span></button>
+        <button class="lux-nav-btn" data-lux-tab="chart"><i class="fa-solid fa-chart-line"></i><span>Chart-Z</span></button>
+        <button class="lux-nav-btn" data-lux-tab="signal"><i class="fa-solid fa-bolt"></i><span>Signal Z</span></button>
+        <button class="lux-nav-btn" data-lux-tab="vision"><i class="fa-solid fa-eye"></i><span>Vision Z</span></button>
         <button class="lux-nav-btn" data-lux-tab="bot"><i class="fa-solid fa-robot"></i><span>Bot</span></button>
         <button class="lux-nav-btn" data-lux-tab="history"><i class="fa-solid fa-clock-rotate-left"></i><span>History</span></button>
       </div>
@@ -413,6 +493,7 @@
     setupSearchablePair();
     hookVisionReDraw();
     hookLiveTickUpdates();
+    updateRunningSignalTicker();
     if (window.__aluChartTab && typeof window.__aluChartTab.mount === 'function') {
       window.__aluChartTab.mount();
     }
@@ -420,6 +501,8 @@
 
   function switchTab(tab) {
     currentTab = tab;
+    updateMainHeaderVisibility(tab);
+
     document.querySelectorAll('.lux-tab-pane').forEach(p => p.classList.remove('active'));
     document.querySelectorAll('.lux-nav-btn').forEach(b => b.classList.toggle('active', b.dataset.luxTab === tab));
 
@@ -463,6 +546,7 @@
       if (styleContainer) styleContainer.classList.remove('hidden');
       if (signalBtn) signalBtn.classList.remove('hidden');
       if (signalCard) signalCard.classList.remove('hidden');
+      updateRunningSignalTicker();
     } else if (tab === 'vision') {
       const vTop = document.getElementById('visionSlotTop');
       const vCard = document.getElementById('visionSlotCard');
@@ -490,6 +574,7 @@
       if (typeof renderRecap === 'function') renderRecap();
       if (typeof renderHistory === 'function') renderHistory();
     } else if (tab === 'home') {
+      patchHeaderBrandSubtitle();
       updateHomeSparklines();
     }
 
@@ -616,6 +701,115 @@
     }
   }
 
+  // Running Signal Ticker di Tab Signal Z
+  let lastTickerHash = '';
+  function updateRunningSignalTicker() {
+    const track = document.getElementById('signalRunningTrack');
+    const badge = document.getElementById('runningSignalCountBadge');
+    if (!track) return;
+
+    const items = [];
+
+    // 1. Cek Sinyal Aktif di layar (#activeCard)
+    const activeCard = document.getElementById('activeCard');
+    if (activeCard && !activeCard.classList.contains('hidden')) {
+      const pair = document.getElementById('cardMarket')?.textContent?.trim() ||
+                   document.getElementById('marketSelect')?.value || 'XAUUSD';
+      const dir = (document.getElementById('sigBadge')?.textContent || 'ACTIVE').trim();
+      const entry = (document.getElementById('cardZone')?.textContent || '').trim();
+      const tp1 = (document.getElementById('lv-tp1')?.textContent || '').trim();
+      const sl = (document.getElementById('lv-sl')?.textContent || '').trim();
+      const statusTxt = (document.getElementById('tradeStatus')?.textContent || 'RUNNING').trim();
+      items.push({
+        pair,
+        dir,
+        detail: `Entry ${entry}${tp1 ? ' • TP1 ' + tp1 : ''}${sl ? ' • SL ' + sl : ''}`,
+        status: statusTxt || 'RUNNING',
+        tone: /SELL/i.test(dir) ? 'bear' : 'bull',
+      });
+    }
+
+    // 2. Cek Riwayat dari variabel global / localStorage
+    try {
+      const rawHist = (typeof tradeHistory !== 'undefined' && Array.isArray(tradeHistory))
+        ? tradeHistory
+        : JSON.parse(localStorage.getItem('tradeHistory') || localStorage.getItem('alu_history') || '[]');
+      if (Array.isArray(rawHist)) {
+        rawHist.slice(0, 12).forEach(h => {
+          const pair = h.symbol || h.pair || h.market || 'XAUUSD';
+          const dir = (h.type || h.side || h.signal || 'SIGNAL').toUpperCase();
+          const entry = h.entry || h.zone || '';
+          const res = h.result || h.status || (Number(h.pips) > 0 ? `+${h.pips} pip` : Number(h.pips) < 0 ? `${h.pips} pip` : 'DONE');
+          items.push({
+            pair,
+            dir,
+            detail: entry ? `@ ${entry}` : '',
+            status: String(res).toUpperCase(),
+            tone: /WIN|\+/i.test(String(res)) ? 'win' : /LOSE|SL|-/i.test(String(res)) ? 'lose' : (/SELL/i.test(dir) ? 'bear' : 'bull'),
+          });
+        });
+      }
+    } catch (e) {}
+
+    // 3. Fallback: baca dari DOM #historyList jika ada
+    if (items.length <= 1) {
+      const histEls = document.querySelectorAll('#historyList > div');
+      histEls.forEach((el, idx) => {
+        if (idx >= 10) return;
+        const txt = (el.textContent || '').replace(/\s+/g, ' ').trim();
+        if (txt && txt.length > 4 && !/belum ada/i.test(txt)) {
+          items.push({
+            pair: 'HISTORY',
+            dir: `#${idx + 1}`,
+            detail: txt.slice(0, 56),
+            status: /WIN|\+/i.test(txt) ? 'WIN' : /LOSE|SL/i.test(txt) ? 'LOSE' : 'LOG',
+            tone: /WIN|\+/i.test(txt) ? 'win' : /LOSE|SL/i.test(txt) ? 'lose' : 'neutral',
+          });
+        }
+      });
+    }
+
+    // 4. Jika belum ada history sama sekali, tampilkan live stream harga pair utama
+    if (!items.length) {
+      ['XAUUSD', 'BTCUSD', 'GBPJPY', 'EURUSD', 'XAGUSD'].forEach(sym => {
+        const pObj = (typeof prices !== 'undefined' && prices && prices[sym]) ? prices[sym] : null;
+        const px = pObj && Number.isFinite(Number(pObj.price)) ? formatPairPrice(sym, pObj.price) : 'SCANNING...';
+        items.push({
+          pair: sym,
+          dir: 'SIGNAL Z',
+          detail: `Live Bid: ${px}`,
+          status: 'READY',
+          tone: 'neutral',
+        });
+      });
+    }
+
+    if (badge) badge.textContent = `${items.length} FEED`;
+
+    const pillHtml = items.map(it => {
+      const colorCls = it.tone === 'win' || it.tone === 'bull'
+        ? 'text-emerald-400 border-emerald-500/30 bg-emerald-500/10'
+        : it.tone === 'lose' || it.tone === 'bear'
+          ? 'text-red-400 border-red-500/30 bg-red-500/10'
+          : 'text-yellow-400 border-yellow-500/30 bg-yellow-500/10';
+      return `
+        <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border ${colorCls}">
+          <strong class="text-white">${it.pair}</strong>
+          <span class="font-extrabold">${it.dir}</span>
+          <span class="text-gray-300">${it.detail}</span>
+          <span class="px-1.5 py-0.2 rounded bg-black/40 font-bold">[${it.status}]</span>
+        </span>
+      `;
+    }).join('');
+
+    const hash = items.map(i => `${i.pair}:${i.dir}:${i.detail}:${i.status}`).join('|');
+    if (hash !== lastTickerHash) {
+      lastTickerHash = hash;
+      // Gandakan konten agar loop marquee mulus tanpa putus
+      track.innerHTML = pillHtml + pillHtml;
+    }
+  }
+
   function updateCountdownsAndRecap() {
     const now = Date.now();
     const m1Rem = 60 - Math.floor((now % 60000) / 1000);
@@ -668,6 +862,10 @@
           <p class="text-[10px] font-bold text-accentblue">${wr}</p>
         </div>
       `;
+    }
+
+    if (currentTab === 'signal') {
+      updateRunningSignalTicker();
     }
   }
 
