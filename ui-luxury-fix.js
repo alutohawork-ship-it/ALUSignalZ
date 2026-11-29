@@ -165,11 +165,16 @@
       history: createPane('pane-history')
     };
 
-    // --- TAB 1: HOME (Tanpa Live Market Stream, 2 Card Sparkline Live WS di atas) ---
+    // Simpan streamPanel tersembunyi (tidak dihapus agar referensi DOM tetap ada & bebas null error)
+    const hiddenStore = document.createElement('div');
+    hiddenStore.id = 'luxHiddenStore';
+    hiddenStore.className = 'hidden';
     if (streamPanel) {
-      streamPanel.remove();
+      streamPanel.classList.add('hidden');
+      hiddenStore.appendChild(streamPanel);
     }
 
+    // --- TAB 1: HOME ---
     const homeSparkGrid = document.createElement('div');
     homeSparkGrid.id = 'luxHomeSparkGrid';
     homeSparkGrid.className = 'grid grid-cols-2 gap-2.5';
@@ -306,6 +311,7 @@
 
     mainEl.innerHTML = '';
     Object.values(panes).forEach(p => mainEl.appendChild(p));
+    mainEl.appendChild(hiddenStore);
 
     const nav = document.createElement('nav');
     nav.id = 'luxBottomNav';
@@ -539,7 +545,6 @@
     }
   }
 
-  // Hook langsung ke addTick / onQuote agar setiap tick WebSocket langsung menggerakkan card atas
   function hookLiveTickUpdates() {
     if (typeof window.addTick === 'function' && !window.__LUX_TICK_HOOKED__) {
       window.__LUX_TICK_HOOKED__ = true;
@@ -573,7 +578,6 @@
         dotEl.className = 'inline-block w-1.5 h-1.5 rounded-full ' + (isLive ? 'bg-emerald-400 animate-pulse' : 'bg-gray-500');
       }
 
-      // Ambil titik harga live tick (hist -> candles 1m -> seriesRows)
       let pts = [];
       if (typeof hist !== 'undefined' && Array.isArray(hist[sym]) && hist[sym].length > 1) {
         pts = hist[sym].slice(-60).map(h => h.p).filter(Number.isFinite);
@@ -595,7 +599,6 @@
           ? fmt(displayPx)
           : (displayPx != null ? displayPx.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : '--.--');
 
-        // Flash warna naik/turun per tick
         if (prevPx[sym] != null && displayPx != null && displayPx !== prevPx[sym]) {
           pxEl.classList.remove('text-white', 'text-emerald-400', 'text-red-400');
           pxEl.classList.add(displayPx > prevPx[sym] ? 'text-emerald-400' : 'text-red-400');
@@ -607,7 +610,6 @@
         if (displayPx != null) prevPx[sym] = displayPx;
       }
 
-      // Hitung persentase perubahan dari titik awal series atau open candle
       let pct = 0;
       if (pts.length >= 2 && pts[0] > 0) {
         pct = ((pts[pts.length - 1] - pts[0]) / pts[0]) * 100;
@@ -623,7 +625,6 @@
         pctEl.className = `text-[9px] font-mono font-bold ${pct > 0 ? 'text-emerald-400' : pct < 0 ? 'text-red-400' : 'text-gray-400'}`;
       }
 
-      // Gambar grafik garis + gradasi bawah seperti live chart tick berjalan
       const rect = canvas.getBoundingClientRect();
       if (!rect.width || !rect.height || pts.length < 2) return;
       const dpr = window.devicePixelRatio || 1;
@@ -665,7 +666,6 @@
       ctx.fillStyle = grad;
       ctx.fill();
 
-      // Titik live di ujung kanan grafik
       const lastX = xAt(pts.length - 1);
       const lastY = yAt(pts[pts.length - 1]);
       ctx.beginPath();
