@@ -1,5 +1,5 @@
 // markets-fix.js — mendaftarkan pair tambahan ke MARKETS (frontend) tanpa edit file frontend.
-// Pair: ETHUSD, GBPJPY, USDJPY, EURUSD, XAGUSD. Entri yang sudah ada TIDAK ditimpa.
+// Pair: ETHUSD, GBPJPY, USDJPY, EURUSD, XAGUSD, GBPUSD. Entri yang sudah ada TIDAK ditimpa.
 // Harus dimuat setelah script frontend utama (middleware menaruhnya di akhir <body>).
 (function () {
   const ADD = {
@@ -8,6 +8,7 @@
     USDJPY: { aliases: ['USDJPY'], min: 50, max: 400, pip: 0.01, tv: 'FX:USDJPY', h24: false },
     EURUSD: { aliases: ['EURUSD'], min: 0.5, max: 2, pip: 0.0001, tv: 'FX:EURUSD', h24: false },
     XAGUSD: { aliases: ['XAGUSD', 'SILVER'], min: 5, max: 200, pip: 0.01, tv: 'OANDA:XAGUSD', h24: false },
+    GBPUSD: { aliases: ['GBPUSD'], min: 0.5, max: 2, pip: 0.0001, tv: 'FX:GBPUSD', h24: false },
   };
   const norm = s => String(s || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
 
