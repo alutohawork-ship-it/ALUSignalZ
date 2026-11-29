@@ -3,6 +3,14 @@
   if (window.__UI_LUXURY_INIT__) return;
   window.__UI_LUXURY_INIT__ = true;
 
+  // Cegah promise rejection "Cannot read properties of undefined (reading 'aliases')" memenuhi layar
+  window.addEventListener('unhandledrejection', function (event) {
+    const msg = String(event?.reason?.message || event?.reason || '');
+    if (msg.includes('aliases')) {
+      event.preventDefault();
+    }
+  });
+
   const EXTRA_PAIRS = ['ETHUSD', 'GBPJPY', 'USDJPY', 'EURUSD', 'XAGUSD', 'GBPUSD'];
 
   const PAIRS_LIST = [
@@ -145,6 +153,22 @@
     return d;
   }
 
+  function formatPairPrice(sym, val) {
+    if (val == null || !Number.isFinite(Number(val))) return '--.--';
+    const numVal = Number(val);
+    if (typeof fmt === 'function' && (sym === 'XAUUSD' || sym === 'BTCUSD')) {
+      return fmt(numVal);
+    }
+    let decimals = 2;
+    if (sym === 'EURUSD' || sym === 'GBPUSD') decimals = 5;
+    else if (sym === 'USDJPY' || sym === 'GBPJPY' || sym === 'XAGUSD') decimals = 3;
+    else if (sym === 'ETHUSD' || sym === 'XAUUSD' || sym === 'BTCUSD') decimals = 2;
+    return numVal.toLocaleString('en-US', {
+      minimumFractionDigits: decimals,
+      maximumFractionDigits: decimals
+    });
+  }
+
   function buildLuxuryLayout() {
     const mainApp = document.getElementById('mainApp');
     const mainEl = mainApp ? mainApp.querySelector('main') : null;
@@ -189,7 +213,13 @@
       streamPanel.classList.add('hidden');
       hiddenStore.appendChild(streamPanel);
     }
+    // Buang/sembunyikan baris XAUUSD & BTCUSD yang ada M1..D1 agar diganti urutan pair tambahan
+    if (highlightList) {
+      highlightList.classList.add('hidden');
+      hiddenStore.appendChild(highlightList);
+    }
 
+    // --- TAB 1: HOME ---
     const homeSparkGrid = document.createElement('div');
     homeSparkGrid.id = 'luxHomeSparkGrid';
     homeSparkGrid.className = 'grid grid-cols-2 gap-2.5';
@@ -217,10 +247,31 @@
       </div>
     `).join('');
 
+    // Baris pair tambahan berurutan: nama pair - line tick - harga stream
+    const extraPairsRowsBox = document.createElement('div');
+    extraPairsRowsBox.id = 'luxExtraPairsStreamList';
+    extraPairsRowsBox.className = 'lux-card p-2.5 space-y-2';
+    extraPairsRowsBox.innerHTML = EXTRA_PAIRS.map(sym => `
+      <div id="lux-row-${sym}" onclick="window.luxGoSignal('${sym}')" class="bg-darkbg border border-panelborder/80 rounded-xl px-3 py-2 flex items-center justify-between gap-2.5 cursor-pointer hover:border-yellow-500/40 active:scale-[0.99] transition">
+        <div class="flex items-center gap-1.5 min-w-[78px]">
+          <span id="lux-dot-${sym}" class="inline-block w-1.5 h-1.5 rounded-full bg-gray-500 shrink-0"></span>
+          <span class="text-[11px] font-mono font-extrabold text-white tracking-tight">${sym}</span>
+        </div>
+        <div class="flex-1 h-[28px] min-w-[70px]">
+          <canvas id="lux-spark-${sym}" class="w-full h-full block"></canvas>
+        </div>
+        <div class="text-right min-w-[74px]">
+          <p id="lux-px-${sym}" class="text-xs font-black font-mono text-white tracking-tight transition-colors duration-150">--.--</p>
+          <span id="lux-pct-${sym}" class="text-[8px] font-mono font-bold text-gray-400">0.00%</span>
+        </div>
+      </div>
+    `).join('');
+
     panes.home.appendChild(homeSparkGrid);
-    if (highlightList) panes.home.appendChild(highlightList);
+    panes.home.appendChild(extraPairsRowsBox);
     if (sessionPanel) panes.home.appendChild(sessionPanel);
 
+    // --- TAB 2: NEWS ---
     const newsWrapper = document.createElement('div');
     newsWrapper.id = 'newsTabContainer';
     newsWrapper.className = 'lux-card p-3 space-y-2.5';
@@ -239,6 +290,7 @@
     `;
     panes.news.appendChild(newsWrapper);
 
+    // --- TAB 3: SIGNAL ---
     if (marketCard && marketSelect) {
       const existingOpts = new Set(Array.from(marketSelect.options).map(o => normalizePair(o.value)));
       PAIRS_LIST.forEach(p => {
@@ -286,6 +338,7 @@
     if (smcPanel) panes.signal.appendChild(smcPanel);
     panes.signal.appendChild(signalDailyRecap);
 
+    // --- TAB 4: VISION ---
     const visionDrawBox = document.createElement('div');
     visionDrawBox.id = 'visionDrawingCard';
     visionDrawBox.className = 'hidden lux-card p-2.5 space-y-2';
@@ -317,11 +370,13 @@
     panes.vision.appendChild(visionDrawBox);
     panes.vision.appendChild(visionSlotCard);
 
+    // --- TAB 5: BOT ---
     if (botPanel) {
       botPanel.classList.remove('hidden');
       panes.bot.appendChild(botPanel);
     }
 
+    // --- TAB 6: HISTORY ---
     if (calCard) {
       calCard.classList.remove('hidden');
       panes.history.appendChild(calCard);
@@ -624,31 +679,33 @@
     if (currentTab !== 'home') return;
     const now = Date.now();
 
-    ['XAUUSD', 'BTCUSD'].forEach(sym => {
+    ALL_TRACKED_PAIRS.forEach(sym => {
       const pxEl = document.getElementById('lux-px-' + sym);
       const pctEl = document.getElementById('lux-pct-' + sym);
       const dotEl = document.getElementById('lux-dot-' + sym);
       const canvas = document.getElementById('lux-spark-' + sym);
       if (!canvas) return;
 
-      const pObj = (typeof prices !== 'undefined' && prices[sym]) ? prices[sym] : null;
+      const pObj = (typeof prices !== 'undefined' && prices && prices[sym]) ? prices[sym] : null;
       const liveVal = pObj && Number.isFinite(Number(pObj.price)) ? Number(pObj.price) : null;
       const isLive = !!(pObj && (now - (pObj.recv || 0) < 30000));
 
       if (dotEl) {
-        dotEl.className = 'inline-block w-1.5 h-1.5 rounded-full ' + (isLive ? 'bg-emerald-400 animate-pulse' : 'bg-gray-500');
+        dotEl.className = 'inline-block w-1.5 h-1.5 rounded-full shrink-0 ' + (isLive ? 'bg-emerald-400 animate-pulse' : 'bg-gray-500');
       }
 
       let pts = [];
-      if (typeof hist !== 'undefined' && Array.isArray(hist[sym]) && hist[sym].length > 1) {
+      if (typeof hist !== 'undefined' && hist && Array.isArray(hist[sym]) && hist[sym].length > 1) {
         pts = hist[sym].slice(-60).map(h => h.p).filter(Number.isFinite);
       }
-      if (pts.length < 2 && typeof candles !== 'undefined' && candles[sym] && Array.isArray(candles[sym][1])) {
+      if (pts.length < 2 && typeof candles !== 'undefined' && candles && candles[sym] && Array.isArray(candles[sym][1])) {
         pts = candles[sym][1].slice(-60).map(c => c.close).filter(Number.isFinite);
       }
       if (pts.length < 2 && typeof seriesRows === 'function') {
-        const rows = seriesRows(sym, '5m');
-        if (rows && rows.length > 1) pts = rows.slice(-60).map(r => r.c).filter(Number.isFinite);
+        try {
+          const rows = seriesRows(sym, '5m');
+          if (rows && rows.length > 1) pts = rows.slice(-60).map(r => r.c).filter(Number.isFinite);
+        } catch {}
       }
       if (liveVal != null && (!pts.length || pts[pts.length - 1] !== liveVal)) {
         pts.push(liveVal);
@@ -656,9 +713,7 @@
 
       const displayPx = liveVal != null ? liveVal : (pts.length ? pts[pts.length - 1] : null);
       if (pxEl) {
-        pxEl.textContent = (displayPx != null && typeof fmt === 'function')
-          ? fmt(displayPx)
-          : (displayPx != null ? displayPx.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : '--.--');
+        pxEl.textContent = formatPairPrice(sym, displayPx);
 
         if (prevPx[sym] != null && displayPx != null && displayPx !== prevPx[sym]) {
           pxEl.classList.remove('text-white', 'text-emerald-400', 'text-red-400');
@@ -674,7 +729,7 @@
       let pct = 0;
       if (pts.length >= 2 && pts[0] > 0) {
         pct = ((pts[pts.length - 1] - pts[0]) / pts[0]) * 100;
-      } else if (typeof candles !== 'undefined' && candles[sym] && candles[sym][15] && candles[sym][15].length && displayPx != null) {
+      } else if (typeof candles !== 'undefined' && candles && candles[sym] && candles[sym][15] && candles[sym][15].length && displayPx != null) {
         const o = candles[sym][15][candles[sym][15].length - 1].open;
         if (o > 0) pct = ((displayPx - o) / o) * 100;
       }
@@ -700,7 +755,7 @@
       const span = max - min || (displayPx ? displayPx * 0.0005 : 1);
       const w = rect.width;
       const h = rect.height;
-      const padY = 5;
+      const padY = 4;
 
       const lineColor = isNeg ? '#f87171' : '#38bdf8';
       const grad = ctx.createLinearGradient(0, 0, 0, h);
@@ -730,7 +785,7 @@
       const lastX = xAt(pts.length - 1);
       const lastY = yAt(pts[pts.length - 1]);
       ctx.beginPath();
-      ctx.arc(lastX, lastY, 3, 0, Math.PI * 2);
+      ctx.arc(lastX, lastY, 2.8, 0, Math.PI * 2);
       ctx.fillStyle = isNeg ? '#f87171' : '#38bdf8';
       ctx.fill();
     });
