@@ -12,6 +12,7 @@ export function normalizePairSymbol(rawPair = 'XAUUSD') {
   return cleaned || 'XAUUSD';
 }
 
+// Urutan penting: pendaftaran i18n sebelum fitur berita/kalender; pendaftaran pair paling akhir.
 const SCRIPTS = [
   'notif-fix.js',
   'vision-fix.js',
@@ -23,7 +24,10 @@ const SCRIPTS = [
   'state-fix.js',
   'live-fx-fix.js',
   'ui-luxury-fix.js',
-  'live-news-fix.js'
+  'live-i18n.js',
+  'live-news-fix.js',
+  'live-calendar-fix.js',
+  'markets-fix.js',
 ];
 
 export default async function middleware(request) {
@@ -31,20 +35,6 @@ export default async function middleware(request) {
   const type = res.headers.get('content-type') || '';
   if (!type.includes('text/html')) return res;
   let html = await res.text();
-
-  const pairBootstrap = `<script>
-    window.ADDED_PAIRS = ${JSON.stringify(ADDED_PAIRS)};
-    window.SUPPORTED_PAIRS = ${JSON.stringify(SUPPORTED_PAIRS)};
-    window.addEventListener('unhandledrejection', function(e) {
-      var m = String((e && e.reason && e.reason.message) || (e && e.reason) || '');
-      if (m.indexOf('aliases') !== -1 && e && typeof e.preventDefault === 'function') e.preventDefault();
-    });
-  </script>`;
-
-  if (!html.includes('window.SUPPORTED_PAIRS')) {
-    html = html.includes('</head>') ? html.replace('</head>', pairBootstrap + '\n</head>') : pairBootstrap + '\n' + html;
-  }
-
   const add = SCRIPTS.filter(f => !html.includes(f)).map(f => '<script src="/' + f + '"></script>').join('\n');
   if (add) html = html.replace('</body>', add + '\n</body>');
   return new Response(html, {
@@ -52,7 +42,7 @@ export default async function middleware(request) {
     headers: {
       'content-type': 'text/html; charset=utf-8',
       'cache-control': 'no-store',
-      'x-supported-pairs': SUPPORTED_PAIRS.join(',')
+      'x-supported-pairs': SUPPORTED_PAIRS.join(','),
     },
   });
 }
