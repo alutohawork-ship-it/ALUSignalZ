@@ -41,21 +41,24 @@
     render();
   }
 
+
+  // Tempat tampil: tab News di frontend. Tidak ada tab -> tidak tampil di Signal.
+  function newsHost() {
+    const sel = ['#tab-news', '#news', '#page-news', '#view-news', '[data-tab="news"]', '[data-page="news"]', '[data-view="news"]'];
+    for (const q of sel) { const el = document.querySelector(q); if (el) return el; }
+    return null;
+  }
   function render() {
-    let box = document.getElementById('alu-news');
-    if (!box) {
-      const anchor = [...document.querySelectorAll('button')].find(b => /Analisa Signal/i.test(b.textContent || ''));
-      if (!anchor) return;
-      const wrap = document.createElement('div');
-      anchor.parentNode.insertBefore(wrap, anchor);
-      box = wrap;
-    }
-    const holder = box.id === 'alu-news' ? box.parentNode : box;
+    const host = newsHost();
+    if (!host) { if (!window.__aluNewsWarned) { console.warn('[news] tab News tidak ditemukan; blok berita tidak ditampilkan di Signal.'); window.__aluNewsWarned = true; } return; }
     const html = buildNewsHtml(state.items, state.active, state.expanded);
     const tmp = document.createElement('div');
     tmp.innerHTML = html;
     const node = tmp.firstElementChild;
-    if (box.id === 'alu-news') box.replaceWith(node); else box.replaceWith(node);
+    const old = document.getElementById('alu-news');
+    if (old) old.replaceWith(node); else host.insertBefore(node, host.firstChild);
+    // hapus sisa blok berita dari tempat lain (mis. Signal)
+    document.querySelectorAll('#alu-news').forEach(n => { if (n !== node && !host.contains(n)) n.remove(); });
     node.addEventListener('click', e => {
       const pill = e.target.closest('[data-src]');
       if (pill) { state.active = pill.getAttribute('data-src'); render(); return; }
