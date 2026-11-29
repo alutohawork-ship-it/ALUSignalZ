@@ -1,6 +1,9 @@
-// chart-tab-fix.js — Chart-Z Pro v3 (1:1 Dynamic Pointer Pan/Zoom, Unlimited Click-to-Add Indicators + Settings, Fullscreen Landscape/Desktop, Grouped Tools & GitHub Sync)
+// chart-tab-fix.js — Chart-Z Pro v6 (High-Res PNG Capture + Share, Endpoint Price Badges, Pixel Line Width & Font Size, Solid/Dashed/Dotted, Favorites, 1:1 Panning)
 (function () {
-  const STATE_KEY = 'alu_chart_z_state_v3';
+  const STATE_KEY = 'alu_chart_z_state_v5';
+  const FAV_TOOLS_KEY = 'alu_chart_z_fav_tools_v1';
+  const FIB_DEFAULT_KEY = 'alu_chart_z_fib_levels_v1';
+
   const TFS = ['m1', 'm5', 'm15', 'm30', 'h1', 'h4', 'd1'];
   const TF_MS = { m1: 60e3, m5: 300e3, m15: 900e3, m30: 1800e3, h1: 3600e3, h4: 14400e3, d1: 86400e3 };
 
@@ -23,50 +26,101 @@
     { type: 'macd', name: 'MACD (12, 26, 9)', pane: 'sub' },
   ];
 
-  const TOOL_GROUPS = [
-    {
-      id: 'lines',
-      label: 'Lines',
-      icon: '╱',
-      items: [
-        { id: 'trend', label: 'Trend Line', icon: '╱' },
-        { id: 'ray', label: 'Ray Line', icon: '↗' },
-        { id: 'hline', label: 'Horizontal Line', icon: '―' },
-        { id: 'vline', label: 'Vertical Line', icon: '│' },
-        { id: 'regchannel', label: 'Regression Channel', icon: '⫽' },
-      ],
-    },
-    {
-      id: 'fibvp',
-      label: 'Fib/VP',
-      icon: '≡',
-      items: [
-        { id: 'fib', label: 'Fib Retracement', icon: '≡' },
-        { id: 'vp', label: 'Volume Profile (FRVP)', icon: '▤' },
-      ],
-    },
-    {
-      id: 'positions',
-      label: 'Zone/Pos',
-      icon: '▭',
-      items: [
-        { id: 'box', label: 'Zone / Rectangle', icon: '▭' },
-        { id: 'long', label: 'Long Position (Buy)', icon: '▲' },
-        { id: 'short', label: 'Short Position (Sell)', icon: '▼' },
-      ],
-    },
-    {
-      id: 'notes',
-      label: 'Note',
-      icon: 'T',
-      items: [
-        { id: 'text', label: 'Text Note', icon: 'T' },
-        { id: 'callout', label: 'Price Callout', icon: '🏷' },
-      ],
-    },
+  const DRAWING_TOOLS_CATALOG = [
+    // 1. Peralatan Tren
+    { id: 'trend', name: 'Garis Tren', cat: 'Peralatan Tren', icon: '╱' },
+    { id: 'ray', name: 'Sinar', cat: 'Peralatan Tren', icon: '↗' },
+    { id: 'infoline', name: 'Garis Info', cat: 'Peralatan Tren', icon: '📏' },
+    { id: 'extline', name: 'Garis Perpanjangan', cat: 'Peralatan Tren', icon: '⤢' },
+    { id: 'angle', name: 'Sudut Tren', cat: 'Peralatan Tren', icon: '∠' },
+    { id: 'hline', name: 'Garis Horizontal', cat: 'Peralatan Tren', icon: '―' },
+    { id: 'hray', name: 'Sinar Horizontal', cat: 'Peralatan Tren', icon: '↦' },
+    { id: 'vline', name: 'Garis Vertikal', cat: 'Peralatan Tren', icon: '│' },
+    { id: 'crossline', name: 'Garis Persilangan', cat: 'Peralatan Tren', icon: '┼' },
+    { id: 'channel', name: 'Kanal Paralel', cat: 'Peralatan Tren', icon: '⫽' },
+    { id: 'regchannel', name: 'Tren Regresi', cat: 'Peralatan Tren', icon: '▱' },
+    { id: 'flattop', name: 'Puncak/Dasar Datar', cat: 'Peralatan Tren', icon: '⏢' },
+    { id: 'disjoint', name: 'Kanal Disjoin', cat: 'Peralatan Tren', icon: '⦧' },
+    { id: 'pitchfork', name: 'Pitchfork', cat: 'Peralatan Tren', icon: 'Ψ' },
+
+    // 2. Gann dan Fibonacci
+    { id: 'fib', name: 'Fib Retracement', cat: 'Gann dan Fibonacci', icon: '☰' },
+    { id: 'fibext', name: 'Fib Ekstensi Tren', cat: 'Gann dan Fibonacci', icon: '☵' },
+    { id: 'fibchannel', name: 'Fib Kanal', cat: 'Gann dan Fibonacci', icon: '⫻' },
+    { id: 'fibtz', name: 'Fib Zona Waktu', cat: 'Gann dan Fibonacci', icon: '⫼' },
+    { id: 'fibfan', name: 'Fib Kipas Kecepatan', cat: 'Gann dan Fibonacci', icon: '◺' },
+    { id: 'fibcircle', name: 'Fib Lingkaran', cat: 'Gann dan Fibonacci', icon: '◎' },
+    { id: 'fibarc', name: 'Fib Busur Kecepatan', cat: 'Gann dan Fibonacci', icon: '◠' },
+    { id: 'gannbox', name: 'Kotak Gann', cat: 'Gann dan Fibonacci', icon: '⊞' },
+    { id: 'gannfan', name: 'Kipas Gann', cat: 'Gann dan Fibonacci', icon: '◺' },
+
+    // 3. Motif
+    { id: 'xabcd', name: 'Motif XABCD', cat: 'Motif', icon: '⋈' },
+    { id: 'cypher', name: 'Motif Cypher', cat: 'Motif', icon: '⧓' },
+    { id: 'hns', name: 'Head dan Shoulder', cat: 'Motif', icon: '⛰' },
+    { id: 'abcd', name: 'Motif ABCD', cat: 'Motif', icon: '⧖' },
+    { id: 'triangle_pat', name: 'Motif Segitiga', cat: 'Motif', icon: '▷' },
+    { id: 'elliott15', name: 'Elliott Impulse (1-5)', cat: 'Motif', icon: '📈' },
+    { id: 'elliottabc', name: 'Elliott Koreksi (A-B-C)', cat: 'Motif', icon: '📉' },
+    { id: 'cyclical', name: 'Garis Siklus', cat: 'Motif', icon: '⫼' },
+    { id: 'sineline', name: 'Garis Sinus', cat: 'Motif', icon: '∿' },
+
+    // 4. Proyeksi dan Pengukuran
+    { id: 'long', name: 'Posisi Pembelian (Buy)', cat: 'Proyeksi dan pengukuran', icon: '▲' },
+    { id: 'short', name: 'Posisi Penjualan (Sell)', cat: 'Proyeksi dan pengukuran', icon: '▼' },
+    { id: 'forecast', name: 'Prediksi Posisi', cat: 'Proyeksi dan pengukuran', icon: '🎯' },
+    { id: 'vp', name: 'Profil Volume (FRVP)', cat: 'Proyeksi dan pengukuran', icon: '▤' },
+    { id: 'pricerange', name: 'Rentang Harga', cat: 'Proyeksi dan pengukuran', icon: '↕' },
+    { id: 'daterange', name: 'Rentang Tanggal', cat: 'Proyeksi dan pengukuran', icon: '↔' },
+    { id: 'datepricerange', name: 'Rentang Tanggal & Harga', cat: 'Proyeksi dan pengukuran', icon: '⊞' },
+
+    // 5. Bentuk-bentuk Geometris
+    { id: 'brush', name: 'Kuas', cat: 'Bentuk-bentuk geometris', icon: '🖌' },
+    { id: 'highlighter', name: 'Penanda', cat: 'Bentuk-bentuk geometris', icon: '🖍' },
+    { id: 'arrow', name: 'Panah', cat: 'Bentuk-bentuk geometris', icon: '➔' },
+    { id: 'arrowup', name: 'Tanda Panah Atas', cat: 'Bentuk-bentuk geometris', icon: '⬆' },
+    { id: 'arrowdown', name: 'Tanda Panah Bawah', cat: 'Bentuk-bentuk geometris', icon: '⬇' },
+    { id: 'box', name: 'Persegi / Zona', cat: 'Bentuk-bentuk geometris', icon: '▭' },
+    { id: 'circle', name: 'Lingkaran', cat: 'Bentuk-bentuk geometris', icon: '○' },
+    { id: 'ellipse', name: 'Elips', cat: 'Bentuk-bentuk geometris', icon: '⬭' },
+    { id: 'triangle', name: 'Segitiga', cat: 'Bentuk-bentuk geometris', icon: '△' },
+    { id: 'arc', name: 'Busur', cat: 'Bentuk-bentuk geometris', icon: '◜' },
+
+    // 6. Anotasi
+    { id: 'text', name: 'Teks', cat: 'Anotasi', icon: 'T' },
+    { id: 'note', name: 'Catatan', cat: 'Anotasi', icon: '📝' },
+    { id: 'pricenote', name: 'Catatan Harga', cat: 'Anotasi', icon: '💲' },
+    { id: 'callout', name: 'Label Harga', cat: 'Anotasi', icon: '🏷' },
+    { id: 'pin', name: 'Pin', cat: 'Anotasi', icon: '📍' },
+    { id: 'flag', name: 'Tanda Bendera', cat: 'Anotasi', icon: '⚑' },
+  ];
+
+  const TOOL_CATEGORIES = [
+    'Favorit',
+    'Peralatan Tren',
+    'Gann dan Fibonacci',
+    'Motif',
+    'Proyeksi dan pengukuran',
+    'Bentuk-bentuk geometris',
+    'Anotasi',
+  ];
+
+  const DEFAULT_FAV_TOOLS = ['trend', 'hline', 'hray', 'fib', 'long', 'short', 'box'];
+
+  const DEFAULT_FIB_LEVELS = [
+    { ratio: 0, color: '#94a3b8', enabled: true },
+    { ratio: 0.236, color: '#ef4444', enabled: true },
+    { ratio: 0.382, color: '#f59e0b', enabled: true },
+    { ratio: 0.50, color: '#10b981', enabled: true },
+    { ratio: 0.60, color: '#06b6d4', enabled: true },
+    { ratio: 0.618, color: '#38bdf8', enabled: true },
+    { ratio: 0.786, color: '#a855f7', enabled: true },
+    { ratio: 1, color: '#94a3b8', enabled: true },
   ];
 
   const PALETTE = ['#38bdf8', '#fbbf24', '#10b981', '#ef4444', '#a855f7', '#f97316', '#ffffff'];
+  const LINE_WIDTH_PRESETS = [1, 1.5, 2, 3, 4, 5];
+  const FONT_SIZE_PRESETS = [10, 11, 12, 14, 16, 20, 24];
 
   const DEFAULT_INDICATORS = [
     { uid: 'ind-def-1', type: 'ma', params: { period: 20, method: 'EMA' }, color: '#38bdf8' },
@@ -76,6 +130,18 @@
 
   let savedState = {};
   try { savedState = JSON.parse(localStorage.getItem(STATE_KEY) || '{}'); } catch (e) {}
+
+  let favoriteTools = DEFAULT_FAV_TOOLS;
+  try {
+    const parsedFav = JSON.parse(localStorage.getItem(FAV_TOOLS_KEY));
+    if (Array.isArray(parsedFav) && parsedFav.length) favoriteTools = parsedFav;
+  } catch (e) {}
+
+  let defaultFibLevels = DEFAULT_FIB_LEVELS;
+  try {
+    const parsedFib = JSON.parse(localStorage.getItem(FIB_DEFAULT_KEY));
+    if (Array.isArray(parsedFib) && parsedFib.length) defaultFibLevels = parsedFib;
+  } catch (e) {}
 
   const st = {
     symbol: savedState.symbol || 'XAUUSD',
@@ -88,7 +154,12 @@
     wsStatus: 'CONNECTING',
     syncStatus: 'SYNCED',
     tool: 'cursor',
+    activeToolCat: 'Favorit',
     color: savedState.color || '#38bdf8',
+    lineWidth: Number(savedState.lineWidth) || 1.5,
+    lineStyle: savedState.lineStyle || 'solid',
+    fontSize: Number(savedState.fontSize) || 11,
+    showEndpointPrices: savedState.showEndpointPrices !== false,
     drawingsBySymbol: {},
     selectedId: null,
     draft: null,
@@ -108,8 +179,17 @@
         chartType: st.chartType,
         activeIndicators: st.activeIndicators,
         color: st.color,
+        lineWidth: st.lineWidth,
+        lineStyle: st.lineStyle,
+        fontSize: st.fontSize,
+        showEndpointPrices: st.showEndpointPrices,
       }));
     } catch (e) {}
+  }
+
+  function saveFavorites() {
+    try { localStorage.setItem(FAV_TOOLS_KEY, JSON.stringify(favoriteTools)); } catch (e) {}
+    renderFavQuickBar();
   }
 
   function getEmail() {
@@ -122,9 +202,57 @@
       : { symbol: st.symbol, digits: 2, pip: 0.01, category: 'FXOPEN' };
   }
 
+  function getPipUnit() {
+    const sym = String(st.symbol || '').toUpperCase();
+    if (sym.includes('XAU') || sym.includes('GOLD')) return 0.1;
+    if (sym.includes('XAG') || sym.includes('SILVER')) return 0.01;
+    if (sym.includes('BTC') || sym.includes('ETH') || sym.includes('US30') || sym.includes('NAS') || sym.includes('SPX')) return 1.0;
+    if (sym.includes('JPY')) return 0.01;
+    return 0.0001;
+  }
+
   function fmtPrice(p) {
     if (!Number.isFinite(p)) return '-';
     return p.toFixed(meta().digits);
+  }
+
+  function applyLineDash(style, lw = 1.5) {
+    if (style === 'dashed') ctx.setLineDash([Math.max(6, lw * 3.5), Math.max(4, lw * 2.2)]);
+    else if (style === 'dotted') ctx.setLineDash([Math.max(1.5, lw * 1.1), Math.max(3, lw * 2)]);
+    else ctx.setLineDash([]);
+  }
+
+  function drawEndpointPriceTag(x, y, price, color, alignSide, w, mainH) {
+    if (!Number.isFinite(price)) return;
+    ctx.save();
+    ctx.setLineDash([]);
+    const txt = fmtPrice(price);
+    ctx.font = 'bold 9.5px monospace';
+    const padX = 5;
+    const tagW = ctx.measureText(txt).width + padX * 2;
+    const tagH = 15;
+
+    let bx = alignSide === 'left' ? x - tagW - 6 : x + 6;
+    if (bx < 3) bx = x + 6;
+    if (bx + tagW > w - 3) bx = Math.max(3, x - tagW - 6);
+
+    let by = y - tagH / 2;
+    by = Math.max(3, Math.min(mainH - tagH - 3, by));
+
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.arc(x, y, 2.8, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = 'rgba(9, 13, 22, 0.92)';
+    ctx.fillRect(bx, by, tagW, tagH);
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 1;
+    ctx.strokeRect(bx, by, tagW, tagH);
+
+    ctx.fillStyle = '#f8fafc';
+    ctx.fillText(txt, bx + padX, by + 10.5);
+    ctx.restore();
   }
 
   function formatIndicatorTitle(ind) {
@@ -452,9 +580,7 @@
     const denom = (p * (p + 1)) / 2;
     for (let i = p - 1; i < vals.length; i++) {
       let sum = 0;
-      for (let j = 0; j < p; j++) {
-        sum += vals[i - j] * (p - j);
-      }
+      for (let j = 0; j < p; j++) sum += vals[i - j] * (p - j);
       out[i] = sum / denom;
     }
     return out;
@@ -501,11 +627,7 @@
     for (let i = 0; i < bars.length; i++) {
       const c = bars[i];
       const day = Math.floor(c.t / 86400000);
-      if (day !== lastDay) {
-        cumPV = 0;
-        cumV = 0;
-        lastDay = day;
-      }
+      if (day !== lastDay) { cumPV = 0; cumV = 0; lastDay = day; }
       const tp = (c.h + c.l + c.c) / 3;
       const v = getBarVolume(c);
       cumPV += tp * v;
@@ -555,10 +677,7 @@
     }
     const kLine = calcSMA(rawK, sk);
     const dLine = calcSMA(kLine.map(v => v ?? 50), dp);
-    for (let i = 0; i < kp - 1; i++) {
-      kLine[i] = null;
-      dLine[i] = null;
-    }
+    for (let i = 0; i < kp - 1; i++) { kLine[i] = null; dLine[i] = null; }
     return { kLine, dLine };
   }
 
@@ -692,28 +811,34 @@
     ctx.clip();
 
     const col = d.color || '#38bdf8';
+    const lw = Number(d.lineWidth) || 1.5;
+    const lStyle = d.lineStyle || (d.dashed ? 'dashed' : 'solid');
+    const fSize = Number(d.fontSize) || 11;
+    const showEndPrices = d.showEndpointPrices !== false;
+
     ctx.strokeStyle = col;
     ctx.fillStyle = col;
-    ctx.lineWidth = d.lineWidth || (isSelected ? 2.2 : 1.5);
-    if (d.dashed) ctx.setLineDash([5, 4]);
+    ctx.lineWidth = isSelected ? Math.max(lw + 0.6, 2) : lw;
+    applyLineDash(lStyle, lw);
 
-    if (d.type === 'hline') {
+    if (d.type === 'hline' || d.type === 'hray') {
       const y = priceToY(d.p1, vr);
+      const startX = d.type === 'hray' && d.t1 != null ? timeToX(d.t1, vr) : 0;
       ctx.beginPath();
-      ctx.moveTo(0, y);
+      ctx.moveTo(startX, y);
       ctx.lineTo(w, y);
       ctx.stroke();
       ctx.setLineDash([]);
       if (d.label) {
-        ctx.font = 'bold 10px sans-serif';
-        ctx.fillText(d.label, 8, y - 4);
+        ctx.font = `bold ${fSize}px sans-serif`;
+        ctx.fillText(d.label, Math.max(8, startX + 6), y - 5);
       }
       ctx.fillRect(w + 2, y - 9, PAD_RIGHT - 4, 18);
       ctx.fillStyle = '#090d16';
       ctx.font = 'bold 10px monospace';
       ctx.fillText(fmtPrice(d.p1), w + 5, y + 3);
-      if (isSelected) drawHandle(w * 0.5, y);
-    } else if (d.type === 'vline') {
+      if (isSelected) drawHandle(d.type === 'hray' ? startX : w * 0.5, y);
+    } else if (d.type === 'vline' || d.type === 'cyclical') {
       const x = timeToX(d.t1, vr);
       ctx.beginPath();
       ctx.moveTo(x, 0);
@@ -721,32 +846,111 @@
       ctx.stroke();
       ctx.setLineDash([]);
       if (d.label) {
-        ctx.font = 'bold 10px sans-serif';
-        ctx.fillText(d.label, x + 5, 14);
+        ctx.font = `bold ${fSize}px sans-serif`;
+        ctx.fillText(d.label, x + 5, 16);
       }
       if (isSelected) drawHandle(x, mainH * 0.5);
-    } else if (d.type === 'trend' || d.type === 'ray') {
-      const x1 = timeToX(d.t1, vr), y1 = priceToY(d.p1, vr);
-      let x2 = timeToX(d.t2, vr), y2 = priceToY(d.p2, vr);
-      if (d.type === 'ray' && Math.abs(x2 - x1) > 1) {
-        const slope = (y2 - y1) / (x2 - x1);
-        const targetX = x2 > x1 ? w : 0;
-        y2 = y1 + slope * (targetX - x1);
-        x2 = targetX;
-      }
+    } else if (d.type === 'crossline') {
+      const x = timeToX(d.t1, vr), y = priceToY(d.p1, vr);
       ctx.beginPath();
-      ctx.moveTo(x1, y1);
-      ctx.lineTo(x2, y2);
+      ctx.moveTo(0, y); ctx.lineTo(w, y);
+      ctx.moveTo(x, 0); ctx.lineTo(x, mainH);
       ctx.stroke();
       ctx.setLineDash([]);
-      if (d.label) {
-        ctx.font = 'bold 10px sans-serif';
-        ctx.fillText(d.label, (x1 + x2) / 2, (y1 + y2) / 2 - 5);
+      ctx.fillRect(w + 2, y - 9, PAD_RIGHT - 4, 18);
+      ctx.fillStyle = '#090d16';
+      ctx.font = 'bold 10px monospace';
+      ctx.fillText(fmtPrice(d.p1), w + 5, y + 3);
+      if (isSelected) drawHandle(x, y);
+    } else if (['trend', 'ray', 'extline', 'infoline', 'angle', 'arrow', 'sineline'].includes(d.type)) {
+      const anchorX1 = timeToX(d.t1, vr), anchorY1 = priceToY(d.p1, vr);
+      const anchorX2 = timeToX(d.t2, vr), anchorY2 = priceToY(d.p2, vr);
+      let drawX2 = anchorX2, drawY2 = anchorY2;
+
+      if ((d.type === 'ray' || d.type === 'extline') && Math.abs(anchorX2 - anchorX1) > 1) {
+        const slope = (anchorY2 - anchorY1) / (anchorX2 - anchorX1);
+        if (d.type === 'extline') {
+          ctx.beginPath();
+          ctx.moveTo(0, anchorY1 + slope * (0 - anchorX1));
+          ctx.lineTo(w, anchorY1 + slope * (w - anchorX1));
+          ctx.stroke();
+        } else {
+          const targetX = anchorX2 > anchorX1 ? w : 0;
+          drawY2 = anchorY1 + slope * (targetX - anchorX1);
+          drawX2 = targetX;
+          ctx.beginPath();
+          ctx.moveTo(anchorX1, anchorY1);
+          ctx.lineTo(drawX2, drawY2);
+          ctx.stroke();
+        }
+      } else {
+        ctx.beginPath();
+        ctx.moveTo(anchorX1, anchorY1);
+        ctx.lineTo(anchorX2, anchorY2);
+        ctx.stroke();
       }
+      ctx.setLineDash([]);
+
+      if (d.type === 'arrow') {
+        const ang = Math.atan2(anchorY2 - anchorY1, anchorX2 - anchorX1);
+        const headLen = Math.max(10, lw * 4);
+        ctx.beginPath();
+        ctx.moveTo(anchorX2, anchorY2);
+        ctx.lineTo(anchorX2 - headLen * Math.cos(ang - 0.4), anchorY2 - headLen * Math.sin(ang - 0.4));
+        ctx.lineTo(anchorX2 - headLen * Math.cos(ang + 0.4), anchorY2 - headLen * Math.sin(ang + 0.4));
+        ctx.closePath();
+        ctx.fill();
+      } else if (d.type === 'infoline') {
+        const pipDiff = Math.round((d.p2 - d.p1) / getPipUnit());
+        const barsDiff = Math.round(timeToIndexFloat(d.t2) - timeToIndexFloat(d.t1));
+        const infoTxt = `${pipDiff >= 0 ? '+' : ''}${pipDiff} pips (${barsDiff} bar)`;
+        ctx.font = `bold ${fSize}px monospace`;
+        ctx.fillText(infoTxt, (anchorX1 + anchorX2) / 2, (anchorY1 + anchorY2) / 2 - 6);
+      } else if (d.type === 'angle') {
+        const deg = (-Math.atan2(anchorY2 - anchorY1, anchorX2 - anchorX1) * 180 / Math.PI).toFixed(1);
+        ctx.font = `bold ${fSize}px monospace`;
+        ctx.fillText(`${deg}°`, anchorX1 + 14, anchorY1 - 6);
+      } else if (d.label) {
+        ctx.font = `bold ${fSize}px sans-serif`;
+        ctx.fillText(d.label, (anchorX1 + anchorX2) / 2, (anchorY1 + anchorY2) / 2 - 6);
+      }
+
+      if (showEndPrices) {
+        const leftIs1 = anchorX1 <= anchorX2;
+        drawEndpointPriceTag(anchorX1, anchorY1, d.p1, col, leftIs1 ? 'left' : 'right', w, mainH);
+        drawEndpointPriceTag(anchorX2, anchorY2, d.p2, col, leftIs1 ? 'right' : 'left', w, mainH);
+      }
+
       if (isSelected) {
-        drawHandle(x1, y1);
-        drawHandle(timeToX(d.t2, vr), priceToY(d.p2, vr));
+        drawHandle(anchorX1, anchorY1);
+        drawHandle(anchorX2, anchorY2);
       }
+    } else if (['channel', 'disjoint', 'flattop', 'fibchannel'].includes(d.type)) {
+      const x1 = timeToX(d.t1, vr), y1 = priceToY(d.p1, vr);
+      const x2 = timeToX(d.t2, vr), y2 = priceToY(d.p2, vr);
+      const offsetY = d.chOffsetY != null ? d.chOffsetY : -38;
+      ctx.save();
+      ctx.globalAlpha = 0.14;
+      ctx.beginPath();
+      ctx.moveTo(x1, y1); ctx.lineTo(x2, y2);
+      ctx.lineTo(x2, y2 + offsetY); ctx.lineTo(x1, y1 + offsetY);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+
+      ctx.beginPath();
+      ctx.moveTo(x1, y1); ctx.lineTo(x2, y2);
+      ctx.moveTo(x1, y1 + offsetY); ctx.lineTo(x2, y2 + offsetY);
+      ctx.stroke();
+
+      ctx.save();
+      ctx.setLineDash([3, 3]);
+      ctx.beginPath();
+      ctx.moveTo(x1, y1 + offsetY / 2); ctx.lineTo(x2, y2 + offsetY / 2);
+      ctx.stroke();
+      ctx.restore();
+
+      if (isSelected) { drawHandle(x1, y1); drawHandle(x2, y2); }
     } else if (d.type === 'regchannel') {
       const i1 = Math.max(0, Math.min(st.candles.length - 1, Math.round(timeToIndexFloat(d.t1))));
       const i2 = Math.max(0, Math.min(st.candles.length - 1, Math.round(timeToIndexFloat(d.t2))));
@@ -757,27 +961,20 @@
         let sumX = 0, sumY = 0, sumXY = 0, sumXX = 0;
         for (let k = 0; k < n; k++) {
           const yVal = st.candles[startI + k].c;
-          sumX += k;
-          sumY += yVal;
-          sumXY += k * yVal;
-          sumXX += k * k;
+          sumX += k; sumY += yVal; sumXY += k * yVal; sumXX += k * k;
         }
         const denom = n * sumXX - sumX * sumX || 1;
         const slope = (n * sumXY - sumX * sumY) / denom;
         const intercept = (sumY - slope * sumX) / n;
         let sqErr = 0;
         for (let k = 0; k < n; k++) {
-          const pred = intercept + slope * k;
-          const err = st.candles[startI + k].c - pred;
+          const err = st.candles[startI + k].c - (intercept + slope * k);
           sqErr += err * err;
         }
         const std = Math.sqrt(sqErr / n);
         const mult = d.devMult || 2;
-        const pStart = intercept;
-        const pEnd = intercept + slope * (n - 1);
-
-        const xStart = indexToX(startI, vr);
-        const xEnd = indexToX(endI, vr);
+        const pStart = intercept, pEnd = intercept + slope * (n - 1);
+        const xStart = indexToX(startI, vr), xEnd = indexToX(endI, vr);
         const yMid1 = priceToY(pStart, vr), yMid2 = priceToY(pEnd, vr);
         const yUp1 = priceToY(pStart + mult * std, vr), yUp2 = priceToY(pEnd + mult * std, vr);
         const yDn1 = priceToY(pStart - mult * std, vr), yDn2 = priceToY(pEnd - mult * std, vr);
@@ -785,10 +982,8 @@
         ctx.save();
         ctx.globalAlpha = 0.14;
         ctx.beginPath();
-        ctx.moveTo(xStart, yUp1);
-        ctx.lineTo(xEnd, yUp2);
-        ctx.lineTo(xEnd, yDn2);
-        ctx.lineTo(xStart, yDn1);
+        ctx.moveTo(xStart, yUp1); ctx.lineTo(xEnd, yUp2);
+        ctx.lineTo(xEnd, yDn2); ctx.lineTo(xStart, yDn1);
         ctx.closePath();
         ctx.fill();
         ctx.restore();
@@ -797,7 +992,6 @@
         ctx.moveTo(xStart, yUp1); ctx.lineTo(xEnd, yUp2);
         ctx.moveTo(xStart, yDn1); ctx.lineTo(xEnd, yDn2);
         ctx.stroke();
-
         ctx.save();
         ctx.setLineDash([4, 4]);
         ctx.beginPath();
@@ -805,19 +999,12 @@
         ctx.stroke();
         ctx.restore();
 
-        ctx.setLineDash([]);
-        ctx.font = 'bold 10px sans-serif';
-        ctx.fillText(d.label || `Reg Channel (±${mult}σ)`, xStart + 4, yUp1 - 4);
-        if (isSelected) {
-          drawHandle(xStart, yMid1);
-          drawHandle(xEnd, yMid2);
-        }
+        if (isSelected) { drawHandle(xStart, yMid1); drawHandle(xEnd, yMid2); }
       }
     } else if (d.type === 'vp') {
       const i1 = Math.max(0, Math.min(st.candles.length - 1, Math.round(timeToIndexFloat(d.t1))));
       const i2 = Math.max(0, Math.min(st.candles.length - 1, Math.round(timeToIndexFloat(d.t2))));
-      const startI = Math.min(i1, i2);
-      const endI = Math.max(i1, i2);
+      const startI = Math.min(i1, i2), endI = Math.max(i1, i2);
       const xLeft = indexToX(startI, vr);
       const xRight = Math.max(xLeft + 45, indexToX(endI, vr));
       const boxW = xRight - xLeft;
@@ -832,110 +1019,147 @@
         const bins = new Array(rows).fill(0);
         const step = (hi - lo) / rows;
         for (let i = startI; i <= endI; i++) {
-          const c = st.candles[i];
-          const v = getBarVolume(c);
+          const c = st.candles[i], v = getBarVolume(c);
           const b0 = Math.max(0, Math.floor((c.l - lo) / step));
           const b1 = Math.min(rows - 1, Math.floor((c.h - lo) / step));
           const share = v / (b1 - b0 + 1);
           for (let b = b0; b <= b1; b++) bins[b] += share;
         }
         let maxBin = 0, pocIdx = 0;
-        bins.forEach((val, idx) => {
-          if (val > maxBin) { maxBin = val; pocIdx = idx; }
-        });
+        bins.forEach((val, idx) => { if (val > maxBin) { maxBin = val; pocIdx = idx; } });
 
-        const yTop = priceToY(hi, vr);
-        const yBot = priceToY(lo, vr);
+        const yTop = priceToY(hi, vr), yBot = priceToY(lo, vr);
         ctx.save();
         ctx.strokeStyle = 'rgba(148,163,184,0.35)';
         ctx.strokeRect(xLeft, yTop, boxW, yBot - yTop);
-
         for (let b = 0; b < rows; b++) {
-          const p0 = lo + b * step;
-          const p1 = p0 + step;
-          const y0 = priceToY(p1, vr);
-          const y1 = priceToY(p0, vr);
+          const p0 = lo + b * step, p1 = p0 + step;
+          const y0 = priceToY(p1, vr), y1 = priceToY(p0, vr);
           const barLen = maxBin > 0 ? (bins[b] / maxBin) * (boxW * 0.85) : 0;
           ctx.fillStyle = b === pocIdx ? 'rgba(251, 191, 36, 0.85)' : 'rgba(56, 189, 248, 0.38)';
           ctx.fillRect(xLeft + 1, y0 + 0.5, barLen, Math.max(1.5, y1 - y0 - 1));
         }
-
         const pocPrice = lo + (pocIdx + 0.5) * step;
         const yPoc = priceToY(pocPrice, vr);
         ctx.strokeStyle = '#ef4444';
         ctx.lineWidth = 1.6;
-        ctx.beginPath();
-        ctx.moveTo(xLeft, yPoc);
-        ctx.lineTo(xRight, yPoc);
-        ctx.stroke();
-
+        ctx.beginPath(); ctx.moveTo(xLeft, yPoc); ctx.lineTo(xRight, yPoc); ctx.stroke();
         ctx.fillStyle = '#fbbf24';
-        ctx.font = 'bold 10px monospace';
+        ctx.font = `bold ${fSize}px monospace`;
         ctx.fillText(`${d.label || 'VP'} POC: ${fmtPrice(pocPrice)}`, xLeft + 4, yTop - 4);
         ctx.restore();
-
-        if (isSelected) {
-          drawHandle(xLeft, (yTop + yBot) / 2);
-          drawHandle(xRight, (yTop + yBot) / 2);
-        }
+        if (isSelected) { drawHandle(xLeft, (yTop + yBot) / 2); drawHandle(xRight, (yTop + yBot) / 2); }
       }
-    } else if (d.type === 'box') {
+    } else if (['box', 'gannbox', 'pricerange', 'daterange', 'datepricerange', 'brush', 'highlighter'].includes(d.type)) {
       const x1 = timeToX(d.t1, vr), y1 = priceToY(d.p1, vr);
       const x2 = timeToX(d.t2, vr), y2 = priceToY(d.p2, vr);
       const rx = Math.min(x1, x2), ry = Math.min(y1, y2);
       const rw = Math.abs(x2 - x1), rh = Math.abs(y2 - y1);
       ctx.save();
-      ctx.globalAlpha = 0.18;
+      ctx.globalAlpha = d.type === 'highlighter' ? 0.32 : 0.18;
       ctx.fillRect(rx, ry, rw, rh);
       ctx.restore();
       ctx.strokeRect(rx, ry, rw, rh);
       ctx.setLineDash([]);
-      if (d.label) {
-        ctx.font = 'bold 10px sans-serif';
-        ctx.fillText(d.label, rx + 5, ry + 13);
+
+      if (d.type === 'gannbox') {
+        ctx.beginPath();
+        ctx.moveTo(rx, ry); ctx.lineTo(rx + rw, ry + rh);
+        ctx.moveTo(rx, ry + rh); ctx.lineTo(rx + rw, ry);
+        ctx.moveTo(rx + rw / 2, ry); ctx.lineTo(rx + rw / 2, ry + rh);
+        ctx.moveTo(rx, ry + rh / 2); ctx.lineTo(rx + rw, ry + rh / 2);
+        ctx.stroke();
+      } else if (d.type === 'pricerange' || d.type === 'datepricerange') {
+        const pipDiff = Math.round((d.p2 - d.p1) / getPipUnit());
+        ctx.font = `bold ${fSize}px monospace`;
+        ctx.fillText(`${pipDiff >= 0 ? '+' : ''}${pipDiff} pips`, rx + 5, ry + fSize + 3);
+      } else if (d.label) {
+        ctx.font = `bold ${fSize}px sans-serif`;
+        ctx.fillText(d.label, rx + 5, ry + fSize + 3);
       }
-      if (isSelected) {
-        drawHandle(x1, y1);
-        drawHandle(x2, y2);
-      }
-    } else if (d.type === 'fib') {
+      if (isSelected) { drawHandle(x1, y1); drawHandle(x2, y2); }
+    } else if (['circle', 'ellipse', 'fibcircle'].includes(d.type)) {
+      const x1 = timeToX(d.t1, vr), y1 = priceToY(d.p1, vr);
+      const x2 = timeToX(d.t2, vr), y2 = priceToY(d.p2, vr);
+      const rx = Math.abs(x2 - x1) / 2 || 20;
+      const ry = d.type === 'circle' ? rx : (Math.abs(y2 - y1) / 2 || 20);
+      const cx = (x1 + x2) / 2, cy = (y1 + y2) / 2;
+      ctx.save();
+      ctx.globalAlpha = 0.14;
+      ctx.beginPath(); ctx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2); ctx.fill();
+      ctx.restore();
+      ctx.beginPath(); ctx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2); ctx.stroke();
+      if (isSelected) { drawHandle(x1, y1); drawHandle(x2, y2); }
+    } else if (['triangle', 'triangle_pat', 'xabcd', 'cypher', 'hns', 'abcd', 'elliott15', 'elliottabc'].includes(d.type)) {
+      const x1 = timeToX(d.t1, vr), y1 = priceToY(d.p1, vr);
+      const x2 = timeToX(d.t2, vr), y2 = priceToY(d.p2, vr);
+      const xm = (x1 + x2) / 2;
+      ctx.beginPath();
+      ctx.moveTo(x1, y1);
+      ctx.lineTo(xm, y2);
+      ctx.lineTo(x2, (y1 + y2) / 2);
+      if (d.type === 'triangle' || d.type === 'triangle_pat') ctx.closePath();
+      ctx.stroke();
+      ctx.font = `bold ${fSize}px sans-serif`;
+      ctx.fillText(d.label || d.type.toUpperCase(), xm - 14, y2 - 6);
+      if (isSelected) { drawHandle(x1, y1); drawHandle(x2, y2); }
+    } else if (['fib', 'fibext', 'fibfan', 'gannfan', 'pitchfork'].includes(d.type)) {
       const x1 = timeToX(d.t1, vr), x2 = timeToX(d.t2, vr);
-      const left = Math.min(x1, x2), right = Math.max(x1, x2, left + 80);
-      const levels = [0, 0.236, 0.382, 0.5, 0.618, 0.786, 1];
-      ctx.font = '10px monospace';
-      for (const lv of levels) {
+      const left = Math.min(x1, x2), right = Math.max(x1, x2, left + 85);
+      const fibLevels = Array.isArray(d.fibLevels) && d.fibLevels.length
+        ? d.fibLevels
+        : defaultFibLevels;
+
+      ctx.font = `bold ${Math.max(9.5, fSize - 1)}px monospace`;
+      for (const lvObj of fibLevels) {
+        if (lvObj.enabled === false) continue;
+        const lv = Number(lvObj.ratio);
+        const lvCol = lvObj.color || col;
         const p = d.p1 + (d.p2 - d.p1) * lv;
         const y = priceToY(p, vr);
-        ctx.globalAlpha = (lv === 0.5 || lv === 0.618 || lv === 0.786) ? 0.95 : 0.55;
-        ctx.setLineDash(lv === 0 || lv === 1 ? [] : [3, 3]);
+
+        ctx.save();
+        ctx.strokeStyle = lvCol;
+        ctx.fillStyle = lvCol;
+        ctx.lineWidth = lw;
+        ctx.globalAlpha = (lv === 0.5 || lv === 0.6 || lv === 0.618 || lv === 0.786) ? 0.98 : 0.68;
+        if (d.lineStyle) {
+          applyLineDash(d.lineStyle, lw);
+        } else {
+          ctx.setLineDash(lv === 0 || lv === 1 ? [] : [4, 3]);
+        }
         ctx.beginPath();
         ctx.moveTo(left, y);
         ctx.lineTo(right, y);
         ctx.stroke();
-        ctx.fillText(`${lv} (${fmtPrice(p)})`, left + 4, y - 3);
+        ctx.setLineDash([]);
+        ctx.fillText(`${lv.toFixed(lv % 0.01 === 0 ? 2 : 3)} (${fmtPrice(p)})`, left + 4, y - 3);
+        ctx.restore();
       }
       ctx.globalAlpha = 1;
       ctx.setLineDash([]);
       if (d.label) {
-        ctx.font = 'bold 10px sans-serif';
+        ctx.font = `bold ${fSize}px sans-serif`;
         ctx.fillText(d.label, left + 4, priceToY(Math.max(d.p1, d.p2), vr) - 14);
       }
       if (isSelected) {
         drawHandle(x1, priceToY(d.p1, vr));
         drawHandle(x2, priceToY(d.p2, vr));
       }
-    } else if (d.type === 'long' || d.type === 'short') {
+    } else if (d.type === 'long' || d.type === 'short' || d.type === 'forecast') {
+      const isShort = d.type === 'short';
       const x1 = timeToX(d.t1, vr), x2 = timeToX(d.t2, vr);
       const left = Math.min(x1, x2);
-      const right = Math.max(x1, x2, left + 36);
+      const right = Math.max(x1, x2, left + 95);
       const rw = right - left;
       const midX = (left + right) / 2;
 
       const entry = d.p1;
       const tp = d.p2;
-      const defaultRisk = Math.max(Math.abs(tp - entry) * 0.5, meta().pip * 10);
+      const pipUnit = getPipUnit();
+      const defaultRisk = Math.max(Math.abs(tp - entry) * 0.5, pipUnit * 20);
       if (d.sl == null) {
-        d.sl = d.type === 'long' ? entry - defaultRisk : entry + defaultRisk;
+        d.sl = !isShort ? entry - defaultRisk : entry + defaultRisk;
       }
       const sl = d.sl;
 
@@ -943,30 +1167,53 @@
       const yTp = priceToY(tp, vr);
       const ySl = priceToY(sl, vr);
 
+      const tpPips = Math.round(Math.abs(tp - entry) / pipUnit);
+      const slPips = Math.round(Math.abs(sl - entry) / pipUnit);
+      const rr = slPips > 0 ? (tpPips / slPips).toFixed(2) : '0.00';
+
+      const livePx = st.bid > 0 ? st.bid : entry;
+      const rawRun = !isShort ? (livePx - entry) / pipUnit : (entry - livePx) / pipUnit;
+      const runPips = Math.round(rawRun);
+      const runSign = runPips >= 0 ? '+' : '';
+      const isProfit = runPips >= 0;
+
       ctx.save();
       ctx.setLineDash([]);
-      ctx.fillStyle = 'rgba(16, 185, 129, 0.24)';
+      ctx.fillStyle = 'rgba(16, 185, 129, 0.22)';
       ctx.fillRect(left, Math.min(yEntry, yTp), rw, Math.abs(yTp - yEntry));
-      ctx.strokeStyle = 'rgba(16, 185, 129, 0.75)';
+      ctx.strokeStyle = 'rgba(16, 185, 129, 0.8)';
       ctx.strokeRect(left, Math.min(yEntry, yTp), rw, Math.abs(yTp - yEntry));
 
-      ctx.fillStyle = 'rgba(239, 68, 68, 0.24)';
+      ctx.fillStyle = 'rgba(239, 68, 68, 0.22)';
       ctx.fillRect(left, Math.min(yEntry, ySl), rw, Math.abs(ySl - yEntry));
-      ctx.strokeStyle = 'rgba(239, 68, 68, 0.75)';
+      ctx.strokeStyle = 'rgba(239, 68, 68, 0.8)';
       ctx.strokeRect(left, Math.min(yEntry, ySl), rw, Math.abs(ySl - yEntry));
 
       ctx.strokeStyle = '#ffffff';
-      ctx.lineWidth = 1.6;
+      ctx.lineWidth = lw;
       ctx.beginPath();
       ctx.moveTo(left, yEntry);
       ctx.lineTo(right, yEntry);
       ctx.stroke();
 
-      const rr = Math.abs(sl - entry) > 0 ? (Math.abs(tp - entry) / Math.abs(sl - entry)).toFixed(2) : '0.00';
-      const title = d.label ? `${d.label} • ` : '';
+      ctx.font = 'bold 9.5px monospace';
+      ctx.fillStyle = '#34d399';
+      ctx.fillText(`TP: +${tpPips}p (1:${rr})`, left + 4, !isShort ? yTp + 12 : yTp - 4);
+
+      ctx.fillStyle = '#f87171';
+      ctx.fillText(`SL: -${slPips}p`, left + 4, !isShort ? ySl - 4 : ySl + 12);
+
+      const sideLbl = d.label || (!isShort ? 'BUY' : 'SELL');
+      const runBadge = `${sideLbl} • Run: ${runSign}${runPips} pip`;
+      ctx.font = `bold ${Math.max(10, fSize - 1)}px monospace`;
+      const bw = ctx.measureText(runBadge).width + 12;
+      ctx.fillStyle = isProfit ? '#059669' : '#dc2626';
+      ctx.fillRect(left + 4, yEntry - 10, bw, 19);
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 0.8;
+      ctx.strokeRect(left + 4, yEntry - 10, bw, 19);
       ctx.fillStyle = '#ffffff';
-      ctx.font = 'bold 10px sans-serif';
-      ctx.fillText(`${title}${d.type.toUpperCase()} RR 1:${rr}`, left + 4, yEntry - 4);
+      ctx.fillText(runBadge, left + 10, yEntry + 3);
       ctx.restore();
 
       if (isSelected) {
@@ -975,20 +1222,24 @@
         drawHandle(midX, yTp);
         drawHandle(midX, ySl);
       }
-    } else if (d.type === 'text' || d.type === 'callout') {
+    } else if (['text', 'callout', 'note', 'pricenote', 'pin', 'flag', 'arrowup', 'arrowdown'].includes(d.type)) {
       const x = timeToX(d.t1, vr), y = priceToY(d.p1, vr);
       ctx.setLineDash([]);
-      const label = d.type === 'callout'
-        ? `${d.label || 'Level'} (${fmtPrice(d.p1)})`
-        : (d.label || d.text || 'Note');
-      ctx.font = 'bold 11px sans-serif';
-      const tw = ctx.measureText(label).width + 12;
-      ctx.fillStyle = 'rgba(15, 23, 42, 0.88)';
-      ctx.fillRect(x, y - 15, tw, 20);
+      const prefix = d.type === 'pin' ? '📍 ' : d.type === 'flag' ? '⚑ ' : d.type === 'arrowup' ? '⬆ ' : d.type === 'arrowdown' ? '⬇ ' : '';
+      const label = (d.type === 'callout' || d.type === 'pricenote')
+        ? `${prefix}${d.label || 'Level'} (${fmtPrice(d.p1)})`
+        : `${prefix}${d.label || d.text || 'Note'}`;
+      ctx.font = `bold ${fSize}px sans-serif`;
+      const padX = Math.max(6, Math.round(fSize * 0.55));
+      const boxH = fSize + 9;
+      const tw = ctx.measureText(label).width + padX * 2;
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.92)';
+      ctx.fillRect(x, y - boxH + 4, tw, boxH);
       ctx.strokeStyle = col;
-      ctx.strokeRect(x, y - 15, tw, 20);
+      ctx.lineWidth = lw;
+      ctx.strokeRect(x, y - boxH + 4, tw, boxH);
       ctx.fillStyle = col;
-      ctx.fillText(label, x + 6, y - 1);
+      ctx.fillText(label, x + padX, y - 2);
       if (isSelected) drawHandle(x, y);
     }
 
@@ -1142,7 +1393,7 @@
       }
     }
 
-    // Overlay Indicators (Multiple MA, BB, VWAP supported)
+    // Overlay Indicators
     const closes = dispBars.map(c => c.c);
     if (closes.length) {
       st.activeIndicators.forEach(ind => {
@@ -1432,15 +1683,176 @@
     }
   }
 
+  // ---- Capture & Download Gambar Chart (High-Res PNG + Share) ----
+  function captureChartImage() {
+    closeAllPopovers();
+    if (!canvas || width <= 0 || height <= 0) return;
+
+    const prevSelected = st.selectedId;
+    const prevCrosshair = st.crosshair;
+    st.selectedId = null;
+    st.crosshair = null;
+    renderCanvas();
+
+    const dpr = Math.max(2, window.devicePixelRatio || 2);
+    const headerH = 34;
+    const outW = Math.round(width * dpr);
+    const outH = Math.round((height + headerH) * dpr);
+
+    const outCanvas = document.createElement('canvas');
+    outCanvas.width = outW;
+    outCanvas.height = outH;
+    const octx = outCanvas.getContext('2d');
+    octx.scale(dpr, dpr);
+
+    // Top Header Banner pada hasil capture
+    octx.fillStyle = '#0f172a';
+    octx.fillRect(0, 0, width, headerH);
+    octx.strokeStyle = '#1e293b';
+    octx.lineWidth = 1;
+    octx.beginPath();
+    octx.moveTo(0, headerH - 0.5);
+    octx.lineTo(width, headerH - 0.5);
+    octx.stroke();
+
+    // Badge CHART-Z
+    octx.fillStyle = '#38bdf8';
+    octx.fillRect(8, 8, 56, 18);
+    octx.fillStyle = '#090d16';
+    octx.font = 'bold 9.5px sans-serif';
+    octx.fillText('CHART-Z', 14, 20);
+
+    // Pair & Timeframe
+    octx.fillStyle = '#f8fafc';
+    octx.font = 'bold 12px sans-serif';
+    const pairTitle = `${st.symbol} • ${st.tf.toUpperCase()}`;
+    octx.fillText(pairTitle, 72, 21);
+
+    // Indikator aktif ringkas
+    const indSummary = st.activeIndicators.slice(0, 3).map(formatIndicatorTitle).join(' ');
+    if (indSummary && width > 320) {
+      const pairW = octx.measureText(pairTitle).width;
+      octx.fillStyle = '#94a3b8';
+      octx.font = '9.5px monospace';
+      octx.fillText(indSummary, 82 + pairW, 20.5);
+    }
+
+    // Harga Bid & Timestamp kanan
+    const bidStr = st.bid > 0 ? `Bid: ${fmtPrice(st.bid)}` : '';
+    const nowDt = new Date();
+    const timeStr = `${String(nowDt.getHours()).padStart(2, '0')}:${String(nowDt.getMinutes()).padStart(2, '0')}`;
+    octx.textAlign = 'right';
+    octx.fillStyle = '#38bdf8';
+    octx.font = 'bold 11.5px monospace';
+    octx.fillText(bidStr, width - 48, 21);
+    octx.fillStyle = '#64748b';
+    octx.font = '10px monospace';
+    octx.fillText(timeStr, width - 8, 21);
+    octx.textAlign = 'left';
+
+    // Tempelkan canvas chart utama
+    octx.drawImage(canvas, 0, headerH, width, height);
+
+    // Watermark halus di pojok kanan bawah area chart utama
+    const { w, mainH } = getLayoutMetrics();
+    const wmText = 'Chart-Z • Trader Receh';
+    octx.font = 'bold 9px sans-serif';
+    const wmW = octx.measureText(wmText).width + 12;
+    const wmX = Math.max(6, w - wmW - 6);
+    const wmY = headerH + mainH - 20;
+    octx.fillStyle = 'rgba(15, 23, 42, 0.72)';
+    octx.fillRect(wmX, wmY, wmW, 15);
+    octx.fillStyle = 'rgba(148, 163, 184, 0.85)';
+    octx.fillText(wmText, wmX + 6, wmY + 10.5);
+
+    // Kembalikan state seleksi & crosshair
+    st.selectedId = prevSelected;
+    st.crosshair = prevCrosshair;
+    renderCanvas();
+
+    const stamp = `${nowDt.getFullYear()}${String(nowDt.getMonth() + 1).padStart(2, '0')}${String(nowDt.getDate()).padStart(2, '0')}_${String(nowDt.getHours()).padStart(2, '0')}${String(nowDt.getMinutes()).padStart(2, '0')}${String(nowDt.getSeconds()).padStart(2, '0')}`;
+    const fileName = `ChartZ_${st.symbol}_${st.tf.toUpperCase()}_${stamp}.png`;
+    const dataUrl = outCanvas.toDataURL('image/png');
+
+    // Trigger auto-download file PNG
+    const triggerDownload = () => {
+      const a = document.createElement('a');
+      a.href = dataUrl;
+      a.download = fileName;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+    };
+    triggerDownload();
+
+    // Tampilkan modal preview agar mudah di-share atau long-press simpan di HP
+    outCanvas.toBlob(blob => {
+      openCapturePreviewModal(dataUrl, blob, fileName, triggerDownload);
+    }, 'image/png');
+  }
+
+  function openCapturePreviewModal(dataUrl, blob, fileName, triggerDownloadFn) {
+    let modal = document.getElementById('alu-ct-cap-modal');
+    if (modal) modal.remove();
+
+    modal = document.createElement('div');
+    modal.id = 'alu-ct-cap-modal';
+    modal.style.cssText = 'position:fixed;inset:0;z-index:99999;background:rgba(2,6,23,0.88);display:flex;align-items:center;justify-content:center;padding:14px;font-family:sans-serif;';
+    modal.innerHTML = `
+      <div style="width:100%;max-width:420px;background:#0f172a;border:1px solid #334155;border-radius:16px;padding:12px;color:#f8fafc;box-shadow:0 20px 44px rgba(0,0,0,0.75);display:flex;flex-direction:column;gap:10px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;">
+          <div>
+            <strong style="font-size:13px;color:#34d399;">📷 Capture Chart Siap</strong>
+            <div style="font-size:10px;color:#94a3b8;font-family:monospace;">${fileName}</div>
+          </div>
+          <button id="alu-cap-close" style="background:#1e293b;color:#fff;border:none;border-radius:8px;padding:5px 10px;font-weight:700;">✕</button>
+        </div>
+
+        <div style="border:1px solid #1e293b;border-radius:10px;overflow:hidden;background:#090d16;max-height:55vh;display:flex;align-items:center;justify-content:center;">
+          <img src="${dataUrl}" alt="${fileName}" style="width:100%;height:auto;max-height:55vh;object-fit:contain;display:block;">
+        </div>
+
+        <div style="font-size:10px;color:#94a3b8;text-align:center;">
+          File otomatis diunduh. Jika di HP belum tersimpan, tekan tombol Download atau tahan gambar di atas.
+        </div>
+
+        <div style="display:flex;gap:8px;">
+          <button id="alu-cap-dl" style="flex:1;padding:9px;border-radius:9px;border:none;background:#10b981;color:#052e16;font-weight:800;font-size:12px;">⬇ Download PNG</button>
+          <button id="alu-cap-share" style="flex:1;padding:9px;border-radius:9px;border:1px solid #38bdf8;background:#1e293b;color:#38bdf8;font-weight:800;font-size:12px;">📤 Share / Kirim</button>
+        </div>
+      </div>
+    `;
+    document.body.appendChild(modal);
+
+    modal.onclick = e => { if (e.target === modal) modal.remove(); };
+    modal.querySelector('#alu-cap-close').onclick = () => modal.remove();
+    modal.querySelector('#alu-cap-dl').onclick = triggerDownloadFn;
+    modal.querySelector('#alu-cap-share').onclick = async () => {
+      try {
+        if (blob && navigator.share) {
+          const file = new File([blob], fileName, { type: 'image/png' });
+          if (!navigator.canShare || navigator.canShare({ files: [file] })) {
+            await navigator.share({
+              files: [file],
+              title: `${st.symbol} ${st.tf.toUpperCase()} - Chart-Z`,
+            });
+            return;
+          }
+        }
+      } catch (e) {}
+      triggerDownloadFn();
+    };
+  }
+
   // ---- Hit Test untuk Seleksi Tool & Handle Dinamis ----
   function hitTestDrawing(x, y, vr) {
     const list = getDrawings();
     for (let i = list.length - 1; i >= 0; i--) {
       const d = list[i];
-      if (d.type === 'long' || d.type === 'short') {
+      if (d.type === 'long' || d.type === 'short' || d.type === 'forecast') {
         const x1 = timeToX(d.t1, vr), x2 = timeToX(d.t2, vr);
         const left = Math.min(x1, x2);
-        const right = Math.max(x1, x2, left + 36);
+        const right = Math.max(x1, x2, left + 95);
         const midX = (left + right) / 2;
         const yEntry = priceToY(d.p1, vr);
         const yTp = priceToY(d.p2, vr);
@@ -1456,9 +1868,9 @@
         if (x >= left - 8 && x <= right + 8 && y >= minY && y <= maxY) {
           return { item: d, handle: 'move' };
         }
-      } else if (d.type === 'hline') {
+      } else if (d.type === 'hline' || d.type === 'hray') {
         if (Math.abs(priceToY(d.p1, vr) - y) < 16) return { item: d, handle: 'move' };
-      } else if (d.type === 'vline') {
+      } else if (d.type === 'vline' || d.type === 'cyclical') {
         if (Math.abs(timeToX(d.t1, vr) - x) < 16) return { item: d, handle: 'move' };
       } else {
         const x1 = timeToX(d.t1, vr), y1 = priceToY(d.p1, vr);
@@ -1474,7 +1886,7 @@
     return null;
   }
 
-  // ---- 1:1 Dynamic Pointer Events (Smooth Pan, Pinch Zoom & Axis Zoom) ----
+  // ---- 1:1 Natural Pointer Events ----
   function bindCanvasEvents() {
     const pointers = new Map();
     let dragging = false;
@@ -1496,7 +1908,6 @@
       pointers.set(ev.pointerId, pos);
       try { canvas.setPointerCapture(ev.pointerId); } catch (e) {}
 
-      // 2-jari pinch zoom
       if (pointers.size === 2) {
         const pts = Array.from(pointers.values());
         pinchStartDist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
@@ -1509,7 +1920,6 @@
       const now = Date.now();
       const zone = pos.x >= w ? 'price' : pos.y >= totalH ? 'time' : 'main';
 
-      // Double-tap pada Price Axis atau Time Axis untuk Auto-Reset Zoom
       if (now - lastTapTime < 280 && lastTapZone === zone) {
         if (zone === 'price') {
           st.priceScaleZoom = 1;
@@ -1533,7 +1943,6 @@
       startY = pos.y;
       st.crosshair = { x: pos.x, y: pos.y };
 
-      // 1. Sentuh pinggir kanan (Price Axis) -> Vertical Zoom In/Out
       if (pos.x >= w) {
         dragMode = 'zoom_price';
         st.activeAxisDrag = 'price';
@@ -1542,7 +1951,6 @@
         return;
       }
 
-      // 2. Sentuh bagian bawah (Time Axis) -> Horizontal Zoom In/Out
       if (pos.y >= totalH) {
         dragMode = 'zoom_time';
         st.activeAxisDrag = 'time';
@@ -1554,6 +1962,9 @@
       const vr = getVisibleRange();
       const t = xToTime(pos.x, vr);
       const p = yToPrice(pos.y, vr);
+
+      const singleTapTools = ['hline', 'hray', 'vline', 'cyclical', 'crossline'];
+      const textPromptTools = ['text', 'callout', 'note', 'pricenote', 'pin', 'flag', 'arrowup', 'arrowdown'];
 
       if (st.tool === 'cursor') {
         const hit = hitTestDrawing(pos.x, pos.y, vr);
@@ -1570,8 +1981,18 @@
           startPriceSpan = vr.maxP - vr.minP;
           updateSelectionToolbar();
         }
-      } else if (st.tool === 'hline') {
-        const item = { id: 'd-' + Date.now(), type: 'hline', p1: p, color: st.color, label: '' };
+      } else if (singleTapTools.includes(st.tool)) {
+        const item = {
+          id: 'd-' + Date.now(),
+          type: st.tool,
+          t1: t,
+          p1: p,
+          color: st.color,
+          lineWidth: st.lineWidth,
+          lineStyle: st.lineStyle,
+          fontSize: st.fontSize,
+          label: '',
+        };
         getDrawings().push(item);
         st.selectedId = item.id;
         st.tool = 'cursor';
@@ -1579,19 +2000,22 @@
         updateSelectionToolbar();
         scheduleSaveDrawings();
         dragging = false;
-      } else if (st.tool === 'vline') {
-        const item = { id: 'd-' + Date.now(), type: 'vline', t1: t, color: st.color, label: '' };
-        getDrawings().push(item);
-        st.selectedId = item.id;
-        st.tool = 'cursor';
-        updateToolButtons();
-        updateSelectionToolbar();
-        scheduleSaveDrawings();
-        dragging = false;
-      } else if (st.tool === 'text' || st.tool === 'callout') {
-        const txt = prompt('Masukkan teks / nama catatan:', st.tool === 'callout' ? 'Key Level' : 'OB / Liquidity');
+      } else if (textPromptTools.includes(st.tool)) {
+        const defaultTxt = st.tool === 'callout' || st.tool === 'pricenote' ? 'Key Level'
+          : st.tool === 'arrowup' ? 'Buy' : st.tool === 'arrowdown' ? 'Sell' : 'OB / Liquidity';
+        const txt = prompt('Masukkan teks / nama catatan:', defaultTxt);
         if (txt) {
-          const item = { id: 'd-' + Date.now(), type: st.tool, t1: t, p1: p, label: txt, text: txt, color: st.color };
+          const item = {
+            id: 'd-' + Date.now(),
+            type: st.tool,
+            t1: t,
+            p1: p,
+            label: txt,
+            text: txt,
+            color: st.color,
+            lineWidth: st.lineWidth,
+            fontSize: st.fontSize,
+          };
           getDrawings().push(item);
           st.selectedId = item.id;
           updateSelectionToolbar();
@@ -1604,8 +2028,8 @@
         dragMode = 'draw';
         const tfMs = TF_MS[st.tf] || 900e3;
         const defaultWidthT = tfMs * 12;
-        const pip = meta().pip || 0.01;
-        const deltaP = pip * 25;
+        const pipUnit = getPipUnit();
+        const deltaP = pipUnit * 35;
         st.draft = {
           id: 'd-' + Date.now(),
           type: st.tool,
@@ -1613,8 +2037,13 @@
           p1: p,
           t2: t + defaultWidthT,
           p2: st.tool === 'short' ? p - deltaP * 2 : p + deltaP * 2,
-          sl: st.tool === 'long' ? p - deltaP : st.tool === 'short' ? p + deltaP : undefined,
+          sl: (st.tool === 'long' || st.tool === 'forecast') ? p - deltaP : st.tool === 'short' ? p + deltaP : undefined,
+          fibLevels: st.tool.startsWith('fib') ? JSON.parse(JSON.stringify(defaultFibLevels)) : undefined,
           color: st.color,
+          lineWidth: st.lineWidth,
+          lineStyle: st.lineStyle,
+          fontSize: st.fontSize,
+          showEndpointPrices: st.showEndpointPrices,
           label: '',
         };
       }
@@ -1623,9 +2052,7 @@
 
     canvas.addEventListener('pointermove', ev => {
       const pos = getPos(ev);
-      if (pointers.has(ev.pointerId)) {
-        pointers.set(ev.pointerId, pos);
-      }
+      if (pointers.has(ev.pointerId)) pointers.set(ev.pointerId, pos);
 
       if (pointers.size === 2 && pinchStartDist > 0) {
         const pts = Array.from(pointers.values());
@@ -1653,7 +2080,7 @@
 
       if (dragMode === 'zoom_time') {
         const dx = pos.x - startX;
-        const factor = Math.exp(-dx * 0.0085);
+        const factor = Math.exp(dx * 0.0085);
         st.barWidth = Math.max(2, Math.min(42, startBarW * factor));
         renderCanvas();
         return;
@@ -1663,7 +2090,10 @@
         const dx = pos.x - startX;
         const dy = pos.y - startY;
         const visibleBars = Math.max(6, w / st.barWidth);
-        st.rightOffset = Math.max(-visibleBars * 0.85, Math.min(st.candles.length + visibleBars * 0.4, startOffset + dx / st.barWidth));
+        st.rightOffset = Math.max(
+          -visibleBars * 0.4,
+          Math.min(st.candles.length + visibleBars * 0.85, startOffset - dx / st.barWidth)
+        );
         st.pricePanOffset = startPricePan + (dy / mainH) * startPriceSpan;
         renderCanvas();
         return;
@@ -1673,9 +2103,9 @@
       if (dragMode === 'draw' && st.draft) {
         st.draft.t2 = xToTime(pos.x, vr);
         st.draft.p2 = yToPrice(pos.y, vr);
-        if (st.draft.type === 'long' || st.draft.type === 'short') {
-          const risk = Math.max(Math.abs(st.draft.p2 - st.draft.p1) * 0.5, meta().pip * 5);
-          st.draft.sl = st.draft.type === 'long' ? st.draft.p1 - risk : st.draft.p1 + risk;
+        if (st.draft.type === 'long' || st.draft.type === 'short' || st.draft.type === 'forecast') {
+          const risk = Math.max(Math.abs(st.draft.p2 - st.draft.p1) * 0.5, getPipUnit() * 10);
+          st.draft.sl = st.draft.type === 'short' ? st.draft.p1 + risk : st.draft.p1 - risk;
         }
       } else if (moveOrig) {
         const d = getDrawings().find(item => item.id === moveOrig.id);
@@ -1692,18 +2122,14 @@
             if (d.t1 != null) d.t1 = moveOrig.t1 + dt;
             if (d.t2 != null) d.t2 = moveOrig.t2 + dt;
           } else if (dragMode === 'h1') {
-            d.t1 = curT;
-            d.p1 = curP;
+            d.t1 = curT; d.p1 = curP;
           } else if (dragMode === 'h2') {
-            d.t2 = curT;
-            d.p2 = curP;
+            d.t2 = curT; d.p2 = curP;
           } else if (dragMode === 'pos_left') {
-            if (moveOrig.t1 <= moveOrig.t2) d.t1 = curT;
-            else d.t2 = curT;
+            if (moveOrig.t1 <= moveOrig.t2) d.t1 = curT; else d.t2 = curT;
             d.p1 = curP;
           } else if (dragMode === 'pos_right') {
-            if (moveOrig.t2 >= moveOrig.t1) d.t2 = curT;
-            else d.t1 = curT;
+            if (moveOrig.t2 >= moveOrig.t1) d.t2 = curT; else d.t1 = curT;
             d.p1 = curP;
           } else if (dragMode === 'pos_tp') {
             d.p2 = curP;
@@ -1749,6 +2175,117 @@
       st.barWidth = Math.max(2, Math.min(42, st.barWidth * factor));
       renderCanvas();
     }, { passive: false });
+  }
+
+  // ---- Popover Default Style ----
+  function toggleDefaultStylePopover() {
+    const existing = document.getElementById('alu-ct-style-pop');
+    closeAllPopovers();
+    if (existing) return;
+
+    const pop = document.createElement('div');
+    pop.id = 'alu-ct-style-pop';
+    pop.style.cssText = 'position:absolute;bottom:42px;left:8px;z-index:70;background:#0f172a;border:1px solid #334155;border-radius:14px;padding:11px;display:flex;flex-direction:column;gap:9px;width:270px;box-shadow:0 14px 32px rgba(0,0,0,0.75);font-size:11px;color:#f8fafc;';
+
+    const renderPop = () => {
+      pop.innerHTML = `
+        <div style="display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid #1e293b;padding-bottom:5px;">
+          <strong style="color:#38bdf8;">🎨 Style Default Garis & Huruf</strong>
+          <button type="button" id="alu-stp-close" style="background:none;border:none;color:#94a3b8;font-weight:700;">✕</button>
+        </div>
+
+        <div>
+          <div style="color:#94a3b8;margin-bottom:4px;">Ketebalan Garis (Pixel)</div>
+          <div style="display:flex;gap:4px;">
+            ${LINE_WIDTH_PRESETS.map(px => `
+              <button type="button" data-st-lw="${px}" style="flex:1;padding:5px 0;border-radius:6px;border:1px solid ${st.lineWidth === px ? '#38bdf8' : '#334155'};background:${st.lineWidth === px ? '#38bdf8' : '#090d16'};color:${st.lineWidth === px ? '#090d16' : '#e2e8f0'};font-weight:800;font-size:10px;">${px}px</button>
+            `).join('')}
+          </div>
+        </div>
+
+        <div>
+          <div style="color:#94a3b8;margin-bottom:4px;">Jenis Garis</div>
+          <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:5px;">
+            ${[
+              { id: 'solid', label: '━━ Solid' },
+              { id: 'dashed', label: '╌╌ Putus' },
+              { id: 'dotted', label: '···· Titik' },
+            ].map(s => `
+              <button type="button" data-st-ls="${s.id}" style="padding:5px 4px;border-radius:6px;border:1px solid ${st.lineStyle === s.id ? '#38bdf8' : '#334155'};background:${st.lineStyle === s.id ? '#38bdf8' : '#090d16'};color:${st.lineStyle === s.id ? '#090d16' : '#e2e8f0'};font-weight:800;font-size:10px;">${s.label}</button>
+            `).join('')}
+          </div>
+        </div>
+
+        <div>
+          <div style="color:#94a3b8;margin-bottom:4px;">Ukuran Huruf / Teks (Pixel)</div>
+          <div style="display:flex;gap:4px;flex-wrap:wrap;">
+            ${FONT_SIZE_PRESETS.map(fs => `
+              <button type="button" data-st-fs="${fs}" style="padding:4px 7px;border-radius:6px;border:1px solid ${st.fontSize === fs ? '#38bdf8' : '#334155'};background:${st.fontSize === fs ? '#38bdf8' : '#090d16'};color:${st.fontSize === fs ? '#090d16' : '#e2e8f0'};font-weight:800;font-size:10px;">${fs}px</button>
+            `).join('')}
+          </div>
+        </div>
+
+        <div>
+          <div style="color:#94a3b8;margin-bottom:4px;">Warna Default</div>
+          <div style="display:flex;gap:6px;">
+            ${PALETTE.map(c => `<button type="button" data-st-col="${c}" style="width:22px;height:22px;border-radius:50%;border:2px solid ${st.color === c ? '#fff' : '#334155'};background:${c};"></button>`).join('')}
+          </div>
+        </div>
+
+        <label style="display:flex;align-items:center;gap:6px;color:#cbd5e1;cursor:pointer;padding-top:2px;">
+          <input type="checkbox" id="alu-st-endpx" ${st.showEndpointPrices ? 'checked' : ''}>
+          <span>Tampilkan titik harga ujung ke ujung garis</span>
+        </label>
+      `;
+
+      pop.querySelector('#alu-stp-close').onclick = () => pop.remove();
+      pop.querySelectorAll('[data-st-lw]').forEach(b => {
+        b.onclick = () => {
+          st.lineWidth = parseFloat(b.dataset.stLw);
+          saveLocalState();
+          updateStyleBadgeButton();
+          renderPop();
+        };
+      });
+      pop.querySelectorAll('[data-st-ls]').forEach(b => {
+        b.onclick = () => {
+          st.lineStyle = b.dataset.stLs;
+          saveLocalState();
+          updateStyleBadgeButton();
+          renderPop();
+        };
+      });
+      pop.querySelectorAll('[data-st-fs]').forEach(b => {
+        b.onclick = () => {
+          st.fontSize = parseInt(b.dataset.stFs, 10);
+          saveLocalState();
+          updateStyleBadgeButton();
+          renderPop();
+        };
+      });
+      pop.querySelectorAll('[data-st-col]').forEach(b => {
+        b.onclick = () => {
+          st.color = b.dataset.stCol;
+          saveLocalState();
+          updateStyleBadgeButton();
+          renderPop();
+        };
+      });
+      pop.querySelector('#alu-st-endpx').onchange = e => {
+        st.showEndpointPrices = e.target.checked;
+        saveLocalState();
+      };
+    };
+
+    renderPop();
+    document.getElementById('alu-ct-root').appendChild(pop);
+  }
+
+  function updateStyleBadgeButton() {
+    const btn = document.getElementById('alu-ct-stylebtn');
+    if (!btn) return;
+    const sym = st.lineStyle === 'dashed' ? '╌' : st.lineStyle === 'dotted' ? '···' : '━';
+    btn.innerHTML = `<span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:${st.color};"></span><span>${st.lineWidth}px ${sym}</span>`;
   }
 
   // ---- Indicator Settings Modal ----
@@ -1935,25 +2472,67 @@
     let modal = document.getElementById('alu-ct-edit-modal');
     if (modal) modal.remove();
 
-    const isPos = d.type === 'long' || d.type === 'short';
+    const isPos = d.type === 'long' || d.type === 'short' || d.type === 'forecast';
+    const isFib = d.type.startsWith('fib');
+    const isLineTool = ['trend', 'ray', 'extline', 'infoline', 'angle', 'arrow', 'sineline'].includes(d.type);
     const hasP1 = d.p1 != null;
     const hasP2 = d.p2 != null && !isPos;
 
+    if (isFib && (!Array.isArray(d.fibLevels) || !d.fibLevels.length)) {
+      d.fibLevels = JSON.parse(JSON.stringify(defaultFibLevels));
+    }
+
+    let pickedWidth = Number(d.lineWidth) || 1.5;
+    let pickedStyle = d.lineStyle || (d.dashed ? 'dashed' : 'solid');
+    let pickedFontSize = Number(d.fontSize) || 11;
+    let pickedColor = d.color || '#38bdf8';
+
     modal = document.createElement('div');
     modal.id = 'alu-ct-edit-modal';
-    modal.style.cssText = 'position:fixed;inset:0;z-index:99999;background:rgba(2,6,23,0.85);display:flex;align-items:center;justify-content:center;padding:16px;font-family:sans-serif;';
+    modal.style.cssText = 'position:fixed;inset:0;z-index:99999;background:rgba(2,6,23,0.85);display:flex;align-items:center;justify-content:center;padding:14px;font-family:sans-serif;';
     modal.innerHTML = `
-      <div style="width:100%;max-width:340px;background:#0f172a;border:1px solid #334155;border-radius:16px;padding:14px;color:#f8fafc;box-shadow:0 20px 40px rgba(0,0,0,0.6);">
+      <div style="width:100%;max-width:365px;max-height:88vh;overflow-y:auto;background:#0f172a;border:1px solid #334155;border-radius:16px;padding:14px;color:#f8fafc;box-shadow:0 20px 40px rgba(0,0,0,0.65);">
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;border-bottom:1px solid #1e293b;padding-bottom:8px;">
           <strong style="font-size:13px;color:#38bdf8;">✎ Edit Tool (${d.type.toUpperCase()})</strong>
           <button id="alu-ed-close" style="background:#1e293b;color:#fff;border:none;border-radius:6px;padding:4px 9px;font-weight:700;">✕</button>
         </div>
 
-        <div style="display:flex;flex-direction:column;gap:8px;font-size:11px;">
+        <div style="display:flex;flex-direction:column;gap:9px;font-size:11px;">
           <div>
-            <label style="color:#94a3b8;display:block;margin-bottom:3px;">Nama / Label Zona</label>
-            <input id="alu-ed-label" type="text" value="${(d.label || d.text || '').replace(/"/g, '&quot;')}" placeholder="Contoh: OB H1 / BSL / Setup Buy..."
+            <label style="color:#94a3b8;display:block;margin-bottom:3px;">Nama / Teks Label</label>
+            <input id="alu-ed-label" type="text" value="${(d.label || d.text || '').replace(/"/g, '&quot;')}" placeholder="Contoh: OB H1 / Trendline / Setup Buy..."
               style="width:100%;box-sizing:border-box;padding:8px 10px;border-radius:8px;border:1px solid #334155;background:#090d16;color:#fff;font-size:12px;">
+          </div>
+
+          <div>
+            <label style="color:#94a3b8;display:block;margin-bottom:4px;">Ketebalan Garis (Pixel)</label>
+            <div style="display:flex;gap:4px;">
+              ${LINE_WIDTH_PRESETS.map(px => `
+                <button type="button" class="alu-ed-lw" data-lw="${px}" style="flex:1;padding:6px 0;border-radius:7px;border:1px solid ${pickedWidth === px ? '#38bdf8' : '#334155'};background:${pickedWidth === px ? '#38bdf8' : '#090d16'};color:${pickedWidth === px ? '#090d16' : '#e2e8f0'};font-weight:800;font-size:10.5px;">${px}px</button>
+              `).join('')}
+            </div>
+          </div>
+
+          <div>
+            <label style="color:#94a3b8;display:block;margin-bottom:4px;">Jenis Garis</label>
+            <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:5px;">
+              ${[
+                { id: 'solid', label: '━━ Solid' },
+                { id: 'dashed', label: '╌╌ Putus-putus' },
+                { id: 'dotted', label: '···· Titik-titik' },
+              ].map(s => `
+                <button type="button" class="alu-ed-ls" data-ls="${s.id}" style="padding:6px 4px;border-radius:7px;border:1px solid ${pickedStyle === s.id ? '#38bdf8' : '#334155'};background:${pickedStyle === s.id ? '#38bdf8' : '#090d16'};color:${pickedStyle === s.id ? '#090d16' : '#e2e8f0'};font-weight:800;font-size:10.5px;">${s.label}</button>
+              `).join('')}
+            </div>
+          </div>
+
+          <div>
+            <label style="color:#94a3b8;display:block;margin-bottom:4px;">Ukuran Huruf / Teks (Pixel)</label>
+            <div style="display:flex;gap:4px;flex-wrap:wrap;">
+              ${FONT_SIZE_PRESETS.map(fs => `
+                <button type="button" class="alu-ed-fs" data-fs="${fs}" style="flex:1;min-width:36px;padding:5px 0;border-radius:7px;border:1px solid ${pickedFontSize === fs ? '#38bdf8' : '#334155'};background:${pickedFontSize === fs ? '#38bdf8' : '#090d16'};color:${pickedFontSize === fs ? '#090d16' : '#e2e8f0'};font-weight:800;font-size:10.5px;">${fs}px</button>
+              `).join('')}
+            </div>
           </div>
 
           ${isPos ? `
@@ -1974,40 +2553,137 @@
           ` : hasP1 ? `
             <div style="display:grid;grid-template-columns:${hasP2 ? '1fr 1fr' : '1fr'};gap:6px;">
               <div>
-                <label style="color:#94a3b8;display:block;margin-bottom:2px;">Harga 1</label>
+                <label style="color:#94a3b8;display:block;margin-bottom:2px;">Titik Harga 1 (Ujung Awal)</label>
                 <input id="alu-ed-p1" type="number" step="any" value="${d.p1}" style="width:100%;box-sizing:border-box;padding:6px;border-radius:6px;border:1px solid #334155;background:#090d16;color:#fff;font-family:monospace;">
               </div>
               ${hasP2 ? `
                 <div>
-                  <label style="color:#94a3b8;display:block;margin-bottom:2px;">Harga 2</label>
+                  <label style="color:#94a3b8;display:block;margin-bottom:2px;">Titik Harga 2 (Ujung Akhir)</label>
                   <input id="alu-ed-p2" type="number" step="any" value="${d.p2}" style="width:100%;box-sizing:border-box;padding:6px;border-radius:6px;border:1px solid #334155;background:#090d16;color:#fff;font-family:monospace;">
                 </div>
               ` : ''}
             </div>
           ` : ''}
 
-          <div>
-            <label style="color:#94a3b8;display:block;margin-bottom:4px;">Warna & Gaya Garis</label>
-            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
-              <div style="display:flex;gap:6px;">
-                ${PALETTE.map(c => `<button type="button" class="alu-ed-col" data-c="${c}" style="width:22px;height:22px;border-radius:50%;border:2px solid ${(d.color || '#38bdf8') === c ? '#fff' : '#334155'};background:${c};"></button>`).join('')}
+          ${isLineTool ? `
+            <label style="display:flex;align-items:center;gap:6px;color:#38bdf8;font-weight:700;cursor:pointer;">
+              <input id="alu-ed-endpx" type="checkbox" ${d.showEndpointPrices !== false ? 'checked' : ''}>
+              <span>Tampilkan Titik Harga di Kedua Ujung Garis</span>
+            </label>
+          ` : ''}
+
+          ${isFib ? `
+            <div style="border-top:1px solid #1e293b;padding-top:8px;">
+              <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:5px;">
+                <label style="color:#38bdf8;font-weight:700;">Atur Level Fibonacci (0.50, 0.60, dll.)</label>
               </div>
-              <label style="display:flex;align-items:center;gap:4px;color:#cbd5e1;cursor:pointer;">
-                <input id="alu-ed-dash" type="checkbox" ${d.dashed ? 'checked' : ''}> Dashed
-              </label>
+              <div id="alu-fib-rows" style="display:flex;flex-direction:column;gap:5px;max-height:155px;overflow-y:auto;padding-right:2px;"></div>
+              <div style="display:flex;gap:6px;margin-top:6px;">
+                <input id="alu-fib-newval" type="number" step="0.001" placeholder="Tambah level (cth: 0.60 / 0.705)"
+                  style="flex:1;padding:6px 8px;border-radius:7px;border:1px solid #334155;background:#090d16;color:#fff;font-family:monospace;">
+                <button type="button" id="alu-fib-addbtn" style="padding:6px 10px;border-radius:7px;border:none;background:#1e293b;color:#38bdf8;font-weight:800;">+ Level</button>
+              </div>
+            </div>
+          ` : ''}
+
+          <div>
+            <label style="color:#94a3b8;display:block;margin-bottom:4px;">Warna</label>
+            <div style="display:flex;gap:7px;">
+              ${PALETTE.map(c => `<button type="button" class="alu-ed-col" data-c="${c}" style="width:23px;height:23px;border-radius:50%;border:2px solid ${pickedColor === c ? '#fff' : '#334155'};background:${c};"></button>`).join('')}
             </div>
           </div>
 
           <div style="display:flex;gap:8px;margin-top:6px;">
-            <button id="alu-ed-save" style="flex:1;padding:8px;border-radius:8px;border:none;background:#38bdf8;color:#090d16;font-weight:800;font-size:12px;">Simpan</button>
-            <button id="alu-ed-del" style="padding:8px 12px;border-radius:8px;border:1px solid #7f1d1d;background:#450a0a;color:#fca5a5;font-weight:700;font-size:12px;">Hapus</button>
+            <button id="alu-ed-save" style="flex:1;padding:9px;border-radius:8px;border:none;background:#38bdf8;color:#090d16;font-weight:800;font-size:12px;">Simpan</button>
+            <button id="alu-ed-del" style="padding:9px 12px;border-radius:8px;border:1px solid #7f1d1d;background:#450a0a;color:#fca5a5;font-weight:700;font-size:12px;">Hapus</button>
           </div>
         </div>
       </div>
     `;
     document.body.appendChild(modal);
 
-    let pickedColor = d.color || '#38bdf8';
+    modal.querySelectorAll('.alu-ed-lw').forEach(btn => {
+      btn.onclick = () => {
+        pickedWidth = parseFloat(btn.dataset.lw);
+        modal.querySelectorAll('.alu-ed-lw').forEach(b => {
+          const act = parseFloat(b.dataset.lw) === pickedWidth;
+          b.style.borderColor = act ? '#38bdf8' : '#334155';
+          b.style.background = act ? '#38bdf8' : '#090d16';
+          b.style.color = act ? '#090d16' : '#e2e8f0';
+        });
+      };
+    });
+
+    modal.querySelectorAll('.alu-ed-ls').forEach(btn => {
+      btn.onclick = () => {
+        pickedStyle = btn.dataset.ls;
+        modal.querySelectorAll('.alu-ed-ls').forEach(b => {
+          const act = b.dataset.ls === pickedStyle;
+          b.style.borderColor = act ? '#38bdf8' : '#334155';
+          b.style.background = act ? '#38bdf8' : '#090d16';
+          b.style.color = act ? '#090d16' : '#e2e8f0';
+        });
+      };
+    });
+
+    modal.querySelectorAll('.alu-ed-fs').forEach(btn => {
+      btn.onclick = () => {
+        pickedFontSize = parseInt(btn.dataset.fs, 10);
+        modal.querySelectorAll('.alu-ed-fs').forEach(b => {
+          const act = parseInt(b.dataset.fs, 10) === pickedFontSize;
+          b.style.borderColor = act ? '#38bdf8' : '#334155';
+          b.style.background = act ? '#38bdf8' : '#090d16';
+          b.style.color = act ? '#090d16' : '#e2e8f0';
+        });
+      };
+    });
+
+    if (isFib) {
+      const renderFibRows = () => {
+        const box = modal.querySelector('#alu-fib-rows');
+        box.innerHTML = d.fibLevels.map((lv, idx) => `
+          <div style="display:flex;align-items:center;gap:6px;background:#090d16;border:1px solid #1e293b;padding:4px 7px;border-radius:7px;">
+            <input type="checkbox" data-fib-chk="${idx}" ${lv.enabled !== false ? 'checked' : ''}>
+            <input type="number" step="0.001" data-fib-num="${idx}" value="${lv.ratio}"
+              style="width:74px;padding:4px 6px;border-radius:5px;border:1px solid #334155;background:#0f172a;color:#fff;font-family:monospace;">
+            <input type="color" data-fib-col="${idx}" value="${lv.color || '#38bdf8'}"
+              style="width:26px;height:22px;border:none;background:none;padding:0;">
+            <button type="button" data-fib-rm="${idx}" style="margin-left:auto;background:none;border:none;color:#f87171;font-weight:700;">✕</button>
+          </div>
+        `).join('');
+
+        box.querySelectorAll('[data-fib-chk]').forEach(el => {
+          el.onchange = () => { d.fibLevels[Number(el.dataset.fibChk)].enabled = el.checked; };
+        });
+        box.querySelectorAll('[data-fib-num]').forEach(el => {
+          el.onchange = () => {
+            const v = parseFloat(el.value);
+            if (Number.isFinite(v)) d.fibLevels[Number(el.dataset.fibNum)].ratio = v;
+          };
+        });
+        box.querySelectorAll('[data-fib-col]').forEach(el => {
+          el.onchange = () => { d.fibLevels[Number(el.dataset.fibCol)].color = el.value; };
+        });
+        box.querySelectorAll('[data-fib-rm]').forEach(el => {
+          el.onclick = () => {
+            d.fibLevels.splice(Number(el.dataset.fibRm), 1);
+            renderFibRows();
+          };
+        });
+      };
+      renderFibRows();
+
+      modal.querySelector('#alu-fib-addbtn').onclick = () => {
+        const inp = modal.querySelector('#alu-fib-newval');
+        const val = parseFloat(inp.value);
+        if (!Number.isFinite(val)) return;
+        d.fibLevels.push({ ratio: val, color: '#38bdf8', enabled: true });
+        d.fibLevels.sort((a, b) => a.ratio - b.ratio);
+        inp.value = '';
+        renderFibRows();
+      };
+    }
+
     modal.querySelectorAll('.alu-ed-col').forEach(btn => {
       btn.onclick = () => {
         pickedColor = btn.dataset.c;
@@ -2029,9 +2705,15 @@
     modal.querySelector('#alu-ed-save').onclick = () => {
       const lbl = modal.querySelector('#alu-ed-label').value.trim();
       d.label = lbl;
-      if (d.type === 'text' || d.type === 'callout') d.text = lbl || 'Note';
+      if (['text', 'callout', 'note', 'pricenote'].includes(d.type)) d.text = lbl || 'Note';
       d.color = pickedColor;
-      d.dashed = modal.querySelector('#alu-ed-dash').checked;
+      d.lineWidth = pickedWidth;
+      d.lineStyle = pickedStyle;
+      d.dashed = pickedStyle !== 'solid';
+      d.fontSize = pickedFontSize;
+
+      const endPxEl = modal.querySelector('#alu-ed-endpx');
+      if (endPxEl) d.showEndpointPrices = endPxEl.checked;
 
       const p1El = modal.querySelector('#alu-ed-p1');
       const p2El = modal.querySelector('#alu-ed-p2');
@@ -2039,6 +2721,11 @@
       if (p1El && Number.isFinite(parseFloat(p1El.value))) d.p1 = parseFloat(p1El.value);
       if (p2El && Number.isFinite(parseFloat(p2El.value))) d.p2 = parseFloat(p2El.value);
       if (slEl && Number.isFinite(parseFloat(slEl.value))) d.sl = parseFloat(slEl.value);
+
+      if (isFib) {
+        defaultFibLevels = JSON.parse(JSON.stringify(d.fibLevels));
+        try { localStorage.setItem(FIB_DEFAULT_KEY, JSON.stringify(defaultFibLevels)); } catch (e) {}
+      }
 
       scheduleSaveDrawings();
       renderCanvas();
@@ -2065,7 +2752,135 @@
     renderCanvas();
   }
 
+  // ---- Bottom-Sheet Drawer Pilihan Tool Gambar + Favorit ----
+  function openToolsDrawer() {
+    closeAllPopovers();
+    let drawer = document.getElementById('alu-ct-tools-drawer');
+    if (drawer) drawer.remove();
+
+    drawer = document.createElement('div');
+    drawer.id = 'alu-ct-tools-drawer';
+    drawer.style.cssText = 'position:fixed;inset:0;z-index:99998;background:rgba(2,6,23,0.78);display:flex;align-items:flex-end;justify-content:center;font-family:sans-serif;';
+    drawer.innerHTML = `
+      <div style="width:100%;max-width:560px;max-height:82vh;background:#111622;border-top:1px solid #334155;border-radius:18px 18px 0 0;padding:10px 12px 18px;display:flex;flex-direction:column;gap:9px;color:#f8fafc;box-shadow:0 -16px 40px rgba(0,0,0,0.75);">
+        <div style="width:36px;height:4px;background:#334155;border-radius:4px;margin:0 auto;"></div>
+        <div style="display:flex;justify-content:space-between;align-items:center;">
+          <strong style="font-size:15px;color:#f8fafc;">✎ Gambar & Alat Analisis</strong>
+          <button id="alu-td-close" style="background:#1e293b;color:#cbd5e1;border:none;border-radius:8px;padding:4px 10px;font-weight:700;">✕</button>
+        </div>
+
+        <input id="alu-td-search" type="text" placeholder="🔍 Cari alat gambar (Fib, Garis Tren, Posisi Pembelian, Persegi...)"
+          style="width:100%;box-sizing:border-box;padding:8px 11px;border-radius:10px;border:1px solid #334155;background:#090d16;color:#fff;font-size:12px;outline:none;">
+
+        <div id="alu-td-cats" style="display:flex;gap:6px;overflow-x:auto;padding-bottom:2px;"></div>
+        <div id="alu-td-grid" style="flex:1;overflow-y:auto;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;padding-bottom:6px;"></div>
+      </div>
+    `;
+    document.body.appendChild(drawer);
+
+    const searchEl = drawer.querySelector('#alu-td-search');
+    const catsEl = drawer.querySelector('#alu-td-cats');
+    const gridEl = drawer.querySelector('#alu-td-grid');
+
+    const renderDrawerCats = () => {
+      catsEl.innerHTML = TOOL_CATEGORIES.map(cat => {
+        const active = st.activeToolCat === cat;
+        return `
+          <button type="button" data-td-cat="${cat}" style="padding:5px 10px;border-radius:8px;border:none;background:${active ? '#38bdf8' : '#1e293b'};color:${active ? '#090d16' : '#cbd5e1'};font-size:11px;font-weight:700;white-space:nowrap;cursor:pointer;">
+            ${cat === 'Favorit' ? '⭐ Favorit' : cat}
+          </button>
+        `;
+      }).join('');
+
+      catsEl.querySelectorAll('[data-td-cat]').forEach(btn => {
+        btn.onclick = () => {
+          st.activeToolCat = btn.dataset.tdCat;
+          renderDrawerCats();
+          renderDrawerGrid();
+        };
+      });
+    };
+
+    const renderDrawerGrid = () => {
+      const q = searchEl.value.trim().toLowerCase();
+      const filtered = DRAWING_TOOLS_CATALOG.filter(t => {
+        if (q) return t.name.toLowerCase().includes(q) || t.cat.toLowerCase().includes(q);
+        if (st.activeToolCat === 'Favorit') return favoriteTools.includes(t.id);
+        return t.cat === st.activeToolCat;
+      });
+
+      if (!filtered.length) {
+        gridEl.innerHTML = `<div style="grid-column:1/-1;text-align:center;padding:24px;color:#64748b;font-size:11px;">Belum ada alat di kategori ini. Ketuk ★ pada alat mana saja untuk menambah ke Favorit.</div>`;
+        return;
+      }
+
+      gridEl.innerHTML = filtered.map(t => {
+        const starred = favoriteTools.includes(t.id);
+        const isCur = st.tool === t.id;
+        return `
+          <div data-td-pick="${t.id}" style="position:relative;background:${isCur ? 'rgba(56,189,248,0.18)' : '#1a202e'};border:1px solid ${isCur ? '#38bdf8' : '#262f42'};border-radius:11px;padding:12px 6px 10px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;text-align:center;cursor:pointer;min-height:68px;">
+            <button type="button" data-td-star="${t.id}" style="position:absolute;top:4px;right:5px;background:none;border:none;font-size:14px;color:${starred ? '#f59e0b' : '#475569'};padding:2px;">★</button>
+            <span style="font-size:18px;line-height:1;">${t.icon}</span>
+            <span style="font-size:10.5px;line-height:1.2;color:#e2e8f0;font-weight:600;">${t.name}</span>
+          </div>
+        `;
+      }).join('');
+
+      gridEl.querySelectorAll('[data-td-star]').forEach(btn => {
+        btn.onclick = e => {
+          e.stopPropagation();
+          const id = btn.dataset.tdStar;
+          if (favoriteTools.includes(id)) {
+            favoriteTools = favoriteTools.filter(x => x !== id);
+          } else {
+            favoriteTools.push(id);
+          }
+          saveFavorites();
+          renderDrawerGrid();
+        };
+      });
+
+      gridEl.querySelectorAll('[data-td-pick]').forEach(card => {
+        card.onclick = e => {
+          if (e.target && e.target.dataset && e.target.dataset.tdStar) return;
+          st.tool = card.dataset.tdPick;
+          updateToolButtons();
+          drawer.remove();
+        };
+      });
+    };
+
+    drawer.onclick = e => { if (e.target === drawer) drawer.remove(); };
+    drawer.querySelector('#alu-td-close').onclick = () => drawer.remove();
+    searchEl.oninput = renderDrawerGrid;
+    renderDrawerCats();
+    renderDrawerGrid();
+  }
+
   // ---- UI DOM & Popover Menus ----
+  function renderFavQuickBar() {
+    const box = document.getElementById('alu-ct-favbar');
+    if (!box) return;
+    box.innerHTML = favoriteTools.map(id => {
+      const t = DRAWING_TOOLS_CATALOG.find(x => x.id === id);
+      if (!t) return '';
+      const active = st.tool === t.id;
+      return `
+        <button type="button" data-fav-tool="${t.id}" style="padding:4px 7px;border-radius:7px;border:1px solid ${active ? '#38bdf8' : '#334155'};background:${active ? '#38bdf8' : '#1e293b'};color:${active ? '#090d16' : '#e2e8f0'};font-size:10px;font-weight:700;white-space:nowrap;display:inline-flex;align-items:center;gap:4px;">
+          <span>${t.icon}</span>
+          <span>${t.name.split(' ')[0]}</span>
+        </button>
+      `;
+    }).join('');
+
+    box.querySelectorAll('[data-fav-tool]').forEach(btn => {
+      btn.onclick = () => {
+        st.tool = st.tool === btn.dataset.favTool ? 'cursor' : btn.dataset.favTool;
+        updateToolButtons();
+      };
+    });
+  }
+
   function renderIndicatorLegend() {
     const box = document.getElementById('alu-ct-indlegend');
     if (!box) return;
@@ -2119,12 +2934,13 @@
       curBtn.style.background = active ? '#38bdf8' : 'rgba(30,41,59,0.9)';
       curBtn.style.color = active ? '#090d16' : '#e2e8f0';
     }
-    document.querySelectorAll('.alu-ct-grpbtn').forEach(btn => {
-      const grp = TOOL_GROUPS.find(g => g.id === btn.dataset.grp);
-      const isMatch = grp && grp.items.some(it => it.id === st.tool);
-      btn.style.background = isMatch ? '#38bdf8' : 'rgba(30,41,59,0.9)';
-      btn.style.color = isMatch ? '#090d16' : '#e2e8f0';
-    });
+    const penBtn = document.getElementById('alu-ct-pencil-btn');
+    if (penBtn) {
+      const active = st.tool !== 'cursor';
+      penBtn.style.background = active ? '#38bdf8' : '#1e293b';
+      penBtn.style.color = active ? '#090d16' : '#38bdf8';
+    }
+    renderFavQuickBar();
   }
 
   function updateSelectionToolbar() {
@@ -2134,7 +2950,7 @@
   }
 
   function closeAllPopovers() {
-    ['alu-ct-ind-pop', 'alu-ct-type-pop', 'alu-ct-grp-pop'].forEach(id => {
+    ['alu-ct-ind-pop', 'alu-ct-type-pop', 'alu-ct-style-pop'].forEach(id => {
       const el = document.getElementById(id);
       if (el) el.remove();
     });
@@ -2207,58 +3023,18 @@
       `;
 
       pop.querySelectorAll('[data-add-ind]').forEach(btn => {
-        btn.onclick = () => {
-          addIndicatorInstance(btn.dataset.addInd);
-          renderPopContent();
-        };
+        btn.onclick = () => { addIndicatorInstance(btn.dataset.addInd); renderPopContent(); };
       });
       pop.querySelectorAll('[data-cfg-ind]').forEach(btn => {
-        btn.onclick = () => {
-          const uid = btn.dataset.cfgInd;
-          closeAllPopovers();
-          openIndicatorSettingsModal(uid);
-        };
+        btn.onclick = () => { const uid = btn.dataset.cfgInd; closeAllPopovers(); openIndicatorSettingsModal(uid); };
       });
       pop.querySelectorAll('[data-del-ind]').forEach(btn => {
-        btn.onclick = () => {
-          removeIndicatorInstance(btn.dataset.delInd);
-          renderPopContent();
-        };
+        btn.onclick = () => { removeIndicatorInstance(btn.dataset.delInd); renderPopContent(); };
       });
     };
 
     renderPopContent();
     document.getElementById('alu-ct-root').appendChild(pop);
-  }
-
-  function toggleToolGroupPopover(grpId) {
-    const existing = document.getElementById('alu-ct-grp-pop');
-    const prevGrp = existing ? existing.dataset.grp : '';
-    closeAllPopovers();
-    if (existing && prevGrp === grpId) return;
-
-    const grp = TOOL_GROUPS.find(g => g.id === grpId);
-    if (!grp) return;
-
-    const pop = document.createElement('div');
-    pop.id = 'alu-ct-grp-pop';
-    pop.dataset.grp = grpId;
-    pop.style.cssText = 'position:absolute;bottom:46px;left:10px;z-index:60;background:#0f172a;border:1px solid #334155;border-radius:12px;padding:6px;display:flex;flex-direction:column;gap:4px;min-width:190px;box-shadow:0 12px 28px rgba(0,0,0,0.7);';
-    pop.innerHTML = grp.items.map(it => `
-      <button data-pick-tool="${it.id}" style="display:flex;align-items:center;gap:8px;padding:8px 10px;border-radius:8px;border:none;background:${st.tool === it.id ? '#38bdf8' : '#090d16'};color:${st.tool === it.id ? '#090d16' : '#f8fafc'};font-size:11.5px;font-weight:700;text-align:left;cursor:pointer;">
-        <span style="width:18px;text-align:center;">${it.icon}</span>
-        <span>${it.label}</span>
-      </button>
-    `).join('');
-    document.getElementById('alu-ct-root').appendChild(pop);
-
-    pop.querySelectorAll('[data-pick-tool]').forEach(btn => {
-      btn.onclick = () => {
-        st.tool = btn.dataset.pickTool;
-        updateToolButtons();
-        closeAllPopovers();
-      };
-    });
   }
 
   function openSymbolModal() {
@@ -2274,7 +3050,7 @@
         <strong style="font-size:15px;color:#38bdf8;">Chart-Z • Pilih Pair FXOpen (<span id="alu-ct-count">0</span>)</strong>
         <button id="alu-ct-close" style="background:#1e293b;color:#fff;border:none;border-radius:8px;padding:6px 12px;font-weight:700;">✕</button>
       </div>
-      <input id="alu-ct-search" type="text" placeholder="Cari 685 pair (XAUUSD, US30, EURJPY, AAPL, BTCUSD)..."
+      <input id="alu-ct-search" type="text" placeholder="Cari pair (XAUUSD, US30, EURJPY, AAPL, BTCUSD)..."
         style="width:100%;box-sizing:border-box;padding:10px 12px;border-radius:10px;border:1px solid #334155;background:#0f172a;color:#fff;font-size:14px;margin-bottom:8px;outline:none;" />
       <div id="alu-ct-cats" style="display:flex;gap:6px;overflow-x:auto;padding-bottom:8px;margin-bottom:6px;">
         ${['FAV', 'ALL', 'METALS', 'FOREX', 'CRYPTO', 'INDICES', 'COMMODITIES', 'STOCKS']
@@ -2289,10 +3065,7 @@
     modal.querySelector('#alu-ct-close').onclick = () => { modal.style.display = 'none'; };
     searchEl.oninput = () => renderSymbolList(searchEl.value, activeCat);
     modal.querySelectorAll('.alu-ct-catbtn').forEach(b => {
-      b.onclick = () => {
-        activeCat = b.dataset.cat;
-        renderSymbolList(searchEl.value, activeCat);
-      };
+      b.onclick = () => { activeCat = b.dataset.cat; renderSymbolList(searchEl.value, activeCat); };
     });
     renderSymbolList('', 'ALL');
   }
@@ -2393,7 +3166,7 @@
             </button>
             ${TFS.map(tf => `<button class="alu-ct-tf" data-tf="${tf}" style="padding:3.5px 6.5px;border-radius:6px;border:none;font-size:10px;text-transform:uppercase;">${tf}</button>`).join('')}
           </div>
-          <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
+          <div style="display:flex;align-items:center;gap:5px;flex-shrink:0;">
             <div style="text-align:right;">
               <div id="alu-ct-bid" style="font-family:monospace;font-weight:800;font-size:12.5px;color:#38bdf8;line-height:1.1;">-</div>
               <div style="font-size:7.5px;display:flex;gap:4px;justify-content:flex-end;">
@@ -2401,6 +3174,7 @@
                 <span id="alu-ct-sync" style="color:#94a3b8;">SYNCED</span>
               </div>
             </div>
+            <button id="alu-ct-capbtn" title="Capture & Download Gambar Chart" style="padding:4px 7px;border-radius:6px;border:1px solid #334155;background:#1e293b;color:#34d399;font-size:11px;font-weight:800;">📷</button>
             <button id="alu-ct-reset" title="Auto Fit" style="padding:4px 6px;border-radius:6px;border:1px solid #334155;background:#1e293b;color:#cbd5e1;font-size:10px;font-weight:700;">Auto</button>
             <button id="alu-ct-fsbtn" title="Fullscreen" style="padding:4px 7px;border-radius:6px;border:1px solid #334155;background:#1e293b;color:#38bdf8;font-size:11px;font-weight:800;">⛶</button>
           </div>
@@ -2410,7 +3184,7 @@
         <div id="alu-ct-wrap" style="flex:1;position:relative;overflow:hidden;">
           <canvas id="alu-ct-canvas" style="display:block;width:100%;height:100%;touch-action:none;"></canvas>
 
-          <!-- Interactive Indicator Legend (Klik untuk Setting / Hapus) -->
+          <!-- Interactive Indicator Legend -->
           <div id="alu-ct-indlegend" style="position:absolute;top:5px;left:6px;z-index:20;display:flex;flex-wrap:wrap;gap:4px;max-width:calc(100% - 76px);"></div>
 
           <!-- Floating Edit/Clone/Delete Toolbar saat Tool Dipilih -->
@@ -2421,18 +3195,19 @@
           </div>
         </div>
 
-        <!-- Grouped Drawing Toolbar -->
-        <div style="display:flex;align-items:center;gap:4px;padding:4px 7px;background:#0f172a;border-top:1px solid #1e293b;overflow-x:auto;">
-          <button id="alu-ct-cursor-btn" style="padding:4px 8px;border-radius:7px;border:1px solid #334155;font-size:11px;font-weight:700;white-space:nowrap;">✛</button>
-          ${TOOL_GROUPS.map(g => `
-            <button class="alu-ct-grpbtn" data-grp="${g.id}" style="padding:4px 7px;border-radius:7px;border:1px solid #334155;font-size:10px;font-weight:700;white-space:nowrap;">
-              ${g.icon} ${g.label} ▴
-            </button>
-          `).join('')}
-          <div style="display:flex;gap:3px;margin-left:3px;">
-            ${PALETTE.slice(0, 4).map(c => `<button class="alu-ct-col" data-col="${c}" style="width:15px;height:15px;border-radius:50%;border:1px solid #475569;background:${c};"></button>`).join('')}
-          </div>
-          <button id="alu-ct-clear" style="margin-left:auto;padding:4px 7px;border-radius:7px;border:1px solid #334155;background:#1e293b;color:#cbd5e1;font-size:10px;white-space:nowrap;">Clear</button>
+        <!-- Toolbar Bawah -->
+        <div style="display:flex;align-items:center;gap:5px;padding:5px 7px;background:#0f172a;border-top:1px solid #1e293b;overflow-x:auto;">
+          <button id="alu-ct-cursor-btn" title="Mode Geser / Seleksi" style="padding:5px 8px;border-radius:7px;border:1px solid #334155;font-size:11px;font-weight:700;white-space:nowrap;">✛</button>
+          <button id="alu-ct-pencil-btn" title="Pilih Alat Gambar & Favorit" style="padding:5px 9px;border-radius:7px;border:1px solid #38bdf8;background:#1e293b;color:#38bdf8;display:inline-flex;align-items:center;gap:4px;font-size:11px;font-weight:800;white-space:nowrap;">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/>
+              <path d="m15 5 4 4"/>
+            </svg>
+            <span>Tool</span>
+          </button>
+          <button id="alu-ct-stylebtn" title="Ukuran Pixel Garis & Huruf / Jenis Garis" style="padding:5px 8px;border-radius:7px;border:1px solid #334155;background:#1e293b;color:#f8fafc;display:inline-flex;align-items:center;gap:4px;font-size:10px;font-weight:700;white-space:nowrap;"></button>
+          <div id="alu-ct-favbar" style="display:flex;align-items:center;gap:4px;overflow-x:auto;"></div>
+          <button id="alu-ct-clear" style="margin-left:auto;padding:5px 7px;border-radius:7px;border:1px solid #334155;background:#1e293b;color:#cbd5e1;font-size:10px;white-space:nowrap;">Clear</button>
         </div>
       </div>
     `;
@@ -2446,6 +3221,9 @@
     document.getElementById('alu-ct-picker').onclick = openSymbolModal;
     document.getElementById('alu-ct-typebtn').onclick = e => toggleChartTypePopover(e.currentTarget);
     document.getElementById('alu-ct-indbtn').onclick = toggleIndicatorsPopover;
+    document.getElementById('alu-ct-capbtn').onclick = captureChartImage;
+    document.getElementById('alu-ct-pencil-btn').onclick = openToolsDrawer;
+    document.getElementById('alu-ct-stylebtn').onclick = toggleDefaultStylePopover;
     document.getElementById('alu-ct-fsbtn').onclick = () => {
       document.body.classList.toggle('alu-chart-fullscreen');
       resizeCanvas();
@@ -2463,19 +3241,6 @@
       updateToolButtons();
       closeAllPopovers();
     };
-    document.querySelectorAll('.alu-ct-grpbtn').forEach(b => {
-      b.onclick = () => toggleToolGroupPopover(b.dataset.grp);
-    });
-    document.querySelectorAll('.alu-ct-col').forEach(b => {
-      b.onclick = () => {
-        st.color = b.dataset.col;
-        saveLocalState();
-        if (st.selectedId) {
-          const d = getDrawings().find(x => x.id === st.selectedId);
-          if (d) { d.color = st.color; scheduleSaveDrawings(); renderCanvas(); }
-        }
-      };
-    });
 
     document.getElementById('alu-ct-editbtn').onclick = openEditToolModal;
     document.getElementById('alu-ct-clonebtn').onclick = cloneSelectedTool;
@@ -2502,6 +3267,8 @@
 
     bindCanvasEvents();
     renderIndicatorLegend();
+    renderFavQuickBar();
+    updateStyleBadgeButton();
     updateTfButtons();
     updateToolButtons();
     updatePriceHeader();
@@ -2520,6 +3287,7 @@
     selectSymbol,
     selectTf,
     reloadDrawings: loadDrawingsFromGitHub,
+    capture: captureChartImage,
   };
 
   window.addEventListener('load', () => setTimeout(mountChartTab, 400));
