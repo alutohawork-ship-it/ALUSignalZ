@@ -11,7 +11,8 @@ const SCRIPTS = [
   'analisa-fix.js',
   'state-fix.js',
   'live-fx-fix.js',
-  'ui-luxury-fix.js'
+  'ui-luxury-fix.js',
+  'live-news-fix.js'
 ];
 
 export default async function middleware(request) {
