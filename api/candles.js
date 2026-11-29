@@ -6,6 +6,7 @@
 import { checkAccess } from '../lib/access.js';
 import { getBidCandles, getBidSnapshot, SYMBOL_MAP as FX_SYMBOL, TF_MAP } from '../lib/fxopen.js';
 import { getNews } from '../lib/news.js';
+import { getCalendar } from '../lib/calendar.js';
 
 export const config = { maxDuration: 60 };
 
@@ -168,13 +169,22 @@ async function handleNews(body, res) {
     const source = String(body.source || '').trim();
     const limit = Math.min(Math.max(parseInt(body.limit, 10) || 20, 1), 50);
     const items = await getNews({ source, limit });
-    return res.status(200).json({ ok: true, data: { items } });
+    return res.status(200).json({ ok: true, items, data: { items } });
   } catch (err) {
     return res.status(200).json({
       ok: true,
       data: { items: [] },
       note: err?.message || 'Gagal memuat berita'
     });
+  }
+}
+
+async function handleCalendar(body, res) {
+  try {
+    const items = await getCalendar({ impact: body.impact, currency: body.currency, limit: body.limit });
+    return res.status(200).json({ ok: true, items });
+  } catch (err) {
+    return res.status(200).json({ ok: false, items: [], reason: String(err.message || err) });
   }
 }
 
@@ -195,6 +205,7 @@ export default async function handler(req, res) {
 
   if (body.mode === 'live') return handleLive(body, res);
   if (body.mode === 'news') return handleNews(body, res);
+  if (body.mode === 'calendar') return handleCalendar(body, res);
 
   const { symbol, interval, limit } = body;
   if (!symbol || !interval) return res.status(400).json({ error: 'Symbol & interval required' });
