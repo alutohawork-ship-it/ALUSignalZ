@@ -57,7 +57,7 @@
 
   // Tempat tampil: tab News di frontend. Tidak ada tab -> tidak tampil di Signal.
   function newsHost() {
-    const sel = ['#tab-news', '#news', '#page-news', '#view-news', '[data-tab="news"]', '[data-page="news"]', '[data-view="news"]'];
+    const sel = ['#newsList', '#tab-news', '#news', '#page-news', '#view-news', '[data-tab="news"]', '[data-page="news"]', '[data-view="news"]'];
     for (const q of sel) { const el = document.querySelector(q); if (el) return el; }
     return null;
   }
