@@ -1,4 +1,4 @@
-// chart-tab-fix.js — Chart-Z Pro v6 (High-Res PNG Capture + Share, Endpoint Price Badges, Pixel Line Width & Font Size, Solid/Dashed/Dotted, Favorites, 1:1 Panning)
+// chart-tab-fix.js — Chart-Z Pro v7 (Clean Header, Auto-Hide Disclaimer, 1-Click Installed Indicators Shortcut, MA OHLC Source, Custom RSI OB/OS, PNG Capture)
 (function () {
   const STATE_KEY = 'alu_chart_z_state_v5';
   const FAV_TOOLS_KEY = 'alu_chart_z_fav_tools_v1';
@@ -14,6 +14,15 @@
     { id: 'bar', label: 'OHLC Bars' },
     { id: 'line', label: 'Line' },
     { id: 'area', label: 'Area' },
+  ];
+
+  const MA_SOURCES = [
+    { id: 'close', label: 'Close' },
+    { id: 'open', label: 'Open' },
+    { id: 'high', label: 'High' },
+    { id: 'low', label: 'Low' },
+    { id: 'hl2', label: 'HL/2 (Median)' },
+    { id: 'hlc3', label: 'HLC/3 (Typical)' },
   ];
 
   const INDICATOR_CATALOG = [
@@ -123,9 +132,9 @@
   const FONT_SIZE_PRESETS = [10, 11, 12, 14, 16, 20, 24];
 
   const DEFAULT_INDICATORS = [
-    { uid: 'ind-def-1', type: 'ma', params: { period: 20, method: 'EMA' }, color: '#38bdf8' },
-    { uid: 'ind-def-2', type: 'ma', params: { period: 50, method: 'SMA' }, color: '#f59e0b' },
-    { uid: 'ind-def-3', type: 'vol', params: { heightPct: 18 }, color: '#10b981' },
+    { uid: 'ind-def-1', type: 'ma', params: { period: 20, method: 'EMA', source: 'close' }, color: '#38bdf8', visible: true },
+    { uid: 'ind-def-2', type: 'ma', params: { period: 50, method: 'SMA', source: 'close' }, color: '#f59e0b', visible: true },
+    { uid: 'ind-def-3', type: 'vol', params: { heightPct: 18 }, color: '#10b981', visible: true },
   ];
 
   let savedState = {};
@@ -148,6 +157,7 @@
     tf: savedState.tf || 'm15',
     chartType: savedState.chartType || 'candle',
     activeIndicators: Array.isArray(savedState.activeIndicators) ? savedState.activeIndicators : DEFAULT_INDICATORS,
+    indDrawerOpen: false,
     candles: [],
     bid: 0,
     ask: 0,
@@ -257,11 +267,15 @@
 
   function formatIndicatorTitle(ind) {
     const p = ind.params || {};
-    if (ind.type === 'ma') return `${p.method || 'EMA'}(${p.period || 20})`;
+    if (ind.type === 'ma') {
+      const srcMap = { close: 'Close', open: 'Open', high: 'High', low: 'Low', hl2: 'HL/2', hlc3: 'HLC/3' };
+      const srcTxt = srcMap[(p.source || 'close').toLowerCase()] || 'Close';
+      return `${p.method || 'EMA'}(${p.period || 20}, ${srcTxt})`;
+    }
     if (ind.type === 'bb') return `BB(${p.period || 20},${p.mult || 2})`;
     if (ind.type === 'vwap') return 'VWAP';
     if (ind.type === 'vol') return 'VOL';
-    if (ind.type === 'rsi') return `RSI(${p.period || 14})`;
+    if (ind.type === 'rsi') return `RSI(${p.period || 14}) ${p.ob || 70}/${p.os || 30}`;
     if (ind.type === 'stoch') return `STOCH(${p.kPeriod || 14},${p.smoothK || 3},${p.dPeriod || 3})`;
     if (ind.type === 'macd') return `MACD(${p.fast || 12},${p.slow || 26},${p.sig || 9})`;
     return ind.type.toUpperCase();
@@ -272,11 +286,11 @@
     const uid = 'ind-' + Date.now() + '-' + Math.floor(Math.random() * 999);
     const col = PALETTE[st.activeIndicators.length % PALETTE.length];
 
-    let inst = { uid, type, params: {}, color: col };
+    let inst = { uid, type, params: {}, color: col, visible: true };
     if (type === 'ma') {
       const smartPeriods = [20, 50, 100, 200, 9, 21];
       const nextP = smartPeriods[existingOfType.length % smartPeriods.length];
-      inst.params = { period: nextP, method: existingOfType.length % 2 === 0 ? 'EMA' : 'SMA' };
+      inst.params = { period: nextP, method: existingOfType.length % 2 === 0 ? 'EMA' : 'SMA', source: 'close' };
     } else if (type === 'bb') {
       inst.params = { period: 20, mult: 2 };
     } else if (type === 'vwap') {
@@ -286,7 +300,7 @@
       inst.params = { heightPct: 18 };
       inst.color = '#10b981';
     } else if (type === 'rsi') {
-      inst.params = { period: existingOfType.length ? 7 : 14, ob: 70, os: 30 };
+      inst.params = { period: existingOfType.length ? 7 : 14, ob: 70, os: 30, obColor: '#ef4444', osColor: '#10b981' };
       inst.color = '#c084fc';
     } else if (type === 'stoch') {
       inst.params = { kPeriod: 14, smoothK: 3, dPeriod: 3, dColor: '#f97316' };
@@ -309,13 +323,54 @@
     resizeCanvas();
   }
 
+  function toggleIndicatorVisibility(uid) {
+    const ind = st.activeIndicators.find(x => x.uid === uid);
+    if (!ind) return;
+    ind.visible = ind.visible === false ? true : false;
+    saveLocalState();
+    renderIndicatorLegend();
+    resizeCanvas();
+  }
+
+  // ---- Auto-Hide Disclaimer saat Tab Chart-Z Aktif ----
+  function isChartTabActive() {
+    const el = document.getElementById('pane-chart');
+    if (!el) return false;
+    return el.classList.contains('active') || (el.offsetParent !== null && getComputedStyle(el).display !== 'none');
+  }
+
+  function toggleChartDisclaimer(hide) {
+    const root = document.getElementById('alu-ct-root');
+    const allEls = document.querySelectorAll('div, p, footer, section, small');
+    allEls.forEach(el => {
+      if (root && root.contains(el)) return;
+      if (el.querySelector('#pane-chart') || el.querySelector('nav')) return;
+      const txt = (el.textContent || '').trim();
+      if (txt.startsWith('DISCLAIMER:') && txt.length < 480) {
+        if (hide) {
+          if (el.dataset.aluPrevDisplay === undefined) {
+            el.dataset.aluPrevDisplay = el.style.display || '';
+          }
+          el.style.display = 'none';
+        } else if (el.dataset.aluPrevDisplay !== undefined) {
+          el.style.display = el.dataset.aluPrevDisplay;
+        }
+      }
+    });
+  }
+
+  function syncChartChromeState() {
+    const active = isChartTabActive();
+    toggleChartDisclaimer(active);
+    if (active) resizeCanvas();
+  }
+
   // ---- GitHub Drawings Sync (drawings.json) ----
   let saveTimer = null;
   async function loadDrawingsFromGitHub() {
     const email = getEmail();
     if (!email || typeof post !== 'function') return;
     st.syncStatus = 'LOADING...';
-    updateBadges();
     try {
       const r = await post('/api/candles', { value: email, email, mode: 'drawings-get' });
       if (r && r.ok && r.data && r.data.bySymbol) {
@@ -327,13 +382,11 @@
     } catch (e) {
       st.syncStatus = 'OFFLINE';
     }
-    updateBadges();
     renderCanvas();
   }
 
   function scheduleSaveDrawings() {
     st.syncStatus = 'SAVING...';
-    updateBadges();
     clearTimeout(saveTimer);
     saveTimer = setTimeout(async () => {
       const email = getEmail();
@@ -349,7 +402,6 @@
       } catch (e) {
         st.syncStatus = 'ERR SAVE';
       }
-      updateBadges();
     }, 1000);
   }
 
@@ -362,11 +414,6 @@
   let ws = null;
   let wsSubSym = '';
   let fallbackTimer = null;
-
-  function isChartTabActive() {
-    const el = document.getElementById('pane-chart');
-    return !!(el && el.classList.contains('active'));
-  }
 
   function applyLiveTick(bid, ask, ts) {
     if (!(bid > 0)) return;
@@ -403,10 +450,7 @@
         if (r && r.ok && r.data && Array.isArray(r.data.quotes) && r.data.quotes[0]) {
           const q = r.data.quotes[0];
           applyLiveTick(q.bid, q.ask, q.t);
-          if (st.wsStatus !== 'WS LIVE') {
-            st.wsStatus = 'REST LIVE';
-            updateBadges();
-          }
+          if (st.wsStatus !== 'WS LIVE') st.wsStatus = 'REST LIVE';
         }
       } catch (e) {}
     }, 1500);
@@ -436,7 +480,6 @@
       const r = await post('/api/candles', { value: email, email, mode: 'ws-auth' });
       if (!r || !r.ok || !r.data || !r.data.wsUrl) {
         st.wsStatus = 'REST LIVE';
-        updateBadges();
         return startFallbackPoll();
       }
       if (ws) { try { ws.close(); } catch (e) {} }
@@ -460,11 +503,9 @@
           if (msg.Response === 'Login') {
             if (msg.Error) {
               st.wsStatus = 'REST LIVE';
-              updateBadges();
               startFallbackPoll();
             } else {
               st.wsStatus = 'WS LIVE';
-              updateBadges();
               clearInterval(fallbackTimer);
               subscribeWsSymbol(st.symbol);
             }
@@ -478,17 +519,14 @@
       };
       ws.onerror = () => {
         st.wsStatus = 'REST LIVE';
-        updateBadges();
         startFallbackPoll();
       };
       ws.onclose = () => {
         if (st.wsStatus === 'WS LIVE') st.wsStatus = 'REST LIVE';
-        updateBadges();
         startFallbackPoll();
       };
     } catch (e) {
       st.wsStatus = 'REST LIVE';
-      updateBadges();
       startFallbackPoll();
     }
   }
@@ -546,6 +584,16 @@
     if (Number.isFinite(c.v) && c.v > 0) return c.v;
     const pip = meta().pip || 0.01;
     return Math.max(1, ((c.h - c.l) + Math.abs(c.c - c.o) * 0.5) / pip);
+  }
+
+  function getPriceSourceSeries(bars, source = 'close') {
+    const src = String(source || 'close').toLowerCase();
+    if (src === 'open') return bars.map(c => c.o);
+    if (src === 'high') return bars.map(c => c.h);
+    if (src === 'low') return bars.map(c => c.l);
+    if (src === 'hl2') return bars.map(c => (c.h + c.l) / 2);
+    if (src === 'hlc3') return bars.map(c => (c.h + c.l + c.c) / 3);
+    return bars.map(c => c.c);
   }
 
   function buildDisplayBars(raw) {
@@ -703,14 +751,14 @@
   const PAD_BOTTOM = 24;
 
   function getActiveSubIndicators() {
-    return st.activeIndicators.filter(x => x.type === 'rsi' || x.type === 'stoch' || x.type === 'macd');
+    return st.activeIndicators.filter(x => x.visible !== false && (x.type === 'rsi' || x.type === 'stoch' || x.type === 'macd'));
   }
 
   function getLayoutMetrics() {
     const w = Math.max(100, width - PAD_RIGHT);
     const totalH = Math.max(120, height - PAD_BOTTOM);
     const subs = getActiveSubIndicators();
-    const subH = subs.length ? Math.max(44, Math.min(68, Math.floor((totalH * 0.44) / subs.length))) : 0;
+    const subH = subs.length ? Math.max(46, Math.min(72, Math.floor((totalH * 0.44) / subs.length))) : 0;
     const mainH = Math.max(90, totalH - subs.length * subH);
     return { w, totalH, mainH, subH, subs };
   }
@@ -1296,7 +1344,7 @@
     }
 
     // Volume Overlay Instances
-    const volInds = st.activeIndicators.filter(x => x.type === 'vol');
+    const volInds = st.activeIndicators.filter(x => x.type === 'vol' && x.visible !== false);
     if (volInds.length && dispBars.length) {
       const vInd = volInds[volInds.length - 1];
       let maxV = 0;
@@ -1397,14 +1445,16 @@
     const closes = dispBars.map(c => c.c);
     if (closes.length) {
       st.activeIndicators.forEach(ind => {
+        if (ind.visible === false) return;
         const p = ind.params || {};
         if (ind.type === 'ma') {
           const method = (p.method || 'EMA').toUpperCase();
           const period = Number(p.period) || 20;
-          const series = method === 'SMA' ? calcSMA(closes, period)
-            : method === 'WMA' ? calcWMA(closes, period)
-            : calcEMA(closes, period);
-          drawLineSeries(series, vr, ind.color || '#38bdf8', 1.6);
+          const srcSeries = getPriceSourceSeries(dispBars, p.source || 'close');
+          const series = method === 'SMA' ? calcSMA(srcSeries, period)
+            : method === 'WMA' ? calcWMA(srcSeries, period)
+            : calcEMA(srcSeries, period);
+          drawLineSeries(series, vr, ind.color || '#38bdf8', Number(p.lineWidth) || 1.6);
         } else if (ind.type === 'bb') {
           const bb = calcBB(closes, Number(p.period) || 20, Number(p.mult) || 2);
           const c = ind.color || '#38bdf8';
@@ -1425,7 +1475,7 @@
     for (const d of list) drawItem(d, vr, d.id === st.selectedId);
     if (st.draft) drawItem(st.draft, vr, true);
 
-    // Live Bid Line + Price Badge + Candle Countdown
+    // Live Bid Line + Price Badge + Candle Countdown (di Axis Y kanan)
     if (st.bid > 0) {
       const yBid = Math.max(10, Math.min(mainH - 22, priceToY(st.bid, vr)));
       ctx.save();
@@ -1545,19 +1595,24 @@
 
     if (ind.type === 'rsi') {
       const period = Number(p.period) || 14;
-      const ob = Number(p.ob) || 70;
-      const os = Number(p.os) || 30;
+      const ob = Math.max(1, Math.min(99, Number(p.ob) || 70));
+      const os = Math.max(1, Math.min(99, Number(p.os) || 30));
+      const obCol = p.obColor || '#ef4444';
+      const osCol = p.osColor || '#10b981';
       const rsi = calcRSI(closes, period);
       const yOb = yVal(ob, 0, 100);
       const yOs = yVal(os, 0, 100);
-      ctx.fillStyle = 'rgba(56, 189, 248, 0.08)';
-      ctx.fillRect(0, yOb, w, yOs - yOb);
-      ctx.strokeStyle = 'rgba(148, 163, 184, 0.28)';
+
+      ctx.fillStyle = 'rgba(56, 189, 248, 0.06)';
+      ctx.fillRect(0, Math.min(yOb, yOs), w, Math.abs(yOs - yOb));
+
       ctx.setLineDash([3, 3]);
-      ctx.beginPath();
-      ctx.moveTo(0, yOb); ctx.lineTo(w, yOb);
-      ctx.moveTo(0, yOs); ctx.lineTo(w, yOs);
-      ctx.stroke();
+      ctx.lineWidth = 1;
+      ctx.strokeStyle = obCol;
+      ctx.beginPath(); ctx.moveTo(0, yOb); ctx.lineTo(w, yOb); ctx.stroke();
+
+      ctx.strokeStyle = osCol;
+      ctx.beginPath(); ctx.moveTo(0, yOs); ctx.lineTo(w, yOs); ctx.stroke();
       ctx.setLineDash([]);
 
       ctx.strokeStyle = ind.color || '#c084fc';
@@ -1575,9 +1630,10 @@
       const lastRsi = rsi[rsi.length - 1];
       ctx.fillStyle = ind.color || '#c084fc';
       ctx.font = 'bold 9px monospace';
-      ctx.fillText(`RSI(${period}): ${lastRsi != null ? lastRsi.toFixed(1) : '-'}`, 6, topY + 11);
-      ctx.fillStyle = '#94a3b8';
+      ctx.fillText(`RSI(${period}) OB:${ob} OS:${os} • ${lastRsi != null ? lastRsi.toFixed(1) : '-'} ⚙`, 6, topY + 11);
+      ctx.fillStyle = obCol;
       ctx.fillText(String(ob), w + 6, yOb + 3);
+      ctx.fillStyle = osCol;
       ctx.fillText(String(os), w + 6, yOs + 3);
     } else if (ind.type === 'stoch') {
       const kp = Number(p.kPeriod) || 14;
@@ -1621,7 +1677,7 @@
       const ld = dLine[dLine.length - 1];
       ctx.fillStyle = ind.color || '#38bdf8';
       ctx.font = 'bold 9px monospace';
-      ctx.fillText(`STOCH(${kp},${sk},${dp}): ${lk != null ? lk.toFixed(1) : '-'}/${ld != null ? ld.toFixed(1) : '-'}`, 6, topY + 11);
+      ctx.fillText(`STOCH(${kp},${sk},${dp}): ${lk != null ? lk.toFixed(1) : '-'}/${ld != null ? ld.toFixed(1) : '-'} ⚙`, 6, topY + 11);
       ctx.fillStyle = '#94a3b8';
       ctx.fillText('80', w + 6, y80 + 3);
       ctx.fillText('20', w + 6, y20 + 3);
@@ -1679,7 +1735,7 @@
       const lm = macdLine[macdLine.length - 1];
       ctx.fillStyle = ind.color || '#38bdf8';
       ctx.font = 'bold 9px monospace';
-      ctx.fillText(`MACD(${fast},${slow},${sig}): ${lm != null ? lm.toFixed(meta().digits) : '-'}`, 6, topY + 11);
+      ctx.fillText(`MACD(${fast},${slow},${sig}): ${lm != null ? lm.toFixed(meta().digits) : '-'} ⚙`, 6, topY + 11);
     }
   }
 
@@ -1705,7 +1761,6 @@
     const octx = outCanvas.getContext('2d');
     octx.scale(dpr, dpr);
 
-    // Top Header Banner pada hasil capture
     octx.fillStyle = '#0f172a';
     octx.fillRect(0, 0, width, headerH);
     octx.strokeStyle = '#1e293b';
@@ -1715,45 +1770,36 @@
     octx.lineTo(width, headerH - 0.5);
     octx.stroke();
 
-    // Badge CHART-Z
     octx.fillStyle = '#38bdf8';
     octx.fillRect(8, 8, 56, 18);
     octx.fillStyle = '#090d16';
     octx.font = 'bold 9.5px sans-serif';
     octx.fillText('CHART-Z', 14, 20);
 
-    // Pair & Timeframe
     octx.fillStyle = '#f8fafc';
     octx.font = 'bold 12px sans-serif';
     const pairTitle = `${st.symbol} • ${st.tf.toUpperCase()}`;
     octx.fillText(pairTitle, 72, 21);
 
-    // Indikator aktif ringkas
-    const indSummary = st.activeIndicators.slice(0, 3).map(formatIndicatorTitle).join(' ');
+    const visibleInds = st.activeIndicators.filter(x => x.visible !== false);
+    const indSummary = visibleInds.slice(0, 3).map(formatIndicatorTitle).join(' ');
     if (indSummary && width > 320) {
       const pairW = octx.measureText(pairTitle).width;
       octx.fillStyle = '#94a3b8';
-      octx.font = '9.5px monospace';
-      octx.fillText(indSummary, 82 + pairW, 20.5);
+      octx.font = '9px monospace';
+      octx.fillText(indSummary, 80 + pairW, 20.5);
     }
 
-    // Harga Bid & Timestamp kanan
-    const bidStr = st.bid > 0 ? `Bid: ${fmtPrice(st.bid)}` : '';
     const nowDt = new Date();
     const timeStr = `${String(nowDt.getHours()).padStart(2, '0')}:${String(nowDt.getMinutes()).padStart(2, '0')}`;
     octx.textAlign = 'right';
-    octx.fillStyle = '#38bdf8';
-    octx.font = 'bold 11.5px monospace';
-    octx.fillText(bidStr, width - 48, 21);
     octx.fillStyle = '#64748b';
     octx.font = '10px monospace';
     octx.fillText(timeStr, width - 8, 21);
     octx.textAlign = 'left';
 
-    // Tempelkan canvas chart utama
     octx.drawImage(canvas, 0, headerH, width, height);
 
-    // Watermark halus di pojok kanan bawah area chart utama
     const { w, mainH } = getLayoutMetrics();
     const wmText = 'Chart-Z • Trader Receh';
     octx.font = 'bold 9px sans-serif';
@@ -1765,7 +1811,6 @@
     octx.fillStyle = 'rgba(148, 163, 184, 0.85)';
     octx.fillText(wmText, wmX + 6, wmY + 10.5);
 
-    // Kembalikan state seleksi & crosshair
     st.selectedId = prevSelected;
     st.crosshair = prevCrosshair;
     renderCanvas();
@@ -1774,7 +1819,6 @@
     const fileName = `ChartZ_${st.symbol}_${st.tf.toUpperCase()}_${stamp}.png`;
     const dataUrl = outCanvas.toDataURL('image/png');
 
-    // Trigger auto-download file PNG
     const triggerDownload = () => {
       const a = document.createElement('a');
       a.href = dataUrl;
@@ -1785,7 +1829,6 @@
     };
     triggerDownload();
 
-    // Tampilkan modal preview agar mudah di-share atau long-press simpan di HP
     outCanvas.toBlob(blob => {
       openCapturePreviewModal(dataUrl, blob, fileName, triggerDownload);
     }, 'image/png');
@@ -1810,10 +1853,6 @@
 
         <div style="border:1px solid #1e293b;border-radius:10px;overflow:hidden;background:#090d16;max-height:55vh;display:flex;align-items:center;justify-content:center;">
           <img src="${dataUrl}" alt="${fileName}" style="width:100%;height:auto;max-height:55vh;object-fit:contain;display:block;">
-        </div>
-
-        <div style="font-size:10px;color:#94a3b8;text-align:center;">
-          File otomatis diunduh. Jika di HP belum tersimpan, tekan tombol Download atau tahan gambar di atas.
         </div>
 
         <div style="display:flex;gap:8px;">
@@ -1916,7 +1955,18 @@
         return;
       }
 
-      const { w, totalH } = getLayoutMetrics();
+      const { w, totalH, mainH, subH, subs } = getLayoutMetrics();
+
+      // Tap langsung pada label header sub-pane (RSI / STOCH / MACD) -> buka setting indikator
+      if (pos.y > mainH && pos.y < totalH && pos.x < w - 10 && subs.length) {
+        const subIdx = Math.floor((pos.y - mainH) / subH);
+        const relY = (pos.y - mainH) % subH;
+        if (subs[subIdx] && relY <= 18) {
+          openIndicatorSettingsModal(subs[subIdx].uid);
+          return;
+        }
+      }
+
       const now = Date.now();
       const zone = pos.x >= w ? 'price' : pos.y >= totalH ? 'time' : 'main';
 
@@ -2288,7 +2338,7 @@
     btn.innerHTML = `<span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:${st.color};"></span><span>${st.lineWidth}px ${sym}</span>`;
   }
 
-  // ---- Indicator Settings Modal ----
+  // ---- Indicator Settings Modal (MA OHLC Source + RSI Custom OB/OS) ----
   function openIndicatorSettingsModal(uid) {
     const ind = st.activeIndicators.find(x => x.uid === uid);
     if (!ind) return;
@@ -2300,6 +2350,7 @@
     let fieldsHtml = '';
 
     if (ind.type === 'ma') {
+      const curSrc = (p.source || 'close').toLowerCase();
       fieldsHtml = `
         <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
           <div>
@@ -2314,6 +2365,17 @@
             <label style="color:#94a3b8;display:block;margin-bottom:3px;">Period</label>
             <input id="alu-iset-period" type="number" min="1" max="500" value="${p.period || 20}" style="width:100%;box-sizing:border-box;padding:7px;border-radius:8px;border:1px solid #334155;background:#090d16;color:#fff;font-family:monospace;">
           </div>
+        </div>
+        <div>
+          <label style="color:#38bdf8;font-weight:700;display:block;margin-bottom:4px;">Sumber Harga (Apply To)</label>
+          <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:5px;margin-bottom:5px;">
+            ${['open', 'high', 'low', 'close'].map(s => `
+              <button type="button" class="alu-iset-srcbtn" data-src="${s}" style="padding:6px 4px;border-radius:7px;border:1px solid ${curSrc === s ? '#38bdf8' : '#334155'};background:${curSrc === s ? '#38bdf8' : '#090d16'};color:${curSrc === s ? '#090d16' : '#e2e8f0'};font-weight:800;font-size:10.5px;text-transform:capitalize;">${s}</button>
+            `).join('')}
+          </div>
+          <select id="alu-iset-source" style="width:100%;padding:7px;border-radius:8px;border:1px solid #334155;background:#090d16;color:#fff;">
+            ${MA_SOURCES.map(s => `<option value="${s.id}" ${curSrc === s.id ? 'selected' : ''}>${s.label}</option>`).join('')}
+          </select>
         </div>
       `;
     } else if (ind.type === 'bb') {
@@ -2337,12 +2399,20 @@
             <input id="alu-iset-period" type="number" min="2" max="100" value="${p.period || 14}" style="width:100%;box-sizing:border-box;padding:7px;border-radius:8px;border:1px solid #334155;background:#090d16;color:#fff;font-family:monospace;">
           </div>
           <div>
-            <label style="color:#94a3b8;display:block;margin-bottom:3px;">Overbought</label>
-            <input id="alu-iset-ob" type="number" min="50" max="95" value="${p.ob || 70}" style="width:100%;box-sizing:border-box;padding:7px;border-radius:8px;border:1px solid #334155;background:#090d16;color:#fff;font-family:monospace;">
+            <label style="color:#f87171;font-weight:700;display:block;margin-bottom:3px;">Overbought</label>
+            <input id="alu-iset-ob" type="number" min="1" max="99" value="${p.ob || 70}" style="width:100%;box-sizing:border-box;padding:7px;border-radius:8px;border:1px solid #7f1d1d;background:#090d16;color:#fca5a5;font-family:monospace;font-weight:700;">
           </div>
           <div>
-            <label style="color:#94a3b8;display:block;margin-bottom:3px;">Oversold</label>
-            <input id="alu-iset-os" type="number" min="5" max="50" value="${p.os || 30}" style="width:100%;box-sizing:border-box;padding:7px;border-radius:8px;border:1px solid #334155;background:#090d16;color:#fff;font-family:monospace;">
+            <label style="color:#34d399;font-weight:700;display:block;margin-bottom:3px;">Oversold</label>
+            <input id="alu-iset-os" type="number" min="1" max="99" value="${p.os || 30}" style="width:100%;box-sizing:border-box;padding:7px;border-radius:8px;border:1px solid #065f46;background:#090d16;color:#6ee7b7;font-family:monospace;font-weight:700;">
+          </div>
+        </div>
+        <div>
+          <label style="color:#94a3b8;display:block;margin-bottom:4px;">Preset Cepat OB / OS</label>
+          <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:5px;">
+            <button type="button" class="alu-rsi-preset" data-ob="70" data-os="30" style="padding:5px;border-radius:6px;border:1px solid #334155;background:#1e293b;color:#e2e8f0;font-weight:700;font-size:10px;">70 / 30</button>
+            <button type="button" class="alu-rsi-preset" data-ob="80" data-os="20" style="padding:5px;border-radius:6px;border:1px solid #334155;background:#1e293b;color:#e2e8f0;font-weight:700;font-size:10px;">80 / 20</button>
+            <button type="button" class="alu-rsi-preset" data-ob="75" data-os="25" style="padding:5px;border-radius:6px;border:1px solid #334155;background:#1e293b;color:#e2e8f0;font-weight:700;font-size:10px;">75 / 25</button>
           </div>
         </div>
       `;
@@ -2393,7 +2463,7 @@
     modal.id = 'alu-ct-indset-modal';
     modal.style.cssText = 'position:fixed;inset:0;z-index:99999;background:rgba(2,6,23,0.85);display:flex;align-items:center;justify-content:center;padding:16px;font-family:sans-serif;';
     modal.innerHTML = `
-      <div style="width:100%;max-width:340px;background:#0f172a;border:1px solid #334155;border-radius:16px;padding:14px;color:#f8fafc;box-shadow:0 20px 40px rgba(0,0,0,0.65);">
+      <div style="width:100%;max-width:345px;background:#0f172a;border:1px solid #334155;border-radius:16px;padding:14px;color:#f8fafc;box-shadow:0 20px 40px rgba(0,0,0,0.65);">
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;border-bottom:1px solid #1e293b;padding-bottom:8px;">
           <strong style="font-size:13px;color:#38bdf8;">⚙ Setting ${formatIndicatorTitle(ind)}</strong>
           <button id="alu-iset-close" style="background:#1e293b;color:#fff;border:none;border-radius:6px;padding:4px 9px;font-weight:700;">✕</button>
@@ -2417,6 +2487,34 @@
     `;
     document.body.appendChild(modal);
 
+    if (ind.type === 'ma') {
+      const srcSelect = modal.querySelector('#alu-iset-source');
+      const syncSrcBtns = val => {
+        modal.querySelectorAll('.alu-iset-srcbtn').forEach(b => {
+          const act = b.dataset.src === val;
+          b.style.borderColor = act ? '#38bdf8' : '#334155';
+          b.style.background = act ? '#38bdf8' : '#090d16';
+          b.style.color = act ? '#090d16' : '#e2e8f0';
+        });
+      };
+      modal.querySelectorAll('.alu-iset-srcbtn').forEach(btn => {
+        btn.onclick = () => {
+          srcSelect.value = btn.dataset.src;
+          syncSrcBtns(btn.dataset.src);
+        };
+      });
+      srcSelect.onchange = () => syncSrcBtns(srcSelect.value);
+    }
+
+    if (ind.type === 'rsi') {
+      modal.querySelectorAll('.alu-rsi-preset').forEach(btn => {
+        btn.onclick = () => {
+          modal.querySelector('#alu-iset-ob').value = btn.dataset.ob;
+          modal.querySelector('#alu-iset-os').value = btn.dataset.os;
+        };
+      });
+    }
+
     let pickedCol = ind.color || '#38bdf8';
     modal.querySelectorAll('.alu-iset-col').forEach(btn => {
       btn.onclick = () => {
@@ -2437,13 +2535,14 @@
       if (ind.type === 'ma') {
         ind.params.method = modal.querySelector('#alu-iset-method').value;
         ind.params.period = Math.max(1, parseInt(modal.querySelector('#alu-iset-period').value, 10) || 20);
+        ind.params.source = modal.querySelector('#alu-iset-source').value || 'close';
       } else if (ind.type === 'bb') {
         ind.params.period = Math.max(2, parseInt(modal.querySelector('#alu-iset-period').value, 10) || 20);
         ind.params.mult = parseFloat(modal.querySelector('#alu-iset-mult').value) || 2;
       } else if (ind.type === 'rsi') {
         ind.params.period = Math.max(2, parseInt(modal.querySelector('#alu-iset-period').value, 10) || 14);
-        ind.params.ob = parseInt(modal.querySelector('#alu-iset-ob').value, 10) || 70;
-        ind.params.os = parseInt(modal.querySelector('#alu-iset-os').value, 10) || 30;
+        ind.params.ob = Math.max(1, Math.min(99, parseInt(modal.querySelector('#alu-iset-ob').value, 10) || 70));
+        ind.params.os = Math.max(1, Math.min(99, parseInt(modal.querySelector('#alu-iset-os').value, 10) || 30));
       } else if (ind.type === 'stoch') {
         ind.params.kPeriod = Math.max(2, parseInt(modal.querySelector('#alu-iset-kp').value, 10) || 14);
         ind.params.smoothK = Math.max(1, parseInt(modal.querySelector('#alu-iset-sk').value, 10) || 3);
@@ -2857,7 +2956,7 @@
     renderDrawerGrid();
   }
 
-  // ---- UI DOM & Popover Menus ----
+  // ---- UI DOM & 1-Click Installed Indicators Shortcut ----
   function renderFavQuickBar() {
     const box = document.getElementById('alu-ct-favbar');
     if (!box) return;
@@ -2884,13 +2983,62 @@
   function renderIndicatorLegend() {
     const box = document.getElementById('alu-ct-indlegend');
     if (!box) return;
-    box.innerHTML = st.activeIndicators.map(ind => `
-      <span style="display:inline-flex;align-items:center;gap:4px;background:rgba(15,23,42,0.84);border:1px solid rgba(51,65,85,0.85);border-radius:6px;padding:2px 5px;font-size:9px;font-family:monospace;color:${ind.color || '#38bdf8'};">
-        <span data-iset-open="${ind.uid}" style="cursor:pointer;font-weight:700;">${formatIndicatorTitle(ind)} ⚙</span>
-        <span data-iset-rm="${ind.uid}" style="cursor:pointer;color:#94a3b8;padding-left:2px;">✕</span>
-      </span>
-    `).join('');
+    const count = st.activeIndicators.length;
 
+    box.innerHTML = `
+      <div style="display:flex;flex-direction:column;align-items:flex-start;gap:4px;">
+        <button type="button" id="alu-ind-shortcut-toggle" style="display:inline-flex;align-items:center;gap:5px;background:rgba(15,23,42,0.92);border:1px solid ${st.indDrawerOpen ? '#38bdf8' : '#334155'};border-radius:8px;padding:4px 8px;font-size:10px;font-weight:800;color:#e2e8f0;box-shadow:0 4px 12px rgba(0,0,0,0.45);cursor:pointer;">
+          <span style="color:#38bdf8;">📊 Indikator</span>
+          <span style="background:#1e293b;color:#38bdf8;padding:1px 5px;border-radius:999px;font-family:monospace;font-size:9.5px;">${count}</span>
+          <span style="color:#94a3b8;font-size:9px;">${st.indDrawerOpen ? '▴' : '▾'}</span>
+        </button>
+
+        ${st.indDrawerOpen ? `
+          <div style="background:rgba(15,23,42,0.96);border:1px solid #334155;border-radius:10px;padding:6px;display:flex;flex-direction:column;gap:4px;min-width:215px;max-width:270px;box-shadow:0 10px 26px rgba(0,0,0,0.7);">
+            <div style="display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid #1e293b;padding-bottom:4px;margin-bottom:1px;">
+              <span style="font-size:9.5px;font-weight:800;color:#94a3b8;">TERPASANG (${count})</span>
+              <button type="button" id="alu-ind-quick-add" style="background:#38bdf8;color:#090d16;border:none;border-radius:5px;padding:2px 6px;font-size:9.5px;font-weight:800;">+ Tambah</button>
+            </div>
+            ${count ? st.activeIndicators.map(ind => {
+              const isVis = ind.visible !== false;
+              return `
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:5px;background:#090d16;border:1px solid #1e293b;border-radius:6px;padding:4px 6px;opacity:${isVis ? '1' : '0.52'};">
+                  <span data-iset-open="${ind.uid}" style="cursor:pointer;font-size:9.5px;font-family:monospace;font-weight:700;color:${ind.color || '#38bdf8'};white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
+                    ${formatIndicatorTitle(ind)}
+                  </span>
+                  <div style="display:flex;align-items:center;gap:3px;flex-shrink:0;">
+                    <button type="button" data-iset-vis="${ind.uid}" title="Show/Hide" style="background:#1e293b;border:none;border-radius:4px;padding:2px 5px;font-size:9.5px;color:${isVis ? '#cbd5e1' : '#64748b'};">${isVis ? '👁' : '🚫'}</button>
+                    <button type="button" data-iset-open="${ind.uid}" title="Setting" style="background:#1e293b;border:none;border-radius:4px;padding:2px 5px;font-size:9.5px;color:#38bdf8;">⚙</button>
+                    <button type="button" data-iset-rm="${ind.uid}" title="Hapus" style="background:#450a0a;border:none;border-radius:4px;padding:2px 5px;font-size:9.5px;color:#fca5a5;">✕</button>
+                  </div>
+                </div>
+              `;
+            }).join('') : '<div style="font-size:10px;color:#64748b;text-align:center;padding:6px;">Belum ada indikator terpasang</div>'}
+          </div>
+        ` : ''}
+      </div>
+    `;
+
+    const toggleBtn = box.querySelector('#alu-ind-shortcut-toggle');
+    if (toggleBtn) {
+      toggleBtn.onclick = e => {
+        e.stopPropagation();
+        st.indDrawerOpen = !st.indDrawerOpen;
+        renderIndicatorLegend();
+      };
+    }
+
+    const quickAddBtn = box.querySelector('#alu-ind-quick-add');
+    if (quickAddBtn) {
+      quickAddBtn.onclick = e => {
+        e.stopPropagation();
+        toggleIndicatorsPopover();
+      };
+    }
+
+    box.querySelectorAll('[data-iset-vis]').forEach(el => {
+      el.onclick = e => { e.stopPropagation(); toggleIndicatorVisibility(el.dataset.isetVis); };
+    });
     box.querySelectorAll('[data-iset-open]').forEach(el => {
       el.onclick = e => { e.stopPropagation(); openIndicatorSettingsModal(el.dataset.isetOpen); };
     });
@@ -2901,27 +3049,15 @@
 
   function updatePriceHeader() {
     const symEl = document.getElementById('alu-ct-sym');
-    const bidEl = document.getElementById('alu-ct-bid');
     const catEl = document.getElementById('alu-ct-cat');
     if (symEl) symEl.textContent = st.symbol;
-    if (bidEl) bidEl.textContent = st.bid > 0 ? fmtPrice(st.bid) : 'Loading...';
     if (catEl) catEl.textContent = meta().category || 'FXOPEN';
-  }
-
-  function updateBadges() {
-    const wsEl = document.getElementById('alu-ct-ws');
-    const syncEl = document.getElementById('alu-ct-sync');
-    if (wsEl) {
-      wsEl.textContent = st.wsStatus;
-      wsEl.style.color = st.wsStatus === 'WS LIVE' ? '#10b981' : '#38bdf8';
-    }
-    if (syncEl) syncEl.textContent = st.syncStatus;
   }
 
   function updateTfButtons() {
     document.querySelectorAll('.alu-ct-tf').forEach(btn => {
       const active = btn.dataset.tf === st.tf;
-      btn.style.background = active ? '#38bdf8' : 'rgba(30,41,59,0.8)';
+      btn.style.background = active ? '#38bdf8' : 'rgba(30,41,59,0.85)';
       btn.style.color = active ? '#090d16' : '#cbd5e1';
       btn.style.fontWeight = active ? '800' : '600';
     });
@@ -2954,6 +3090,10 @@
       const el = document.getElementById(id);
       if (el) el.remove();
     });
+    if (st.indDrawerOpen) {
+      st.indDrawerOpen = false;
+      renderIndicatorLegend();
+    }
   }
 
   function toggleChartTypePopover(anchorBtn) {
@@ -2963,7 +3103,7 @@
 
     const pop = document.createElement('div');
     pop.id = 'alu-ct-type-pop';
-    pop.style.cssText = 'position:absolute;top:42px;left:105px;z-index:60;background:#0f172a;border:1px solid #334155;border-radius:12px;padding:6px;display:flex;flex-direction:column;gap:4px;min-width:130px;box-shadow:0 12px 28px rgba(0,0,0,0.65);';
+    pop.style.cssText = 'position:absolute;top:40px;left:95px;z-index:60;background:#0f172a;border:1px solid #334155;border-radius:12px;padding:6px;display:flex;flex-direction:column;gap:4px;min-width:130px;box-shadow:0 12px 28px rgba(0,0,0,0.65);';
     pop.innerHTML = CHART_TYPES.map(t => `
       <button data-ctype="${t.id}" style="text-align:left;padding:7px 10px;border-radius:8px;border:none;background:${st.chartType === t.id ? '#38bdf8' : 'transparent'};color:${st.chartType === t.id ? '#090d16' : '#f1f5f9'};font-size:11px;font-weight:700;cursor:pointer;">
         ${t.label}
@@ -2990,12 +3130,12 @@
 
     const pop = document.createElement('div');
     pop.id = 'alu-ct-ind-pop';
-    pop.style.cssText = 'position:absolute;top:42px;right:10px;z-index:60;background:#0f172a;border:1px solid #334155;border-radius:12px;padding:8px;display:flex;flex-direction:column;gap:6px;width:255px;max-height:72vh;overflow-y:auto;box-shadow:0 12px 28px rgba(0,0,0,0.75);';
+    pop.style.cssText = 'position:absolute;top:40px;left:12px;z-index:60;background:#0f172a;border:1px solid #334155;border-radius:12px;padding:8px;display:flex;flex-direction:column;gap:6px;width:255px;max-height:72vh;overflow-y:auto;box-shadow:0 12px 28px rgba(0,0,0,0.75);';
 
     const renderPopContent = () => {
       pop.innerHTML = `
         <div style="font-size:10px;font-weight:800;color:#38bdf8;padding-bottom:3px;border-bottom:1px solid #1e293b;">
-          + KLIK UNTUK TAMBAH INDIKATOR
+          + TAMBAH INDIKATOR KE CHART
         </div>
         <div style="display:flex;flex-direction:column;gap:4px;">
           ${INDICATOR_CATALOG.map(cat => `
@@ -3007,14 +3147,14 @@
         </div>
 
         <div style="font-size:10px;font-weight:800;color:#94a3b8;padding-top:4px;border-top:1px solid #1e293b;">
-          TERPASANG DI CHART (${st.activeIndicators.length})
+          TERPASANG (${st.activeIndicators.length})
         </div>
         <div style="display:flex;flex-direction:column;gap:4px;">
           ${st.activeIndicators.length ? st.activeIndicators.map(ind => `
             <div style="display:flex;align-items:center;justify-content:space-between;padding:5px 8px;border-radius:8px;background:#1e293b;font-size:10.5px;">
               <span style="color:${ind.color || '#38bdf8'};font-weight:700;font-family:monospace;">${formatIndicatorTitle(ind)}</span>
               <div style="display:flex;gap:4px;">
-                <button type="button" data-cfg-ind="${ind.uid}" style="padding:3px 7px;border-radius:6px;border:none;background:#0f172a;color:#38bdf8;font-size:10px;font-weight:700;">⚙ Setting</button>
+                <button type="button" data-cfg-ind="${ind.uid}" style="padding:3px 7px;border-radius:6px;border:none;background:#0f172a;color:#38bdf8;font-size:10px;font-weight:700;">⚙</button>
                 <button type="button" data-del-ind="${ind.uid}" style="padding:3px 7px;border-radius:6px;border:none;background:#450a0a;color:#fca5a5;font-size:10px;font-weight:700;">✕</button>
               </div>
             </div>
@@ -3125,9 +3265,20 @@
     if (!root || !wrap || !canvas || !ctx) return;
 
     const isFs = document.body.classList.contains('alu-chart-fullscreen');
-    const isWideOrLandscape = window.innerWidth >= 768 || window.innerWidth > window.innerHeight;
-    const navOffset = isFs ? 10 : isWideOrLandscape ? 58 : 78;
-    root.style.height = `calc(100dvh - ${navOffset}px)`;
+    if (isFs) {
+      root.style.height = 'calc(100dvh - 8px)';
+    } else {
+      const topPos = Math.max(0, root.getBoundingClientRect().top);
+      let bottomNavH = 60;
+      document.querySelectorAll('nav, .bottom-nav, #bottom-nav, [class*="nav"]').forEach(n => {
+        const r = n.getBoundingClientRect();
+        if (r.height >= 42 && r.height <= 90 && r.bottom >= window.innerHeight - 10 && r.width > window.innerWidth * 0.7) {
+          bottomNavH = r.height;
+        }
+      });
+      const availH = Math.max(300, Math.floor(window.innerHeight - topPos - bottomNavH - 6));
+      root.style.height = `${availH}px`;
+    }
 
     const rect = wrap.getBoundingClientRect();
     if (rect.width > 0 && rect.height > 0) {
@@ -3149,34 +3300,27 @@
     const curTypeLabel = CHART_TYPES.find(x => x.id === st.chartType)?.label || 'Candles';
 
     container.innerHTML = `
-      <div id="alu-ct-root" style="position:relative;display:flex;flex-direction:column;height:calc(100dvh - 78px);min-height:320px;background:#090d16;color:#f8fafc;font-family:sans-serif;user-select:none;border-radius:14px;overflow:hidden;border:1px solid rgba(255,255,255,0.08);">
-        <!-- Header Bar Chart-Z -->
-        <div style="display:flex;justify-content:space-between;align-items:center;padding:5px 8px;background:#0f172a;border-bottom:1px solid #1e293b;gap:5px;flex-wrap:nowrap;">
-          <div style="display:flex;align-items:center;gap:4px;overflow-x:auto;">
-            <button id="alu-ct-picker" style="display:flex;align-items:center;gap:4px;background:#1e293b;color:#fff;border:1px solid #334155;border-radius:7px;padding:4px 8px;font-weight:800;font-size:11.5px;white-space:nowrap;">
+      <div id="alu-ct-root" style="position:relative;display:flex;flex-direction:column;height:calc(100dvh - 76px);min-height:320px;background:#090d16;color:#f8fafc;font-family:sans-serif;user-select:none;border-radius:14px;overflow:hidden;border:1px solid rgba(255,255,255,0.08);">
+        <!-- Header Bar Chart-Z (Bersih tanpa WS & Harga di atas) -->
+        <div style="display:flex;justify-content:space-between;align-items:center;padding:5px 7px;background:#0f172a;border-bottom:1px solid #1e293b;gap:4px;flex-wrap:nowrap;">
+          <div style="display:flex;align-items:center;gap:4px;overflow-x:auto;flex:1;min-width:0;">
+            <button id="alu-ct-picker" style="display:flex;align-items:center;gap:4px;background:#1e293b;color:#fff;border:1px solid #334155;border-radius:7px;padding:4px 7px;font-weight:800;font-size:11px;white-space:nowrap;">
               <span id="alu-ct-sym">${st.symbol}</span>
-              <span id="alu-ct-cat" style="font-size:8px;padding:1px 4px;border-radius:4px;background:#334155;color:#cbd5e1;">FXOPEN</span>
+              <span id="alu-ct-cat" style="font-size:7.5px;padding:1px 4px;border-radius:4px;background:#334155;color:#cbd5e1;">FXOPEN</span>
               <span>▾</span>
             </button>
-            <button id="alu-ct-typebtn" style="background:#1e293b;color:#e2e8f0;border:1px solid #334155;border-radius:7px;padding:4px 7px;font-size:10.5px;font-weight:700;white-space:nowrap;">
+            <button id="alu-ct-typebtn" style="background:#1e293b;color:#e2e8f0;border:1px solid #334155;border-radius:7px;padding:4px 6px;font-size:10px;font-weight:700;white-space:nowrap;">
               ${curTypeLabel} ▾
             </button>
-            <button id="alu-ct-indbtn" style="background:#1e293b;color:#38bdf8;border:1px solid #334155;border-radius:7px;padding:4px 7px;font-size:10.5px;font-weight:700;white-space:nowrap;">
-              ƒx Indikator
+            <button id="alu-ct-indbtn" style="background:#1e293b;color:#38bdf8;border:1px solid #334155;border-radius:7px;padding:4px 6px;font-size:10px;font-weight:700;white-space:nowrap;">
+              + ƒx
             </button>
-            ${TFS.map(tf => `<button class="alu-ct-tf" data-tf="${tf}" style="padding:3.5px 6.5px;border-radius:6px;border:none;font-size:10px;text-transform:uppercase;">${tf}</button>`).join('')}
+            ${TFS.map(tf => `<button class="alu-ct-tf" data-tf="${tf}" style="padding:3.5px 6px;border-radius:6px;border:none;font-size:10px;text-transform:uppercase;">${tf}</button>`).join('')}
           </div>
-          <div style="display:flex;align-items:center;gap:5px;flex-shrink:0;">
-            <div style="text-align:right;">
-              <div id="alu-ct-bid" style="font-family:monospace;font-weight:800;font-size:12.5px;color:#38bdf8;line-height:1.1;">-</div>
-              <div style="font-size:7.5px;display:flex;gap:4px;justify-content:flex-end;">
-                <span id="alu-ct-ws" style="color:#38bdf8;font-weight:700;">CONNECTING</span>
-                <span id="alu-ct-sync" style="color:#94a3b8;">SYNCED</span>
-              </div>
-            </div>
-            <button id="alu-ct-capbtn" title="Capture & Download Gambar Chart" style="padding:4px 7px;border-radius:6px;border:1px solid #334155;background:#1e293b;color:#34d399;font-size:11px;font-weight:800;">📷</button>
+          <div style="display:flex;align-items:center;gap:4px;flex-shrink:0;">
+            <button id="alu-ct-capbtn" title="Capture & Download Gambar Chart" style="padding:4px 6px;border-radius:6px;border:1px solid #334155;background:#1e293b;color:#34d399;font-size:11px;font-weight:800;">📷</button>
             <button id="alu-ct-reset" title="Auto Fit" style="padding:4px 6px;border-radius:6px;border:1px solid #334155;background:#1e293b;color:#cbd5e1;font-size:10px;font-weight:700;">Auto</button>
-            <button id="alu-ct-fsbtn" title="Fullscreen" style="padding:4px 7px;border-radius:6px;border:1px solid #334155;background:#1e293b;color:#38bdf8;font-size:11px;font-weight:800;">⛶</button>
+            <button id="alu-ct-fsbtn" title="Fullscreen" style="padding:4px 6px;border-radius:6px;border:1px solid #334155;background:#1e293b;color:#38bdf8;font-size:11px;font-weight:800;">⛶</button>
           </div>
         </div>
 
@@ -3184,11 +3328,11 @@
         <div id="alu-ct-wrap" style="flex:1;position:relative;overflow:hidden;">
           <canvas id="alu-ct-canvas" style="display:block;width:100%;height:100%;touch-action:none;"></canvas>
 
-          <!-- Interactive Indicator Legend -->
-          <div id="alu-ct-indlegend" style="position:absolute;top:5px;left:6px;z-index:20;display:flex;flex-wrap:wrap;gap:4px;max-width:calc(100% - 76px);"></div>
+          <!-- 1-Click Installed Indicators Shortcut Pill + Dropdown -->
+          <div id="alu-ct-indlegend" style="position:absolute;top:6px;left:6px;z-index:22;"></div>
 
           <!-- Floating Edit/Clone/Delete Toolbar saat Tool Dipilih -->
-          <div id="alu-ct-selbar" style="display:none;position:absolute;top:32px;left:8px;z-index:25;background:rgba(15,23,42,0.95);border:1px solid #38bdf8;border-radius:10px;padding:4px 6px;gap:5px;align-items:center;box-shadow:0 8px 20px rgba(0,0,0,0.6);">
+          <div id="alu-ct-selbar" style="display:none;position:absolute;top:36px;left:8px;z-index:25;background:rgba(15,23,42,0.95);border:1px solid #38bdf8;border-radius:10px;padding:4px 6px;gap:5px;align-items:center;box-shadow:0 8px 20px rgba(0,0,0,0.6);">
             <button id="alu-ct-editbtn" style="padding:4px 8px;border-radius:6px;border:none;background:#38bdf8;color:#090d16;font-size:10.5px;font-weight:800;">✎ Edit</button>
             <button id="alu-ct-clonebtn" style="padding:4px 8px;border-radius:6px;border:1px solid #334155;background:#1e293b;color:#e2e8f0;font-size:10.5px;font-weight:700;">⧉ Clone</button>
             <button id="alu-ct-del" style="padding:4px 8px;border-radius:6px;border:1px solid #7f1d1d;background:#450a0a;color:#fca5a5;font-size:10.5px;font-weight:700;">🗑</button>
@@ -3217,6 +3361,10 @@
     new ResizeObserver(resizeCanvas).observe(document.getElementById('alu-ct-wrap'));
     window.addEventListener('resize', resizeCanvas);
     window.addEventListener('orientationchange', () => setTimeout(resizeCanvas, 120));
+
+    // Pantau perpindahan tab untuk auto-hide disclaimer saat Chart-Z aktif
+    new MutationObserver(syncChartChromeState).observe(container, { attributes: true, attributeFilter: ['class', 'style'] });
+    document.addEventListener('click', () => setTimeout(syncChartChromeState, 30));
 
     document.getElementById('alu-ct-picker').onclick = openSymbolModal;
     document.getElementById('alu-ct-typebtn').onclick = e => toggleChartTypePopover(e.currentTarget);
@@ -3272,6 +3420,7 @@
     updateTfButtons();
     updateToolButtons();
     updatePriceHeader();
+    syncChartChromeState();
     loadCandles();
     loadDrawingsFromGitHub();
     connectChartWs();
@@ -3281,6 +3430,7 @@
     mount: mountChartTab,
     onShow() {
       mountChartTab();
+      syncChartChromeState();
       setTimeout(resizeCanvas, 60);
       if (!st.candles.length) loadCandles();
     },
@@ -3290,6 +3440,6 @@
     capture: captureChartImage,
   };
 
-  window.addEventListener('load', () => setTimeout(mountChartTab, 400));
-  setTimeout(mountChartTab, 900);
+  window.addEventListener('load', () => setTimeout(() => { mountChartTab(); syncChartChromeState(); }, 400));
+  setTimeout(() => { mountChartTab(); syncChartChromeState(); }, 900);
 })();
