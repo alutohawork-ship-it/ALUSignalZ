@@ -44,7 +44,7 @@
 
   // Tempat tampil: tab News di frontend. Tidak ada tab -> tidak tampil di Signal.
   function newsHost() {
-    const sel = ['#tab-news', '#news', '#page-news', '#view-news', '[data-tab="news"]', '[data-page="news"]', '[data-view="news"]'];
+    const sel = ['#newsList', '#tab-news', '#news', '#page-news', '#view-news', '[data-tab="news"]', '[data-page="news"]', '[data-view="news"]'];
     for (const q of sel) { const el = document.querySelector(q); if (el) return el; }
     return null;
   }
@@ -57,6 +57,13 @@
     const node = tmp.firstElementChild;
     const old = document.getElementById('alu-news');
     if (old) old.replaceWith(node); else host.insertBefore(node, host.firstChild);
+    // sembunyikan placeholder bawaan frontend ("Wadah Berita Rilis siap ...")
+    try {
+      const w = document.createTreeWalker(host.parentNode || host, NodeFilter.SHOW_TEXT);
+      let n; while ((n = w.nextNode())) {
+        if (/Wadah Berita/i.test(n.nodeValue || '') && n.parentElement && !host.contains(n.parentElement)) n.parentElement.style.display = 'none';
+      }
+    } catch (e) {}
     // hapus sisa blok berita dari tempat lain (mis. Signal)
     document.querySelectorAll('#alu-news').forEach(n => { if (n !== node && !host.contains(n)) n.remove(); });
     node.addEventListener('click', e => {
