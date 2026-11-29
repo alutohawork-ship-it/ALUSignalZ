@@ -2,7 +2,8 @@
 // Mode fokus saat posisi terisi: zoom ke sekitar entry. Tanpa edit index.html.
 (function () {
   const MULTS_TP = ['tp1', 'tp2', 'tp3'];
-  const is5 = t => !!t && t.style === 'Scalping' && (t.key === 'XAUUSD' || t.key === 'BTCUSD') && t.src !== 'bot' && !/CRT/.test(String(t.setup || ''));
+  const SUPPORTED_LIVE_PAIRS = ['XAUUSD', 'BTCUSD', 'ETHUSD', 'GBPJPY', 'USDJPY', 'EURUSD', 'XAGUSD', 'GBPUSD'];
+  const is5 = t => !!t && t.style === 'Scalping' && SUPPORTED_LIVE_PAIRS.includes(t.key) && t.src !== 'bot' && !/CRT/.test(String(t.setup || ''));
   const TICK_MS = 10 * 60e3; // selaras dengan HISTORY_MS di index
 
   // Sembunyikan indikator: tombol FVG/OB/BSL/BOS/SMA dimatikan; tambah tombol TICK di baris tipe chart
@@ -21,7 +22,8 @@
 
   window.drawLiveMap = function drawLiveMap(cv, cx, t, k) {
     if (!cx) return;
-    syncLiveBtns();
+    const sym = String(k || (typeof market !== 'undefined' ? market : 'XAUUSD') || 'XAUUSD').toUpperCase().replace(/[^A-Z0-9]/g, '').trim() || 'XAUUSD';
+    try { if (typeof syncLiveBtns === 'function') syncLiveBtns(); } catch (e) {}
     const d = fitCv(cv, cx);
     if (!d) return;
     const CW = d.w, CH = d.h;
@@ -29,10 +31,11 @@
     const selEl = (typeof document !== 'undefined' && document.getElementById) ? document.getElementById('tradingStyleSelect') : null;
     const styleNow = (t && t.style) || (selEl && selEl.value) || 'Scalping';
     const iv = styleNow === 'Intraday' ? '5m' : styleNow === 'Swing' ? '1h' : '1m';
-    const tfMs = TF_MIN[iv] * 60000;
-    const allRows = displayRows(k, iv);
-    const live = prices[k] ? prices[k].price : null;
-    const liveDir = prices[k] ? prices[k].dir : 0;
+    const tfMs = (TF_MIN && TF_MIN[iv] ? TF_MIN[iv] : 1) * 60000;
+    let allRows = [];
+    try { allRows = typeof displayRows === 'function' ? (displayRows(sym, iv) || []) : []; } catch (e) { allRows = []; }
+    const live = (typeof prices !== 'undefined' && prices && prices[sym]) ? prices[sym].price : null;
+    const liveDir = (typeof prices !== 'undefined' && prices && prices[sym]) ? prices[sym].dir : 0;
     const plotL = 6, plotT = 20, plotB = CH - 14, plotR = CW - CHART_GUT;
     const plotH = plotB - plotT;
     const mode = (typeof LIVE_TYPE !== 'undefined' ? LIVE_TYPE : 'candle');
@@ -41,15 +44,17 @@
     cx.textAlign = 'left';
     cx.textBaseline = 'top';
     cx.fillStyle = 'rgba(148,163,184,.9)';
-    cx.fillText(srcLabel(k, iv) + ' · ' + mode.toUpperCase(), plotL + 2, 3);
+    const labelTxt = (typeof srcLabel === 'function' ? srcLabel(sym, iv) : `${sym} · ${iv} · lokal (FXOpen)`) + ' · ' + mode.toUpperCase();
+    cx.fillText(labelTxt, plotL + 2, 3);
 
-    const ticks = (hist[k] || []).slice();
+    const ticks = ((typeof hist !== 'undefined' && hist && hist[sym]) ? hist[sym] : []).slice();
     if (!allRows.length && live == null && !ticks.length) {
       cx.font = 'bold 11px ui-monospace, monospace';
       cx.fillStyle = '#94a3b8';
       cx.textAlign = 'center';
       cx.textBaseline = 'middle';
-      cx.fillText(T('waitTick'), CW / 2, CH / 2);
+      const waitTxt = typeof T === 'function' ? T('waitTick') : 'Menunggu data candle / live tick...';
+      cx.fillText(waitTxt, CW / 2, CH / 2);
       cx.textAlign = 'left';
       return;
     }
