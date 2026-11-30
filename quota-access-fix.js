@@ -1,6 +1,6 @@
-// quota-access-fix.js — Clickable Active Signal Badges in Bottom Rekap Trading,
-// Native Pair & Style Preserved, Zero Blinking Generate, <50 Pip Validation,
-// 3-Chart Vision Z, Native AUTOBOT Xauusd, Tiny (!) Info & Exact ID/EN
+// quota-access-fix.js — Fix Clickable Active Signal Badges (Standby & Bottom Rekap),
+// Keep BIAS MULTI-TIMEFRAME Visible, Keep Analisa Signal Always Touchable (Zero Blink),
+// <50 Pip Validation, 3-Chart Vision Z, Native AUTOBOT Xauusd, Tiny (!) Info & Exact ID/EN
 (function () {
   if (window.__QUOTA_ACCESS_FIX_INIT__) return;
   window.__QUOTA_ACCESS_FIX_INIT__ = true;
@@ -42,6 +42,7 @@
     ['TARGET ASET AKTIF', 'ACTIVE TARGET ASSET'],
     ['GAYA TRADING / STRATEGI', 'TRADING STYLE / STRATEGY'],
     ['GAYA TRADING', 'TRADING STYLE'],
+    ['BIAS MULTI-TIMEFRAME', 'MULTI-TIMEFRAME BIAS'],
     ['Analisa Signal', 'Analyze Signal'],
     ['ANALISA & CARI SIGNAL', 'ANALYZE & FIND SIGNAL'],
     ['Chart di bawah sudah aktif. Tekan Analisa Signal untuk membuat sinyal.', 'Chart below is active. Press Analyze Signal to generate a signal.'],
@@ -81,8 +82,8 @@
 
   const INFO_COPY = {
     signal: {
-      id: 'Aturan SignalZ: Pilih Pair → Pilih Style → Analisa Signal. Setiap signal aktif muncul sebagai badge di bagian bawah Rekap Trading (klik badge untuk berpindah antar signal aktif). Jika jarak harga ke Entry > 50 pip, sinyal otomatis dibatalkan (validasi sistem, bukan error) dan kuota aman. Reset 00:00 WIB.',
-      en: 'SignalZ Rules: Select Pair → Select Style → Analyze Signal. Each active signal appears as a clickable badge in the bottom Trading Recap section (tap any badge to switch active signals). If distance to Entry > 50 pips, the signal is auto-cancelled (system validation, not an error) and quota stays intact. Resets at 00:00 WIB.'
+      id: 'Aturan SignalZ: Pilih Pair → Pilih Style → Analisa Signal. Klik badge signal aktif (baik di panel bawah maupun di Rekap Trading) untuk berpindah antar signal aktif. Jika jarak harga ke Entry > 50 pip, sinyal otomatis dibatalkan (validasi sistem, bukan error) dan kuota aman. Reset 00:00 WIB.',
+      en: 'SignalZ Rules: Select Pair → Select Style → Analyze Signal. Tap any active signal badge (either in the panel or in Trading Recap) to switch between active signals. If distance to Entry > 50 pips, the signal is auto-cancelled (system validation, not an error) and quota stays intact. Resets at 00:00 WIB.'
     },
     vision: {
       id: 'Aturan Vision Z: Upload maksimal 3 chart sesuai rekomendasi timeframe gaya trading Anda. Kuota Vision terpotong 1x per analisa. Reset otomatis pukul 00:00 WIB.',
@@ -158,21 +159,17 @@
     return null;
   }
 
+  function normalizeStyleName(raw) {
+    const t = String(raw || '').toUpperCase();
+    if (t.includes('INTRADAY') || t.includes('DAY')) return 'INTRADAY';
+    if (t.includes('SWING')) return 'SWING';
+    return 'SCALPING';
+  }
+
   function getSelectedStyleLabel() {
     const styleSel = Array.from(document.querySelectorAll('#sigLeftCol select')).find((s) => s.id !== 'marketSelect');
     if (styleSel) {
-      const txt = (styleSel.options[styleSel.selectedIndex]?.text || styleSel.value || 'SCALPING').toUpperCase();
-      if (txt.includes('INTRADAY') || txt.includes('DAY')) return 'INTRADAY';
-      if (txt.includes('SWING')) return 'SWING';
-      return 'SCALPING';
-    }
-    const activePill = Array.from(document.querySelectorAll('#styleContainer button')).find((b) =>
-      /bg-sky|bg-blue|border-sky|text-white/i.test(b.className || '') && !/HAPUS|CLEAR/i.test(b.textContent || '')
-    );
-    if (activePill) {
-      const t = activePill.textContent.toUpperCase();
-      if (t.includes('INTRADAY')) return 'INTRADAY';
-      if (t.includes('SWING')) return 'SWING';
+      return normalizeStyleName(styleSel.options[styleSel.selectedIndex]?.text || styleSel.value);
     }
     return 'SCALPING';
   }
@@ -376,7 +373,6 @@
     });
   }
 
-  // MutationObserver 0ms agar modal Aktivasi & Pembayaran tidak berkedip pada akun LIFETIME
   const paymentGuardObserver = new MutationObserver(() => {
     hidePaymentModalImmediatelyIfLifetime();
   });
@@ -389,7 +385,7 @@
   }
 
   // =========================================================================
-  // 4. ISOLASI HISTORY & ACTIVE SIGNAL SLOTS PER EMAIL
+  // 4. ISOLASI HISTORY & SINKRONISASI SINYAL AKTIF/TUNGGU BAWAAN
   // =========================================================================
   let currentHistoryEmail = null;
 
@@ -425,7 +421,7 @@
 
   function getTrackedTrades() {
     const raw = JSON.parse(localStorage.getItem('sz_tracked_trades') || '[]');
-    const valid = raw.filter((t) => t && isRealisticPrice(t.pair, Number(t.entry)));
+    const valid = raw.filter((t) => t && t.pair && t.key);
     if (valid.length !== raw.length) {
       localStorage.setItem('sz_tracked_trades', JSON.stringify(valid));
     }
@@ -467,6 +463,99 @@
         getHistoryBucketKey(cleanNew),
         JSON.stringify({ history: readLiveAppHistory(), tracked: getTrackedTrades() })
       );
+    }
+  }
+
+  // Pindai sinyal aktif/tunggu bawaan dari localStorage maupun tombol badge di #standbyView
+  function harvestNativePendingSignals() {
+    const currentPair = (document.getElementById('marketSelect')?.value || 'XAUUSD')
+      .toUpperCase()
+      .replace(/[^A-Z0-9]/g, '');
+    const trades = getTrackedTrades();
+    let changed = false;
+
+    // 1. Pindai localStorage untuk objek sinyal aktif/pending bawaan
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (!k || k.startsWith('sz_') || !/signal|trade|pending|style|alu_/i.test(k)) continue;
+      try {
+        const parsed = JSON.parse(localStorage.getItem(k) || 'null');
+        if (!parsed) continue;
+        const candidates = Array.isArray(parsed)
+          ? parsed
+          : (typeof parsed === 'object' ? (parsed.entry || parsed.zone ? [parsed] : Object.values(parsed)) : []);
+
+        candidates.forEach((item) => {
+          if (!item || typeof item !== 'object') return;
+          const pair = String(item.pair || item.symbol || item.market || currentPair).toUpperCase().replace(/[^A-Z0-9]/g, '');
+          const entry = parseFloat(String(item.entry || item.zone || item.price || '').split('-')[0].replace(/[^0-9.]/g, ''));
+          const sl = parseFloat(String(item.sl || item.stopLoss || '').replace(/[^0-9.]/g, ''));
+          if (!isRealisticPrice(pair, entry) || !isRealisticPrice(pair, sl)) return;
+
+          const style = normalizeStyleName(item.style || item.timeframe || item.strategy || 'SCALPING');
+          const side = String(item.side || item.type || item.signal || 'BUY').toUpperCase().includes('SELL') ? 'SELL' : 'BUY';
+          const slotKey = `${pair}_${style}`;
+          const existing = trades.find((t) => t.key === slotKey && !t.closed);
+          if (!existing) {
+            trades.push({
+              key: slotKey,
+              pair,
+              style,
+              side,
+              entry,
+              zoneText: String(item.zone || item.entry || entry),
+              sl,
+              tp1: Number.isFinite(Number(item.tp1 || item.tp)) ? Number(item.tp1 || item.tp) : null,
+              tp2: Number.isFinite(Number(item.tp2)) ? Number(item.tp2) : null,
+              status: /ACTIVE|RUNNING|LIVE/i.test(String(item.status || '')) ? 'ACTIVE' : 'TUNGGU',
+              quotaDeducted: false,
+              closed: false,
+              createdAt: item.createdAt || Date.now(),
+              lastCheckedAt: Date.now()
+            });
+            changed = true;
+          }
+        });
+      } catch (e) {}
+    }
+
+    // 2. Pindai badge status di dalam #standbyView (misal: "INTRADAY - TUNGGU", "SWING - TUNGGU")
+    const standbyView = document.getElementById('standbyView');
+    if (standbyView) {
+      standbyView.querySelectorAll('button, span, div').forEach((el) => {
+        if (el.children.length > 2) return;
+        const txt = (el.textContent || '').trim().toUpperCase();
+        if (!/TUNGGU|WAIT|ACTIVE|RUNNING/i.test(txt)) return;
+        if (!/SCALP|INTRADAY|SWING/i.test(txt)) return;
+
+        const style = normalizeStyleName(txt);
+        const slotKey = `${currentPair}_${style}`;
+        if (!trades.some((t) => t.key === slotKey && !t.closed)) {
+          const livePx = getLivePriceForPair(currentPair);
+          trades.push({
+            key: slotKey,
+            pair: currentPair,
+            style,
+            side: 'BUY',
+            entry: livePx || 0,
+            zoneText: livePx ? String(livePx) : 'WAIT ZONE',
+            sl: livePx ? Number((livePx - (currentPair.includes('XAU') ? 5 : 0.005)).toFixed(2)) : 0,
+            tp1: livePx ? Number((livePx + (currentPair.includes('XAU') ? 10 : 0.01)).toFixed(2)) : null,
+            tp2: null,
+            status: 'TUNGGU',
+            quotaDeducted: false,
+            closed: false,
+            createdAt: Date.now(),
+            lastCheckedAt: Date.now()
+          });
+          changed = true;
+        }
+      });
+    }
+
+    if (changed) {
+      saveTrackedTrades(trades);
+      renderBottomRekapActiveBadgesAndLog();
     }
   }
 
@@ -717,7 +806,8 @@
   }
 
   // =========================================================================
-  // 8. SIGNAL Z: KEMBALIKAN PILIHAN STYLE & PAIR ASLI + BADGE AKTIF DI REKAP BAWAH
+  // 8. SIGNAL Z: BIAS TETAP TAMPIL, ANALISA SIGNAL SELALU BISA DISENTUH,
+  //    & BADGE SIGNAL AKTIF BISA DIKLIK DI STANDBY MAUPUN REKAP BAWAH
   // =========================================================================
   let selectedActiveSignalKey = null;
   let isSwitchingBadgeView = false;
@@ -726,14 +816,28 @@
   function unlockNativeSingleTradeLock() {
     try {
       if (typeof activeTrade !== 'undefined') window.activeTrade = null;
+      if (typeof isGenerating !== 'undefined') window.isGenerating = false;
+      if (typeof isAnalyzing !== 'undefined') window.isAnalyzing = false;
     } catch (e) {}
     ['activeTrade', 'pendingTrade', 'alu_active_trade', 'alu_pending_trade'].forEach((k) => {
       localStorage.removeItem(k);
     });
   }
 
-  function restoreNativePairAndStylePanel() {
-    // Hapus bar tambahan yang sempat menempel di bawah Pair & kembalikan tampilan asli pilihan style
+  function ensureSignalButtonTouchable() {
+    if (window.__SZ_IS_GENERATING__) return;
+    const signalBtn = document.getElementById('signalBtn');
+    if (!signalBtn) return;
+
+    if (signalBtn.disabled) signalBtn.disabled = false;
+    if (signalBtn.hasAttribute('disabled')) signalBtn.removeAttribute('disabled');
+    signalBtn.classList.remove('opacity-50', 'opacity-40', 'cursor-not-allowed', 'pointer-events-none', 'bg-gray-700', 'bg-gray-800');
+    signalBtn.style.opacity = '1';
+    signalBtn.style.pointerEvents = 'auto';
+    signalBtn.style.cursor = 'pointer';
+  }
+
+  function restoreNativePairBiasAndStylePanel() {
     document.getElementById('szInteractiveBadgesBar')?.remove();
 
     const styleContainer = document.getElementById('styleContainer');
@@ -743,8 +847,12 @@
       });
     }
 
+    // Pastikan BIAS MULTI-TIMEFRAME (#biasPanel) tetap tampil dan tidak disembunyikan
     const biasPanel = document.getElementById('biasPanel');
-    if (biasPanel) biasPanel.classList.add('hidden');
+    if (biasPanel) {
+      biasPanel.classList.remove('hidden');
+      if (biasPanel.style.display === 'none') biasPanel.style.display = '';
+    }
 
     const marketSel = document.getElementById('marketSelect');
     const marketCard = marketSel ? marketSel.closest('.bg-cardbg, .lux-card') : null;
@@ -778,6 +886,43 @@
       toast.className = 'hidden rounded-xl p-2.5 text-[10px] font-mono leading-relaxed border';
       signalBtn.after(toast);
     }
+
+    // Pasang klik langsung pada badge status bawaan di dalam #standbyView (misal: INTRADAY - TUNGGU, SWING - TUNGGU)
+    const standbyView = document.getElementById('standbyView');
+    if (standbyView && !standbyView.dataset.szBadgeClickHooked) {
+      standbyView.dataset.szBadgeClickHooked = '1';
+      standbyView.addEventListener(
+        'click',
+        (e) => {
+          const clicked = e.target.closest('button, [data-style], span, div');
+          if (!clicked || !standbyView.contains(clicked)) return;
+          const txt = (clicked.textContent || '').trim().toUpperCase();
+          if (/HAPUS|CLEAR/i.test(txt)) return;
+
+          if (/TUNGGU|WAIT|ACTIVE|RUNNING/i.test(txt) && /SCALP|INTRADAY|SWING/i.test(txt)) {
+            e.preventDefault();
+            e.stopPropagation();
+            const currentPair = (document.getElementById('marketSelect')?.value || 'XAUUSD')
+              .toUpperCase()
+              .replace(/[^A-Z0-9]/g, '');
+            const style = normalizeStyleName(txt);
+            const slotKey = `${currentPair}_${style}`;
+
+            harvestNativePendingSignals();
+            const target =
+              getTrackedTrades().find((t) => !t.closed && t.key === slotKey) ||
+              getTrackedTrades().find((t) => !t.closed && t.style === style);
+
+            if (target) {
+              applySignalSlotToMainCard(target);
+            }
+          }
+        },
+        true
+      );
+    }
+
+    ensureSignalButtonTouchable();
   }
 
   function applySignalSlotToMainCard(slot) {
@@ -828,8 +973,8 @@
           ? 'text-[10px] font-extrabold px-2 py-0.5 rounded bg-red-500/20 text-red-400 border border-red-500/40'
           : 'text-[10px] font-extrabold px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-400 border border-emerald-500/40';
       }
-      if (cardZone) cardZone.textContent = slot.zoneText || String(slot.entry);
-      if (lvSl) lvSl.textContent = String(slot.sl);
+      if (cardZone) cardZone.textContent = slot.zoneText || (slot.entry ? String(slot.entry) : '-');
+      if (lvSl) lvSl.textContent = slot.sl ? String(slot.sl) : '-';
       if (lvTp1) lvTp1.textContent = slot.tp1 ? String(slot.tp1) : '-';
       if (lvTp2) lvTp2.textContent = slot.tp2 ? String(slot.tp2) : '-';
       if (tradeStatus) {
@@ -852,16 +997,69 @@
         };
       } catch (e) {}
 
+      renderActiveCardSwitcherStrip();
       renderBottomRekapActiveBadgesAndLog();
       drawLimitLinesOnLiveMap();
 
-      // Scroll halus ke atas kartu sinyal aktif agar langsung terlihat jelas
       activeCard?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
     } finally {
       setTimeout(() => {
         isSwitchingBadgeView = false;
       }, 250);
     }
+  }
+
+  // Bar mini di dalam #activeCard agar bisa kembali ke form atau pindah ke sinyal aktif lainnya
+  function renderActiveCardSwitcherStrip() {
+    const activeCard = document.getElementById('activeCard');
+    if (!activeCard) return;
+
+    let strip = document.getElementById('szActiveCardSwitcherStrip');
+    if (!strip) {
+      strip = document.createElement('div');
+      strip.id = 'szActiveCardSwitcherStrip';
+      strip.className = 'flex flex-wrap items-center justify-between gap-1.5 pt-2 mt-2 border-t border-panelborder/70';
+      activeCard.appendChild(strip);
+    }
+
+    const lang = getLang();
+    const openSignals = getTrackedTrades().filter((t) => !t.closed);
+
+    strip.innerHTML = `
+      <div class="flex flex-wrap items-center gap-1">
+        ${openSignals
+          .map((sig) => {
+            const act = sig.key === selectedActiveSignalKey;
+            return `<button type="button" data-card-switch-key="${sig.key}" class="text-[8.5px] font-mono font-extrabold px-2 py-0.5 rounded-full border transition ${
+              act
+                ? 'border-sky-400 bg-sky-500/25 text-white'
+                : 'border-panelborder bg-darkbg text-gray-400 hover:text-white'
+            }">${sig.pair} • ${sig.style}</button>`;
+          })
+          .join('')}
+      </div>
+      <button type="button" id="szBackToGenerateBtn" class="text-[8.5px] font-mono font-bold px-2 py-0.5 rounded bg-sky-500/15 text-sky-300 border border-sky-500/35 hover:bg-sky-500/25">
+        + ${lang === 'en' ? 'New Signal' : 'Signal Baru'}
+      </button>
+    `;
+
+    strip.querySelectorAll('[data-card-switch-key]').forEach((b) => {
+      b.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const target = getTrackedTrades().find((t) => t.key === b.dataset.cardSwitchKey && !t.closed);
+        if (target) applySignalSlotToMainCard(target);
+      });
+    });
+
+    document.getElementById('szBackToGenerateBtn')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      selectedActiveSignalKey = null;
+      unlockNativeSingleTradeLock();
+      activeCard.classList.add('hidden');
+      document.getElementById('standbyView')?.classList.remove('hidden');
+      ensureSignalButtonTouchable();
+      renderBottomRekapActiveBadgesAndLog();
+    });
   }
 
   function removeSignalSlotByKey(slotKey) {
@@ -883,7 +1081,7 @@
     renderBottomRekapActiveBadgesAndLog();
   }
 
-  // Tempatkan badge signal aktif yang bisa diklik di bagian PALING BAWAH REKAP TRADING
+  // Badge signal aktif yang bisa diklik di bagian PALING BAWAH REKAP TRADING
   function renderBottomRekapActiveBadgesAndLog() {
     const box = document.getElementById('signalRunningMarqueeBox');
     if (!box) return;
@@ -906,7 +1104,7 @@
         entry: tr.entry || '-',
         sl: tr.sl || '-',
         tp: tr.tp1 || '-',
-        status: tr.status || 'PENDING',
+        status: tr.status || 'TUNGGU',
         time: tr.createdAt ? new Date(tr.createdAt).toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' }) : ''
       });
     });
@@ -918,7 +1116,7 @@
         if (!isRealisticPrice(pair, entryVal)) return;
         rows.push({
           pair,
-          style: (h.style || 'SCALPING').toUpperCase(),
+          style: normalizeStyleName(h.style || 'SCALPING'),
           side: (h.type || h.side || h.signal || 'BUY').toUpperCase(),
           entry: entryVal,
           sl: h.sl || '-',
@@ -942,7 +1140,6 @@
       : 'Belum ada signal aktif / batal untuk email ini.';
 
     box.innerHTML = `
-      <!-- 1. BADGE SIGNAL AKTIF YANG BISA DIKLIK DI BAGIAN BAWAH REKAP TRADING -->
       <div class="space-y-1.5 border-b border-panelborder/80 pb-2.5 mb-2">
         <div class="flex items-center justify-between gap-2">
           <span class="text-[8.5px] font-mono font-extrabold text-sky-400 tracking-wider flex items-center gap-1.5">
@@ -984,7 +1181,6 @@
         </div>
       </div>
 
-      <!-- 2. DAFTAR LOG REKAP TRADING -->
       <div class="flex items-center justify-between pb-1">
         <span class="text-[9px] font-extrabold text-gray-300 tracking-wider flex items-center gap-1.5">
           <i class="fa-solid fa-clock-rotate-left text-sky-400"></i>
@@ -1031,18 +1227,17 @@
       </div>
     `;
 
-    // Klik "+ SIGNAL BARU" -> siapkan form generate bersih tanpa menghapus badge aktif yang sudah ada
     document.getElementById('szRekapNewSlotBtn')?.addEventListener('click', (e) => {
       e.stopPropagation();
       selectedActiveSignalKey = null;
       unlockNativeSingleTradeLock();
       document.getElementById('activeCard')?.classList.add('hidden');
       document.getElementById('standbyView')?.classList.remove('hidden');
+      ensureSignalButtonTouchable();
       renderBottomRekapActiveBadgesAndLog();
       document.getElementById('sigLeftCol')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
     });
 
-    // Klik badge signal aktif di bawah Rekap Trading -> pindah ke signal aktif tersebut
     box.querySelectorAll('[data-rekap-sig-key]').forEach((badgeEl) => {
       badgeEl.addEventListener('click', (e) => {
         const delBtn = e.target.closest('[data-rekap-del-key]');
@@ -1070,7 +1265,6 @@
     toast.textContent = message;
   }
 
-  // Validasi hanya dijalankan setelah klik Analisa Signal (mencegah kedip-kedip)
   function validateNewlyGeneratedSignal() {
     if (isSwitchingBadgeView) return;
 
@@ -1096,7 +1290,6 @@
     const distPips = livePx ? calcDistancePips(pair, livePx, entry) : 0;
     const lang = getLang();
 
-    // Validasi jarak entry wajib < 50 pip
     if (livePx && distPips > 50) {
       const trades = getTrackedTrades();
       const cancelKey = `CANCEL_${pair}_${style}_${entry}`;
@@ -1133,7 +1326,6 @@
       return;
     }
 
-    // Slot unik per PAIR + STYLE agar bisa diklik di bagian Rekap Trading bawah
     const slotKey = `${pair}_${style}`;
     const trades = getTrackedTrades();
     let existing = trades.find((t) => t.key === slotKey && !t.closed);
@@ -1154,7 +1346,7 @@
         sl,
         tp1: Number.isFinite(tp1) ? tp1 : null,
         tp2: Number.isFinite(tp2) ? tp2 : null,
-        status: isTriggered ? 'ACTIVE' : 'PENDING',
+        status: isTriggered ? 'ACTIVE' : 'TUNGGU',
         quotaDeducted: false,
         closed: false,
         createdAt: Date.now(),
@@ -1176,7 +1368,7 @@
       existing.sl = sl;
       existing.tp1 = Number.isFinite(tp1) ? tp1 : null;
       existing.tp2 = Number.isFinite(tp2) ? tp2 : null;
-      existing.status = isTriggered ? 'ACTIVE' : 'PENDING';
+      existing.status = isTriggered ? 'ACTIVE' : 'TUNGGU';
       selectedActiveSignalKey = slotKey;
     }
 
@@ -1193,6 +1385,7 @@
 
     existing.lastCheckedAt = Date.now();
     saveTrackedTrades(trades);
+    renderActiveCardSwitcherStrip();
     renderBottomRekapActiveBadgesAndLog();
     drawLimitLinesOnLiveMap();
   }
@@ -1215,7 +1408,7 @@
       trades.find((t) => !t.closed && t.key === selectedActiveSignalKey && t.pair === currentPair) ||
       trades.slice().reverse().find((t) => !t.closed && t.pair === currentPair);
 
-    if (!activeSig) return;
+    if (!activeSig || !isRealisticPrice(currentPair, activeSig.entry)) return;
 
     const livePx = getLivePriceForPair(currentPair);
     const pts = [];
@@ -1603,7 +1796,7 @@
   }
 
   // =========================================================================
-  // 12. HOOK ANALISA SIGNAL (TANPA KEDIP-KEDIP) & AUTO-SYNC BROWSER RESUME
+  // 12. HOOK ANALISA SIGNAL & AUTO-SYNC BROWSER RESUME
   // =========================================================================
   function hookGenerateSignalButton() {
     const signalBtn = document.getElementById('signalBtn');
@@ -1645,9 +1838,13 @@
             }
           }
 
+          window.__SZ_IS_GENERATING__ = true;
           if (pendingValidationTimer) clearTimeout(pendingValidationTimer);
           pendingValidationTimer = setTimeout(() => {
+            window.__SZ_IS_GENERATING__ = false;
+            ensureSignalButtonTouchable();
             hidePaymentModalImmediatelyIfLifetime();
+            harvestNativePendingSignals();
             validateNewlyGeneratedSignal();
           }, 1500);
         },
@@ -1664,9 +1861,9 @@
     let changed = false;
     openTrades.forEach((tr) => {
       const livePx = getLivePriceForPair(tr.pair);
-      if (!livePx) return;
+      if (!livePx || !isRealisticPrice(tr.pair, tr.entry)) return;
 
-      if (tr.status === 'PENDING') {
+      if (tr.status === 'PENDING' || tr.status === 'TUNGGU') {
         const invalid = (tr.side === 'BUY' && livePx <= tr.sl) || (tr.side === 'SELL' && livePx >= tr.sl);
         if (invalid) {
           tr.status = 'CANCELLED';
@@ -1718,7 +1915,8 @@
     enhanceLoginCardPill();
     hookHeaderLangButton();
     mountHomeQuotaCard();
-    restoreNativePairAndStylePanel();
+    restoreNativePairBiasAndStylePanel();
+    harvestNativePendingSignals();
     rebuildCleanVisionPanel();
     cleanAndEnhanceNativeBotPanel();
     refreshHomeQuotaUI();
@@ -1727,14 +1925,14 @@
     syncMissedTradesOnBrowserResume();
     applyFullTranslation(getLang());
 
-    // Interval ringan hanya untuk sinkronisasi harga, garis limit chart, & countdown (tidak mengutak-atik #signalBtn agar tidak kedip)
     setInterval(() => {
       const u = getCurrentUser();
       if (u && u.email) switchHistoryForEmail(u.email);
       enhanceLoginCardPill();
       hookHeaderLangButton();
       mountHomeQuotaCard();
-      restoreNativePairAndStylePanel();
+      restoreNativePairBiasAndStylePanel();
+      harvestNativePendingSignals();
       rebuildCleanVisionPanel();
       cleanAndEnhanceNativeBotPanel();
       refreshHomeQuotaUI();
@@ -1752,9 +1950,11 @@
 
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible') {
+      ensureSignalButtonTouchable();
       refreshHomeQuotaUI();
       syncMissedTradesOnBrowserResume();
       drawLimitLinesOnLiveMap();
     }
   });
 })();
+111
