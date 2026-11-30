@@ -1,4 +1,4 @@
-// access-payment-fix.js — Unified Auth (Single-Mount Fix), Tiered Trial (3-3-2-2-1-1-1) & Unlimited Plans, Multi-Method Payment & Review
+// access-payment-fix.js — Unified Auth, Tiered Trial (3-3-2-2-1-1-1) & Unlimited Plans, Multi-Method Payment & Simplified Proof Upload
 (function () {
   if (window.__SZ_ACCESS_CORE_INIT__) return;
   window.__SZ_ACCESS_CORE_INIT__ = true;
@@ -851,14 +851,12 @@
   let cachedOuterLoginOverlay = null;
 
   function findNativeLoginElements() {
-    // Cari input login asli di luar #mainApp dan di luar #szPaymentModal
     const candidates = Array.from(document.querySelectorAll('input')).filter((inp) => {
       if (inp.closest('#mainApp') || inp.closest('#szPaymentModal') || inp.closest('#szUnifiedRegisterForm')) return false;
       const type = (inp.type || 'text').toLowerCase();
       if (type === 'hidden' || type === 'file' || type === 'checkbox' || type === 'radio') return false;
       const ph = (inp.placeholder || '').toLowerCase();
       const id = (inp.id || '').toLowerCase();
-      // Pastikan ini benar-benar layar login (bukan form admin dashboard)
       if (inp.closest('#szAdminPaymentSettingsCard')) return false;
       if (ph.includes('klien') || ph.includes('628') || ph.includes('16200')) return false;
       return (
@@ -877,7 +875,6 @@
     const input = candidates[0] || null;
     if (!input) return null;
 
-    // Cari root overlay terluar (child langsung dari document.body) agar seluruh layar login bisa disembunyikan bersih
     let rootOverlay = input.parentElement;
     while (rootOverlay && rootOverlay.parentElement !== document.body && rootOverlay !== document.body) {
       rootOverlay = rootOverlay.parentElement;
@@ -886,7 +883,6 @@
       cachedOuterLoginOverlay = rootOverlay;
     }
 
-    // Cari card login terdekat yang berisi input dan tombol submit login
     let card = input.parentElement;
     while (card && card !== rootOverlay && card !== document.body) {
       const hasBtn = card.querySelectorAll('button').length >= 1;
@@ -963,7 +959,6 @@
   }
 
   function mountUnifiedLoginAndRegister() {
-    // KUNCI GLOBAL: Jangan pernah pasang ulang jika sudah ada di halaman!
     if (document.getElementById('szUnifiedAuthTabs')) return;
 
     const found = findNativeLoginElements();
@@ -971,10 +966,8 @@
 
     const { loginView, card, input } = found;
 
-    // Bersihkan sisa elemen jika pernah ter-render sebagian
     card.querySelectorAll('#szUnifiedAuthTabs, #szUnifiedRegisterForm').forEach((el) => el.remove());
 
-    // Kumpulkan hanya elemen form login asli (input + tombol submit login) untuk disembunyikan saat tab Registrasi aktif
     const nativeFormEls = [];
     Array.from(card.children).forEach((child) => {
       if (child.id === 'szUnifiedAuthTabs' || child.id === 'szUnifiedRegisterForm') return;
@@ -1090,7 +1083,6 @@
 
       alertEl.classList.add('hidden');
 
-      // Cek apakah email ini sudah punya paket aktif lebih tinggi dari Admin/Registry
       const existingResolved = resolveUserForEmail(emailVal, 'TRIAL', nameVal);
       if (existingResolved && PLAN_RANK[existingResolved.plan] > PLAN_RANK.TRIAL) {
         saveUser(existingResolved);
@@ -1104,7 +1096,6 @@
         applyPlanToCurrentUser('TRIAL', emailVal, nameVal, false, null);
         enterMainAppFromCustomAuth(loginView);
       } else {
-        // Daftar sebagai TRIAL sementara dengan target paket berbayar, masuk ke app, lalu langsung buka modal pembayaran
         applyPlanToCurrentUser('TRIAL', emailVal, nameVal, false, chosenPlan);
         enterMainAppFromCustomAuth(loginView);
         setTimeout(() => {
@@ -1119,7 +1110,6 @@
       submitBtn.addEventListener('click', handleRegistrationSubmit);
     }
 
-    // Intercept tombol login asli
     const interceptLoginClick = (e) => {
       const val = (input.value || '').trim();
       const lower = val.toLowerCase();
@@ -1306,8 +1296,6 @@
         </div>
         <p class="text-amber-300 font-bold">Paket ${escapeHtml(s.plan)} • ${escapeHtml(s.amountText)}</p>
         <p class="text-sky-300">Tujuan Bayar: <b class="text-white">${escapeHtml(s.targetMethod || '-')}</b></p>
-        <p class="text-gray-300">Rek/Wallet Pengirim: <b class="text-white">${escapeHtml(s.senderAccount || '-')}</b></p>
-        <p class="text-gray-300">Atas Nama: <b class="text-white">${escapeHtml(s.senderName || '-')}</b></p>
         <p class="text-[8.5px] text-gray-500">${escapeHtml(s.uploadedAt || '')}</p>
         ${s.proofDataUrl ? `<img src="${s.proofDataUrl}" class="max-h-32 rounded-lg border border-panelborder mt-1">` : ''}
         <div class="flex gap-1.5 pt-1">
@@ -1697,7 +1685,7 @@
         if (item && item.userEmail) {
           item.approved = true;
           localStorage.setItem('sz_payment_submissions', JSON.stringify(subs));
-          applyPlanToCurrentUser(item.plan, item.userEmail, item.senderName || item.userEmail.split('@')[0], true);
+          applyPlanToCurrentUser(item.plan, item.userEmail, item.userName || item.userEmail.split('@')[0], true);
           document.getElementById('admClientSubmissionsBox').innerHTML = renderAdminClientSubmissionsReview();
         }
       } else if (delBtn) {
@@ -1710,7 +1698,7 @@
   }
 
   // =========================================================================
-  // 8. MODAL PAYMENT KLIEN (MULTI-METODE: CRYPTO / LOKAL BANK / QRIS + REVIEW)
+  // 8. MODAL PAYMENT KLIEN (TUJUAN PEMBAYARAN + UPLOAD BUKTI SAJA)
   // =========================================================================
   let selectedPaymentPlan = 'MONTHLY';
   let selectedPayCurrency = 'IDR';
@@ -1771,21 +1759,11 @@
         </div>
 
         <div class="rounded-xl bg-darkbg border border-sky-500/30 p-3 space-y-2.5 text-[10px] font-mono">
-          <p class="text-[9.5px] font-extrabold text-sky-400">3. UPLOAD BUKTI PEMBAYARAN & DATA PENGIRIM</p>
+          <p class="text-[9.5px] font-extrabold text-sky-400">3. UPLOAD BUKTI PEMBAYARAN</p>
 
           <div>
-            <label class="block text-[9px] text-gray-400 font-bold mb-1">TUJUAN TRANSFER / WALLET YANG DIPILIH</label>
+            <label class="block text-[9px] text-gray-400 font-bold mb-1">PEMBAYARAN KE TUJUAN</label>
             <select id="szTargetMethodSel" class="w-full px-3 py-2 rounded-xl bg-[#0b0f17] border border-panelborder focus:border-sky-400 text-white outline-none"></select>
-          </div>
-
-          <div>
-            <label class="block text-[9px] text-gray-400 font-bold mb-1">REKENING / WALLET PENGIRIM</label>
-            <input type="text" id="szSenderAccInp" placeholder="Contoh: BCA 882019xxx / USDT 0x36dC..." class="w-full px-3 py-2 rounded-xl bg-[#0b0f17] border border-panelborder focus:border-sky-400 text-white outline-none">
-          </div>
-
-          <div>
-            <label class="block text-[9px] text-gray-400 font-bold mb-1">REKENING ATAS NAMA</label>
-            <input type="text" id="szSenderHolderInp" placeholder="Nama pemilik rekening / pengirim..." class="w-full px-3 py-2 rounded-xl bg-[#0b0f17] border border-panelborder focus:border-sky-400 text-white outline-none">
           </div>
 
           <div>
@@ -1880,14 +1858,7 @@
     document.getElementById('szSubmitProofReviewBtn').addEventListener('click', () => {
       const alertEl = document.getElementById('szProofAlert');
       const targetMethod = (document.getElementById('szTargetMethodSel').value || '').trim();
-      const senderAcc = (document.getElementById('szSenderAccInp').value || '').trim();
-      const senderHolder = (document.getElementById('szSenderHolderInp').value || '').trim();
 
-      if (!senderAcc || !senderHolder) {
-        alertEl.textContent = 'Harap isi Rekening/Wallet Pengirim dan Rekening Atas Nama.';
-        alertEl.classList.remove('hidden');
-        return;
-      }
       if (!uploadedProofDataUrl) {
         alertEl.textContent = 'Harap upload gambar bukti pembayaran terlebih dahulu.';
         alertEl.classList.remove('hidden');
@@ -1906,8 +1877,6 @@
         plan: selectedPaymentPlan,
         amountText: dualStr,
         targetMethod: targetMethod || 'Metode Terpilih',
-        senderAccount: senderAcc,
-        senderName: senderHolder,
         proofDataUrl: uploadedProofDataUrl,
         uploadedAt: getNowTimestampWIB(),
         approved: false
@@ -1920,8 +1889,6 @@
       reviewBody.innerHTML = `
         <div class="flex justify-between"><span class="text-gray-400">Paket & Nominal:</span><span class="text-amber-300 font-bold">${escapeHtml(lastClientPaymentReview.plan)} • ${escapeHtml(lastClientPaymentReview.amountText)}</span></div>
         <div class="flex justify-between gap-2"><span class="text-gray-400 shrink-0">Tujuan Bayar:</span><span class="text-sky-300 font-bold text-right truncate max-w-[200px]">${escapeHtml(lastClientPaymentReview.targetMethod)}</span></div>
-        <div class="flex justify-between"><span class="text-gray-400">Rek / Wallet Pengirim:</span><span class="text-white font-bold">${escapeHtml(lastClientPaymentReview.senderAccount)}</span></div>
-        <div class="flex justify-between"><span class="text-gray-400">Atas Nama:</span><span class="text-white font-bold">${escapeHtml(lastClientPaymentReview.senderName)}</span></div>
         <div class="flex justify-between"><span class="text-gray-400">Waktu Upload:</span><span class="text-gray-300">${escapeHtml(lastClientPaymentReview.uploadedAt)}</span></div>
         <div class="pt-1.5 text-center">
           <img src="${lastClientPaymentReview.proofDataUrl}" class="max-h-40 mx-auto rounded-lg border border-emerald-500/40">
@@ -2126,7 +2093,7 @@
       if (cfg.waNumber) {
         if (warnEl) warnEl.classList.add('hidden');
         const extraLines = lastClientPaymentReview
-          ? `\n• Tujuan Bayar: ${lastClientPaymentReview.targetMethod}\n• Rek/Wallet Pengirim: ${lastClientPaymentReview.senderAccount}\n• Atas Nama: ${lastClientPaymentReview.senderName}\n• Bukti Upload: Terlampir (${lastClientPaymentReview.uploadedAt})`
+          ? `\n• Tujuan Bayar: ${lastClientPaymentReview.targetMethod}\n• Bukti Upload: Terlampir (${lastClientPaymentReview.uploadedAt})`
           : '';
         const msg = lang === 'en'
           ? `Hello Admin Alu Signal Z, I want to confirm payment & activation:\n• Name: ${user?.name || '-'}\n• Email: ${user?.email || '-'}\n• Package: ${selectedPaymentPlan} (${dualStr})${extraLines}`
