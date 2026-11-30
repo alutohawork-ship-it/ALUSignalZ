@@ -4,6 +4,8 @@ export const config = { matcher: ['/'] };
 export const ADDED_PAIRS = ['ETHUSD', 'GBPJPY', 'USDJPY', 'EURUSD', 'XAGUSD', 'GBPUSD'];
 export const SUPPORTED_PAIRS = ['XAUUSD', 'BTCUSD', ...ADDED_PAIRS];
 
+const ASSET_VERSION = '20261130d';
+
 export function normalizePairSymbol(rawPair = 'XAUUSD') {
   const cleaned = String(rawPair || 'XAUUSD')
     .toUpperCase()
@@ -91,6 +93,7 @@ export default async function middleware(request) {
 
   if (shouldRedirect) {
     redirectHeaders.set('Location', url.pathname + (url.search ? url.search : ''));
+    redirectHeaders.set('Cache-Control', 'no-store');
     return new Response(null, { status: 302, headers: redirectHeaders });
   }
 
@@ -100,8 +103,8 @@ export default async function middleware(request) {
 
   let html = await res.text();
   const add = SCRIPTS
-    .filter((f) => !html.includes(f))
-    .map((f) => '<script src="/' + f + '"></script>')
+    .filter((f) => !html.includes('/' + f))
+    .map((f) => `<script src="/${f}?v=${ASSET_VERSION}"></script>`)
     .join('\n');
 
   if (add) html = html.replace('</body>', add + '\n</body>');
@@ -110,7 +113,8 @@ export default async function middleware(request) {
     status: res.status,
     headers: {
       'content-type': 'text/html; charset=utf-8',
-      'cache-control': 'no-store',
+      'cache-control': 'no-store, no-cache, must-revalidate',
+      'pragma': 'no-cache',
       'x-supported-pairs': SUPPORTED_PAIRS.join(','),
     },
   });
