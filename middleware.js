@@ -1,10 +1,10 @@
-// middleware.js — Modular Architecture: Access/Session, SignalZ, VisionZ, BotZ, & Charting
+// middleware.js — Modular Architecture + Registration, Multi-Language (ID/EN), Payment & Active Session
 export const config = { matcher: ['/'] };
 
 export const ADDED_PAIRS = ['ETHUSD', 'GBPJPY', 'USDJPY', 'EURUSD', 'XAGUSD', 'GBPUSD'];
 export const SUPPORTED_PAIRS = ['XAUUSD', 'BTCUSD', ...ADDED_PAIRS];
 
-const ASSET_VERSION = '20261130_mod_v1';
+const ASSET_VERSION = '20261130_auth_pay_i18n_v2';
 
 export function normalizePairSymbol(rawPair = 'XAUUSD') {
   const cleaned = String(rawPair || 'XAUUSD')
@@ -14,11 +14,6 @@ export function normalizePairSymbol(rawPair = 'XAUUSD') {
   return cleaned || 'XAUUSD';
 }
 
-// Urutan terpisah & bersih:
-// 1. Base fixes & ui-luxury-fix
-// 2. access-payment-fix (Register, Kuota -/-, & Session Aktif)
-// 3. Modul terpisah: signalz-fix, visionz-fix, botz-fix, charting-fix
-// 4. Chart, i18n, news, calendar, & markets-fix
 const SCRIPTS = [
   'notif-fix.js',
   'vision-fix.js',
@@ -30,6 +25,7 @@ const SCRIPTS = [
   'state-fix.js',
   'live-fx-fix.js',
   'ui-luxury-fix.js',
+  'live-i18n.js',
   'access-payment-fix.js',
   'signalz-fix.js',
   'visionz-fix.js',
@@ -37,7 +33,6 @@ const SCRIPTS = [
   'charting-fix.js',
   'chart-markets-fix.js',
   'chart-tab-fix.js',
-  'live-i18n.js',
   'live-news-fix.js',
   'live-calendar-fix.js',
   'markets-fix.js',
@@ -62,7 +57,6 @@ export default async function middleware(request) {
   let shouldRedirect = false;
   const redirectHeaders = new Headers();
 
-  // Handler Top-Up / Aktivasi Paket Instan via URL: /?topup=alu2026&sig=2&vis=2&days=7 atau ?plan=LIFETIME
   const qTopup = url.searchParams.get('topup');
   const qPlan = url.searchParams.get('plan');
 
@@ -96,21 +90,20 @@ export default async function middleware(request) {
       newExpires = baseTime + addDays * DAY_MS;
     }
 
-    redirectHeaders.append('Set-Cookie', `sz_sig_quota=${newSig};${COOKIE_OPT}`);
-    redirectHeaders.append('Set-Cookie', `sz_vis_quota=${newVis};${COOKIE_OPT}`);
-    redirectHeaders.append('Set-Cookie', `sz_bot_quota=${newBot};${COOKIE_OPT}`);
-    redirectHeaders.append('Set-Cookie', `sz_expires=${newExpires};${COOKIE_OPT}`);
-    redirectHeaders.append('Set-Cookie', `sz_plan=${plan};${COOKIE_OPT}`);
-    redirectHeaders.append('Set-Cookie', `sz_topup_ts=${Date.now()};${COOKIE_OPT}`);
+    redirectHeaders.append('Set-Cookie', `sz_sig_quota=${newSig}; ${COOKIE_OPT}`);
+    redirectHeaders.append('Set-Cookie', `sz_vis_quota=${newVis}; ${COOKIE_OPT}`);
+    redirectHeaders.append('Set-Cookie', `sz_bot_quota=${newBot}; ${COOKIE_OPT}`);
+    redirectHeaders.append('Set-Cookie', `sz_expires=${newExpires}; ${COOKIE_OPT}`);
+    redirectHeaders.append('Set-Cookie', `sz_plan=${plan}; ${COOKIE_OPT}`);
+    redirectHeaders.append('Set-Cookie', `sz_topup_ts=${Date.now()}; ${COOKIE_OPT}`);
 
     ['topup', 'sig', 'vis', 'bot', 'days', 'plan'].forEach((k) => url.searchParams.delete(k));
     shouldRedirect = true;
   }
 
-  // Handler Bahasa via URL: /?lang=id atau /?lang=en
   const langParam = url.searchParams.get('lang');
   if (langParam === 'id' || langParam === 'en') {
-    redirectHeaders.append('Set-Cookie', `sz_lang=${langParam};${COOKIE_OPT}`);
+    redirectHeaders.append('Set-Cookie', `sz_lang=${langParam}; ${COOKIE_OPT}`);
     url.searchParams.delete('lang');
     shouldRedirect = true;
   }
