@@ -1,48 +1,60 @@
-// quota-access-fix.js — Luxury Quota (-/- SignalZ & Vision), Trigger-Only Deduction,
-// Mobile Browser Resume Sync, Bilingual Auth (ID/EN), & Countdown Timer
+// quota-access-fix.js — Luxury Quota (-/- SignalZ & Vision), Compact Language Badge Inside Login Card,
+// Built-in Self-Registration (ID/EN), Trigger-Only Deduction, & Browser Resume Sync
 (function () {
   if (window.__QUOTA_ACCESS_FIX_INIT__) return;
   window.__QUOTA_ACCESS_FIX_INIT__ = true;
 
   const DAY_MS = 24 * 60 * 60 * 1000;
   const PLAN_SPECS = {
-    TRIAL:   { days: 7,  sigMax: 2,  visMax: 2,  labelId: 'Free Trial (7 Hari)', labelEn: 'Free Trial (7 Days)' },
-    WEEKLY:  { days: 7,  sigMax: 15, visMax: 15, labelId: 'Weekly Access (7 Hari)', labelEn: 'Weekly Access (7 Days)' },
-    MONTHLY: { days: 30, sigMax: 30, visMax: 30, labelId: 'Monthly Access (30 Hari)', labelEn: 'Monthly Access (30 Days)' }
+    TRIAL:   { days: 7,  sigMax: 2,  visMax: 2,  labelId: 'Free Trial — 7 Hari (2/2 Req/Hari)', labelEn: 'Free Trial — 7 Days (2/2 Req/Day)' },
+    WEEKLY:  { days: 7,  sigMax: 15, visMax: 15, labelId: 'Weekly Access — 7 Hari (15/15 Req)',  labelEn: 'Weekly Access — 7 Days (15/15 Req)' },
+    MONTHLY: { days: 30, sigMax: 30, visMax: 30, labelId: 'Monthly Access — 30 Hari (30/30 Req)', labelEn: 'Monthly Access — 30 Days (30/30 Req)' }
   };
 
   const I18N = {
     id: {
-      sigReq: 'SignalZ Request',
-      visReq: 'Vision Request',
-      activePlan: 'PAKET AKTIF',
-      expired: 'MASA AKTIF HABIS',
-      resetNote: 'Reset harian pukul 00:00 WIB • Kuota SignalZ hanya terpotong saat entry trigger',
-      sigEmptyAlert: 'Kuota harian SignalZ Request habis (0/2). Akun tetap aktif & otomatis reset pukul 00:00 WIB.',
-      visEmptyAlert: 'Kuota harian Vision Request habis (0/2). Akun tetap aktif & otomatis reset pukul 00:00 WIB.',
-      planExpiredAlert: 'Masa aktif paket Anda telah berakhir. Silakan perpanjang akses.',
-      notRegAlert: 'Email belum terdaftar. Silakan lakukan registrasi terlebih dahulu.',
+      welcomeSub: 'Silakan masukkan email terdaftar atau daftar akses baru',
+      tabLogin: 'MASUK / LOGIN',
+      tabRegister: 'DAFTAR / REGISTER',
+      accessLoginLbl: 'ACCESS LOGIN',
+      loginPlaceholder: 'Email terdaftar atau kode admin',
+      loginBtn: 'MASUK SISTEM',
+      regTitle: 'REGISTRASI AKSES BARU',
       namePlaceholder: 'Nama Lengkap / Username',
       emailPlaceholder: 'Alamat Email Aktif',
-      passPlaceholder: 'Kata Sandi / PIN',
-      regBtnText: 'Daftar & Mulai Sekarang',
-      loginBtnText: 'Masuk Akun'
-    },
-    en: {
+      regBtn: 'DAFTAR & AKTIFKAN TRIAL',
+      regSuccess: 'Registrasi berhasil! Akun aktif.',
+      errEmpty: 'Harap isi nama dan alamat email yang valid.',
+      notRegAlert: 'Email belum terdaftar. Silakan klik tab DAFTAR / REGISTER di atas.',
       sigReq: 'SignalZ Request',
       visReq: 'Vision Request',
-      activePlan: 'ACTIVE PLAN',
-      expired: 'PACKAGE EXPIRED',
-      resetNote: 'Daily reset at 00:00 WIB • SignalZ quota deducts only when entry triggers',
-      sigEmptyAlert: 'Daily SignalZ Request quota reached (0/2). Account remains active & resets at 00:00 WIB.',
-      visEmptyAlert: 'Daily Vision Request quota reached (0/2). Account remains active & resets at 00:00 WIB.',
-      planExpiredAlert: 'Your package has expired. Please renew your access.',
-      notRegAlert: 'Email is not registered yet. Please register first.',
+      expired: 'MASA AKTIF HABIS',
+      resetNote: 'Reset harian pukul 00:00 WIB • Kuota SignalZ hanya terpotong saat entry trigger',
+      sigEmptyAlert: 'Kuota harian SignalZ Request habis (0/2). Akun tetap aktif & reset otomatis pukul 00:00 WIB.',
+      visEmptyAlert: 'Kuota harian Vision Request habis (0/2). Akun tetap aktif & reset otomatis pukul 00:00 WIB.',
+      planExpiredAlert: 'Masa aktif paket Anda telah berakhir. Silakan perpanjang akses.'
+    },
+    en: {
+      welcomeSub: 'Enter your registered email or sign up for new access',
+      tabLogin: 'SIGN IN / LOGIN',
+      tabRegister: 'REGISTER / SIGN UP',
+      accessLoginLbl: 'ACCESS LOGIN',
+      loginPlaceholder: 'Registered email or admin code',
+      loginBtn: 'SIGN IN SYSTEM',
+      regTitle: 'NEW ACCESS REGISTRATION',
       namePlaceholder: 'Full Name / Username',
       emailPlaceholder: 'Active Email Address',
-      passPlaceholder: 'Password / PIN',
-      regBtnText: 'Register & Start Now',
-      loginBtnText: 'Sign In'
+      regBtn: 'REGISTER & ACTIVATE TRIAL',
+      regSuccess: 'Registration successful! Account activated.',
+      errEmpty: 'Please enter a valid name and email address.',
+      notRegAlert: 'Email not registered. Please switch to REGISTER / SIGN UP tab above.',
+      sigReq: 'SignalZ Request',
+      visReq: 'Vision Request',
+      expired: 'PACKAGE EXPIRED',
+      resetNote: 'Daily reset at 00:00 WIB • SignalZ quota deducts only when entry triggers',
+      sigEmptyAlert: 'Daily SignalZ Request quota reached (0/2). Account stays active & resets at 00:00 WIB.',
+      visEmptyAlert: 'Daily Vision Request quota reached (0/2). Account stays active & resets at 00:00 WIB.',
+      planExpiredAlert: 'Your package has expired. Please renew your access.'
     }
   };
 
@@ -63,10 +75,11 @@
     return getCookie('sz_lang') || localStorage.getItem('signalz_lang') || 'id';
   }
 
-  // Migrasi & sinkronisasi database user agar akun tidak pernah hilang saat kuota 0
+  // =========================================================================
+  // 1. DATABASE USER PERSISTEN (TIDAK PERNAH HILANG SAAT KUOTA HARI KE-1 HABIS)
+  // =========================================================================
   function getUsersRegistry() {
     const reg = JSON.parse(localStorage.getItem('sz_users_registry') || '{}');
-    // Sinkronkan jika ada data dari access-payment-fix.js sebelumnya
     try {
       const legacyUsers = JSON.parse(localStorage.getItem('alu_users') || 'null');
       if (Array.isArray(legacyUsers)) {
@@ -85,11 +98,36 @@
     return reg;
   }
 
+  function saveUser(user, registry = getUsersRegistry()) {
+    user.isRegistered = true;
+    localStorage.setItem('sz_active_user', JSON.stringify(user));
+
+    if (user.email) {
+      const cleanEmail = user.email.trim().toLowerCase();
+      registry[cleanEmail] = user;
+      localStorage.setItem('sz_users_registry', JSON.stringify(registry));
+
+      // Sinkronkan juga ke key legacy agar kompatibel dengan access-payment-fix.js
+      try {
+        localStorage.setItem('alu_current_user', JSON.stringify(user));
+        const legacyMap = JSON.parse(localStorage.getItem('alu_users') || '{}');
+        if (!Array.isArray(legacyMap)) {
+          legacyMap[cleanEmail] = user;
+          localStorage.setItem('alu_users', JSON.stringify(legacyMap));
+        }
+      } catch (e) {}
+    }
+
+    setCookie('sz_sig_quota', user.sigRemaining);
+    setCookie('sz_vis_quota', user.visRemaining);
+    setCookie('sz_expires', user.expiresAt);
+    setCookie('sz_plan', user.plan);
+  }
+
   function getCurrentUser() {
     const registry = getUsersRegistry();
     let user = JSON.parse(localStorage.getItem('sz_active_user') || 'null');
 
-    // Cek fallback dari legacy session jika ada
     if (!user) {
       try {
         const legacy = JSON.parse(
@@ -126,9 +164,9 @@
     user.sigRemaining = Number.isFinite(user.sigRemaining) ? user.sigRemaining : user.sigMax;
     user.visRemaining = Number.isFinite(user.visRemaining) ? user.visRemaining : user.visMax;
     user.expiresAt = Number.isFinite(user.expiresAt) ? user.expiresAt : (Date.now() + spec.days * DAY_MS);
-    user.isRegistered = true; // Jangan pernah hapus status terdaftar saat kuota 0
+    user.isRegistered = true;
 
-    // Sinkronkan jika ada Top-Up baru dari middleware.js
+    // Sinkronkan Top-Up dari middleware.js jika ada
     const mwTopupTs = getCookie('sz_topup_ts');
     if (mwTopupTs && user.lastTopupTs !== mwTopupTs) {
       const mwSig = getCookie('sz_sig_quota');
@@ -148,7 +186,7 @@
       user.lastQuotaDate = getTodayWIB();
     }
 
-    // Reset otomatis pukul 00:00 WIB jika masih dalam masa aktif paket
+    // Reset otomatis pukul 00:00 WIB selama paket aktif
     const todayWIB = getTodayWIB();
     if (user.lastQuotaDate !== todayWIB && Date.now() < user.expiresAt) {
       user.sigRemaining = user.sigMax;
@@ -160,21 +198,280 @@
     return user;
   }
 
-  function saveUser(user, registry = getUsersRegistry()) {
-    user.isRegistered = true;
-    localStorage.setItem('sz_active_user', JSON.stringify(user));
-    if (user.email) {
-      registry[user.email.trim().toLowerCase()] = user;
-      localStorage.setItem('sz_users_registry', JSON.stringify(registry));
+  // =========================================================================
+  // 2. KARTU LOGIN & REGISTRASI 2 BAHASA (TOMBOL BAHASA KECIL DI DALAM CARD)
+  // =========================================================================
+  function findInnerLoginCard() {
+    const loginOverlay = document.getElementById('loginView') ||
+                         document.getElementById('loginScreen') ||
+                         document.getElementById('authScreen');
+    if (!loginOverlay) return null;
+
+    // Cari kotak kartu di dalam overlay yang memuat judul "Welcome, Alu Signal Z" atau tombol "MASUK SISTEM"
+    const candidates = Array.from(loginOverlay.querySelectorAll('div'));
+    for (const box of candidates) {
+      if (box === loginOverlay) continue;
+      const txt = box.textContent || '';
+      const hasHeading = /Welcome,\s*Alu\s*Signal\s*Z/i.test(txt);
+      const hasInput = !!box.querySelector('input');
+      const rect = box.getBoundingClientRect();
+      if (hasHeading && hasInput && rect.width > 240 && rect.width < window.innerWidth * 0.96) {
+        return box;
+      }
     }
-    setCookie('sz_sig_quota', user.sigRemaining);
-    setCookie('sz_vis_quota', user.visRemaining);
-    setCookie('sz_expires', user.expiresAt);
-    setCookie('sz_plan', user.plan);
+    return loginOverlay.firstElementChild || loginOverlay;
+  }
+
+  function unlockDashboardWithUser(user) {
+    saveUser(user);
+    refreshQuotaUI();
+
+    const loginOverlay = document.getElementById('loginView') ||
+                         document.getElementById('loginScreen') ||
+                         document.getElementById('authScreen');
+    const mainApp = document.getElementById('mainApp');
+
+    if (loginOverlay) loginOverlay.classList.add('hidden');
+    if (mainApp) mainApp.classList.remove('hidden');
+
+    if (typeof window.luxSwitchTab === 'function') {
+      window.luxSwitchTab('home');
+    }
+  }
+
+  function enhanceLoginCardUI() {
+    const card = findInnerLoginCard();
+    if (!card) return;
+
+    const lang = getLang();
+    const t = I18N[lang] || I18N.id;
+
+    // Pastikan card berposisi relative agar tombol bahasa kecil menempel rapi di pojok kanan atas DALAM card
+    if (getComputedStyle(card).position === 'static') {
+      card.style.position = 'relative';
+    }
+
+    // 1. Tombol bahasa kecil di bagian dalam pojok kanan atas badge/card login
+    if (!card.querySelector('#szInnerLangPill')) {
+      const pill = document.createElement('div');
+      pill.id = 'szInnerLangPill';
+      pill.style.cssText = [
+        'position:absolute',
+        'top:10px',
+        'right:10px',
+        'z-index:20',
+        'display:inline-flex',
+        'align-items:center',
+        'background:rgba(5,7,10,0.85)',
+        'border:1px solid rgba(56,189,248,0.35)',
+        'border-radius:999px',
+        'padding:2px',
+        'gap:2px'
+      ].join(';');
+
+      pill.innerHTML = `
+        <button type="button" data-sz-lang="id" style="font-size:9px;font-weight:800;padding:2px 6px;border-radius:999px;border:none;cursor:pointer;line-height:1.2;">ID</button>
+        <button type="button" data-sz-lang="en" style="font-size:9px;font-weight:800;padding:2px 6px;border-radius:999px;border:none;cursor:pointer;line-height:1.2;">EN</button>
+      `;
+
+      pill.addEventListener('click', (e) => {
+        const btn = e.target.closest('[data-sz-lang]');
+        if (btn) setLanguage(btn.dataset.szLang);
+      });
+
+      card.appendChild(pill);
+    }
+
+    // Update tampilan aktif tombol ID / EN kecil di dalam card
+    card.querySelectorAll('[data-sz-lang]').forEach((btn) => {
+      const isAct = btn.dataset.szLang === lang;
+      btn.style.background = isAct ? '#38bdf8' : 'transparent';
+      btn.style.color = isAct ? '#05070a' : '#94a3b8';
+    });
+
+    // 2. Perbaiki teks subtitle & placeholder login (jangan tertimpa jadi "Nama Lengkap")
+    const loginInput = card.querySelector('input:not([data-sz-reg])');
+    if (loginInput) {
+      loginInput.placeholder = t.loginPlaceholder;
+    }
+
+    // 3. Tambahkan Switcher Tab (LOGIN | REGISTER) & Form Registrasi di dalam card jika belum ada
+    if (!card.querySelector('#szAuthTabSwitcher')) {
+      const accessLabelEl = Array.from(card.querySelectorAll('p, span, label, div')).find(
+        (el) => el.children.length === 0 && /ACCESS\s*LOGIN/i.test(el.textContent || '')
+      );
+
+      // Bungkus form login bawaan agar bisa di-toggle dengan tab Registrasi
+      const loginSection = document.createElement('div');
+      loginSection.id = 'szBuiltInLoginWrap';
+
+      const nodesToMove = [];
+      let startCollecting = false;
+      Array.from(card.children).forEach((child) => {
+        if (child.id === 'szInnerLangPill' || child.classList.contains('alu-z-badge-logo')) return;
+        if (accessLabelEl && (child === accessLabelEl || child.contains(accessLabelEl))) {
+          startCollecting = true;
+        }
+        if (startCollecting) {
+          nodesToMove.push(child);
+        }
+      });
+
+      const tabBar = document.createElement('div');
+      tabBar.id = 'szAuthTabSwitcher';
+      tabBar.style.cssText = 'display:grid;grid-template-columns:1fr 1fr;gap:4px;background:#080b10;border:1px solid rgba(255,255,255,0.08);border-radius:10px;padding:3px;margin:10px 0 10px 0;';
+      tabBar.innerHTML = `
+        <button type="button" id="szShowLoginTabBtn" style="font-size:10px;font-weight:800;padding:6px 4px;border-radius:7px;border:none;cursor:pointer;transition:0.2s;">${t.tabLogin}</button>
+        <button type="button" id="szShowRegTabBtn" style="font-size:10px;font-weight:800;padding:6px 4px;border-radius:7px;border:none;cursor:pointer;transition:0.2s;">${t.tabRegister}</button>
+      `;
+
+      const regSection = document.createElement('div');
+      regSection.id = 'szBuiltInRegisterWrap';
+      regSection.style.cssText = 'display:none;flex-direction:column;gap:8px;text-align:left;margin-top:4px;';
+      regSection.innerHTML = `
+        <p id="szRegFormTitle" style="font-size:9px;font-weight:800;color:#38bdf8;letter-spacing:0.05em;margin:0;">${t.regTitle}</p>
+        <input type="text" id="szRegNameInp" data-sz-reg="1" placeholder="${t.namePlaceholder}"
+          style="width:100%;box-sizing:border-box;background:#080b10;border:1px solid rgba(255,255,255,0.12);border-radius:9px;padding:9px 11px;font-size:12px;color:#f8fafc;outline:none;">
+        <input type="email" id="szRegEmailInp" data-sz-reg="1" placeholder="${t.emailPlaceholder}"
+          style="width:100%;box-sizing:border-box;background:#080b10;border:1px solid rgba(255,255,255,0.12);border-radius:9px;padding:9px 11px;font-size:12px;color:#f8fafc;outline:none;">
+        <select id="szRegPlanSel" data-sz-reg="1"
+          style="width:100%;box-sizing:border-box;background:#080b10;border:1px solid rgba(56,189,248,0.35);border-radius:9px;padding:9px 10px;font-size:11px;font-weight:700;color:#f8fafc;outline:none;">
+          <option value="TRIAL">${lang === 'id' ? PLAN_SPECS.TRIAL.labelId : PLAN_SPECS.TRIAL.labelEn}</option>
+          <option value="WEEKLY">${lang === 'id' ? PLAN_SPECS.WEEKLY.labelId : PLAN_SPECS.WEEKLY.labelEn}</option>
+          <option value="MONTHLY">${lang === 'id' ? PLAN_SPECS.MONTHLY.labelId : PLAN_SPECS.MONTHLY.labelEn}</option>
+        </select>
+        <button type="button" id="szRegSubmitBtn"
+          style="width:100%;background:linear-gradient(135deg,#0ea5e9,#2563eb);color:#ffffff;font-weight:800;font-size:11px;padding:10px;border-radius:9px;border:none;cursor:pointer;letter-spacing:0.03em;box-shadow:0 4px 14px rgba(14,165,233,0.35);">
+          ${t.regBtn}
+        </button>
+      `;
+
+      if (nodesToMove.length > 0) {
+        card.insertBefore(tabBar, nodesToMove[0]);
+        card.insertBefore(loginSection, nodesToMove[0]);
+        nodesToMove.forEach((n) => loginSection.appendChild(n));
+        card.appendChild(regSection);
+      } else {
+        card.appendChild(tabBar);
+        card.appendChild(loginSection);
+        card.appendChild(regSection);
+      }
+
+      const btnLoginTab = document.getElementById('szShowLoginTabBtn');
+      const btnRegTab = document.getElementById('szShowRegTabBtn');
+
+      const switchAuthMode = (mode) => {
+        const isReg = mode === 'register';
+        loginSection.style.display = isReg ? 'none' : 'block';
+        regSection.style.display = isReg ? 'flex' : 'none';
+
+        btnLoginTab.style.background = !isReg ? '#38bdf8' : 'transparent';
+        btnLoginTab.style.color = !isReg ? '#05070a' : '#94a3b8';
+
+        btnRegTab.style.background = isReg ? '#38bdf8' : 'transparent';
+        btnRegTab.style.color = isReg ? '#05070a' : '#94a3b8';
+      };
+
+      switchAuthMode('login');
+      btnLoginTab.addEventListener('click', () => switchAuthMode('login'));
+      btnRegTab.addEventListener('click', () => switchAuthMode('register'));
+
+      // Proses Submit Registrasi Mandiri
+      document.getElementById('szRegSubmitBtn').addEventListener('click', () => {
+        const curLang = getLang();
+        const curT = I18N[curLang] || I18N.id;
+        const nameVal = (document.getElementById('szRegNameInp')?.value || '').trim();
+        const emailVal = (document.getElementById('szRegEmailInp')?.value || '').trim().toLowerCase();
+        const planVal = (document.getElementById('szRegPlanSel')?.value || 'TRIAL').toUpperCase();
+
+        if (!nameVal || !emailVal || !emailVal.includes('@')) {
+          alert(curT.errEmpty);
+          return;
+        }
+
+        const registry = getUsersRegistry();
+        const spec = PLAN_SPECS[planVal] || PLAN_SPECS.TRIAL;
+
+        // Jika email sudah pernah daftar sebelumnya, pertahankan data & sisa kuotanya
+        let user = registry[emailVal];
+        if (!user) {
+          user = {
+            email: emailVal,
+            name: nameVal,
+            plan: planVal,
+            sigMax: spec.sigMax,
+            visMax: spec.visMax,
+            sigRemaining: spec.sigMax,
+            visRemaining: spec.visMax,
+            expiresAt: Date.now() + spec.days * DAY_MS,
+            lastQuotaDate: getTodayWIB(),
+            isRegistered: true
+          };
+        }
+
+        unlockDashboardWithUser(user);
+      });
+
+      // Hook tombol Login bawaan agar akun terdaftar tetap bisa masuk meski kuota hari ke-1 sudah 0/2
+      const origLoginBtn = Array.from(loginSection.querySelectorAll('button')).find(
+        (b) => /MASUK|LOGIN|SIGN\s*IN/i.test(b.textContent || '')
+      );
+      if (origLoginBtn && !origLoginBtn.dataset.szLoginHooked) {
+        origLoginBtn.dataset.szLoginHooked = '1';
+        origLoginBtn.addEventListener(
+          'click',
+          (e) => {
+            const inp = loginSection.querySelector('input');
+            const rawVal = (inp?.value || '').trim().toLowerCase();
+            if (!rawVal) return;
+
+            const registry = getUsersRegistry();
+            if (registry[rawVal]) {
+              e.preventDefault();
+              e.stopImmediatePropagation();
+              unlockDashboardWithUser(registry[rawVal]);
+            }
+          },
+          true
+        );
+      }
+    }
+
+    // Perbarui label tab & form registrasi saat bahasa diganti (ID <-> EN)
+    const btnLoginTab = document.getElementById('szShowLoginTabBtn');
+    const btnRegTab = document.getElementById('szShowRegTabBtn');
+    const regTitle = document.getElementById('szRegFormTitle');
+    const regName = document.getElementById('szRegNameInp');
+    const regEmail = document.getElementById('szRegEmailInp');
+    const regPlan = document.getElementById('szRegPlanSel');
+    const regSubmit = document.getElementById('szRegSubmitBtn');
+
+    if (btnLoginTab) btnLoginTab.textContent = t.tabLogin;
+    if (btnRegTab) btnRegTab.textContent = t.tabRegister;
+    if (regTitle) regTitle.textContent = t.regTitle;
+    if (regName) regName.placeholder = t.namePlaceholder;
+    if (regEmail) regEmail.placeholder = t.emailPlaceholder;
+    if (regSubmit) regSubmit.textContent = t.regBtn;
+    if (regPlan) {
+      Array.from(regPlan.options).forEach((opt) => {
+        const sp = PLAN_SPECS[opt.value];
+        if (sp) opt.textContent = lang === 'id' ? sp.labelId : sp.labelEn;
+      });
+    }
+  }
+
+  function setLanguage(lang) {
+    localStorage.setItem('signalz_lang', lang);
+    setCookie('sz_lang', lang);
+    enhanceLoginCardUI();
+    refreshQuotaUI();
+    if (typeof window.setLang === 'function') {
+      try { window.setLang(lang); } catch (e) {}
+    }
   }
 
   // =========================================================================
-  // 1. LUXURY ACCESS & QUOTA BANNER (TERINTEGRASI DENGAN UI-LUXURY-FIX.JS)
+  // 3. LUXURY QUOTA BANNER (-/- SIGNALZ REQUEST & -/- VISION REQUEST)
   // =========================================================================
   function mountLuxuryQuotaBanner() {
     const paneHome = document.getElementById('pane-home');
@@ -204,13 +501,13 @@
         </div>
 
         <div class="flex items-center gap-1 bg-darkbg border border-panelborder rounded-lg p-0.5">
-          <button type="button" id="szLangIdBtn" class="px-2 py-0.5 rounded text-[9px] font-mono font-extrabold transition">🇮🇩 ID</button>
-          <button type="button" id="szLangEnBtn" class="px-2 py-0.5 rounded text-[9px] font-mono font-extrabold transition">🇬🇧 EN</button>
+          <button type="button" id="szLangIdBtn" class="px-2 py-0.5 rounded text-[9px] font-mono font-extrabold transition">ID</button>
+          <button type="button" id="szLangEnBtn" class="px-2 py-0.5 rounded text-[9px] font-mono font-extrabold transition">EN</button>
         </div>
       </div>
 
       <div class="grid grid-cols-2 gap-2">
-        <div id="szSigQuotaBox" class="bg-darkbg border border-panelborder rounded-xl px-3 py-2 flex items-center justify-between">
+        <div class="bg-darkbg border border-panelborder rounded-xl px-3 py-2 flex items-center justify-between">
           <div>
             <p id="szSigQuotaVal" class="text-sm font-black font-mono text-white leading-none">2/2</p>
             <p id="szSigQuotaLbl" class="text-[9px] font-mono text-gray-400 mt-1">SignalZ Request</p>
@@ -220,7 +517,7 @@
           </span>
         </div>
 
-        <div id="szVisQuotaBox" class="bg-darkbg border border-panelborder rounded-xl px-3 py-2 flex items-center justify-between">
+        <div class="bg-darkbg border border-panelborder rounded-xl px-3 py-2 flex items-center justify-between">
           <div>
             <p id="szVisQuotaVal" class="text-sm font-black font-mono text-white leading-none">2/2</p>
             <p id="szVisQuotaLbl" class="text-[9px] font-mono text-gray-400 mt-1">Vision Request</p>
@@ -276,72 +573,8 @@
       btnId.className = `px-2 py-0.5 rounded text-[9px] font-mono font-extrabold transition ${lang === 'id' ? 'bg-sky-500 text-slate-950' : 'text-gray-400 hover:text-white'}`;
       btnEn.className = `px-2 py-0.5 rounded text-[9px] font-mono font-extrabold transition ${lang === 'en' ? 'bg-sky-500 text-slate-950' : 'text-gray-400 hover:text-white'}`;
     }
-
-    applyBilingualAuthFields(lang);
   }
 
-  // =========================================================================
-  // 2. REGISTRASI & LOGIN 2 BAHASA (ID / EN) + FIX LOGIN TIDAK TERDAFTAR
-  // =========================================================================
-  function setLanguage(lang) {
-    localStorage.setItem('signalz_lang', lang);
-    setCookie('sz_lang', lang);
-    refreshQuotaUI();
-    if (typeof window.setLang === 'function') {
-      try { window.setLang(lang); } catch (e) {}
-    }
-  }
-
-  function applyBilingualAuthFields(lang) {
-    const t = I18N[lang] || I18N.id;
-    const authRoots = [
-      document.getElementById('loginView'),
-      document.getElementById('loginScreen'),
-      document.getElementById('authScreen'),
-      document.getElementById('accessModal')
-    ].filter(Boolean);
-
-    authRoots.forEach((root) => {
-      // Tambahkan switcher bahasa di modal/form login jika belum ada
-      if (!root.querySelector('.sz-auth-lang-bar')) {
-        const bar = document.createElement('div');
-        bar.className = 'sz-auth-lang-bar flex justify-end gap-1 mb-2';
-        bar.innerHTML = `
-          <button type="button" data-auth-lang="id" class="px-2 py-0.5 rounded text-[10px] font-mono font-bold border border-sky-500/30">🇮🇩 Indonesia</button>
-          <button type="button" data-auth-lang="en" class="px-2 py-0.5 rounded text-[10px] font-mono font-bold border border-sky-500/30">🇬🇧 English</button>
-        `;
-        bar.addEventListener('click', (e) => {
-          const b = e.target.closest('[data-auth-lang]');
-          if (b) setLanguage(b.dataset.authLang);
-        });
-        root.prepend(bar);
-      }
-
-      root.querySelectorAll('[data-auth-lang]').forEach((btn) => {
-        const active = btn.dataset.authLang === lang;
-        btn.style.background = active ? '#38bdf8' : 'rgba(8,11,16,0.9)';
-        btn.style.color = active ? '#05070a' : '#94a3b8';
-      });
-
-      root.querySelectorAll('input').forEach((inp) => {
-        const ph = (inp.placeholder || '').toLowerCase();
-        if (ph.includes('nama') || ph.includes('name') || ph.includes('user')) inp.placeholder = t.namePlaceholder;
-        else if (ph.includes('email')) inp.placeholder = t.emailPlaceholder;
-        else if (ph.includes('pass') || ph.includes('sandi') || ph.includes('pin')) inp.placeholder = t.passPlaceholder;
-      });
-
-      root.querySelectorAll('option').forEach((opt) => {
-        const val = (opt.value || '').toUpperCase();
-        if (PLAN_SPECS[val]) {
-          opt.textContent = lang === 'id' ? PLAN_SPECS[val].labelId : PLAN_SPECS[val].labelEn;
-        }
-      });
-    });
-  }
-
-  // =========================================================================
-  // 3. COUNTDOWN TIMER (TRIAL / WEEKLY / MONTHLY)
-  // =========================================================================
   function updateCountdown() {
     const user = getCurrentUser();
     const lang = getLang();
@@ -371,7 +604,7 @@
   }
 
   // =========================================================================
-  // 4. POTONG KUOTA HANYA SAAT SIGNAL TRIGGER + TRACKER ANTI-MISS BROWSER
+  // 4. POTONG KUOTA HANYA SAAT TRIGGER + AUTO-SYNC BROWSER RESUME
   // =========================================================================
   function getTrackedTrades() {
     return JSON.parse(localStorage.getItem('sz_tracked_trades') || '[]');
@@ -431,10 +664,9 @@
 
     if (isCancelled && existing.status === 'PENDING') {
       existing.status = 'CANCELLED';
-      existing.closed = true; // Kuota TIDAK dipotong karena batal sebelum trigger
+      existing.closed = true;
     }
 
-    // Potong kuota SignalZ Request HANYA saat benar-benar TRIGGER (PENDING -> ACTIVE)
     if (isTriggered && !existing.quotaDeducted) {
       const user = getCurrentUser();
       if (user.sigRemaining > 0) {
@@ -455,7 +687,6 @@
     saveTrackedTrades(trades);
   }
 
-  // Auto-sync candle saat keluar dan masuk browser HP kembali agar trigger & TP/SL tidak miss
   function syncMissedTradesOnBrowserResume() {
     const trades = getTrackedTrades();
     const openTrades = trades.filter((t) => !t.closed);
@@ -464,13 +695,11 @@
     let changed = false;
 
     openTrades.forEach((tr) => {
-      // Ambil candle M1 dari memori global aplikasi (`candles[pair][1]`)
       let m1Candles = [];
       if (typeof candles !== 'undefined' && candles && candles[tr.pair] && Array.isArray(candles[tr.pair][1])) {
         m1Candles = candles[tr.pair][1];
       }
 
-      // Tambahkan titik harga live terakhir jika ada
       const liveObj = (typeof prices !== 'undefined' && prices && prices[tr.pair]) ? prices[tr.pair] : null;
       const livePx = liveObj && Number.isFinite(Number(liveObj.price)) ? Number(liveObj.price) : null;
 
@@ -488,7 +717,6 @@
         const low = Number(b.low ?? b.l ?? b.close ?? b.c);
         if (!Number.isFinite(high) || !Number.isFinite(low)) continue;
 
-        // 1. Cek jika masih PENDING -> apakah sudah menyentuh Entry saat browser ditutup?
         if (tr.status === 'PENDING') {
           const invalidBeforeEntry =
             (tr.side === 'BUY' && low <= tr.sl) ||
@@ -496,7 +724,7 @@
 
           if (invalidBeforeEntry) {
             tr.status = 'CANCELLED';
-            tr.closed = true; // Kuota aman, tidak dipotong
+            tr.closed = true;
             changed = true;
             break;
           }
@@ -515,7 +743,6 @@
           }
         }
 
-        // 2. Cek jika sudah ACTIVE -> apakah sudah menyentuh TP1 atau SL saat browser ditutup?
         if (tr.status === 'ACTIVE') {
           if (tr.side === 'BUY') {
             if (low <= tr.sl) {
@@ -553,8 +780,6 @@
     if (changed) {
       saveTrackedTrades(trades);
       refreshQuotaUI();
-
-      // Sinkronkan tampilan badge status di UI jika masih terbuka
       const latest = openTrades[openTrades.length - 1];
       const statusEl = document.getElementById('tradeStatus');
       if (latest && statusEl) {
@@ -572,9 +797,6 @@
     }
   }
 
-  // =========================================================================
-  // 5. CEK & POTONG KUOTA VISION REQUEST SAAT ANALISA VISION DIJALANKAN
-  // =========================================================================
   function hookSignalAndVisionButtons() {
     const signalBtn = document.getElementById('signalBtn');
     if (signalBtn && !signalBtn.dataset.szQuotaHooked) {
@@ -605,7 +827,6 @@
             saveUser(user);
             refreshQuotaUI();
           } else {
-            // Untuk SignalZ: cek kuota tersedia, tetapi JANGAN dipotong dulu sampai trigger
             if (user.sigRemaining <= 0) {
               e.preventDefault();
               e.stopImmediatePropagation();
@@ -625,7 +846,6 @@
     }
   }
 
-  // API Global agar bisa dipanggil manual dari script lain bila perlu
   window.SignalZQuota = {
     getUser: getCurrentUser,
     refreshUI: refreshQuotaUI,
@@ -635,6 +855,7 @@
   };
 
   function boot() {
+    enhanceLoginCardUI();
     mountLuxuryQuotaBanner();
     refreshQuotaUI();
     updateCountdown();
@@ -642,6 +863,7 @@
     syncMissedTradesOnBrowserResume();
 
     setInterval(() => {
+      enhanceLoginCardUI();
       mountLuxuryQuotaBanner();
       updateCountdown();
       hookSignalAndVisionButtons();
