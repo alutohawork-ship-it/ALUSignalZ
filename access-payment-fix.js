@@ -1,10 +1,24 @@
-// access-payment-fix.js — Registration, Login, Payment/Activation Modal, Multi-Language (ID/EN), Quota (-/-), & Active Session (WIB)
+// access-payment-fix.js — Outer Registration/Login Integration, Admin Payment/QRIS/Currency Settings, & Active Session (WIB)
 (function () {
   if (window.__SZ_ACCESS_CORE_INIT__) return;
   window.__SZ_ACCESS_CORE_INIT__ = true;
 
   const DAY_MS = 24 * 60 * 60 * 1000;
-  const ADMIN_WA_NUMBER = '6285156553226';
+  const DEFAULT_ADMIN_CFG = {
+    waNumber: '', // Diatur langsung oleh Admin di Dashboard Pendaftaran Klien
+    qrisDataUrl: '',
+    bankInfo: '',
+    ewalletInfo: '',
+    cryptoWallet: '',
+    usdRate: 16200,
+    prices: {
+      TRIAL: 0,
+      WEEKLY: 49000,
+      MONTHLY: 149000,
+      LIFETIME: 399000
+    }
+  };
+
   const ADMIN_CODES = {
     'ALU2026': 'LIFETIME',
     'ALULIFETIME': 'LIFETIME',
@@ -13,28 +27,26 @@
     'ALUWEEKLY': 'WEEKLY'
   };
 
-  const PLAN_SPECS = {
-    TRIAL:    { days: 7,     sigMax: 2,      visMax: 2,      botMax: 2,      priceId: 'Gratis (7 Hari)',     priceEn: 'Free (7 Days)',      amount: 'Rp 0' },
-    WEEKLY:   { days: 7,     sigMax: 15,     visMax: 15,     botMax: 15,     priceId: 'Rp 49.000 / 7 Hari',  priceEn: 'IDR 49,000 / 7 Days', amount: 'Rp 49.000' },
-    MONTHLY:  { days: 30,    sigMax: 30,     visMax: 30,     botMax: 30,     priceId: 'Rp 149.000 / 30 Hari',priceEn: 'IDR 149,000 / 30 Days',amount: 'Rp 149.000' },
-    LIFETIME: { days: 36500, sigMax: 999999, visMax: 999999, botMax: 999999, priceId: 'Rp 399.000 (Selamanya)',priceEn: 'IDR 399,000 (Forever)',amount: 'Rp 399.000' }
+  const PLAN_QUOTAS = {
+    TRIAL:    { days: 7,     sigMax: 2,      visMax: 2,      botMax: 2 },
+    WEEKLY:   { days: 7,     sigMax: 15,     visMax: 15,     botMax: 15 },
+    MONTHLY:  { days: 30,    sigMax: 30,     visMax: 30,     botMax: 30 },
+    LIFETIME: { days: 36500, sigMax: 999999, visMax: 999999, botMax: 999999 }
   };
 
   const DICT_ID_TO_EN = [
-    ['Silakan masukkan email terdaftar atau kode admin', 'Please enter your registered email or admin code'],
-    ['DAFTAR & LANJUTKAN', 'REGISTER & CONTINUE'],
-    ['MASUK SISTEM', 'SIGN IN'],
+    ['Registrasi & Akses Member', 'Member Registration & Access'],
+    ['Daftar gratis (Free Trial) atau pilih paket akses penuh.', 'Register free (Free Trial) or choose a full access package.'],
     ['REGISTRASI', 'REGISTER'],
     ['MASUK', 'LOGIN'],
     ['NAMA / USERNAME', 'NAME / USERNAME'],
     ['EMAIL AKTIF', 'ACTIVE EMAIL'],
     ['PILIH AKSES PAKET', 'SELECT ACCESS PLAN'],
-    ['Free Trial Access (Gratis - Langsung Aktif)', 'Free Trial Access (Free - Instant Active)'],
-    ['Registrasi & Upgrade Paket', 'Registration & Package Upgrade'],
+    ['DAFTAR & LANJUTKAN', 'REGISTER & CONTINUE'],
+    ['MASUK SISTEM', 'SIGN IN'],
     ['Aktivasi & Pembayaran', 'Activation & Payment'],
     ['KONFIRMASI KE WA ADMIN', 'CONFIRM TO ADMIN WA'],
     ['SESI PASAR & SESSION AKTIF', 'MARKET SESSIONS & ACTIVE SESSION'],
-    ['SESI PASAR & KILL ZONE', 'MARKET SESSIONS & KILL ZONES'],
     ['AKTIF', 'ACTIVE'],
     ['TUTUP', 'CLOSED'],
     ['1. PILIH PAIR', '1. SELECT PAIR'],
@@ -44,23 +56,65 @@
     ['UPLOAD CHART VISION (MAKS. 3 CHART)', 'UPLOAD VISION CHARTS (MAX 3 CHARTS)'],
     ['PILIH GAYA TRADING & REKOMENDASI TIMEFRAME', 'SELECT TRADING STYLE & TIMEFRAME RECOMMENDATION'],
     ['Rekomendasi Kombinasi Timeframe:', 'Recommended Timeframe Combinations:'],
-    ['Pilih atau upload hingga 3 gambar chart', 'Select or upload up to 3 chart images'],
-    ['ANALISA CHART VISION', 'ANALYZE VISION CHART'],
-    ['Hanya sesi London/NY (07–21 UTC)', 'London/NY sessions only (07–21 UTC)'],
-    ['Bot server aktif. Memantau M15 dan M5 setiap candle M5 tutup.', 'Bot server active. Monitoring M15 and M5 on every M5 candle close.'],
-    ['Scanner bot nonaktif.', 'Bot scanner inactive.'],
-    ['Menunggu analisis dari bot...', 'Waiting for bot analysis...'],
-    ['Belum ada POI aktif.', 'No active POI yet.']
+    ['Pilih atau upload hingga 3 gambar chart', 'Select or upload up to 3 chart images']
   ];
 
   const PLACEHOLDER_ID_TO_EN = [
     ['Masukkan nama Anda...', 'Enter your name...'],
     ['nama@email.com', 'name@email.com'],
     ['Masukkan email terdaftar atau kode admin...', 'Enter registered email or admin code...'],
-    ['Email terdaftar atau kode admin', 'Registered email or admin code'],
     ['Masukkan kode aktivasi dari admin...', 'Enter activation code from admin...']
   ];
 
+  // =========================================================================
+  // 1. ADMIN PAYMENT, QRIS & CURRENCY SETTINGS STORAGE
+  // =========================================================================
+  function getAdminPaymentConfig() {
+    try {
+      const saved = JSON.parse(localStorage.getItem('sz_admin_payment_cfg') || 'null');
+      if (saved && typeof saved === 'object') {
+        return {
+          waNumber: String(saved.waNumber || '').replace(/[^0-9]/g, ''),
+          qrisDataUrl: saved.qrisDataUrl || '',
+          bankInfo: saved.bankInfo || '',
+          ewalletInfo: saved.ewalletInfo || '',
+          cryptoWallet: saved.cryptoWallet || '',
+          usdRate: Number(saved.usdRate) > 1000 ? Number(saved.usdRate) : DEFAULT_ADMIN_CFG.usdRate,
+          prices: Object.assign({}, DEFAULT_ADMIN_CFG.prices, saved.prices || {})
+        };
+      }
+    } catch (e) {}
+    return JSON.parse(JSON.stringify(DEFAULT_ADMIN_CFG));
+  }
+
+  function saveAdminPaymentConfig(cfg) {
+    localStorage.setItem('sz_admin_payment_cfg', JSON.stringify(cfg));
+    refreshPaymentModalUI();
+    refreshOuterPlanSelectOptions();
+  }
+
+  function formatPriceWithCurrency(idrAmount, currency = 'IDR') {
+    const cfg = getAdminPaymentConfig();
+    const idr = Math.max(0, Number(idrAmount) || 0);
+    if (idr === 0) return currency === 'USD' ? '$0 (FREE)' : 'Rp 0 (GRATIS)';
+    if (currency === 'USD') {
+      const usd = (idr / (cfg.usdRate || 16200)).toFixed(2);
+      return `$${usd} USD`;
+    }
+    return `Rp ${idr.toLocaleString('id-ID')}`;
+  }
+
+  function formatDualPrice(idrAmount) {
+    const cfg = getAdminPaymentConfig();
+    const idr = Math.max(0, Number(idrAmount) || 0);
+    if (idr === 0) return 'Rp 0 / $0';
+    const usd = (idr / (cfg.usdRate || 16200)).toFixed(2);
+    return `Rp ${idr.toLocaleString('id-ID')} (~$${usd} USD)`;
+  }
+
+  // =========================================================================
+  // 2. HELPERS COOKIE, BAHASA & HARGA PASAR
+  // =========================================================================
   function getCookie(name) {
     const m = document.cookie.match(new RegExp('(^| )' + name + '=([^;]+)'));
     return m ? decodeURIComponent(m[2]) : null;
@@ -130,53 +184,13 @@
   }
 
   // =========================================================================
-  // 1. AUTH, REGISTER, LOGOUT & PLAN SYNC
+  // 3. USER REGISTRY & SINKRONISASI KE DASHBOARD ADMIN
   // =========================================================================
-  function detectActiveAuthState() {
-    let email = null;
-    let plan = null;
-    let name = null;
-
-    const sessionKeys = ['alu_current_user', 'alu_user', 'alu_session', 'alu_auth', 'currentUser', 'signalz_user'];
-    for (const k of sessionKeys) {
-      try {
-        const raw = localStorage.getItem(k);
-        if (!raw) continue;
-        if (raw.includes('@') && !raw.startsWith('{')) {
-          email = raw.trim().toLowerCase();
-        } else {
-          const obj = JSON.parse(raw);
-          if (obj && typeof obj === 'object') {
-            const em = obj.email || obj.userEmail || obj.username || obj.id;
-            if (em && String(em).includes('@')) email = String(em).trim().toLowerCase();
-            if (obj.name || obj.fullName) name = obj.name || obj.fullName;
-            const pStr = String(obj.plan || obj.tier || obj.package || obj.type || obj.access || '').toUpperCase();
-            if (obj.isLifetime || obj.lifetime || pStr.includes('LIFE') || pStr.includes('ADMIN') || pStr.includes('UNLIMITED')) {
-              plan = 'LIFETIME';
-            } else if (pStr.includes('MONTH')) {
-              plan = 'MONTHLY';
-            } else if (pStr.includes('WEEK')) {
-              plan = 'WEEKLY';
-            } else if (pStr.includes('TRIAL')) {
-              plan = 'TRIAL';
-            }
-          }
-        }
-      } catch (e) {}
-    }
-
-    const headerEl = document.querySelector('#mainApp header');
-    if (headerEl) {
-      const hTxt = (headerEl.textContent || '').toUpperCase();
-      if (hTxt.includes('LIFETIME') || hTxt.includes('∞')) plan = 'LIFETIME';
-      else if (hTxt.includes('MONTHLY') && !plan) plan = 'MONTHLY';
-      else if (hTxt.includes('WEEKLY') && !plan) plan = 'WEEKLY';
-    }
-
-    return { email, plan, name };
+  function getUsersRegistry() {
+    return JSON.parse(localStorage.getItem('sz_users_registry') || '{}');
   }
 
-  function syncLegacyAuthStorage(user) {
+  function syncUserToNativeAdminClientList(user) {
     if (!user || !user.email) return;
     const isLife = user.plan === 'LIFETIME';
     const patched = {
@@ -201,22 +215,21 @@
       localStorage.setItem('alu_current_user', JSON.stringify(Object.assign({}, cur, patched)));
     } catch (e) {}
 
-    try {
-      const usersRaw = JSON.parse(localStorage.getItem('alu_users') || 'null');
-      if (Array.isArray(usersRaw)) {
-        const idx = usersRaw.findIndex((u) => u && String(u.email || '').toLowerCase() === user.email);
-        if (idx >= 0) usersRaw[idx] = Object.assign({}, usersRaw[idx], patched);
-        else usersRaw.push(patched);
-        localStorage.setItem('alu_users', JSON.stringify(usersRaw));
-      } else if (usersRaw && typeof usersRaw === 'object') {
-        usersRaw[user.email] = Object.assign({}, usersRaw[user.email] || {}, patched);
-        localStorage.setItem('alu_users', JSON.stringify(usersRaw));
-      }
-    } catch (e) {}
-  }
-
-  function getUsersRegistry() {
-    return JSON.parse(localStorage.getItem('sz_users_registry') || '{}');
+    // Masukkan otomatis ke daftar klien di Dashboard Pendaftaran Klien Admin
+    ['alu_users', 'registeredClients', 'alu_clients'].forEach((storageKey) => {
+      try {
+        const raw = JSON.parse(localStorage.getItem(storageKey) || 'null');
+        if (Array.isArray(raw)) {
+          const idx = raw.findIndex((u) => u && String(u.email || '').toLowerCase() === user.email);
+          if (idx >= 0) raw[idx] = Object.assign({}, raw[idx], patched);
+          else raw.push(patched);
+          localStorage.setItem(storageKey, JSON.stringify(raw));
+        } else if (raw && typeof raw === 'object') {
+          raw[user.email] = Object.assign({}, raw[user.email] || {}, patched);
+          localStorage.setItem(storageKey, JSON.stringify(raw));
+        }
+      } catch (e) {}
+    });
   }
 
   function saveUser(user, registry = getUsersRegistry()) {
@@ -226,7 +239,7 @@
       registry[user.email.trim().toLowerCase()] = user;
       localStorage.setItem('sz_users_registry', JSON.stringify(registry));
     }
-    syncLegacyAuthStorage(user);
+    syncUserToNativeAdminClientList(user);
     setCookie('sz_sig_quota', user.sigRemaining);
     setCookie('sz_vis_quota', user.visRemaining);
     setCookie('sz_bot_quota', user.botRemaining);
@@ -234,9 +247,39 @@
     setCookie('sz_plan', user.plan);
   }
 
+  function detectNativeSessionUser() {
+    let email = null;
+    let plan = null;
+    let name = null;
+
+    const sessionKeys = ['alu_current_user', 'alu_user', 'alu_session', 'alu_auth', 'currentUser', 'signalz_user'];
+    for (const k of sessionKeys) {
+      try {
+        const raw = localStorage.getItem(k);
+        if (!raw) continue;
+        if (raw.includes('@') && !raw.startsWith('{')) {
+          email = raw.trim().toLowerCase();
+        } else {
+          const obj = JSON.parse(raw);
+          if (obj && typeof obj === 'object') {
+            const em = obj.email || obj.userEmail || obj.username || obj.id;
+            if (em && String(em).includes('@')) email = String(em).trim().toLowerCase();
+            if (obj.name || obj.fullName) name = obj.name || obj.fullName;
+            const pStr = String(obj.plan || obj.tier || obj.package || obj.type || obj.status || '').toUpperCase();
+            if (obj.isLifetime || obj.lifetime || pStr.includes('LIFE') || pStr.includes('ADMIN')) plan = 'LIFETIME';
+            else if (pStr.includes('MONTH')) plan = 'MONTHLY';
+            else if (pStr.includes('WEEK')) plan = 'WEEKLY';
+            else if (pStr.includes('TRIAL')) plan = 'TRIAL';
+          }
+        }
+      } catch (e) {}
+    }
+    return { email, plan, name };
+  }
+
   function getCurrentUser() {
     const registry = getUsersRegistry();
-    const detected = detectActiveAuthState();
+    const detected = detectNativeSessionUser();
     let user = JSON.parse(localStorage.getItem('sz_active_user') || 'null');
 
     const cookiePlan = (getCookie('sz_plan') || '').toUpperCase();
@@ -251,7 +294,7 @@
         user = registry[detected.email];
       } else {
         const initPlan = detected.plan || cookiePlan || 'TRIAL';
-        const spec = PLAN_SPECS[initPlan] || PLAN_SPECS.TRIAL;
+        const spec = PLAN_QUOTAS[initPlan] || PLAN_QUOTAS.TRIAL;
         user = {
           email: detected.email,
           name: detected.name || detected.email.split('@')[0],
@@ -270,14 +313,11 @@
       switchHistoryForEmail(detected.email);
     }
 
-    if (!user) {
-      // Belum registrasi / login — kembalikan null agar modal Registrasi muncul
-      return null;
-    }
+    if (!user) return null;
 
     if (cookieTopup && user.lastTopupTs !== cookieTopup) {
       user.lastTopupTs = cookieTopup;
-      if (cookiePlan && PLAN_SPECS[cookiePlan]) user.plan = cookiePlan;
+      if (cookiePlan && PLAN_QUOTAS[cookiePlan]) user.plan = cookiePlan;
       if (Number.isFinite(cookieSig)) { user.sigRemaining = cookieSig; user.sigMax = Math.max(user.sigMax || 2, cookieSig); }
       if (Number.isFinite(cookieVis)) { user.visRemaining = cookieVis; user.visMax = Math.max(user.visMax || 2, cookieVis); }
       if (Number.isFinite(cookieBot)) { user.botRemaining = cookieBot; user.botMax = Math.max(user.botMax || 2, cookieBot); }
@@ -294,7 +334,7 @@
       user.botRemaining = 999999;
       user.expiresAt = Date.now() + 36500 * DAY_MS;
     } else {
-      const spec = PLAN_SPECS[(user.plan || 'TRIAL').toUpperCase()] || PLAN_SPECS.TRIAL;
+      const spec = PLAN_QUOTAS[(user.plan || 'TRIAL').toUpperCase()] || PLAN_QUOTAS.TRIAL;
       user.plan = (user.plan || 'TRIAL').toUpperCase();
       user.sigMax = Number.isFinite(user.sigMax) && user.sigMax < 9999 ? user.sigMax : spec.sigMax;
       user.visMax = Number.isFinite(user.visMax) && user.visMax < 9999 ? user.visMax : spec.visMax;
@@ -318,8 +358,8 @@
   }
 
   function applyPlanToCurrentUser(planKey, customEmail, customName) {
-    const cleanPlan = PLAN_SPECS[planKey] ? planKey : 'TRIAL';
-    const spec = PLAN_SPECS[cleanPlan];
+    const cleanPlan = PLAN_QUOTAS[planKey] ? planKey : 'TRIAL';
+    const spec = PLAN_QUOTAS[cleanPlan];
     const registry = getUsersRegistry();
     const cur = getCurrentUser();
     const email = (customEmail || cur?.email || 'trader@signalz.app').trim().toLowerCase();
@@ -346,43 +386,98 @@
     return updated;
   }
 
-  function logoutCurrentUser() {
-    localStorage.removeItem('sz_active_user');
-    ['alu_current_user', 'alu_user', 'alu_session', 'alu_auth', 'currentUser', 'signalz_user'].forEach((k) => {
-      try { localStorage.removeItem(k); } catch (e) {}
-    });
-    ['sz_sig_quota', 'sz_vis_quota', 'sz_bot_quota', 'sz_expires', 'sz_plan', 'sz_topup_ts'].forEach((c) => {
-      document.cookie = `${c}=; Path=/; Max-Age=0`;
-    });
-    openRegistrationModal('REGISTER');
+  // =========================================================================
+  // 4. REGISTRASI DI BAGIAN LUAR (TERINTEGRASI DENGAN LOGIN SCREEN BAWAAN)
+  // =========================================================================
+  function isAdminDashboardVisible() {
+    const txt = (document.body.textContent || '');
+    return /Dashboard\s*Pendaftaran\s*Klien/i.test(txt) && /Akses\s*Khusus\s*Admin/i.test(txt);
   }
 
-  // =========================================================================
-  // 2. MODAL REGISTRASI & LOGIN (#szAuthModal)
-  // =========================================================================
-  function ensureRegistrationModalDOM() {
-    if (document.getElementById('szAuthModal')) return;
+  function refreshOuterPlanSelectOptions() {
+    const sel = document.getElementById('szRegPlan');
+    if (!sel) return;
+    const cfg = getAdminPaymentConfig();
+    const lang = getLang();
 
-    const modal = document.createElement('div');
-    modal.id = 'szAuthModal';
-    modal.className = 'fixed inset-0 z-[9998] hidden flex items-center justify-center p-4';
-    modal.style.background = 'rgba(5, 7, 10, 0.92)';
-    modal.style.backdropFilter = 'blur(10px)';
+    const opts = [
+      {
+        val: 'TRIAL',
+        label: lang === 'en'
+          ? `Free Trial Access (7 Days • 2/day - Free Instant)`
+          : `Free Trial Access (7 Hari • 2/hari - Gratis Langsung Aktif)`
+      },
+      {
+        val: 'WEEKLY',
+        label: lang === 'en'
+          ? `Weekly Access (7 Days • 15/day - ${formatDualPrice(cfg.prices.WEEKLY)})`
+          : `Weekly Access (7 Hari • 15/hari - ${formatDualPrice(cfg.prices.WEEKLY)})`
+      },
+      {
+        val: 'MONTHLY',
+        label: lang === 'en'
+          ? `Monthly Access (30 Days • 30/day - ${formatDualPrice(cfg.prices.MONTHLY)})`
+          : `Monthly Access (30 Hari • 30/hari - ${formatDualPrice(cfg.prices.MONTHLY)})`
+      },
+      {
+        val: 'LIFETIME',
+        label: lang === 'en'
+          ? `Lifetime Access ∞ (Forever • Unlimited - ${formatDualPrice(cfg.prices.LIFETIME)})`
+          : `Lifetime Access ∞ (Selamanya • Unlimited - ${formatDualPrice(cfg.prices.LIFETIME)})`
+      }
+    ];
 
-    modal.innerHTML = `
-      <div class="w-full max-w-md rounded-2xl border border-sky-500/35 bg-[#0b0f17] p-5 shadow-2xl relative space-y-4">
+    const curVal = sel.value || 'TRIAL';
+    sel.innerHTML = opts.map((o) => `<option value="${o.val}">${o.label}</option>`).join('');
+    sel.value = curVal;
+  }
+
+  function mountOuterRegistrationGate() {
+    // Jika Admin sedang membuka Dashboard Pendaftaran Klien, jangan tutup dengan gate registrasi
+    if (isAdminDashboardVisible()) {
+      const gate = document.getElementById('szOuterAuthGate');
+      if (gate) gate.classList.add('hidden');
+      return;
+    }
+
+    const user = getCurrentUser();
+    const nativeLogin = document.getElementById('loginView') || document.getElementById('loginScreen') || document.getElementById('authScreen');
+
+    // Jika sudah terdaftar, pastikan layar luar tertutup
+    if (user && user.isRegistered) {
+      const gate = document.getElementById('szOuterAuthGate');
+      if (gate) gate.classList.add('hidden');
+      if (nativeLogin) nativeLogin.classList.add('hidden');
+      return;
+    }
+
+    // Jika sudah ada gate, cukup tampilkan
+    let gate = document.getElementById('szOuterAuthGate');
+    if (gate) {
+      gate.classList.remove('hidden');
+      return;
+    }
+
+    // Temukan kartu login luar bawaan jika ada, atau buat layar luar penuh sebelum masuk aplikasi
+    gate = document.createElement('div');
+    gate.id = 'szOuterAuthGate';
+    gate.className = 'fixed inset-0 z-[9990] flex items-center justify-center p-4 overflow-y-auto';
+    gate.style.background = '#05070a';
+
+    gate.innerHTML = `
+      <div class="w-full max-w-md rounded-2xl border border-sky-500/30 bg-[#0b0f17] p-5 shadow-2xl relative space-y-4 my-auto">
         <div id="szInnerLangPill" style="position:absolute;top:14px;right:14px;z-index:25;display:inline-flex;align-items:center;background:rgba(5,7,10,0.9);border:1px solid rgba(56,189,248,0.4);border-radius:999px;padding:2px;gap:2px;">
           <button type="button" data-sz-lang="id" style="font-size:9px;font-weight:800;padding:2px 7px;border-radius:999px;border:none;cursor:pointer;">ID</button>
           <button type="button" data-sz-lang="en" style="font-size:9px;font-weight:800;padding:2px 7px;border-radius:999px;border:none;cursor:pointer;">EN</button>
         </div>
 
         <div class="space-y-1 pr-16">
-          <div class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-sky-500/15 border border-sky-500/30 text-sky-400 text-[9px] font-mono font-extrabold">
+          <div class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md bg-sky-500/15 border border-sky-500/30 text-sky-400 text-[9px] font-mono font-extrabold">
             <i class="fa-solid fa-bolt"></i>
             <span>ALU SIGNAL Z • TERMINAL</span>
           </div>
-          <h2 class="text-base font-black text-white tracking-wide" data-sz-id="Registrasi & Akses Member" data-sz-en="Member Registration & Access">Registrasi & Akses Member</h2>
-          <p class="text-[10px] font-mono text-gray-400" data-sz-id="Daftar gratis (Free Trial) atau pilih paket akses penuh." data-sz-en="Register free (Free Trial) or select a full access package.">Daftar gratis (Free Trial) atau pilih paket akses penuh.</p>
+          <h2 class="text-lg font-black text-white tracking-wide" data-sz-id="Registrasi & Akses Member" data-sz-en="Member Registration & Access">Registrasi & Akses Member</h2>
+          <p class="text-[10.5px] font-mono text-gray-400" data-sz-id="Daftar gratis (Free Trial) atau pilih paket akses penuh." data-sz-en="Register free (Free Trial) or choose a full access package.">Daftar gratis (Free Trial) atau pilih paket akses penuh.</p>
         </div>
 
         <div class="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-darkbg border border-panelborder">
@@ -392,7 +487,7 @@
 
         <div id="szAuthAlert" class="hidden rounded-lg px-3 py-2 text-[10px] font-mono border"></div>
 
-        <!-- FORM REGISTRASI -->
+        <!-- FORM REGISTRASI LUAR -->
         <form id="szRegisterForm" class="space-y-3">
           <div>
             <label class="block text-[9px] font-mono font-bold text-gray-400 mb-1" data-sz-id="NAMA / USERNAME" data-sz-en="NAME / USERNAME">NAMA / USERNAME</label>
@@ -406,42 +501,40 @@
 
           <div>
             <label class="block text-[9px] font-mono font-bold text-gray-400 mb-1" data-sz-id="PILIH AKSES PAKET" data-sz-en="SELECT ACCESS PLAN">PILIH AKSES PAKET</label>
-            <select id="szRegPlan" class="w-full px-3 py-2.5 rounded-xl bg-darkbg border border-panelborder focus:border-sky-400 text-xs text-white font-mono outline-none">
-              <option value="TRIAL" data-sz-id="Free Trial Access (7 Hari • 2/hari - Gratis Langsung Aktif)" data-sz-en="Free Trial Access (7 Days • 2/day - Free Instant Active)">Free Trial Access (7 Hari • 2/hari - Gratis Langsung Aktif)</option>
-              <option value="WEEKLY" data-sz-id="Weekly Access (7 Hari • 15/hari - Rp 49.000)" data-sz-en="Weekly Access (7 Days • 15/day - IDR 49,000)">Weekly Access (7 Hari • 15/hari - Rp 49.000)</option>
-              <option value="MONTHLY" data-sz-id="Monthly Access (30 Hari • 30/hari - Rp 149.000)" data-sz-en="Monthly Access (30 Days • 30/day - IDR 149,000)">Monthly Access (30 Hari • 30/hari - Rp 149.000)</option>
-              <option value="LIFETIME" data-sz-id="Lifetime Access ∞ (Selamanya • Unlimited - Rp 399.000)" data-sz-en="Lifetime Access ∞ (Forever • Unlimited - IDR 399,000)">Lifetime Access ∞ (Selamanya • Unlimited - Rp 399.000)</option>
-            </select>
+            <select id="szRegPlan" class="w-full px-3 py-2.5 rounded-xl bg-darkbg border border-panelborder focus:border-sky-400 text-xs text-white font-mono outline-none"></select>
           </div>
 
-          <button type="submit" class="w-full py-2.5 rounded-xl bg-gradient-to-r from-sky-500 to-blue-600 hover:from-sky-400 hover:to-blue-500 text-white font-mono font-extrabold text-xs tracking-wider shadow-lg transition" data-sz-id="DAFTAR & LANJUTKAN" data-sz-en="REGISTER & CONTINUE">
+          <button type="submit" class="w-full py-3 rounded-xl bg-gradient-to-r from-sky-500 to-blue-600 hover:from-sky-400 hover:to-blue-500 text-white font-mono font-extrabold text-xs tracking-wider shadow-lg transition" data-sz-id="DAFTAR & LANJUTKAN" data-sz-en="REGISTER & CONTINUE">
             DAFTAR & LANJUTKAN
           </button>
         </form>
 
-        <!-- FORM LOGIN -->
+        <!-- FORM LOGIN LUAR -->
         <form id="szLoginForm" class="hidden space-y-3">
           <div>
             <label class="block text-[9px] font-mono font-bold text-gray-400 mb-1" data-sz-id="EMAIL TERDAFTAR / KODE ADMIN" data-sz-en="REGISTERED EMAIL / ADMIN CODE">EMAIL TERDAFTAR / KODE ADMIN</label>
             <input type="text" id="szLoginInput" required placeholder="Masukkan email terdaftar atau kode admin..." class="w-full px-3 py-2.5 rounded-xl bg-darkbg border border-panelborder focus:border-sky-400 text-xs text-white font-mono outline-none">
           </div>
 
-          <button type="submit" class="w-full py-2.5 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-600 hover:from-emerald-400 hover:to-teal-500 text-white font-mono font-extrabold text-xs tracking-wider shadow-lg transition" data-sz-id="MASUK SISTEM" data-sz-en="SIGN IN">
+          <button type="submit" class="w-full py-3 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-600 hover:from-emerald-400 hover:to-teal-500 text-white font-mono font-extrabold text-xs tracking-wider shadow-lg transition" data-sz-id="MASUK SISTEM" data-sz-en="SIGN IN">
             MASUK SISTEM
+          </button>
+
+          <button type="button" id="szOpenNativeAdminLoginBtn" class="w-full py-2 rounded-xl bg-darkbg border border-amber-500/35 text-amber-400 hover:bg-amber-500/10 font-mono font-bold text-[10px] transition" data-sz-id="LOGIN DASHBOARD ADMIN" data-sz-en="ADMIN DASHBOARD LOGIN">
+            LOGIN DASHBOARD ADMIN
           </button>
         </form>
       </div>
     `;
 
-    document.body.appendChild(modal);
+    document.body.appendChild(gate);
+    refreshOuterPlanSelectOptions();
 
-    // Language pill click
-    modal.querySelector('#szInnerLangPill').addEventListener('click', (e) => {
+    gate.querySelector('#szInnerLangPill').addEventListener('click', (e) => {
       const b = e.target.closest('[data-sz-lang]');
       if (b) setLanguage(b.dataset.szLang);
     });
 
-    // Tab switch
     const regBtn = document.getElementById('szTabRegBtn');
     const logBtn = document.getElementById('szTabLoginBtn');
     const regForm = document.getElementById('szRegisterForm');
@@ -465,9 +558,18 @@
 
     regBtn.addEventListener('click', () => setAuthTab('REGISTER'));
     logBtn.addEventListener('click', () => setAuthTab('LOGIN'));
-    modal._setAuthTab = setAuthTab;
+    gate._setAuthTab = setAuthTab;
 
-    // Submit Register
+    // Tombol Login Dashboard Admin: buka layar login bawaan agar admin bisa masuk ke Dashboard Pendaftaran Klien
+    document.getElementById('szOpenNativeAdminLoginBtn').addEventListener('click', () => {
+      gate.classList.add('hidden');
+      if (nativeLogin) {
+        nativeLogin.classList.remove('hidden');
+        nativeLogin.style.display = '';
+      }
+    });
+
+    // Submit Register Luar
     regForm.addEventListener('submit', (e) => {
       e.preventDefault();
       const lang = getLang();
@@ -484,16 +586,17 @@
 
       if (chosenPlan === 'TRIAL') {
         applyPlanToCurrentUser('TRIAL', emailVal, nameVal);
-        closeRegistrationModal();
+        gate.classList.add('hidden');
+        if (nativeLogin) nativeLogin.classList.add('hidden');
       } else {
-        // Aktifkan Trial dulu agar user punya profil & email tersimpan, lalu buka Modal Payment untuk paket pilihan
         applyPlanToCurrentUser('TRIAL', emailVal, nameVal);
-        closeRegistrationModal();
+        gate.classList.add('hidden');
+        if (nativeLogin) nativeLogin.classList.add('hidden');
         openPaymentModal(chosenPlan);
       }
     });
 
-    // Submit Login
+    // Submit Login Luar
     logForm.addEventListener('submit', (e) => {
       e.preventDefault();
       const lang = getLang();
@@ -501,12 +604,12 @@
       const upperVal = rawVal.toUpperCase();
       const lowerVal = rawVal.toLowerCase();
 
-      // Cek kode admin
       if (ADMIN_CODES[upperVal]) {
         const plan = ADMIN_CODES[upperVal];
         const cur = getCurrentUser();
         applyPlanToCurrentUser(plan, cur?.email || 'vip@signalz.app', cur?.name || 'VIP Trader');
-        closeRegistrationModal();
+        gate.classList.add('hidden');
+        if (nativeLogin) nativeLogin.classList.add('hidden');
         return;
       }
 
@@ -515,8 +618,26 @@
         saveUser(registry[lowerVal], registry);
         switchHistoryForEmail(lowerVal);
         refreshHomeQuotaUI();
-        closeRegistrationModal();
+        gate.classList.add('hidden');
+        if (nativeLogin) nativeLogin.classList.add('hidden');
         return;
+      }
+
+      // Teruskan ke native login jika email terdaftar di database admin bawaan
+      if (nativeLogin) {
+        const nativeInp = nativeLogin.querySelector('input');
+        const nativeBtn = Array.from(nativeLogin.querySelectorAll('button')).find((b) => /MASUK|LOGIN/i.test(b.textContent || ''));
+        if (nativeInp && nativeBtn) {
+          nativeInp.value = rawVal;
+          nativeInp.dispatchEvent(new Event('input', { bubbles: true }));
+          nativeBtn.click();
+          setTimeout(() => {
+            if (isAdminDashboardVisible()) {
+              gate.classList.add('hidden');
+            }
+          }, 300);
+          return;
+        }
       }
 
       alertBox.className = 'rounded-lg px-3 py-2 text-[10px] font-mono border border-amber-500/40 bg-amber-500/10 text-amber-300';
@@ -525,30 +646,195 @@
         : 'Email belum terdaftar. Silakan daftar terlebih dahulu di tab REGISTRASI.';
       alertBox.classList.remove('hidden');
     });
-  }
 
-  function openRegistrationModal(defaultTab = 'REGISTER') {
-    ensureRegistrationModalDOM();
-    const modal = document.getElementById('szAuthModal');
-    if (!modal) return;
-    if (modal._setAuthTab) modal._setAuthTab(defaultTab);
-    modal.classList.remove('hidden');
     updateLangPillsUI(getLang());
     applyFullTranslation(getLang());
   }
 
-  function closeRegistrationModal() {
-    const modal = document.getElementById('szAuthModal');
-    if (modal) modal.classList.add('hidden');
-    // Sembunyikan juga native login overlay jika masih tampil
-    const nativeLogin = document.getElementById('loginView') || document.getElementById('loginScreen');
-    if (nativeLogin) nativeLogin.classList.add('hidden');
+  function openRegistrationModal(defaultTab = 'REGISTER') {
+    localStorage.removeItem('sz_active_user');
+    ['alu_current_user', 'alu_user', 'alu_session', 'alu_auth', 'currentUser', 'signalz_user'].forEach((k) => {
+      try { localStorage.removeItem(k); } catch (e) {}
+    });
+    mountOuterRegistrationGate();
+    const gate = document.getElementById('szOuterAuthGate');
+    if (gate) {
+      gate.classList.remove('hidden');
+      if (gate._setAuthTab) gate._setAuthTab(defaultTab);
+    }
   }
 
   // =========================================================================
-  // 3. MODAL PAYMENT & AKTIVASI PAKET (#szPaymentModal)
+  // 5. PANEL PENGATURAN HARGA, QRIS, WALLET & KURS DI DASHBOARD ADMIN
+  // =========================================================================
+  function mountAdminPaymentSettingsPanel() {
+    if (!isAdminDashboardVisible()) return;
+    if (document.getElementById('szAdminPaymentSettingsCard')) return;
+
+    // Cari container "Daftar Klien Terdaftar" di Dashboard Admin untuk menyisipkan panel pengaturan tepat di atasnya
+    const targetAnchor = Array.from(document.querySelectorAll('div, section')).find((el) => {
+      const txt = el.textContent || '';
+      return /Daftar\s*Klien\s*Terdaftar/i.test(txt) && el.getBoundingClientRect().height > 80 && el.getBoundingClientRect().height < 900;
+    });
+
+    const cfg = getAdminPaymentConfig();
+    const card = document.createElement('div');
+    card.id = 'szAdminPaymentSettingsCard';
+    card.className = 'rounded-2xl border border-amber-500/35 bg-[#0e131d] p-4 space-y-3 my-4 shadow-xl';
+    card.innerHTML = `
+      <div class="flex items-center justify-between border-b border-panelborder pb-2">
+        <span class="text-xs font-extrabold text-amber-400 tracking-wide flex items-center gap-2">
+          <i class="fa-solid fa-sliders"></i>
+          <span>Pengaturan Harga, QRIS & Pembayaran</span>
+        </span>
+        <span class="text-[9px] font-mono px-2 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30">ADMIN CONFIG</span>
+      </div>
+
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-[10px] font-mono">
+        <div>
+          <label class="block text-gray-400 font-bold mb-1">NOMOR WHATSAPP ADMIN (628...)</label>
+          <input type="tel" id="admWaNumberInp" value="${cfg.waNumber}" placeholder="Contoh: 6281234567890" class="w-full px-3 py-2 rounded-xl bg-darkbg border border-panelborder focus:border-amber-400 text-white outline-none">
+        </div>
+
+        <div>
+          <label class="block text-gray-400 font-bold mb-1">KURS KONVERSI (1 USD = Rp ...)</label>
+          <input type="number" id="admUsdRateInp" value="${cfg.usdRate}" placeholder="16200" class="w-full px-3 py-2 rounded-xl bg-darkbg border border-panelborder focus:border-amber-400 text-white outline-none">
+        </div>
+      </div>
+
+      <div class="grid grid-cols-3 gap-2 text-[10px] font-mono">
+        <div>
+          <label class="block text-gray-400 font-bold mb-1">HARGA WEEKLY (Rp)</label>
+          <input type="number" id="admPriceWeeklyInp" value="${cfg.prices.WEEKLY}" class="w-full px-2.5 py-2 rounded-xl bg-darkbg border border-panelborder focus:border-sky-400 text-white outline-none">
+          <p id="admConvWeekly" class="text-[8.5px] text-sky-400 mt-0.5">${formatDualPrice(cfg.prices.WEEKLY)}</p>
+        </div>
+        <div>
+          <label class="block text-gray-400 font-bold mb-1">HARGA MONTHLY (Rp)</label>
+          <input type="number" id="admPriceMonthlyInp" value="${cfg.prices.MONTHLY}" class="w-full px-2.5 py-2 rounded-xl bg-darkbg border border-panelborder focus:border-amber-400 text-white outline-none">
+          <p id="admConvMonthly" class="text-[8.5px] text-amber-400 mt-0.5">${formatDualPrice(cfg.prices.MONTHLY)}</p>
+        </div>
+        <div>
+          <label class="block text-gray-400 font-bold mb-1">HARGA LIFETIME (Rp)</label>
+          <input type="number" id="admPriceLifetimeInp" value="${cfg.prices.LIFETIME}" class="w-full px-2.5 py-2 rounded-xl bg-darkbg border border-panelborder focus:border-emerald-400 text-white outline-none">
+          <p id="admConvLifetime" class="text-[8.5px] text-emerald-400 mt-0.5">${formatDualPrice(cfg.prices.LIFETIME)}</p>
+        </div>
+      </div>
+
+      <div class="border-t border-panelborder/70 pt-2.5 space-y-2 text-[10px] font-mono">
+        <label class="block text-gray-300 font-bold">UPLOAD GAMBAR QRIS PEMBAYARAN (OPSIONAL)</label>
+        <div class="flex items-center gap-2">
+          <input type="file" id="admQrisFileInp" accept="image/*" class="hidden">
+          <button type="button" id="admPickQrisBtn" class="px-3 py-2 rounded-xl bg-sky-500/15 border border-sky-500/40 text-sky-300 hover:bg-sky-500/25 font-bold">
+            <i class="fa-solid fa-qrcode mr-1"></i> Upload QRIS
+          </button>
+          <button type="button" id="admClearQrisBtn" class="${cfg.qrisDataUrl ? '' : 'hidden'} px-2.5 py-2 rounded-xl bg-red-500/15 border border-red-500/35 text-red-300 font-bold">
+            Hapus QRIS
+          </button>
+        </div>
+        <div id="admQrisPreviewWrap" class="${cfg.qrisDataUrl ? '' : 'hidden'} pt-1">
+          <img id="admQrisPreviewImg" src="${cfg.qrisDataUrl}" class="max-h-40 rounded-xl border border-panelborder bg-white p-1.5">
+        </div>
+      </div>
+
+      <div class="border-t border-panelborder/70 pt-2.5 space-y-2 text-[10px] font-mono">
+        <p class="text-gray-300 font-bold">METODE TRANSFER / REKENING / E-WALLET / CRYPTO (OPSIONAL)</p>
+        <div>
+          <label class="block text-gray-400 mb-0.5">Rekening Bank (Transfer Method)</label>
+          <input type="text" id="admBankInfoInp" value="${cfg.bankInfo}" placeholder="Contoh: BCA 1234567890 a.n. Alu Toha" class="w-full px-3 py-2 rounded-xl bg-darkbg border border-panelborder text-white outline-none">
+        </div>
+        <div>
+          <label class="block text-gray-400 mb-0.5">E-Wallet (DANA / OVO / GoPay / ShopeePay)</label>
+          <input type="text" id="admEwalletInfoInp" value="${cfg.ewalletInfo}" placeholder="Contoh: DANA / GoPay 0812xxxx a.n. Alu Toha" class="w-full px-3 py-2 rounded-xl bg-darkbg border border-panelborder text-white outline-none">
+        </div>
+        <div>
+          <label class="block text-gray-400 mb-0.5">Kode Wallet Crypto (USDT TRC20 / BEP20)</label>
+          <input type="text" id="admCryptoWalletInp" value="${cfg.cryptoWallet}" placeholder="Contoh: USDT (TRC20): TXyz123..." class="w-full px-3 py-2 rounded-xl bg-darkbg border border-panelborder text-white outline-none">
+        </div>
+      </div>
+
+      <button type="button" id="admSavePaymentCfgBtn" class="w-full py-2.5 rounded-xl bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-400 hover:to-orange-400 text-black font-mono font-extrabold text-xs tracking-wider shadow-lg transition">
+        SIMPAN PENGATURAN HARGA & PEMBAYARAN
+      </button>
+      <p id="admSaveFeedback" class="hidden text-[10px] font-mono text-emerald-400 text-center"></p>
+    `;
+
+    if (targetAnchor && targetAnchor.parentElement) {
+      targetAnchor.parentElement.insertBefore(card, targetAnchor);
+    } else {
+      document.body.appendChild(card);
+    }
+
+    let tempQrisDataUrl = cfg.qrisDataUrl || '';
+
+    function updateLiveConversionLabels() {
+      const rate = Math.max(1000, Number(document.getElementById('admUsdRateInp').value) || 16200);
+      const w = Number(document.getElementById('admPriceWeeklyInp').value) || 0;
+      const m = Number(document.getElementById('admPriceMonthlyInp').value) || 0;
+      const l = Number(document.getElementById('admPriceLifetimeInp').value) || 0;
+      document.getElementById('admConvWeekly').textContent = `Rp ${w.toLocaleString('id-ID')} (~$${(w / rate).toFixed(2)} USD)`;
+      document.getElementById('admConvMonthly').textContent = `Rp ${m.toLocaleString('id-ID')} (~$${(m / rate).toFixed(2)} USD)`;
+      document.getElementById('admConvLifetime').textContent = `Rp ${l.toLocaleString('id-ID')} (~$${(l / rate).toFixed(2)} USD)`;
+    }
+
+    ['admUsdRateInp', 'admPriceWeeklyInp', 'admPriceMonthlyInp', 'admPriceLifetimeInp'].forEach((id) => {
+      document.getElementById(id).addEventListener('input', updateLiveConversionLabels);
+    });
+
+    const qrisInp = document.getElementById('admQrisFileInp');
+    document.getElementById('admPickQrisBtn').addEventListener('click', () => qrisInp.click());
+
+    qrisInp.addEventListener('change', () => {
+      const file = qrisInp.files && qrisInp.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = (ev) => {
+        tempQrisDataUrl = String(ev.target?.result || '');
+        document.getElementById('admQrisPreviewImg').src = tempQrisDataUrl;
+        document.getElementById('admQrisPreviewWrap').classList.remove('hidden');
+        document.getElementById('admClearQrisBtn').classList.remove('hidden');
+      };
+      reader.readAsDataURL(file);
+    });
+
+    document.getElementById('admClearQrisBtn').addEventListener('click', () => {
+      tempQrisDataUrl = '';
+      document.getElementById('admQrisPreviewImg').src = '';
+      document.getElementById('admQrisPreviewWrap').classList.add('hidden');
+      document.getElementById('admClearQrisBtn').classList.add('hidden');
+    });
+
+    document.getElementById('admSavePaymentCfgBtn').addEventListener('click', () => {
+      const rawWa = (document.getElementById('admWaNumberInp').value || '').replace(/[^0-9]/g, '');
+      const cleanWa = rawWa.startsWith('0') ? '62' + rawWa.slice(1) : rawWa;
+
+      const nextCfg = {
+        waNumber: cleanWa,
+        qrisDataUrl: tempQrisDataUrl,
+        bankInfo: (document.getElementById('admBankInfoInp').value || '').trim(),
+        ewalletInfo: (document.getElementById('admEwalletInfoInp').value || '').trim(),
+        cryptoWallet: (document.getElementById('admCryptoWalletInp').value || '').trim(),
+        usdRate: Math.max(1000, Number(document.getElementById('admUsdRateInp').value) || 16200),
+        prices: {
+          TRIAL: 0,
+          WEEKLY: Math.max(0, Number(document.getElementById('admPriceWeeklyInp').value) || 49000),
+          MONTHLY: Math.max(0, Number(document.getElementById('admPriceMonthlyInp').value) || 149000),
+          LIFETIME: Math.max(0, Number(document.getElementById('admPriceLifetimeInp').value) || 399000)
+        }
+      };
+
+      saveAdminPaymentConfig(nextCfg);
+      const fb = document.getElementById('admSaveFeedback');
+      fb.textContent = 'Pengaturan Harga, QRIS, Kurs & Metode Pembayaran berhasil disimpan!';
+      fb.classList.remove('hidden');
+      setTimeout(() => fb.classList.add('hidden'), 3000);
+    });
+  }
+
+  // =========================================================================
+  // 6. MODAL PAYMENT KLIEN (MENAMPILKAN QRIS, WALLET, REKENING & KONVERSI KURS)
   // =========================================================================
   let selectedPaymentPlan = 'MONTHLY';
+  let selectedPayCurrency = 'IDR';
 
   function ensurePaymentModalDOM() {
     if (document.getElementById('szPaymentModal')) return;
@@ -566,55 +852,52 @@
             <span class="text-[9px] font-mono font-extrabold text-amber-400 tracking-wider">SIGNAL Z PRO ACCESS</span>
             <h3 class="text-sm font-black text-white" data-sz-id="Aktivasi & Pembayaran" data-sz-en="Activation & Payment">Aktivasi & Pembayaran</h3>
           </div>
-          <div class="flex items-center gap-2">
+          <div class="flex items-center gap-1.5">
+            <div id="szPayCurrencyPill" style="display:inline-flex;align-items:center;background:rgba(5,7,10,0.9);border:1px solid rgba(251,191,36,0.45);border-radius:999px;padding:2px;gap:2px;">
+              <button type="button" data-pay-curr="IDR" style="font-size:8.5px;font-weight:800;padding:2px 6px;border-radius:999px;border:none;cursor:pointer;">IDR</button>
+              <button type="button" data-pay-curr="USD" style="font-size:8.5px;font-weight:800;padding:2px 6px;border-radius:999px;border:none;cursor:pointer;">USD</button>
+            </div>
             <div id="szPayLangPill" style="display:inline-flex;align-items:center;background:rgba(5,7,10,0.9);border:1px solid rgba(56,189,248,0.4);border-radius:999px;padding:2px;gap:2px;">
-              <button type="button" data-sz-lang="id" style="font-size:9px;font-weight:800;padding:2px 6px;border-radius:999px;border:none;cursor:pointer;">ID</button>
-              <button type="button" data-sz-lang="en" style="font-size:9px;font-weight:800;padding:2px 6px;border-radius:999px;border:none;cursor:pointer;">EN</button>
+              <button type="button" data-sz-lang="id" style="font-size:8.5px;font-weight:800;padding:2px 6px;border-radius:999px;border:none;cursor:pointer;">ID</button>
+              <button type="button" data-sz-lang="en" style="font-size:8.5px;font-weight:800;padding:2px 6px;border-radius:999px;border:none;cursor:pointer;">EN</button>
             </div>
             <button type="button" id="szClosePayModalBtn" class="w-7 h-7 rounded-lg bg-darkbg border border-panelborder text-gray-400 hover:text-white font-bold text-sm flex items-center justify-center">×</button>
           </div>
         </div>
 
         <div class="space-y-1.5">
-          <p class="text-[9px] font-mono font-bold text-gray-400" data-sz-id="1. PILIH PAKET UPGRADE:" data-sz-en="1. SELECT UPGRADE PACKAGE:">1. PILIH PAKET UPGRADE:</p>
-          <div class="grid grid-cols-3 gap-1.5" id="szPayPlanCards">
-            <button type="button" data-pay-plan="WEEKLY" class="p-2.5 rounded-xl border border-panelborder bg-darkbg text-left transition">
-              <p class="text-[9px] font-mono font-extrabold text-sky-400">WEEKLY</p>
-              <p class="text-[11px] font-black text-white mt-0.5">Rp 49rb</p>
-              <p class="text-[8px] font-mono text-gray-400 mt-0.5">7 Hari • 15/hr</p>
-            </button>
-            <button type="button" data-pay-plan="MONTHLY" class="p-2.5 rounded-xl border border-amber-500/50 bg-amber-500/15 text-left transition">
-              <p class="text-[9px] font-mono font-extrabold text-amber-400">MONTHLY</p>
-              <p class="text-[11px] font-black text-white mt-0.5">Rp 149rb</p>
-              <p class="text-[8px] font-mono text-gray-400 mt-0.5">30 Hari • 30/hr</p>
-            </button>
-            <button type="button" data-pay-plan="LIFETIME" class="p-2.5 rounded-xl border border-panelborder bg-darkbg text-left transition">
-              <p class="text-[9px] font-mono font-extrabold text-emerald-400">LIFETIME ∞</p>
-              <p class="text-[11px] font-black text-white mt-0.5">Rp 399rb</p>
-              <p class="text-[8px] font-mono text-gray-400 mt-0.5">Unlimited ∞</p>
-            </button>
+          <div class="flex items-center justify-between">
+            <p class="text-[9px] font-mono font-bold text-gray-400" data-sz-id="1. PILIH PAKET UPGRADE:" data-sz-en="1. SELECT UPGRADE PACKAGE:">1. PILIH PAKET UPGRADE:</p>
+            <span id="szPayRateTag" class="text-[8.5px] font-mono text-gray-400">1 USD = Rp 16.200</span>
           </div>
+          <div class="grid grid-cols-3 gap-1.5" id="szPayPlanCards"></div>
         </div>
 
-        <div class="rounded-xl bg-darkbg border border-panelborder p-3 space-y-1.5 text-[10px] font-mono">
+        <div class="rounded-xl bg-darkbg border border-panelborder p-3 space-y-2 text-[10px] font-mono">
           <div class="flex justify-between">
             <span class="text-gray-400" data-sz-id="Akun Terdaftar:" data-sz-en="Registered Account:">Akun Terdaftar:</span>
             <span id="szPayUserEmail" class="text-white font-bold truncate max-w-[190px]">-</span>
           </div>
           <div class="flex justify-between">
-            <span class="text-gray-400" data-sz-id="Paket Dipilih:" data-sz-en="Selected Plan:">Paket Dipilih:</span>
-            <span id="szPayPlanSummary" class="text-amber-400 font-extrabold">MONTHLY (Rp 149.000)</span>
+            <span class="text-gray-400" data-sz-id="Total Tagihan:" data-sz-en="Total Amount:">Total Tagihan:</span>
+            <span id="szPayPlanSummary" class="text-amber-400 font-extrabold">-</span>
           </div>
-          <div class="border-t border-panelborder/70 pt-1.5 mt-1.5 text-[9px] text-gray-300 leading-relaxed">
-            <p class="font-bold text-sky-400 mb-0.5" data-sz-id="Metode Pembayaran (QRIS / Transfer / E-Wallet):" data-sz-en="Payment Methods (QRIS / Bank Transfer / E-Wallet):">Metode Pembayaran (QRIS / Transfer / E-Wallet):</p>
-            <p data-sz-id="Klik tombol Konfirmasi WA Admin di bawah untuk mendapatkan nomor rekening / QRIS resmi & aktivasi instan." data-sz-en="Tap Confirm to Admin WA below to receive official QRIS / transfer details & instant activation.">Klik tombol Konfirmasi WA Admin di bawah untuk mendapatkan nomor rekening / QRIS resmi & aktivasi instan.</p>
+
+          <!-- QRIS IMAGE JIKA DIUPLOAD ADMIN -->
+          <div id="szPayQrisBox" class="hidden pt-2 border-t border-panelborder/70 text-center space-y-1">
+            <p class="text-[9px] font-bold text-sky-400">SCAN QRIS PEMBAYARAN:</p>
+            <img id="szPayQrisImg" src="" class="max-h-44 mx-auto rounded-xl bg-white p-1.5 border border-panelborder">
           </div>
+
+          <!-- METODE TRANSFER / E-WALLET / CRYPTO JIKA DIISI ADMIN -->
+          <div id="szPayMethodsBox" class="hidden pt-2 border-t border-panelborder/70 space-y-1.5 text-[9.5px]"></div>
         </div>
 
         <a id="szConfirmWaBtn" href="#" target="_blank" rel="noopener" class="w-full py-2.5 rounded-xl bg-gradient-to-r from-emerald-500 to-green-600 hover:from-emerald-400 hover:to-green-500 text-white font-mono font-extrabold text-xs tracking-wider shadow-lg flex items-center justify-center gap-2 transition">
           <i class="fa-brands fa-whatsapp text-sm"></i>
           <span data-sz-id="KONFIRMASI KE WA ADMIN" data-sz-en="CONFIRM TO ADMIN WA">KONFIRMASI KE WA ADMIN</span>
         </a>
+        <p id="szNoAdminWaWarn" class="hidden text-[9px] font-mono text-amber-300 text-center"></p>
 
         <div class="pt-2 border-t border-panelborder/80 space-y-2">
           <label class="block text-[9px] font-mono font-bold text-gray-400" data-sz-id="SUDAH PUNYA KODE AKTIVASI?" data-sz-en="ALREADY HAVE AN ACTIVATION CODE?">SUDAH PUNYA KODE AKTIVASI?</label>
@@ -634,6 +917,13 @@
       if (b) setLanguage(b.dataset.szLang);
     });
 
+    modal.querySelector('#szPayCurrencyPill').addEventListener('click', (e) => {
+      const b = e.target.closest('[data-pay-curr]');
+      if (!b) return;
+      selectedPayCurrency = b.dataset.payCurr;
+      refreshPaymentModalUI();
+    });
+
     document.getElementById('szClosePayModalBtn').addEventListener('click', () => {
       modal.classList.add('hidden');
     });
@@ -643,6 +933,19 @@
       if (!cardBtn) return;
       selectedPaymentPlan = cardBtn.dataset.payPlan;
       refreshPaymentModalUI();
+    });
+
+    document.getElementById('szConfirmWaBtn').addEventListener('click', (e) => {
+      const cfg = getAdminPaymentConfig();
+      if (!cfg.waNumber) {
+        e.preventDefault();
+        const lang = getLang();
+        const warn = document.getElementById('szNoAdminWaWarn');
+        warn.textContent = lang === 'en'
+          ? 'Admin WhatsApp number has not been configured in Admin Dashboard yet.'
+          : 'Nomor WhatsApp Admin belum diatur di Dashboard Admin.';
+        warn.classList.remove('hidden');
+      }
     });
 
     document.getElementById('szRedeemCodeBtn').addEventListener('click', () => {
@@ -665,34 +968,101 @@
   }
 
   function refreshPaymentModalUI() {
+    const modal = document.getElementById('szPaymentModal');
+    if (!modal) return;
+
     const user = getCurrentUser();
     const lang = getLang();
-    const spec = PLAN_SPECS[selectedPaymentPlan] || PLAN_SPECS.MONTHLY;
+    const cfg = getAdminPaymentConfig();
+
+    document.querySelectorAll('#szPayCurrencyPill [data-pay-curr]').forEach((b) => {
+      const act = b.dataset.payCurr === selectedPayCurrency;
+      b.style.background = act ? '#fbbf24' : 'transparent';
+      b.style.color = act ? '#05070a' : '#94a3b8';
+    });
+
+    const rateTag = document.getElementById('szPayRateTag');
+    if (rateTag) rateTag.textContent = `1 USD = Rp ${cfg.usdRate.toLocaleString('id-ID')}`;
+
+    const cardsWrap = document.getElementById('szPayPlanCards');
+    if (cardsWrap) {
+      const plans = [
+        { key: 'WEEKLY',   title: 'WEEKLY',     sub: lang === 'en' ? '7 Days • 15/day' : '7 Hari • 15/hr',   color: 'text-sky-400' },
+        { key: 'MONTHLY',  title: 'MONTHLY',    sub: lang === 'en' ? '30 Days • 30/day' : '30 Hari • 30/hr', color: 'text-amber-400' },
+        { key: 'LIFETIME', title: 'LIFETIME ∞', sub: 'Unlimited ∞',                                         color: 'text-emerald-400' }
+      ];
+      cardsWrap.innerHTML = plans
+        .map((p) => {
+          const act = p.key === selectedPaymentPlan;
+          const priceStr = formatPriceWithCurrency(cfg.prices[p.key], selectedPayCurrency);
+          return `
+            <button type="button" data-pay-plan="${p.key}" class="p-2.5 rounded-xl border text-left transition ${
+              act ? 'border-amber-400 bg-amber-500/20 ring-1 ring-amber-400/50' : 'border-panelborder bg-darkbg hover:border-gray-600'
+            }">
+              <p class="text-[9px] font-mono font-extrabold ${p.color}">${p.title}</p>
+              <p class="text-[10.5px] font-black text-white mt-0.5">${priceStr}</p>
+              <p class="text-[8px] font-mono text-gray-400 mt-0.5">${p.sub}</p>
+            </button>
+          `;
+        })
+        .join('');
+    }
+
+    const idrVal = cfg.prices[selectedPaymentPlan] || 0;
+    const dualStr = formatDualPrice(idrVal);
 
     const emailEl = document.getElementById('szPayUserEmail');
     const sumEl = document.getElementById('szPayPlanSummary');
-    const waBtn = document.getElementById('szConfirmWaBtn');
-
     if (emailEl) emailEl.textContent = user?.email || 'trader@signalz.app';
-    if (sumEl) sumEl.textContent = `${selectedPaymentPlan} (${spec.amount})`;
+    if (sumEl) sumEl.textContent = `${selectedPaymentPlan} • ${dualStr}`;
 
-    document.querySelectorAll('#szPayPlanCards [data-pay-plan]').forEach((btn) => {
-      const act = btn.dataset.payPlan === selectedPaymentPlan;
-      btn.className = act
-        ? 'p-2.5 rounded-xl border border-amber-400 bg-amber-500/20 text-left transition ring-1 ring-amber-400/50'
-        : 'p-2.5 rounded-xl border border-panelborder bg-darkbg hover:border-gray-600 text-left transition';
-    });
+    // QRIS
+    const qrisBox = document.getElementById('szPayQrisBox');
+    const qrisImg = document.getElementById('szPayQrisImg');
+    if (qrisBox && qrisImg) {
+      if (cfg.qrisDataUrl) {
+        qrisImg.src = cfg.qrisDataUrl;
+        qrisBox.classList.remove('hidden');
+      } else {
+        qrisBox.classList.add('hidden');
+      }
+    }
 
+    // Rekening / E-Wallet / Crypto Wallet
+    const methodsBox = document.getElementById('szPayMethodsBox');
+    if (methodsBox) {
+      const items = [];
+      if (cfg.bankInfo) items.push(`<div><span class="text-sky-400 font-bold">Bank Transfer:</span> <span class="text-white select-all">${cfg.bankInfo}</span></div>`);
+      if (cfg.ewalletInfo) items.push(`<div><span class="text-emerald-400 font-bold">E-Wallet:</span> <span class="text-white select-all">${cfg.ewalletInfo}</span></div>`);
+      if (cfg.cryptoWallet) items.push(`<div><span class="text-amber-400 font-bold">Crypto Wallet:</span> <span class="text-white select-all break-all">${cfg.cryptoWallet}</span></div>`);
+      if (items.length) {
+        methodsBox.innerHTML = items.join('');
+        methodsBox.classList.remove('hidden');
+      } else {
+        methodsBox.classList.add('hidden');
+      }
+    }
+
+    // WA Button
+    const waBtn = document.getElementById('szConfirmWaBtn');
+    const warnEl = document.getElementById('szNoAdminWaWarn');
     if (waBtn) {
-      const msg = lang === 'en'
-        ? `Hello Admin Alu Signal Z, I want to confirm payment & activation:\n• Name: ${user?.name || '-'}\n• Email: ${user?.email || '-'}\n• Package: ${selectedPaymentPlan} (${spec.amount})`
-        : `Halo Admin Alu Signal Z, saya ingin konfirmasi pembayaran & aktivasi paket:\n• Nama: ${user?.name || '-'}\n• Email: ${user?.email || '-'}\n• Paket: ${selectedPaymentPlan} (${spec.amount})`;
-      waBtn.href = `https://wa.me/${ADMIN_WA_NUMBER}?text=${encodeURIComponent(msg)}`;
+      if (cfg.waNumber) {
+        if (warnEl) warnEl.classList.add('hidden');
+        const msg = lang === 'en'
+          ? `Hello Admin Alu Signal Z, I want to confirm payment & activation:\n• Name: ${user?.name || '-'}\n• Email: ${user?.email || '-'}\n• Package: ${selectedPaymentPlan} (${dualStr})`
+          : `Halo Admin Alu Signal Z, saya ingin konfirmasi pembayaran & aktivasi paket:\n• Nama: ${user?.name || '-'}\n• Email: ${user?.email || '-'}\n• Paket: ${selectedPaymentPlan} (${dualStr})`;
+        waBtn.href = `https://wa.me/${cfg.waNumber}?text=${encodeURIComponent(msg)}`;
+        waBtn.classList.remove('opacity-60');
+      } else {
+        waBtn.href = '#';
+        waBtn.classList.add('opacity-60');
+      }
     }
   }
 
   function openPaymentModal(planKey = 'MONTHLY') {
-    if (PLAN_SPECS[planKey] && planKey !== 'TRIAL') {
+    if (PLAN_QUOTAS[planKey] && planKey !== 'TRIAL') {
       selectedPaymentPlan = planKey;
     }
     ensurePaymentModalDOM();
@@ -704,21 +1074,8 @@
     applyFullTranslation(getLang());
   }
 
-  function hidePaymentModalImmediatelyIfLifetime() {
-    const user = getCurrentUser();
-    if (!user || user.plan !== 'LIFETIME') return;
-    document.querySelectorAll('div[id*="modal" i], div[id*="upgrade" i], div[id*="pay" i], div[class*="fixed"]').forEach((el) => {
-      if (el.id === 'szPaymentModal' || el.id === 'szAuthModal') return;
-      const txt = el.textContent || '';
-      if (/Aktivasi\s*&\s*Pembayaran/i.test(txt) && /KONFIRMASI\s*KE\s*WA\s*ADMIN/i.test(txt)) {
-        el.classList.add('hidden');
-        el.style.setProperty('display', 'none', 'important');
-      }
-    });
-  }
-
   // =========================================================================
-  // 4. ISOLASI RIWAYAT PER EMAIL
+  // 7. ISOLASI RIWAYAT PER EMAIL
   // =========================================================================
   let currentHistoryEmail = null;
 
@@ -786,7 +1143,7 @@
   }
 
   // =========================================================================
-  // 5. HOME QUOTA CARD (-/-) & SESSION AKTIF (SESI PASAR & KILL ZONE WIB)
+  // 8. HOME QUOTA CARD (-/-) & SESSION AKTIF (SESI PASAR & KILL ZONE WIB)
   // =========================================================================
   function getWIBParts() {
     const now = new Date();
@@ -977,7 +1334,7 @@
         <p id="szHomeQuotaFooter" class="text-[8px] font-mono text-gray-400 flex items-center gap-1.5"></p>
         <div class="flex items-center gap-1.5 shrink-0">
           <button type="button" id="szOpenUpgradeBtn" class="text-[8.5px] font-mono font-extrabold px-2.5 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-500/40 transition" data-sz-id="UPGRADE / BAYAR" data-sz-en="UPGRADE / PAY">UPGRADE / BAYAR</button>
-          <button type="button" id="szSwitchAccountBtn" class="text-[8.5px] font-mono font-bold px-2 py-1 rounded-lg bg-darkbg hover:bg-gray-800 text-gray-300 border border-panelborder transition" data-sz-id="AKUN / DAFTAR" data-sz-en="ACCOUNT / REGISTER">AKUN / DAFTAR</button>
+          <button type="button" id="szSwitchAccountBtn" class="text-[8.5px] font-mono font-bold px-2 py-1 rounded-lg bg-darkbg hover:bg-gray-800 text-gray-300 border border-panelborder transition" data-sz-id="KELUAR / DAFTAR" data-sz-en="LOGOUT / REGISTER">KELUAR / DAFTAR</button>
         </div>
       </div>
     `;
@@ -1045,7 +1402,7 @@
   }
 
   // =========================================================================
-  // 6. HELPER TINY (!) INFO & MULTI-BAHASA GLOBAL (ID / EN)
+  // 9. HELPER TINY (!) INFO & MULTI-BAHASA GLOBAL (ID / EN)
   // =========================================================================
   function createTinyInfoWidget(sectionKey, accentColor, copyMap) {
     const btn = document.createElement('button');
@@ -1101,7 +1458,7 @@
     let node;
     while ((node = walker.nextNode())) {
       const parent = node.parentElement;
-      if (!parent || parent.closest('script, style, #szInnerLangPill, #szHeaderLangPill, #szPayLangPill, [data-sz-id]')) continue;
+      if (!parent || parent.closest('script, style, #szInnerLangPill, #szHeaderLangPill, #szPayLangPill, #szPayCurrencyPill, [data-sz-id]')) continue;
       const raw = node.nodeValue || '';
       const trimmed = raw.trim();
       if (!trimmed || trimmed.length < 2) continue;
@@ -1140,7 +1497,6 @@
     const header = document.querySelector('#mainApp header') || document.querySelector('header');
     if (!header) return;
 
-    // Hook tombol bahasa bawaan jika ada
     const nativeBtn = Array.from(header.querySelectorAll('button')).find((b) =>
       !b.closest('#szHeaderLangPill') && /\b(ID|EN)\b/i.test((b.textContent || '').trim())
     );
@@ -1157,7 +1513,6 @@
       );
     }
 
-    // Jika tidak ada tombol bahasa bawaan yang terlihat, sisipkan pill ID | EN di header
     if (!nativeBtn && !document.getElementById('szHeaderLangPill')) {
       const pill = document.createElement('div');
       pill.id = 'szHeaderLangPill';
@@ -1184,6 +1539,7 @@
       try { window.setLang(cleanLang); } catch (e) {}
     }
     updateLangPillsUI(cleanLang);
+    refreshOuterPlanSelectOptions();
     refreshHomeQuotaUI();
     refreshPaymentModalUI();
     ensureActiveSessionCardVisible();
@@ -1191,16 +1547,14 @@
     window.dispatchEvent(new CustomEvent('sz:lang-changed', { detail: { lang: cleanLang } }));
   }
 
-  // Ekspor Core API untuk digunakan oleh signalz-fix, visionz-fix, botz-fix, & charting-fix
   window.SignalZCore = {
     getLang,
     setLanguage,
     getCurrentUser,
     saveUser,
-    logoutCurrentUser,
     openRegistrationModal,
     openPaymentModal,
-    syncLegacyAuthStorage,
+    syncLegacyAuthStorage: syncUserToNativeAdminClientList,
     refreshHomeQuotaUI,
     switchHistoryForEmail,
     readLiveAppHistory,
@@ -1213,28 +1567,24 @@
   };
 
   function bootAccessCore() {
-    ensureRegistrationModalDOM();
     ensurePaymentModalDOM();
     ensureHeaderLangSwitcher();
+    mountOuterRegistrationGate();
+    mountAdminPaymentSettingsPanel();
 
     const user = getCurrentUser();
-    if (!user || !user.isRegistered) {
-      openRegistrationModal('REGISTER');
-    } else {
-      closeRegistrationModal();
-      if (user.email) switchHistoryForEmail(user.email);
-    }
+    if (user && user.email) switchHistoryForEmail(user.email);
 
-    hidePaymentModalImmediatelyIfLifetime();
     mountHomeQuotaCard();
     refreshHomeQuotaUI();
     ensureActiveSessionCardVisible();
     applyFullTranslation(getLang());
 
     setInterval(() => {
+      mountOuterRegistrationGate();
+      mountAdminPaymentSettingsPanel();
       const u = getCurrentUser();
       if (u && u.email) switchHistoryForEmail(u.email);
-      hidePaymentModalImmediatelyIfLifetime();
       ensureHeaderLangSwitcher();
       mountHomeQuotaCard();
       refreshHomeQuotaUI();
