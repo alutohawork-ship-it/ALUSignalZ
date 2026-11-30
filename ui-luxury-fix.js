@@ -210,12 +210,15 @@
           font-size: 13px;
         }
 
-        /* HOME: Grid lebar 2 kolom utama + multi-kolom pair */
+        /* HOME: Grid lebar 2 kolom utama + banner penuh di atas & session di bawah */
         #pane-home.active {
           display: grid !important;
           grid-template-columns: 1fr 1fr;
           align-items: start;
           gap: 12px;
+        }
+        #homeAccessBannerWrap {
+          grid-column: 1 / -1;
         }
         #luxExtraPairsStreamList {
           display: grid !important;
@@ -302,7 +305,6 @@
     ].filter(Boolean);
 
     roots.forEach(root => {
-      // 1. Cari semua heading / elemen teks yang bertuliskan "Alu Signal Z"
       const allNodes = root.querySelectorAll('h1, h2, h3, p, span, div');
       allNodes.forEach(el => {
         if (el.children.length === 0) {
@@ -311,7 +313,6 @@
             el.style.color = '#38bdf8';
             el.style.setProperty('color', '#38bdf8', 'important');
 
-            // Ubah subtitle di bawahnya (mis. "SMC x ICT x Alchemist (XAUUSD & BTCUSD)")
             const parent = el.parentElement;
             if (parent) {
               parent.querySelectorAll('p, span, small, div').forEach(sub => {
@@ -324,7 +325,6 @@
                 }
               });
 
-              // Ganti kotak ikon emas + bitcoin di sebelah kiri judul menjadi Logo Z Biru
               const rowParent = parent.parentElement;
               if (rowParent) {
                 const iconBox = rowParent.firstElementChild;
@@ -342,7 +342,6 @@
         }
       });
 
-      // 2. Pastikan di halaman Login jika kotak ikon emas+bitcoin terpisah dari teks judul tetap diganti Logo Z Biru
       const loginView = document.getElementById('loginView') || document.querySelector('[id*="login" i]');
       if (loginView && !loginView.dataset.zLogoPatched) {
         const iconHolders = loginView.querySelectorAll('div, span');
