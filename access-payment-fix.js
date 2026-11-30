@@ -225,6 +225,9 @@
         justify-content: center;
         padding: 12px;
       }
+      .alu-modal-backdrop.hidden {
+        display: none !important;
+      }
       .alu-modal-box {
         width: 100%;
         max-width: 440px;
@@ -417,7 +420,6 @@
       if (!val) return;
       loginErr.textContent = "";
 
-      // Validasi Password Admin tetap KMZWAY87AA
       if (val === ADMIN_PASSWORD) {
         if (e) {
           e.preventDefault();
@@ -429,7 +431,6 @@
         return;
       }
 
-      // Cek user terdaftar di PostgreSQL (/api/clients?action=me)
       const email = val.toLowerCase();
       if (email.includes("@")) {
         const user = await fetchCurrentUserFromDB(email);
@@ -496,7 +497,6 @@
       localStorage.removeItem("alu_is_admin");
       state.currentUser = data.user;
 
-      // Masuk otomatis ke halaman utama tanpa perlu ketik ulang email
       const loginView = document.getElementById("loginView") || document.getElementById("loginScreen") || document.getElementById("authScreen");
       if (loginView) loginView.classList.add("hidden");
       const mainApp = document.getElementById("mainApp");
@@ -700,11 +700,19 @@
   }
 
   // ==================== 6. MODAL PAYMENT 4 METODE + AUTO IDR + WA ADMIN ====================
+  function closePaymentModal() {
+    const modal = document.getElementById("aluPaymentModal");
+    if (!modal) return;
+    modal.classList.add("hidden");
+    modal.style.display = "none";
+  }
+
   function buildPaymentModal() {
     if (document.getElementById("aluPaymentModal")) return;
     const modal = document.createElement("div");
     modal.id = "aluPaymentModal";
     modal.className = "alu-modal-backdrop hidden";
+    modal.style.display = "none";
     modal.innerHTML = `
       <div class="alu-modal-box">
         <div class="flex items-center justify-between border-b border-white/10 pb-3 mb-3">
@@ -717,8 +725,8 @@
               <p class="text-[10px] text-sky-400 font-mono">Alu Signal Z • Instant Confirmation</p>
             </div>
           </div>
-          <button type="button" id="aluClosePayModal" class="w-7 h-7 rounded-lg bg-white/5 text-gray-400 hover:text-white flex items-center justify-center">
-            <i class="fa-solid fa-xmark"></i>
+          <button type="button" id="aluClosePayModal" aria-label="Tutup" style="width:32px;height:32px;cursor:pointer;position:relative;z-index:5;" class="rounded-lg bg-white/10 text-gray-300 hover:text-white flex items-center justify-center">
+            <i class="fa-solid fa-xmark pointer-events-none"></i>
           </button>
         </div>
 
@@ -762,13 +770,20 @@
     `;
     document.body.appendChild(modal);
 
-    document.getElementById("aluClosePayModal").onclick = () => modal.classList.add("hidden");
+    document.getElementById("aluClosePayModal").onclick = (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      closePaymentModal();
+    };
+    modal.addEventListener("click", (e) => {
+      if (e.target === modal) closePaymentModal();
+    });
     document.getElementById("aluPayPaket").onchange = renderPaymentModalContent;
     document.getElementById("aluPayMetode").onchange = renderPaymentModalContent;
     document.getElementById("aluCopyWalletBtn").onclick = () => {
       const txt = document.getElementById("aluPayWalletText").textContent;
       navigator.clipboard.writeText(txt);
-      alert("Alamat wallet berhasil disalin!");
+      alert("Alamat / nomor rekening berhasil disalin!");
     };
     document.getElementById("aluBtnConfirmWA").onclick = sendWhatsAppConfirmation;
   }
@@ -780,7 +795,9 @@
       document.getElementById("aluPayPaket").value = presetPaket;
     }
     renderPaymentModalContent();
-    document.getElementById("aluPaymentModal").classList.remove("hidden");
+    const modal = document.getElementById("aluPaymentModal");
+    modal.classList.remove("hidden");
+    modal.style.display = "flex";
   }
 
   function renderPaymentModalContent() {
@@ -812,8 +829,10 @@
     const hint = document.getElementById("aluPayHintText");
     if (!mData.qr && !mData.address) {
       hint.textContent = "QR / Alamat belum diatur admin. Silakan langsung klik Konfirmasi ke WA Admin.";
-    } else if (metodeKey === "qris") {
+    } else if (metodeKey === "qris" && mData.qr) {
       hint.textContent = "Scan QRIS di atas memakai semua Bank Lokal & E-Wallet Indonesia";
+    } else if (metodeKey === "qris" && !mData.qr && mData.address) {
+      hint.textContent = "Transfer sesuai nominal ke rekening tujuan di atas, lalu klik Konfirmasi ke WA Admin";
     } else {
       hint.textContent = "Scan QR atau salin alamat wallet sesuai jaringan di atas";
     }
@@ -885,7 +904,6 @@
             <input id="aluAdminSearchUser" type="text" placeholder="Cari nama / email..." class="alu-lux-input" style="max-width:220px;margin-bottom:0;padding:7px 10px !important;font-size:11px !important;" />
           </div>
 
-          <!-- Tambah Manual Cepat -->
           <div class="grid grid-cols-1 sm:grid-cols-3 gap-2 bg-darkbg p-2.5 rounded-xl border border-white/10">
             <input id="admManualEmail" type="email" placeholder="Tambah manual: email@domain.com" class="alu-lux-input" style="margin-bottom:0;padding:7px 10px !important;font-size:11px !important;" />
             <select id="admManualPlan" class="alu-lux-select" style="margin-bottom:0;padding:7px 10px !important;font-size:11px !important;">
