@@ -1,5 +1,5 @@
-// quota-access-fix.js — Clickable Active Signal Badges Switcher (Signal Z),
-// Error-Free Multi-Slot Signal Generation (<50 Pip Validation + Live Map Limit Lines),
+// quota-access-fix.js — Clickable Active Signal Badges in Bottom Rekap Trading,
+// Native Pair & Style Preserved, Zero Blinking Generate, <50 Pip Validation,
 // 3-Chart Vision Z, Native AUTOBOT Xauusd, Tiny (!) Info & Exact ID/EN
 (function () {
   if (window.__QUOTA_ACCESS_FIX_INIT__) return;
@@ -41,15 +41,12 @@
     ['1. PILIH PAIR', '1. SELECT PAIR'],
     ['TARGET ASET AKTIF', 'ACTIVE TARGET ASSET'],
     ['GAYA TRADING / STRATEGI', 'TRADING STYLE / STRATEGY'],
+    ['GAYA TRADING', 'TRADING STYLE'],
     ['Analisa Signal', 'Analyze Signal'],
     ['ANALISA & CARI SIGNAL', 'ANALYZE & FIND SIGNAL'],
     ['Chart di bawah sudah aktif. Tekan Analisa Signal untuk membuat sinyal.', 'Chart below is active. Press Analyze Signal to generate a signal.'],
-    ['SIGNAL AKTIF (KLIK UNTUK PINDAH)', 'ACTIVE SIGNALS (CLICK TO SWITCH)'],
-    ['Belum ada signal aktif. Pilih Pair & Style lalu tekan Analisa Signal.', 'No active signals yet. Select Pair & Style then press Analyze Signal.'],
     ['REKAP HARIAN (TODAY)', 'DAILY RECAP (TODAY)'],
     ['Lihat Kalender & Detail →', 'View Calendar & Details →'],
-    ['RIWAYAT SIGNAL AKTIF & BATAL', 'ACTIVE & CANCELLED SIGNAL LOG'],
-    ['Belum ada signal aktif / batal untuk email ini.', 'No active / cancelled signals for this email yet.'],
 
     // Vision Z
     ['UPLOAD CHART VISION (MAKS. 3 CHART)', 'UPLOAD VISION CHARTS (MAX 3 CHARTS)'],
@@ -84,8 +81,8 @@
 
   const INFO_COPY = {
     signal: {
-      id: 'Aturan SignalZ: Pilih Pair → Pilih Style → Analisa Signal. Setiap signal aktif muncul sebagai badge di bawah (klik badge untuk berpindah antar signal aktif). Jika jarak harga ke Entry > 50 pip, sinyal otomatis dibatalkan (validasi sistem, bukan error) dan kuota aman. Reset 00:00 WIB.',
-      en: 'SignalZ Rules: Select Pair → Select Style → Analyze Signal. Each active signal appears as a clickable badge below (tap any badge to switch active signals). If distance to Entry > 50 pips, the signal is auto-cancelled (system validation, not an error) and quota stays intact. Resets at 00:00 WIB.'
+      id: 'Aturan SignalZ: Pilih Pair → Pilih Style → Analisa Signal. Setiap signal aktif muncul sebagai badge di bagian bawah Rekap Trading (klik badge untuk berpindah antar signal aktif). Jika jarak harga ke Entry > 50 pip, sinyal otomatis dibatalkan (validasi sistem, bukan error) dan kuota aman. Reset 00:00 WIB.',
+      en: 'SignalZ Rules: Select Pair → Select Style → Analyze Signal. Each active signal appears as a clickable badge in the bottom Trading Recap section (tap any badge to switch active signals). If distance to Entry > 50 pips, the signal is auto-cancelled (system validation, not an error) and quota stays intact. Resets at 00:00 WIB.'
     },
     vision: {
       id: 'Aturan Vision Z: Upload maksimal 3 chart sesuai rekomendasi timeframe gaya trading Anda. Kuota Vision terpotong 1x per analisa. Reset otomatis pukul 00:00 WIB.',
@@ -169,11 +166,19 @@
       if (txt.includes('SWING')) return 'SWING';
       return 'SCALPING';
     }
+    const activePill = Array.from(document.querySelectorAll('#styleContainer button')).find((b) =>
+      /bg-sky|bg-blue|border-sky|text-white/i.test(b.className || '') && !/HAPUS|CLEAR/i.test(b.textContent || '')
+    );
+    if (activePill) {
+      const t = activePill.textContent.toUpperCase();
+      if (t.includes('INTRADAY')) return 'INTRADAY';
+      if (t.includes('SWING')) return 'SWING';
+    }
     return 'SCALPING';
   }
 
   // =========================================================================
-  // 3. IDENTITAS EMAIL, SINKRONISASI LIFETIME & BLOKIR POPUP BAYAR STALE
+  // 3. IDENTITAS EMAIL, SINKRONISASI LIFETIME & BLOKIR POPUP BAYAR (0ms)
   // =========================================================================
   function detectActiveAuthState() {
     let email = null;
@@ -228,6 +233,7 @@
       plan: user.plan,
       tier: user.plan,
       package: user.plan,
+      status: isLife ? 'LIFETIME' : 'ACTIVE',
       isLifetime: isLife,
       lifetime: isLife,
       active: true,
@@ -357,17 +363,28 @@
     return user;
   }
 
-  function guardLifetimeFromPaymentPopup(user) {
+  function hidePaymentModalImmediatelyIfLifetime() {
+    const user = getCurrentUser();
     if (!user || user.plan !== 'LIFETIME') return;
     document.querySelectorAll('div[id*="modal" i], div[id*="upgrade" i], div[id*="pay" i], div[class*="fixed"]').forEach((el) => {
       if (el.id === 'loginView' || el.id === 'loginScreen') return;
       const txt = el.textContent || '';
       if (/Aktivasi\s*&\s*Pembayaran/i.test(txt) && /KONFIRMASI\s*KE\s*WA\s*ADMIN/i.test(txt)) {
-        if (!el.classList.contains('hidden')) {
-          el.classList.add('hidden');
-          el.style.display = 'none';
-        }
+        el.classList.add('hidden');
+        el.style.setProperty('display', 'none', 'important');
       }
+    });
+  }
+
+  // MutationObserver 0ms agar modal Aktivasi & Pembayaran tidak berkedip pada akun LIFETIME
+  const paymentGuardObserver = new MutationObserver(() => {
+    hidePaymentModalImmediatelyIfLifetime();
+  });
+  if (document.body) {
+    paymentGuardObserver.observe(document.body, { childList: true, subtree: true, attributes: true });
+  } else {
+    document.addEventListener('DOMContentLoaded', () => {
+      paymentGuardObserver.observe(document.body, { childList: true, subtree: true, attributes: true });
     });
   }
 
@@ -444,8 +461,7 @@
 
       currentHistoryEmail = cleanNew;
       localStorage.setItem('sz_last_hist_email', cleanNew);
-      renderClickableActiveSignalBadges();
-      renderSignalZHistoryStyleLog();
+      renderBottomRekapActiveBadgesAndLog();
     } else {
       localStorage.setItem(
         getHistoryBucketKey(cleanNew),
@@ -701,14 +717,13 @@
   }
 
   // =========================================================================
-  // 8. CLICKABLE ACTIVE SIGNAL BADGES DI BAGIAN BAWAH SIGNAL Z
-  //    (KLIK BADGE -> PINDAH KE SIGNAL AKTIF TERSEBUT, ANTI-NUMPUK & ANTI-ERROR)
+  // 8. SIGNAL Z: KEMBALIKAN PILIHAN STYLE & PAIR ASLI + BADGE AKTIF DI REKAP BAWAH
   // =========================================================================
   let selectedActiveSignalKey = null;
   let isSwitchingBadgeView = false;
+  let pendingValidationTimer = null;
 
   function unlockNativeSingleTradeLock() {
-    // Bebaskan kunci activeTrade bawaan agar user bisa generate sinyal untuk Pair/Style lain tanpa error
     try {
       if (typeof activeTrade !== 'undefined') window.activeTrade = null;
     } catch (e) {}
@@ -717,224 +732,16 @@
     });
   }
 
-  function applySignalSlotToMainCard(slot) {
-    if (!slot) return;
-    isSwitchingBadgeView = true;
-    selectedActiveSignalKey = slot.key;
+  function restoreNativePairAndStylePanel() {
+    // Hapus bar tambahan yang sempat menempel di bawah Pair & kembalikan tampilan asli pilihan style
+    document.getElementById('szInteractiveBadgesBar')?.remove();
 
-    try {
-      // 1. Pindahkan dropdown Pair (#marketSelect) ke pair milik badge yang diklik
-      const marketSel = document.getElementById('marketSelect');
-      if (marketSel && slot.pair) {
-        const opt = Array.from(marketSel.options).find(
-          (o) => o.value.toUpperCase() === slot.pair.toUpperCase() || (o.text || '').toUpperCase().includes(slot.pair.toUpperCase())
-        );
-        if (opt && marketSel.value !== opt.value) {
-          marketSel.value = opt.value;
-          marketSel.dispatchEvent(new Event('change', { bubbles: true }));
-        }
-      }
-
-      // 2. Pindahkan dropdown Gaya Trading ke style milik badge yang diklik
-      const styleSel = Array.from(document.querySelectorAll('#sigLeftCol select')).find((s) => s.id !== 'marketSelect');
-      if (styleSel && slot.style) {
-        const sOpt = Array.from(styleSel.options).find((o) =>
-          (o.text || o.value || '').toUpperCase().includes(slot.style.toUpperCase())
-        );
-        if (sOpt && styleSel.value !== sOpt.value) {
-          styleSel.value = sOpt.value;
-          styleSel.dispatchEvent(new Event('change', { bubbles: true }));
-        }
-      }
-
-      // 3. Tampilkan kartu detail signal aktif (#activeCard) dengan data slot yang diklik
-      const standbyView = document.getElementById('standbyView');
-      const activeCard = document.getElementById('activeCard');
-      if (standbyView) standbyView.classList.add('hidden');
-      if (activeCard) activeCard.classList.remove('hidden');
-
-      const cardMarket = document.getElementById('cardMarket');
-      const sigBadge = document.getElementById('sigBadge');
-      const cardZone = document.getElementById('cardZone');
-      const lvSl = document.getElementById('lv-sl');
-      const lvTp1 = document.getElementById('lv-tp1');
-      const lvTp2 = document.getElementById('lv-tp2');
-      const tradeStatus = document.getElementById('tradeStatus');
-
-      if (cardMarket) cardMarket.textContent = slot.pair;
-      if (sigBadge) {
-        sigBadge.textContent = `${slot.side} • ${slot.style}`;
-        sigBadge.className = slot.side === 'SELL'
-          ? 'text-[10px] font-extrabold px-2 py-0.5 rounded bg-red-500/20 text-red-400 border border-red-500/40'
-          : 'text-[10px] font-extrabold px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-400 border border-emerald-500/40';
-      }
-      if (cardZone) cardZone.textContent = slot.zoneText || String(slot.entry);
-      if (lvSl) lvSl.textContent = String(slot.sl);
-      if (lvTp1) lvTp1.textContent = slot.tp1 ? String(slot.tp1) : '-';
-      if (lvTp2) lvTp2.textContent = slot.tp2 ? String(slot.tp2) : '-';
-      if (tradeStatus) {
-        tradeStatus.textContent = slot.status;
-        tradeStatus.classList.remove('hidden');
-      }
-
-      // Sinkronkan juga ke window.activeTrade agar tombol Close/Update bawaan bekerja pada sinyal yang dipilih
-      try {
-        window.activeTrade = {
-          market: slot.pair,
-          symbol: slot.pair,
-          type: slot.side,
-          side: slot.side,
-          style: slot.style,
-          entry: slot.entry,
-          sl: slot.sl,
-          tp1: slot.tp1,
-          tp2: slot.tp2,
-          status: slot.status
-        };
-      } catch (e) {}
-
-      renderClickableActiveSignalBadges();
-      drawLimitLinesOnLiveMap();
-    } finally {
-      setTimeout(() => {
-        isSwitchingBadgeView = false;
-      }, 250);
-    }
-  }
-
-  function removeSignalSlotByKey(slotKey) {
-    const trades = getTrackedTrades().filter((t) => t.key !== slotKey);
-    saveTrackedTrades(trades);
-
-    const remainingActive = trades.filter((t) => !t.closed);
-    if (selectedActiveSignalKey === slotKey) {
-      if (remainingActive.length > 0) {
-        applySignalSlotToMainCard(remainingActive[remainingActive.length - 1]);
-      } else {
-        selectedActiveSignalKey = null;
-        unlockNativeSingleTradeLock();
-        document.getElementById('activeCard')?.classList.add('hidden');
-        document.getElementById('standbyView')?.classList.remove('hidden');
-      }
-    }
-
-    renderClickableActiveSignalBadges();
-    renderSignalZHistoryStyleLog();
-  }
-
-  function renderClickableActiveSignalBadges() {
     const styleContainer = document.getElementById('styleContainer');
-    if (!styleContainer) return;
-
-    // Sembunyikan list badge lama bawaan yang menumpuk/tidak bisa diklik agar diganti badge interaktif
-    Array.from(styleContainer.children).forEach((ch) => {
-      if (ch.id !== 'szInteractiveBadgesBar') {
-        ch.style.display = 'none';
-      }
-    });
-
-    let bar = document.getElementById('szInteractiveBadgesBar');
-    if (!bar) {
-      bar = document.createElement('div');
-      bar.id = 'szInteractiveBadgesBar';
-      bar.className = 'space-y-1.5 pt-1';
-      styleContainer.appendChild(bar);
-    }
-
-    const lang = getLang();
-    const openSignals = getTrackedTrades().filter((t) => !t.closed);
-
-    if (openSignals.length > 0 && (!selectedActiveSignalKey || !openSignals.some((s) => s.key === selectedActiveSignalKey))) {
-      selectedActiveSignalKey = openSignals[openSignals.length - 1].key;
-    }
-
-    const headerTxt = lang === 'en'
-      ? `ACTIVE SIGNALS (${openSignals.length}) • TAP BADGE TO SWITCH`
-      : `SIGNAL AKTIF (${openSignals.length}) • KLIK BADGE UNTUK PINDAH`;
-
-    const emptyTxt = lang === 'en'
-      ? 'No active signals yet. Select Pair & Style then press Analyze Signal.'
-      : 'Belum ada signal aktif. Pilih Pair & Style lalu tekan Analisa Signal.';
-
-    bar.innerHTML = `
-      <div class="flex items-center justify-between">
-        <span class="text-[8.5px] font-mono font-extrabold text-sky-400 tracking-wider">${headerTxt}</span>
-        ${
-          openSignals.length > 0
-            ? `<button type="button" id="szNewSignalSlotBtn" class="text-[8px] font-mono font-bold px-2 py-0.5 rounded bg-sky-500/15 text-sky-300 border border-sky-500/35 hover:bg-sky-500/25">+ ${lang === 'en' ? 'NEW' : 'BARU'}</button>`
-            : ''
-        }
-      </div>
-      <div class="flex flex-wrap gap-1.5">
-        ${
-          openSignals.length === 0
-            ? `<p class="text-[9px] font-mono text-gray-500 py-1">${emptyTxt}</p>`
-            : openSignals
-                .map((sig) => {
-                  const isSelected = sig.key === selectedActiveSignalKey;
-                  const isSell = sig.side === 'SELL';
-                  const activeBorder = isSelected
-                    ? 'border-sky-400 bg-sky-500/20 ring-1 ring-sky-400/60'
-                    : 'border-panelborder bg-darkbg hover:border-sky-500/40';
-                  const sideColor = isSell ? 'text-red-400' : 'text-emerald-400';
-                  const stDot = sig.status === 'ACTIVE' ? 'bg-emerald-400' : 'bg-amber-400';
-
-                  return `
-                    <div data-switch-sig-key="${sig.key}" class="inline-flex items-center gap-1.5 pl-2.5 pr-1.5 py-1 rounded-full border cursor-pointer transition select-none ${activeBorder}">
-                      <span class="w-1.5 h-1.5 rounded-full ${stDot}"></span>
-                      <span class="text-[9px] font-mono font-extrabold text-white">${sig.pair}</span>
-                      <span class="text-[8px] font-mono text-gray-400">• ${sig.style || 'SCALPING'}</span>
-                      <span class="text-[8.5px] font-mono font-black ${sideColor}">${sig.side}</span>
-                      <span class="text-[7.5px] font-mono px-1 rounded bg-black/40 text-gray-300">${sig.status}</span>
-                      <button type="button" data-del-sig-key="${sig.key}" title="Hapus" class="ml-0.5 w-4 h-4 rounded-full bg-red-500/20 hover:bg-red-500 text-red-300 hover:text-white text-[9px] font-bold flex items-center justify-center">×</button>
-                    </div>
-                  `;
-                })
-                .join('')
-        }
-      </div>
-    `;
-
-    // Event klik tombol "+ BARU" untuk menyiapkan form generate tanpa menghapus sinyal aktif lain
-    const newSlotBtn = document.getElementById('szNewSignalSlotBtn');
-    if (newSlotBtn) {
-      newSlotBtn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        selectedActiveSignalKey = null;
-        unlockNativeSingleTradeLock();
-        document.getElementById('activeCard')?.classList.add('hidden');
-        document.getElementById('standbyView')?.classList.remove('hidden');
-        renderClickableActiveSignalBadges();
-        showSignalValidationNotice(
-          lang === 'en'
-            ? 'Ready for new signal: choose Pair & Style, then press Analyze Signal.'
-            : 'Siap buat signal baru: pilih Pair & Style lalu tekan Analisa Signal.',
-          'info'
-        );
+    if (styleContainer) {
+      Array.from(styleContainer.children).forEach((ch) => {
+        if (ch.style.display === 'none') ch.style.display = '';
       });
     }
-
-    // Event klik per badge untuk pindah ke sinyal aktif tersebut
-    bar.querySelectorAll('[data-switch-sig-key]').forEach((badgeEl) => {
-      badgeEl.addEventListener('click', (e) => {
-        const delBtn = e.target.closest('[data-del-sig-key]');
-        if (delBtn) {
-          e.stopPropagation();
-          removeSignalSlotByKey(delBtn.dataset.delSigKey);
-          return;
-        }
-        const key = badgeEl.dataset.switchSigKey;
-        const target = getTrackedTrades().find((t) => t.key === key && !t.closed);
-        if (target) {
-          applySignalSlotToMainCard(target);
-        }
-      });
-    });
-  }
-
-  function rebuildCleanSignalZPanel() {
-    const sigLeftCol = document.getElementById('sigLeftCol');
-    if (!sigLeftCol) return;
 
     const biasPanel = document.getElementById('biasPanel');
     if (biasPanel) biasPanel.classList.add('hidden');
@@ -965,40 +772,292 @@
       marketCard.prepend(hdr);
     }
 
-    if (signalBtn) {
-      signalBtn.disabled = false;
-      signalBtn.removeAttribute('disabled');
-      signalBtn.style.opacity = '1';
-      signalBtn.style.pointerEvents = 'auto';
-      signalBtn.style.cursor = 'pointer';
-    }
-
     if (signalBtn && !document.getElementById('szSignalValidationToast')) {
       const toast = document.createElement('div');
       toast.id = 'szSignalValidationToast';
       toast.className = 'hidden rounded-xl p-2.5 text-[10px] font-mono leading-relaxed border';
       signalBtn.after(toast);
     }
+  }
 
-    // Jika user mengganti pair secara manual, tampilkan badge milik pair tersebut jika sudah ada,
-    // atau siapkan mode generate bersih jika pair tersebut belum punya signal aktif
-    if (marketSel && !marketSel.dataset.szPairSwitchHooked) {
-      marketSel.dataset.szPairSwitchHooked = '1';
-      marketSel.addEventListener('change', () => {
-        if (isSwitchingBadgeView) return;
-        const chosenPair = marketSel.value.toUpperCase().replace(/[^A-Z0-9]/g, '');
-        const existingForPair = getTrackedTrades().slice().reverse().find((t) => !t.closed && t.pair === chosenPair);
-        if (existingForPair) {
-          applySignalSlotToMainCard(existingForPair);
-        } else {
-          selectedActiveSignalKey = null;
-          unlockNativeSingleTradeLock();
-          document.getElementById('activeCard')?.classList.add('hidden');
-          document.getElementById('standbyView')?.classList.remove('hidden');
-          renderClickableActiveSignalBadges();
+  function applySignalSlotToMainCard(slot) {
+    if (!slot) return;
+    isSwitchingBadgeView = true;
+    selectedActiveSignalKey = slot.key;
+
+    try {
+      const marketSel = document.getElementById('marketSelect');
+      if (marketSel && slot.pair) {
+        const opt = Array.from(marketSel.options).find(
+          (o) => o.value.toUpperCase() === slot.pair.toUpperCase() || (o.text || '').toUpperCase().includes(slot.pair.toUpperCase())
+        );
+        if (opt && marketSel.value !== opt.value) {
+          marketSel.value = opt.value;
+          marketSel.dispatchEvent(new Event('change', { bubbles: true }));
         }
+      }
+
+      const styleSel = Array.from(document.querySelectorAll('#sigLeftCol select')).find((s) => s.id !== 'marketSelect');
+      if (styleSel && slot.style) {
+        const sOpt = Array.from(styleSel.options).find((o) =>
+          (o.text || o.value || '').toUpperCase().includes(slot.style.toUpperCase())
+        );
+        if (sOpt && styleSel.value !== sOpt.value) {
+          styleSel.value = sOpt.value;
+          styleSel.dispatchEvent(new Event('change', { bubbles: true }));
+        }
+      }
+
+      const standbyView = document.getElementById('standbyView');
+      const activeCard = document.getElementById('activeCard');
+      if (standbyView) standbyView.classList.add('hidden');
+      if (activeCard) activeCard.classList.remove('hidden');
+
+      const cardMarket = document.getElementById('cardMarket');
+      const sigBadge = document.getElementById('sigBadge');
+      const cardZone = document.getElementById('cardZone');
+      const lvSl = document.getElementById('lv-sl');
+      const lvTp1 = document.getElementById('lv-tp1');
+      const lvTp2 = document.getElementById('lv-tp2');
+      const tradeStatus = document.getElementById('tradeStatus');
+
+      if (cardMarket) cardMarket.textContent = slot.pair;
+      if (sigBadge) {
+        sigBadge.textContent = `${slot.side} • ${slot.style}`;
+        sigBadge.className = slot.side === 'SELL'
+          ? 'text-[10px] font-extrabold px-2 py-0.5 rounded bg-red-500/20 text-red-400 border border-red-500/40'
+          : 'text-[10px] font-extrabold px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-400 border border-emerald-500/40';
+      }
+      if (cardZone) cardZone.textContent = slot.zoneText || String(slot.entry);
+      if (lvSl) lvSl.textContent = String(slot.sl);
+      if (lvTp1) lvTp1.textContent = slot.tp1 ? String(slot.tp1) : '-';
+      if (lvTp2) lvTp2.textContent = slot.tp2 ? String(slot.tp2) : '-';
+      if (tradeStatus) {
+        tradeStatus.textContent = slot.status;
+        tradeStatus.classList.remove('hidden');
+      }
+
+      try {
+        window.activeTrade = {
+          market: slot.pair,
+          symbol: slot.pair,
+          type: slot.side,
+          side: slot.side,
+          style: slot.style,
+          entry: slot.entry,
+          sl: slot.sl,
+          tp1: slot.tp1,
+          tp2: slot.tp2,
+          status: slot.status
+        };
+      } catch (e) {}
+
+      renderBottomRekapActiveBadgesAndLog();
+      drawLimitLinesOnLiveMap();
+
+      // Scroll halus ke atas kartu sinyal aktif agar langsung terlihat jelas
+      activeCard?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    } finally {
+      setTimeout(() => {
+        isSwitchingBadgeView = false;
+      }, 250);
+    }
+  }
+
+  function removeSignalSlotByKey(slotKey) {
+    const trades = getTrackedTrades().filter((t) => t.key !== slotKey);
+    saveTrackedTrades(trades);
+
+    const remainingActive = trades.filter((t) => !t.closed);
+    if (selectedActiveSignalKey === slotKey) {
+      if (remainingActive.length > 0) {
+        applySignalSlotToMainCard(remainingActive[remainingActive.length - 1]);
+      } else {
+        selectedActiveSignalKey = null;
+        unlockNativeSingleTradeLock();
+        document.getElementById('activeCard')?.classList.add('hidden');
+        document.getElementById('standbyView')?.classList.remove('hidden');
+      }
+    }
+
+    renderBottomRekapActiveBadgesAndLog();
+  }
+
+  // Tempatkan badge signal aktif yang bisa diklik di bagian PALING BAWAH REKAP TRADING
+  function renderBottomRekapActiveBadgesAndLog() {
+    const box = document.getElementById('signalRunningMarqueeBox');
+    if (!box) return;
+
+    const lang = getLang();
+    const allTrades = getTrackedTrades();
+    const openSignals = allTrades.filter((t) => !t.closed);
+    const hist = readLiveAppHistory();
+
+    if (openSignals.length > 0 && (!selectedActiveSignalKey || !openSignals.some((s) => s.key === selectedActiveSignalKey))) {
+      selectedActiveSignalKey = openSignals[openSignals.length - 1].key;
+    }
+
+    const rows = [];
+    allTrades.slice().reverse().forEach((tr) => {
+      rows.push({
+        pair: tr.pair || 'XAUUSD',
+        style: tr.style || 'SCALPING',
+        side: tr.side || 'BUY',
+        entry: tr.entry || '-',
+        sl: tr.sl || '-',
+        tp: tr.tp1 || '-',
+        status: tr.status || 'PENDING',
+        time: tr.createdAt ? new Date(tr.createdAt).toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' }) : ''
+      });
+    });
+
+    if (Array.isArray(hist)) {
+      hist.slice(0, 6).forEach((h) => {
+        const pair = h.symbol || h.pair || h.market || 'XAUUSD';
+        const entryVal = Number(h.entry || h.zone);
+        if (!isRealisticPrice(pair, entryVal)) return;
+        rows.push({
+          pair,
+          style: (h.style || 'SCALPING').toUpperCase(),
+          side: (h.type || h.side || h.signal || 'BUY').toUpperCase(),
+          entry: entryVal,
+          sl: h.sl || '-',
+          tp: h.tp1 || h.tp || '-',
+          status: String(h.result || h.status || 'DONE').toUpperCase(),
+          time: h.time || ''
+        });
       });
     }
+
+    const activeHdr = lang === 'en'
+      ? `ACTIVE SIGNAL BADGES (${openSignals.length}) • TAP TO SWITCH`
+      : `BADGE SIGNAL AKTIF (${openSignals.length}) • KLIK UNTUK PINDAH`;
+
+    const logTitle = lang === 'en'
+      ? 'REKAP TRADING • ACTIVE & CANCELLED LOG'
+      : 'REKAP TRADING • RIWAYAT SIGNAL AKTIF & BATAL';
+
+    const emptyTxt = lang === 'en'
+      ? 'No active / cancelled signals for this email yet.'
+      : 'Belum ada signal aktif / batal untuk email ini.';
+
+    box.innerHTML = `
+      <!-- 1. BADGE SIGNAL AKTIF YANG BISA DIKLIK DI BAGIAN BAWAH REKAP TRADING -->
+      <div class="space-y-1.5 border-b border-panelborder/80 pb-2.5 mb-2">
+        <div class="flex items-center justify-between gap-2">
+          <span class="text-[8.5px] font-mono font-extrabold text-sky-400 tracking-wider flex items-center gap-1.5">
+            <i class="fa-solid fa-bolt"></i>
+            <span>${activeHdr}</span>
+          </span>
+          <button type="button" id="szRekapNewSlotBtn" class="text-[8px] font-mono font-bold px-2 py-0.5 rounded bg-sky-500/15 text-sky-300 border border-sky-500/35 hover:bg-sky-500/25 shrink-0">
+            + ${lang === 'en' ? 'NEW SIGNAL' : 'SIGNAL BARU'}
+          </button>
+        </div>
+
+        <div class="flex flex-wrap gap-1.5">
+          ${
+            openSignals.length === 0
+              ? `<span class="text-[9px] font-mono text-gray-500">${lang === 'en' ? 'No active signal badges yet.' : 'Belum ada badge signal aktif.'}</span>`
+              : openSignals
+                  .map((sig) => {
+                    const isSelected = sig.key === selectedActiveSignalKey;
+                    const isSell = sig.side === 'SELL';
+                    const activeBorder = isSelected
+                      ? 'border-sky-400 bg-sky-500/20 ring-1 ring-sky-400/60'
+                      : 'border-panelborder bg-darkbg hover:border-sky-500/40';
+                    const sideColor = isSell ? 'text-red-400' : 'text-emerald-400';
+                    const stDot = sig.status === 'ACTIVE' ? 'bg-emerald-400' : 'bg-amber-400';
+
+                    return `
+                      <div data-rekap-sig-key="${sig.key}" class="inline-flex items-center gap-1.5 pl-2.5 pr-1.5 py-1 rounded-full border cursor-pointer transition select-none ${activeBorder}">
+                        <span class="w-1.5 h-1.5 rounded-full ${stDot}"></span>
+                        <span class="text-[9px] font-mono font-extrabold text-white">${sig.pair}</span>
+                        <span class="text-[8px] font-mono text-gray-400">• ${sig.style || 'SCALPING'}</span>
+                        <span class="text-[8.5px] font-mono font-black ${sideColor}">${sig.side}</span>
+                        <span class="text-[7.5px] font-mono px-1 rounded bg-black/40 text-gray-300">${sig.status}</span>
+                        <button type="button" data-rekap-del-key="${sig.key}" title="Hapus" class="ml-0.5 w-4 h-4 rounded-full bg-red-500/20 hover:bg-red-500 text-red-300 hover:text-white text-[9px] font-bold flex items-center justify-center">×</button>
+                      </div>
+                    `;
+                  })
+                  .join('')
+          }
+        </div>
+      </div>
+
+      <!-- 2. DAFTAR LOG REKAP TRADING -->
+      <div class="flex items-center justify-between pb-1">
+        <span class="text-[9px] font-extrabold text-gray-300 tracking-wider flex items-center gap-1.5">
+          <i class="fa-solid fa-clock-rotate-left text-sky-400"></i>
+          <span>${logTitle}</span>
+        </span>
+        <span class="text-[8px] font-mono px-2 py-0.5 rounded bg-darkbg border border-panelborder text-gray-300">${rows.length} LOG</span>
+      </div>
+
+      <div class="space-y-1.5 max-h-48 overflow-y-auto pt-1">
+        ${
+          rows.length === 0
+            ? `<p class="text-[9.5px] font-mono text-gray-500 text-center py-3">${emptyTxt}</p>`
+            : rows.map((r) => {
+                const isCancel = /CANCEL|BATAL|INVALID/i.test(r.status);
+                const isWin = /TP|WIN|\+/i.test(r.status);
+                const isLose = /SL|LOSE/i.test(r.status);
+                const badgeCls = isCancel
+                  ? 'bg-amber-500/15 text-amber-400 border-amber-500/30'
+                  : isWin
+                    ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30'
+                    : isLose
+                      ? 'bg-red-500/15 text-red-400 border-red-500/30'
+                      : 'bg-sky-500/15 text-sky-400 border-sky-500/30';
+                const sideCls = r.side.includes('SELL') ? 'text-red-400' : 'text-emerald-400';
+
+                return `
+                  <div class="bg-darkbg border border-panelborder/80 rounded-xl px-2.5 py-2 flex items-center justify-between gap-2 text-[10px] font-mono">
+                    <div class="min-w-0">
+                      <div class="flex items-center gap-1.5">
+                        <span class="font-extrabold text-white">${r.pair}</span>
+                        <span class="font-bold ${sideCls}">${r.side}</span>
+                        <span class="text-[8px] text-gray-500">${r.style}</span>
+                        ${r.time ? `<span class="text-[8px] text-gray-500">• ${r.time}</span>` : ''}
+                      </div>
+                      <p class="text-[9px] text-gray-400 truncate mt-0.5">
+                        Entry: <span class="text-gray-200">${r.entry}</span> • TP: <span class="text-emerald-400">${r.tp}</span> • SL: <span class="text-red-400">${r.sl}</span>
+                      </p>
+                    </div>
+                    <span class="text-[8px] font-extrabold px-2 py-0.5 rounded border shrink-0 ${badgeCls}">${r.status}</span>
+                  </div>
+                `;
+              }).join('')
+        }
+      </div>
+    `;
+
+    // Klik "+ SIGNAL BARU" -> siapkan form generate bersih tanpa menghapus badge aktif yang sudah ada
+    document.getElementById('szRekapNewSlotBtn')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      selectedActiveSignalKey = null;
+      unlockNativeSingleTradeLock();
+      document.getElementById('activeCard')?.classList.add('hidden');
+      document.getElementById('standbyView')?.classList.remove('hidden');
+      renderBottomRekapActiveBadgesAndLog();
+      document.getElementById('sigLeftCol')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    });
+
+    // Klik badge signal aktif di bawah Rekap Trading -> pindah ke signal aktif tersebut
+    box.querySelectorAll('[data-rekap-sig-key]').forEach((badgeEl) => {
+      badgeEl.addEventListener('click', (e) => {
+        const delBtn = e.target.closest('[data-rekap-del-key]');
+        if (delBtn) {
+          e.stopPropagation();
+          removeSignalSlotByKey(delBtn.dataset.rekapDelKey);
+          return;
+        }
+        const key = badgeEl.dataset.rekapSigKey;
+        const target = getTrackedTrades().find((t) => t.key === key && !t.closed);
+        if (target) {
+          applySignalSlotToMainCard(target);
+        }
+      });
+    });
   }
 
   function showSignalValidationNotice(message, tone = 'warn') {
@@ -1011,7 +1070,8 @@
     toast.textContent = message;
   }
 
-  function validateAndTrackGeneratedSignal() {
+  // Validasi hanya dijalankan setelah klik Analisa Signal (mencegah kedip-kedip)
+  function validateNewlyGeneratedSignal() {
     if (isSwitchingBadgeView) return;
 
     const activeCard = document.getElementById('activeCard');
@@ -1062,8 +1122,7 @@
       activeCard.classList.add('hidden');
       document.getElementById('standbyView')?.classList.remove('hidden');
 
-      renderClickableActiveSignalBadges();
-      renderSignalZHistoryStyleLog();
+      renderBottomRekapActiveBadgesAndLog();
 
       showSignalValidationNotice(
         lang === 'en'
@@ -1074,7 +1133,7 @@
       return;
     }
 
-    // Slot unik per PAIR + STYLE agar tidak menumpuk duplikat dan tiap badge bisa diklik untuk berpindah
+    // Slot unik per PAIR + STYLE agar bisa diklik di bagian Rekap Trading bawah
     const slotKey = `${pair}_${style}`;
     const trades = getTrackedTrades();
     let existing = trades.find((t) => t.key === slotKey && !t.closed);
@@ -1106,12 +1165,11 @@
 
       showSignalValidationNotice(
         lang === 'en'
-          ? `Valid Signal (${distPips.toFixed(1)} pips < 50 pips): Added to active badges below & plotted on Live Map Chart.`
-          : `Signal Valid (${distPips.toFixed(1)} pip < 50 pip): Masuk ke badge aktif di bawah & garis limit terpasang di Live Map Chart.`,
+          ? `Valid Signal (${distPips.toFixed(1)} pips < 50 pips): Added to Rekap Trading badges below & plotted on Live Map Chart.`
+          : `Signal Valid (${distPips.toFixed(1)} pip < 50 pip): Masuk ke badge Rekap Trading di bawah & garis limit terpasang di Live Map Chart.`,
         'info'
       );
-    } else if (existing.entry !== entry || existing.side !== side) {
-      // Perbarui slot (pair + style) yang sama jika user me-regenerate pair & style tersebut
+    } else {
       existing.side = side;
       existing.entry = entry;
       existing.zoneText = zoneText;
@@ -1135,8 +1193,8 @@
 
     existing.lastCheckedAt = Date.now();
     saveTrackedTrades(trades);
-    renderClickableActiveSignalBadges();
-    renderSignalZHistoryStyleLog();
+    renderBottomRekapActiveBadgesAndLog();
+    drawLimitLinesOnLiveMap();
   }
 
   // =========================================================================
@@ -1251,99 +1309,7 @@
   }
 
   // =========================================================================
-  // 10. LOG SIGNAL AKTIF / BATAL DI TAB SIGNAL Z (GAYA HISTORY)
-  // =========================================================================
-  function renderSignalZHistoryStyleLog() {
-    const box = document.getElementById('signalRunningMarqueeBox');
-    if (!box) return;
-
-    const lang = getLang();
-    const tracked = getTrackedTrades();
-    const hist = readLiveAppHistory();
-    const rows = [];
-
-    tracked.slice().reverse().forEach((tr) => {
-      rows.push({
-        pair: tr.pair || 'XAUUSD',
-        side: tr.side || 'BUY',
-        entry: tr.entry || '-',
-        sl: tr.sl || '-',
-        tp: tr.tp1 || '-',
-        status: tr.status || 'PENDING',
-        time: tr.createdAt ? new Date(tr.createdAt).toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' }) : ''
-      });
-    });
-
-    if (Array.isArray(hist)) {
-      hist.slice(0, 6).forEach((h) => {
-        const pair = h.symbol || h.pair || h.market || 'XAUUSD';
-        const entryVal = Number(h.entry || h.zone);
-        if (!isRealisticPrice(pair, entryVal)) return;
-        rows.push({
-          pair,
-          side: (h.type || h.side || h.signal || 'BUY').toUpperCase(),
-          entry: entryVal,
-          sl: h.sl || '-',
-          tp: h.tp1 || h.tp || '-',
-          status: String(h.result || h.status || 'DONE').toUpperCase(),
-          time: h.time || ''
-        });
-      });
-    }
-
-    const title = lang === 'en' ? 'ACTIVE & CANCELLED SIGNAL LOG' : 'RIWAYAT SIGNAL AKTIF & BATAL';
-    const empty = lang === 'en'
-      ? 'No active / cancelled signals for this email yet.'
-      : 'Belum ada signal aktif / batal untuk email ini.';
-
-    box.innerHTML = `
-      <div class="flex items-center justify-between border-b border-panelborder/70 pb-1.5">
-        <span class="text-[9px] font-extrabold text-sky-400 tracking-wider flex items-center gap-1.5">
-          <i class="fa-solid fa-clock-rotate-left"></i>
-          <span>${title}</span>
-        </span>
-        <span class="text-[8px] font-mono px-2 py-0.5 rounded bg-darkbg border border-panelborder text-gray-300">${rows.length} LOG</span>
-      </div>
-      <div class="space-y-1.5 max-h-48 overflow-y-auto pt-1">
-        ${
-          rows.length === 0
-            ? `<p class="text-[9.5px] font-mono text-gray-500 text-center py-3">${empty}</p>`
-            : rows.map((r) => {
-                const isCancel = /CANCEL|BATAL|INVALID/i.test(r.status);
-                const isWin = /TP|WIN|\+/i.test(r.status);
-                const isLose = /SL|LOSE/i.test(r.status);
-                const badgeCls = isCancel
-                  ? 'bg-amber-500/15 text-amber-400 border-amber-500/30'
-                  : isWin
-                    ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30'
-                    : isLose
-                      ? 'bg-red-500/15 text-red-400 border-red-500/30'
-                      : 'bg-sky-500/15 text-sky-400 border-sky-500/30';
-                const sideCls = r.side.includes('SELL') ? 'text-red-400' : 'text-emerald-400';
-
-                return `
-                  <div class="bg-darkbg border border-panelborder/80 rounded-xl px-2.5 py-2 flex items-center justify-between gap-2 text-[10px] font-mono">
-                    <div class="min-w-0">
-                      <div class="flex items-center gap-1.5">
-                        <span class="font-extrabold text-white">${r.pair}</span>
-                        <span class="font-bold ${sideCls}">${r.side}</span>
-                        ${r.time ? `<span class="text-[8px] text-gray-500">${r.time}</span>` : ''}
-                      </div>
-                      <p class="text-[9px] text-gray-400 truncate mt-0.5">
-                        Entry: <span class="text-gray-200">${r.entry}</span> • TP: <span class="text-emerald-400">${r.tp}</span> • SL: <span class="text-red-400">${r.sl}</span>
-                      </p>
-                    </div>
-                    <span class="text-[8px] font-extrabold px-2 py-0.5 rounded border shrink-0 ${badgeCls}">${r.status}</span>
-                  </div>
-                `;
-              }).join('')
-        }
-      </div>
-    `;
-  }
-
-  // =========================================================================
-  // 11. TAB VISION Z: UPLOAD MAKS. 3 CHART + REKOMENDASI TIMEFRAME
+  // 10. TAB VISION Z: UPLOAD MAKS. 3 CHART + REKOMENDASI TIMEFRAME
   // =========================================================================
   const VISION_STYLE_RECS = {
     SCALPING: { combos: ['M1 + M5', 'M5 + M15', 'M1 + M5 + M15'] },
@@ -1498,7 +1464,7 @@
   }
 
   // =========================================================================
-  // 12. TRANSLASI BAHASA GLOBAL (ID <-> EN, BADGE TETAP)
+  // 11. TRANSLASI BAHASA GLOBAL (ID <-> EN, BADGE TETAP)
   // =========================================================================
   function findHeaderLangButton() {
     const header = document.querySelector('#mainApp header');
@@ -1579,8 +1545,7 @@
 
     enhanceLoginCardPill();
     refreshHomeQuotaUI();
-    renderClickableActiveSignalBadges();
-    renderSignalZHistoryStyleLog();
+    renderBottomRekapActiveBadgesAndLog();
     applyFullTranslation(cleanLang);
   }
 
@@ -1638,7 +1603,7 @@
   }
 
   // =========================================================================
-  // 13. HOOK ANALISA SIGNAL & AUTO-SYNC BROWSER RESUME
+  // 12. HOOK ANALISA SIGNAL (TANPA KEDIP-KEDIP) & AUTO-SYNC BROWSER RESUME
   // =========================================================================
   function hookGenerateSignalButton() {
     const signalBtn = document.getElementById('signalBtn');
@@ -1651,7 +1616,6 @@
           const lang = getLang();
           const marketVal = (document.getElementById('marketSelect')?.value || '').toUpperCase();
 
-          // Sinkronkan status LIFETIME & bebaskan single-trade lock bawaan agar tidak error saat generate
           syncLegacyAuthStorage(user);
           unlockNativeSingleTradeLock();
 
@@ -1681,11 +1645,11 @@
             }
           }
 
-          setTimeout(() => {
-            guardLifetimeFromPaymentPopup(user);
-            validateAndTrackGeneratedSignal();
-          }, 300);
-          setTimeout(validateAndTrackGeneratedSignal, 1200);
+          if (pendingValidationTimer) clearTimeout(pendingValidationTimer);
+          pendingValidationTimer = setTimeout(() => {
+            hidePaymentModalImmediatelyIfLifetime();
+            validateNewlyGeneratedSignal();
+          }, 1500);
         },
         true
       );
@@ -1741,8 +1705,7 @@
     if (changed) {
       saveTrackedTrades(trades);
       refreshHomeQuotaUI();
-      renderClickableActiveSignalBadges();
-      renderSignalZHistoryStyleLog();
+      renderBottomRekapActiveBadgesAndLog();
     }
   }
 
@@ -1750,35 +1713,35 @@
     const user = getCurrentUser();
     if (user && user.email) switchHistoryForEmail(user.email);
 
+    unlockNativeSingleTradeLock();
+    hidePaymentModalImmediatelyIfLifetime();
     enhanceLoginCardPill();
     hookHeaderLangButton();
     mountHomeQuotaCard();
-    rebuildCleanSignalZPanel();
+    restoreNativePairAndStylePanel();
     rebuildCleanVisionPanel();
     cleanAndEnhanceNativeBotPanel();
     refreshHomeQuotaUI();
-    renderClickableActiveSignalBadges();
-    renderSignalZHistoryStyleLog();
+    renderBottomRekapActiveBadgesAndLog();
     hookGenerateSignalButton();
     syncMissedTradesOnBrowserResume();
     applyFullTranslation(getLang());
 
+    // Interval ringan hanya untuk sinkronisasi harga, garis limit chart, & countdown (tidak mengutak-atik #signalBtn agar tidak kedip)
     setInterval(() => {
       const u = getCurrentUser();
       if (u && u.email) switchHistoryForEmail(u.email);
-      guardLifetimeFromPaymentPopup(u);
       enhanceLoginCardPill();
       hookHeaderLangButton();
       mountHomeQuotaCard();
-      rebuildCleanSignalZPanel();
+      restoreNativePairAndStylePanel();
       rebuildCleanVisionPanel();
       cleanAndEnhanceNativeBotPanel();
       refreshHomeQuotaUI();
       hookGenerateSignalButton();
-      validateAndTrackGeneratedSignal();
       drawLimitLinesOnLiveMap();
       applyFullTranslation(getLang());
-    }, 800);
+    }, 1000);
   }
 
   if (document.readyState === 'loading') {
