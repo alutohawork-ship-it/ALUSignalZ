@@ -1,5 +1,5 @@
-// quota-access-fix.js — In-Place Bilingual Translation (No Duplicate Form),
-// Compact ID/EN Pill Inside Login Card, Luxury -/- Quota, Trigger-Only Deduction & Resume Sync
+// quota-access-fix.js — Per-Tab Quota Cards (SignalZ in Signal Tab, Vision in Vision Tab),
+// In-Place Bilingual Login (No Duplicate Form), Trigger-Only Deduction & Browser Resume Sync
 (function () {
   if (window.__QUOTA_ACCESS_FIX_INIT__) return;
   window.__QUOTA_ACCESS_FIX_INIT__ = true;
@@ -11,7 +11,7 @@
     MONTHLY: { days: 30, sigMax: 30, visMax: 30 }
   };
 
-  // Kamus terjemahan teks bawaan kartu Login & Registrasi (ID <-> EN)
+  // Kamus terjemahan in-place untuk kartu Login & Registrasi (ID <-> EN)
   const AUTH_TEXT_MAP = [
     ['Silakan masukkan email terdaftar atau kode admin', 'Please enter your registered email or admin code'],
     ['DAFTAR & LANJUTKAN', 'REGISTER & CONTINUE'],
@@ -36,7 +36,8 @@
       sigReq: 'SignalZ Request',
       visReq: 'Vision Request',
       expired: 'MASA AKTIF HABIS',
-      resetNote: 'Reset harian pukul 00:00 WIB • Kuota SignalZ hanya terpotong saat entry trigger',
+      sigNote: 'Reset 00:00 WIB • Terpotong hanya saat entry trigger',
+      visNote: 'Reset 00:00 WIB • Terpotong saat analisa chart vision',
       sigEmptyAlert: 'Kuota harian SignalZ Request habis (0/2). Akun tetap aktif & reset otomatis pukul 00:00 WIB.',
       visEmptyAlert: 'Kuota harian Vision Request habis (0/2). Akun tetap aktif & reset otomatis pukul 00:00 WIB.',
       planExpiredAlert: 'Masa aktif paket Anda telah berakhir. Silakan perpanjang akses.'
@@ -45,7 +46,8 @@
       sigReq: 'SignalZ Request',
       visReq: 'Vision Request',
       expired: 'PACKAGE EXPIRED',
-      resetNote: 'Daily reset at 00:00 WIB • SignalZ quota deducts only when entry triggers',
+      sigNote: 'Resets 00:00 WIB • Deducts only when entry triggers',
+      visNote: 'Resets 00:00 WIB • Deducts on chart vision analysis',
       sigEmptyAlert: 'Daily SignalZ Request quota reached (0/2). Account stays active & resets at 00:00 WIB.',
       visEmptyAlert: 'Daily Vision Request quota reached (0/2). Account stays active & resets at 00:00 WIB.',
       planExpiredAlert: 'Your package has expired. Please renew your access.'
@@ -192,7 +194,7 @@
   }
 
   // =========================================================================
-  // 2. TOMBOL BAHASA KECIL DI DALAM CARD LOGIN & TERJEMAHAN IN-PLACE (TANPA DOUBLE)
+  // 2. TOMBOL BAHASA KECIL DI DALAM CARD LOGIN & TERJEMAHAN IN-PLACE
   // =========================================================================
   function findInnerLoginCard() {
     const loginOverlay = document.getElementById('loginView') ||
@@ -215,7 +217,6 @@
   }
 
   function translateTextInPlace(card, lang) {
-    // 1. Terjemahkan text node tanpa merusak ikon <i> di dalam tombol
     const walker = document.createTreeWalker(card, NodeFilter.SHOW_TEXT, null);
     let node;
     while ((node = walker.nextNode())) {
@@ -246,7 +247,6 @@
       }
     }
 
-    // 2. Terjemahkan placeholder input secara langsung
     card.querySelectorAll('input').forEach((inp) => {
       if (!inp.dataset.szOrigPh && inp.placeholder) {
         inp.dataset.szOrigPh = inp.placeholder;
@@ -268,7 +268,6 @@
       }
     });
 
-    // 3. Terjemahkan opsi <select> paket secara langsung
     card.querySelectorAll('option').forEach((opt) => {
       if (!opt.dataset.szOrigOpt) {
         opt.dataset.szOrigOpt = opt.textContent;
@@ -277,12 +276,11 @@
       if (lang === 'id') {
         opt.textContent = origOpt;
       } else {
-        let enOpt = origOpt
+        opt.textContent = origOpt
           .replace(/Gratis\s*-\s*Langsung\s*Aktif/gi, 'Free - Instant Active')
           .replace(/Hari/gi, 'Days')
           .replace(/Mingguan/gi, 'Weekly')
           .replace(/Bulanan/gi, 'Monthly');
-        opt.textContent = enOpt;
       }
     });
   }
@@ -297,7 +295,6 @@
       card.style.position = 'relative';
     }
 
-    // Pasang tombol bahasa kecil (ID | EN) tepat di pojok kanan atas DALAM kartu login
     if (!card.querySelector('#szInnerLangPill')) {
       const pill = document.createElement('div');
       pill.id = 'szInnerLangPill';
@@ -328,17 +325,14 @@
       card.appendChild(pill);
     }
 
-    // Highlight tombol bahasa aktif
     card.querySelectorAll('[data-sz-lang]').forEach((btn) => {
       const isAct = btn.dataset.szLang === lang;
       btn.style.background = isAct ? '#38bdf8' : 'transparent';
       btn.style.color = isAct ? '#05070a' : '#94a3b8';
     });
 
-    // Terjemahkan teks kartu login/registrasi bawaan secara in-place
     translateTextInPlace(card, lang);
 
-    // Pastikan tombol Login bawaan tetap meloloskan akun yang sudah terdaftar meski kuota hari ke-1 habis
     const loginBtn = Array.from(card.querySelectorAll('button')).find(
       (b) => /MASUK\s*SISTEM|SIGN\s*IN/i.test(b.textContent || '')
     );
@@ -383,73 +377,67 @@
   }
 
   // =========================================================================
-  // 3. LUXURY QUOTA BANNER (-/- SIGNALZ REQUEST & -/- VISION REQUEST)
+  // 3. PENEMPATAN KUOTA & ICON DI MASING-MASING TAB (BUKAN DI HOME)
   // =========================================================================
-  function mountLuxuryQuotaBanner() {
-    const paneHome = document.getElementById('pane-home');
-    if (!paneHome) return;
+  function mountPerTabQuotaCards() {
+    // Pastikan tidak ada card kuota menumpuk di tab Home
+    const oldHomeCard = document.getElementById('szLuxuryQuotaCard');
+    if (oldHomeCard) oldHomeCard.remove();
 
-    let wrap = document.getElementById('homeAccessBannerWrap');
-    if (!wrap) {
-      wrap = document.createElement('div');
-      wrap.id = 'homeAccessBannerWrap';
-      paneHome.prepend(wrap);
-    }
-
-    if (document.getElementById('szLuxuryQuotaCard')) return;
-
-    const card = document.createElement('div');
-    card.id = 'szLuxuryQuotaCard';
-    card.className = 'lux-card p-3 space-y-2.5 border border-sky-500/25';
-    card.innerHTML = `
-      <div class="flex flex-wrap items-center justify-between gap-2 border-b border-panelborder/80 pb-2">
-        <div class="flex items-center gap-2">
-          <span id="szPlanBadge" class="text-[9px] font-mono font-extrabold px-2 py-0.5 rounded-md bg-sky-500/15 text-sky-400 border border-sky-500/35 tracking-wider">
-            TRIAL ACCESS
-          </span>
-          <span id="szCountdownBadge" class="lux-cd-badge">
-            <i class="fa-regular fa-clock"></i> 07h 00j 00m 00d
-          </span>
-        </div>
-
-        <div class="flex items-center gap-1 bg-darkbg border border-panelborder rounded-lg p-0.5">
-          <button type="button" id="szLangIdBtn" class="px-2 py-0.5 rounded text-[9px] font-mono font-extrabold transition">ID</button>
-          <button type="button" id="szLangEnBtn" class="px-2 py-0.5 rounded text-[9px] font-mono font-extrabold transition">EN</button>
-        </div>
-      </div>
-
-      <div class="grid grid-cols-2 gap-2">
-        <div class="bg-darkbg border border-panelborder rounded-xl px-3 py-2 flex items-center justify-between">
-          <div>
-            <p id="szSigQuotaVal" class="text-sm font-black font-mono text-white leading-none">2/2</p>
-            <p id="szSigQuotaLbl" class="text-[9px] font-mono text-gray-400 mt-1">SignalZ Request</p>
-          </div>
-          <span class="w-7 h-7 rounded-lg bg-sky-500/10 border border-sky-500/30 flex items-center justify-center text-sky-400 text-xs">
+    // A. TAB SIGNAL Z -> Tempatkan card SignalZ Request (icon petir) di bagian atas #sigLeftCol
+    const sigHost = document.getElementById('sigLeftCol') || document.getElementById('pane-signal');
+    if (sigHost && !document.getElementById('szTabSignalQuotaCard')) {
+      const sigCard = document.createElement('div');
+      sigCard.id = 'szTabSignalQuotaCard';
+      sigCard.className = 'lux-card p-2.5 border border-sky-500/25 flex items-center justify-between gap-2';
+      sigCard.innerHTML = `
+        <div class="flex items-center gap-2.5 min-w-0">
+          <span class="w-8 h-8 rounded-xl bg-sky-500/15 border border-sky-500/35 flex items-center justify-center text-sky-400 text-xs shrink-0">
             <i class="fa-solid fa-bolt"></i>
           </span>
-        </div>
-
-        <div class="bg-darkbg border border-panelborder rounded-xl px-3 py-2 flex items-center justify-between">
-          <div>
-            <p id="szVisQuotaVal" class="text-sm font-black font-mono text-white leading-none">2/2</p>
-            <p id="szVisQuotaLbl" class="text-[9px] font-mono text-gray-400 mt-1">Vision Request</p>
+          <div class="min-w-0">
+            <div class="flex items-center gap-1.5">
+              <span id="szSigQuotaVal" class="text-xs font-black font-mono text-sky-400 leading-none">2/2</span>
+              <span id="szSigQuotaLbl" class="text-[10px] font-mono font-bold text-white truncate">SignalZ Request</span>
+            </div>
+            <p id="szSigSubNote" class="text-[8px] font-mono text-gray-400 truncate mt-1">Reset 00:00 WIB • Terpotong hanya saat entry trigger</p>
           </div>
-          <span class="w-7 h-7 rounded-lg bg-emerald-500/10 border border-emerald-500/30 flex items-center justify-center text-emerald-400 text-xs">
+        </div>
+        <div class="flex flex-col items-end gap-1 shrink-0">
+          <span id="szSigPlanBadge" class="text-[8px] font-mono font-extrabold px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-400 border border-sky-500/30">TRIAL</span>
+          <span id="szSigCountdown" class="lux-cd-badge text-[8px]"><i class="fa-regular fa-clock"></i> 07h 00j</span>
+        </div>
+      `;
+      sigHost.prepend(sigCard);
+    }
+
+    // B. TAB VISION Z -> Tempatkan card Vision Request (icon mata) di bagian atas #pane-vision
+    const paneVision = document.getElementById('pane-vision');
+    const visHost = paneVision ? (paneVision.firstElementChild || paneVision) : null;
+    if (visHost && !document.getElementById('szTabVisionQuotaCard')) {
+      const visCard = document.createElement('div');
+      visCard.id = 'szTabVisionQuotaCard';
+      visCard.className = 'lux-card p-2.5 border border-emerald-500/25 flex items-center justify-between gap-2';
+      visCard.innerHTML = `
+        <div class="flex items-center gap-2.5 min-w-0">
+          <span class="w-8 h-8 rounded-xl bg-emerald-500/15 border border-emerald-500/35 flex items-center justify-center text-emerald-400 text-xs shrink-0">
             <i class="fa-solid fa-eye"></i>
           </span>
+          <div class="min-w-0">
+            <div class="flex items-center gap-1.5">
+              <span id="szVisQuotaVal" class="text-xs font-black font-mono text-emerald-400 leading-none">2/2</span>
+              <span id="szVisQuotaLbl" class="text-[10px] font-mono font-bold text-white truncate">Vision Request</span>
+            </div>
+            <p id="szVisSubNote" class="text-[8px] font-mono text-gray-400 truncate mt-1">Reset 00:00 WIB • Terpotong saat analisa chart vision</p>
+          </div>
         </div>
-      </div>
-
-      <p id="szQuotaFooterNote" class="text-[8.5px] font-mono text-gray-400 flex items-center gap-1.5">
-        <i class="fa-solid fa-shield-halved text-sky-400"></i>
-        <span>Reset harian pukul 00:00 WIB • Kuota SignalZ hanya terpotong saat entry trigger</span>
-      </p>
-    `;
-
-    wrap.prepend(card);
-
-    document.getElementById('szLangIdBtn').addEventListener('click', () => setLanguage('id'));
-    document.getElementById('szLangEnBtn').addEventListener('click', () => setLanguage('en'));
+        <div class="flex flex-col items-end gap-1 shrink-0">
+          <span id="szVisPlanBadge" class="text-[8px] font-mono font-extrabold px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">TRIAL</span>
+          <span id="szVisCountdown" class="lux-cd-badge text-[8px]"><i class="fa-regular fa-clock"></i> 07h 00j</span>
+        </div>
+      `;
+      visHost.prepend(visCard);
+    }
   }
 
   function refreshQuotaUI() {
@@ -457,48 +445,54 @@
     const lang = getLang();
     const t = HUD_I18N[lang] || HUD_I18N.id;
 
-    const planBadge = document.getElementById('szPlanBadge');
+    // Update elemen di Tab Signal Z
     const sigVal = document.getElementById('szSigQuotaVal');
-    const visVal = document.getElementById('szVisQuotaVal');
     const sigLbl = document.getElementById('szSigQuotaLbl');
-    const visLbl = document.getElementById('szVisQuotaLbl');
-    const noteEl = document.getElementById('szQuotaFooterNote');
-    const btnId = document.getElementById('szLangIdBtn');
-    const btnEn = document.getElementById('szLangEnBtn');
+    const sigNote = document.getElementById('szSigSubNote');
+    const sigPlan = document.getElementById('szSigPlanBadge');
 
-    if (planBadge) planBadge.textContent = `${user.plan} ACCESS`;
     if (sigVal) {
       sigVal.textContent = `${user.sigRemaining}/${user.sigMax}`;
-      sigVal.className = `text-sm font-black font-mono leading-none ${user.sigRemaining > 0 ? 'text-sky-400' : 'text-red-400'}`;
-    }
-    if (visVal) {
-      visVal.textContent = `${user.visRemaining}/${user.visMax}`;
-      visVal.className = `text-sm font-black font-mono leading-none ${user.visRemaining > 0 ? 'text-emerald-400' : 'text-red-400'}`;
+      sigVal.className = `text-xs font-black font-mono leading-none ${user.sigRemaining > 0 ? 'text-sky-400' : 'text-red-400'}`;
     }
     if (sigLbl) sigLbl.textContent = t.sigReq;
-    if (visLbl) visLbl.textContent = t.visReq;
-    if (noteEl) {
-      noteEl.innerHTML = `<i class="fa-solid fa-shield-halved text-sky-400"></i><span>${t.resetNote}</span>`;
-    }
+    if (sigNote) sigNote.textContent = t.sigNote;
+    if (sigPlan) sigPlan.textContent = user.plan;
 
-    if (btnId && btnEn) {
-      btnId.className = `px-2 py-0.5 rounded text-[9px] font-mono font-extrabold transition ${lang === 'id' ? 'bg-sky-500 text-slate-950' : 'text-gray-400 hover:text-white'}`;
-      btnEn.className = `px-2 py-0.5 rounded text-[9px] font-mono font-extrabold transition ${lang === 'en' ? 'bg-sky-500 text-slate-950' : 'text-gray-400 hover:text-white'}`;
+    // Update elemen di Tab Vision Z
+    const visVal = document.getElementById('szVisQuotaVal');
+    const visLbl = document.getElementById('szVisQuotaLbl');
+    const visNote = document.getElementById('szVisSubNote');
+    const visPlan = document.getElementById('szVisPlanBadge');
+
+    if (visVal) {
+      visVal.textContent = `${user.visRemaining}/${user.visMax}`;
+      visVal.className = `text-xs font-black font-mono leading-none ${user.visRemaining > 0 ? 'text-emerald-400' : 'text-red-400'}`;
     }
+    if (visLbl) visLbl.textContent = t.visReq;
+    if (visNote) visNote.textContent = t.visNote;
+    if (visPlan) visPlan.textContent = user.plan;
   }
 
   function updateCountdown() {
     const user = getCurrentUser();
     const lang = getLang();
     const t = HUD_I18N[lang] || HUD_I18N.id;
-    const badge = document.getElementById('szCountdownBadge');
-    if (!badge) return;
+
+    const badges = [
+      document.getElementById('szSigCountdown'),
+      document.getElementById('szVisCountdown')
+    ].filter(Boolean);
+
+    if (!badges.length) return;
 
     const diff = user.expiresAt - Date.now();
     if (diff <= 0) {
-      badge.innerHTML = `<i class="fa-regular fa-clock"></i> ${t.expired}`;
-      badge.style.color = '#f87171';
-      badge.style.borderColor = 'rgba(248, 113, 113, 0.4)';
+      badges.forEach((b) => {
+        b.innerHTML = `<i class="fa-regular fa-clock"></i> ${t.expired}`;
+        b.style.color = '#f87171';
+        b.style.borderColor = 'rgba(248, 113, 113, 0.4)';
+      });
       return;
     }
 
@@ -512,7 +506,9 @@
       ? `${pad(d)}h ${pad(h)}j ${pad(m)}m ${pad(s)}d`
       : `${pad(d)}d ${pad(h)}h ${pad(m)}m ${pad(s)}s`;
 
-    badge.innerHTML = `<i class="fa-regular fa-clock"></i> ${str}`;
+    badges.forEach((b) => {
+      b.innerHTML = `<i class="fa-regular fa-clock"></i> ${str}`;
+    });
   }
 
   // =========================================================================
@@ -768,7 +764,7 @@
 
   function boot() {
     enhanceLoginCardUI();
-    mountLuxuryQuotaBanner();
+    mountPerTabQuotaCards();
     refreshQuotaUI();
     updateCountdown();
     hookSignalAndVisionButtons();
@@ -776,7 +772,7 @@
 
     setInterval(() => {
       enhanceLoginCardUI();
-      mountLuxuryQuotaBanner();
+      mountPerTabQuotaCards();
       updateCountdown();
       hookSignalAndVisionButtons();
       captureActiveCardSignal();
