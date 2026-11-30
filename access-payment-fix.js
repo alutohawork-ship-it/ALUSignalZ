@@ -1,4 +1,4 @@
-// access-payment-fix.js — Unified Login/Register, Tiered Trial (3-3-2-2-1-1-1) & Unlimited Weekly/Monthly/Lifetime, Admin Config & Payment Review
+// access-payment-fix.js — Unified Auth, Tiered Trial (3-3-2-2-1-1-1) & Unlimited Plans, Multi-Method Payment (Crypto / Lokal Bank / QRIS) & Review
 (function () {
   if (window.__SZ_ACCESS_CORE_INIT__) return;
   window.__SZ_ACCESS_CORE_INIT__ = true;
@@ -15,19 +15,16 @@
 
   const DEFAULT_ADMIN_CFG = {
     waNumber: '',
-    qrisDataUrl: '',
-    bankNameAcc: '',
-    bankHolderName: '',
-    ewalletInfo: '',
-    ewalletHolderName: '',
-    cryptoWallet: '',
     usdRate: 16200,
     prices: {
       TRIAL: 0,
       WEEKLY: 49000,
       MONTHLY: 149000,
       LIFETIME: 399000
-    }
+    },
+    cryptoList: [], // [{ id, network, address, qrDataUrl }]
+    bankList: [],   // [{ id, ownerName, bankName, accountNumber }]
+    qrisList: []    // [{ id, label, qrDataUrl }]
   };
 
   const ADMIN_CODES = {
@@ -51,10 +48,14 @@
     return clean === 'WEEKLY' || clean === 'MONTHLY' || clean === 'LIFETIME';
   }
 
+  function makeId(prefix = 'pm') {
+    return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+  }
+
   // =========================================================================
-  // 1. HELPER KOMPRESI GAMBAR & PENGATURAN PEMBAYARAN ADMIN
+  // 1. HELPER KOMPRESI GAMBAR & KONFIGURASI MULTI-METODE PEMBAYARAN ADMIN
   // =========================================================================
-  function compressImageFile(file, maxWidth = 560, quality = 0.84) {
+  function compressImageFile(file, maxWidth = 440, quality = 0.82) {
     return new Promise((resolve) => {
       const reader = new FileReader();
       reader.onload = (ev) => {
@@ -85,16 +86,47 @@
     try {
       const saved = JSON.parse(localStorage.getItem('sz_admin_payment_cfg') || 'null');
       if (saved && typeof saved === 'object') {
+        const cryptoList = Array.isArray(saved.cryptoList) ? [...saved.cryptoList] : [];
+        const bankList = Array.isArray(saved.bankList) ? [...saved.bankList] : [];
+        const qrisList = Array.isArray(saved.qrisList) ? [...saved.qrisList] : [];
+
+        // Migrasi otomatis data format lama (jika ada) agar tidak hilang
+        if (!cryptoList.length && saved.cryptoWallet) {
+          cryptoList.push({
+            id: makeId('cry'),
+            network: saved.cryptoWallet.toUpperCase().includes('TRC20')
+              ? 'TRC20'
+              : saved.cryptoWallet.toUpperCase().includes('BTC') || saved.cryptoWallet.toUpperCase().includes('BITCOIN')
+                ? 'BITCOIN'
+                : 'BEP20',
+            address: String(saved.cryptoWallet).trim(),
+            qrDataUrl: ''
+          });
+        }
+        if (!bankList.length && (saved.bankNameAcc || saved.bankHolderName)) {
+          const parts = String(saved.bankNameAcc || '').split('-');
+          bankList.push({
+            id: makeId('bnk'),
+            ownerName: String(saved.bankHolderName || '-').trim(),
+            bankName: (parts[0] || 'BANK').trim(),
+            accountNumber: (parts.slice(1).join('-') || saved.bankNameAcc || '-').trim()
+          });
+        }
+        if (!qrisList.length && saved.qrisDataUrl) {
+          qrisList.push({
+            id: makeId('qrs'),
+            label: 'QRIS Utama',
+            qrDataUrl: saved.qrisDataUrl
+          });
+        }
+
         return {
           waNumber: String(saved.waNumber || '').replace(/[^0-9]/g, ''),
-          qrisDataUrl: saved.qrisDataUrl || '',
-          bankNameAcc: saved.bankNameAcc || saved.bankInfo || '',
-          bankHolderName: saved.bankHolderName || '',
-          ewalletInfo: saved.ewalletInfo || '',
-          ewalletHolderName: saved.ewalletHolderName || '',
-          cryptoWallet: saved.cryptoWallet || '',
           usdRate: Number(saved.usdRate) > 1000 ? Number(saved.usdRate) : DEFAULT_ADMIN_CFG.usdRate,
-          prices: Object.assign({}, DEFAULT_ADMIN_CFG.prices, saved.prices || {})
+          prices: Object.assign({}, DEFAULT_ADMIN_CFG.prices, saved.prices || {}),
+          cryptoList,
+          bankList,
+          qrisList
         };
       }
     } catch (e) {}
@@ -149,6 +181,35 @@
       .replace(/"/g, '&quot;');
   }
 
+  function copyTextToClipboard(text, btnEl) {
+    if (!text) return;
+    const done = () => {
+      if (!btnEl) return;
+      const orig = btnEl.innerHTML;
+      btnEl.innerHTML = '<i class="fa-solid fa-check"></i> Tersalin';
+      setTimeout(() => { btnEl.innerHTML = orig; }, 1400);
+    };
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(done).catch(() => {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        ta.remove();
+        done();
+      });
+    } else {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      ta.remove();
+      done();
+    }
+  }
+
   // =========================================================================
   // 2. HELPERS COOKIE, BAHASA, WAKTU WIB & KUOTA BERTINGKAT TRIAL
   // =========================================================================
@@ -182,7 +243,7 @@
     const startUTC = parseWIBDateUTC(trialStartDateWIB) ?? parseWIBDateUTC(todayStr);
     const todayUTC = parseWIBDateUTC(todayStr);
     const diffDays = Math.max(0, Math.floor((todayUTC - startUTC) / DAY_MS));
-    const dayNumber = diffDays + 1; // Hari ke-1 s/d ke-7
+    const dayNumber = diffDays + 1;
 
     let dailyLimit = 0;
     if (dayNumber <= 2) {
@@ -192,10 +253,9 @@
     } else if (dayNumber <= 7) {
       dailyLimit = 1; // Hari 5-7: 1x per hari per signal
     } else {
-      dailyLimit = 0; // Lewat 7 hari: habis
+      dailyLimit = 0;
     }
 
-    // Berakhir pada pukul 23:59:59 WIB hari ke-7 (16:59:59 UTC hari ke-7)
     const endOfDay7UTC = startUTC + 6 * DAY_MS + (16 * 3600 + 59 * 60 + 59) * 1000;
 
     return {
@@ -297,7 +357,6 @@
     if (expTs && expTs > Date.now() + 365 * DAY_MS) {
       return { plan: 'LIFETIME', expiresAt: expTs };
     }
-
     if (
       t.includes('LIFE') ||
       t.includes('VIP') ||
@@ -307,19 +366,15 @@
     ) {
       return { plan: 'LIFETIME', expiresAt: expTs || (Date.now() + 36500 * DAY_MS) };
     }
-
     if (t.includes('MONTH') || t.includes('BULAN') || t.includes('30 HARI') || t.includes('30 DAY')) {
       return { plan: 'MONTHLY', expiresAt: expTs || (Date.now() + 30 * DAY_MS) };
     }
-
     if (t.includes('WEEK') || t.includes('MINGGU') || t.includes('7 HARI') || t.includes('7 DAY')) {
       return { plan: 'WEEKLY', expiresAt: expTs || (Date.now() + 7 * DAY_MS) };
     }
-
     if (t.includes('TRIAL') || t.includes('FREE') || t.includes('GRATIS') || t.includes('3 HARI')) {
       return { plan: 'TRIAL', expiresAt: expTs || (Date.now() + 7 * DAY_MS) };
     }
-
     return null;
   }
 
@@ -353,7 +408,6 @@
       };
     }
 
-    // Skema TRIAL 7 Hari: Hari 1-2 = 3/hr, Hari 3-4 = 2/hr, Hari 5-7 = 1/hr per signal
     let trialStartDateWIB = options.trialStartDateWIB || (samePlan ? existing?.trialStartDateWIB : null);
     if (!trialStartDateWIB) {
       if (samePlan && Number.isFinite(existing?.expiresAt)) {
@@ -662,7 +716,6 @@
       }
     }
 
-    // Evaluasi ulang aturan kuota terkini (Weekly/Monthly/Lifetime = Unlimited, Trial = 3-3-2-2-1-1-1)
     user = buildUserRecord(user.email, user.plan, {
       name: user.name,
       expiresAt: user.expiresAt,
@@ -1042,7 +1095,7 @@
   }
 
   // =========================================================================
-  // 7. ADMIN CONFIG: HANYA DI DALAM DASHBOARD PENDAFTARAN KLIEN (ADMIN)
+  // 7. ADMIN CONFIG: MULTI-METODE PEMBAYARAN (CRYPTO, LOKAL BANK, QRIS) + REVIEW
   // =========================================================================
   function findAdminClientDashboardAnchor() {
     const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, null);
@@ -1076,21 +1129,56 @@
     return null;
   }
 
-  function renderAdminPaymentLiveReview(cfg) {
-    const hasQris = Boolean(cfg.qrisDataUrl);
-    const hasBank = Boolean(cfg.bankNameAcc || cfg.bankHolderName);
-    const hasEwallet = Boolean(cfg.ewalletInfo);
-    const hasCrypto = Boolean(cfg.cryptoWallet);
+  function renderAdminMultiMethodReview(cfg) {
+    const totalMethods = (cfg.cryptoList?.length || 0) + (cfg.bankList?.length || 0) + (cfg.qrisList?.length || 0);
 
-    const modeBadge = hasQris
-      ? '<span class="px-2 py-0.5 rounded bg-sky-500/20 text-sky-300 border border-sky-500/40 text-[8.5px] font-bold">AKTIF: QRIS / QR + TRANSFER</span>'
-      : '<span class="px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 text-[8.5px] font-bold">TANPA QRIS → OTOMATIS BANK LOKAL</span>';
+    const cryptoHtml = (cfg.cryptoList || []).length
+      ? cfg.cryptoList.map((c, i) => `
+          <div class="rounded-lg bg-[#0b0f17] border border-amber-500/35 p-2 flex items-start justify-between gap-2">
+            <div class="min-w-0 space-y-0.5">
+              <div class="flex items-center gap-1.5">
+                <span class="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 text-[8px] font-extrabold">CRYPTO #${i + 1} • ${escapeHtml(c.network)}</span>
+              </div>
+              <p class="text-[9px] text-white break-all font-bold mt-1">${escapeHtml(c.address)}</p>
+              ${c.qrDataUrl ? `<img src="${c.qrDataUrl}" class="max-h-24 rounded bg-white p-1 border border-panelborder mt-1">` : '<span class="text-[8px] text-gray-500 italic">Tanpa gambar QR</span>'}
+            </div>
+            <button type="button" data-del-method="crypto" data-del-idx="${i}" class="px-2 py-1 rounded bg-red-500/15 border border-red-500/35 text-red-300 text-[8px] font-bold shrink-0">Hapus</button>
+          </div>
+        `).join('')
+      : '<p class="text-[8.5px] text-gray-500 italic">Belum ada wallet Crypto ditambahkan.</p>';
+
+    const bankHtml = (cfg.bankList || []).length
+      ? cfg.bankList.map((b, i) => `
+          <div class="rounded-lg bg-[#0b0f17] border border-emerald-500/35 p-2 flex items-center justify-between gap-2">
+            <div class="min-w-0 space-y-0.5">
+              <span class="px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 text-[8px] font-extrabold">LOKAL BANK #${i + 1} • ${escapeHtml(b.bankName)}</span>
+              <p class="text-[9.5px] text-white font-bold">No. Rek: ${escapeHtml(b.accountNumber)}</p>
+              <p class="text-[8.5px] text-gray-300">Pemilik: <b class="text-emerald-300">${escapeHtml(b.ownerName)}</b></p>
+            </div>
+            <button type="button" data-del-method="bank" data-del-idx="${i}" class="px-2 py-1 rounded bg-red-500/15 border border-red-500/35 text-red-300 text-[8px] font-bold shrink-0">Hapus</button>
+          </div>
+        `).join('')
+      : '<p class="text-[8.5px] text-gray-500 italic">Belum ada rekening Bank Lokal ditambahkan.</p>';
+
+    const qrisHtml = (cfg.qrisList || []).length
+      ? `<div class="grid grid-cols-2 gap-2">` + cfg.qrisList.map((q, i) => `
+          <div class="rounded-lg bg-[#0b0f17] border border-sky-500/35 p-2 space-y-1 text-center">
+            <div class="flex items-center justify-between gap-1">
+              <span class="px-1.5 py-0.5 rounded bg-sky-500/20 text-sky-300 text-[8px] font-extrabold truncate">${escapeHtml(q.label || `QRIS #${i + 1}`)}</span>
+              <button type="button" data-del-method="qris" data-del-idx="${i}" class="px-1.5 py-0.5 rounded bg-red-500/15 border border-red-500/35 text-red-300 text-[8px] font-bold">×</button>
+            </div>
+            <img src="${q.qrDataUrl}" class="max-h-28 mx-auto rounded bg-white p-1 border border-panelborder">
+          </div>
+        `).join('') + `</div>`
+      : '<p class="text-[8.5px] text-gray-500 italic">Belum ada gambar QRIS ditambahkan.</p>';
 
     return `
-      <div class="rounded-xl bg-darkbg border border-sky-500/35 p-3 space-y-2 text-[9.5px] font-mono">
+      <div class="rounded-xl bg-darkbg border border-sky-500/35 p-3 space-y-2.5 text-[9.5px] font-mono">
         <div class="flex items-center justify-between gap-2 border-b border-panelborder/70 pb-1.5">
-          <span class="font-extrabold text-sky-400">HASIL REVIEW PENGATURAN PEMBAYARAN</span>
-          ${modeBadge}
+          <span class="font-extrabold text-sky-400">REVIEW METODE PEMBAYARAN AKTIF</span>
+          <span class="px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 text-[8.5px] font-bold">
+            ${totalMethods} METODE TERSIMPAN
+          </span>
         </div>
 
         <div class="flex justify-between">
@@ -1103,34 +1191,20 @@
           <span class="text-amber-300 font-bold">W: ${formatPriceWithCurrency(cfg.prices.WEEKLY)} | M: ${formatPriceWithCurrency(cfg.prices.MONTHLY)} | L: ${formatPriceWithCurrency(cfg.prices.LIFETIME)}</span>
         </div>
 
-        ${hasQris ? `
-          <div class="pt-1.5 border-t border-panelborder/60 text-center space-y-1">
-            <p class="text-[8.5px] text-sky-300 font-bold">PREVIEW GAMBAR QRIS / QR TERUPLOAD:</p>
-            <img src="${cfg.qrisDataUrl}" class="max-h-36 mx-auto rounded-lg bg-white p-1 border border-panelborder">
-          </div>
-        ` : `
-          <div class="px-2.5 py-1.5 rounded-lg bg-amber-500/10 border border-amber-500/30 text-amber-200 text-[9px]">
-            Gambar QRIS tidak diupload — Klien akan langsung diarahkan ke <b>Transfer Bank Lokal</b> di bawah ini.
-          </div>
-        `}
-
-        <div class="pt-1.5 border-t border-panelborder/60 space-y-1">
-          <p class="text-[8.5px] text-emerald-400 font-bold">TRANSFER BANK LOKAL:</p>
-          <p class="text-white">Rekening: <b>${hasBank ? escapeHtml(cfg.bankNameAcc || '-') : '<span class="text-gray-500">Belum diatur</span>'}</b></p>
-          <p class="text-white">Atas Nama: <b>${cfg.bankHolderName ? escapeHtml(cfg.bankHolderName) : '<span class="text-gray-500">Belum diatur</span>'}</b></p>
+        <div class="space-y-1.5 pt-1 border-t border-panelborder/60">
+          <p class="text-[8.5px] font-extrabold text-amber-400">1. DAFTAR CRYPTO (${cfg.cryptoList?.length || 0})</p>
+          ${cryptoHtml}
         </div>
 
-        ${hasEwallet ? `
-          <div class="pt-1 border-t border-panelborder/60">
-            <p class="text-gray-300"><span class="text-sky-400 font-bold">E-Wallet:</span> ${escapeHtml(cfg.ewalletInfo)} ${cfg.ewalletHolderName ? `(a.n. ${escapeHtml(cfg.ewalletHolderName)})` : ''}</p>
-          </div>
-        ` : ''}
+        <div class="space-y-1.5 pt-1 border-t border-panelborder/60">
+          <p class="text-[8.5px] font-extrabold text-emerald-400">2. DAFTAR LOKAL BANK TRANSFER (${cfg.bankList?.length || 0})</p>
+          ${bankHtml}
+        </div>
 
-        ${hasCrypto ? `
-          <div class="pt-1 border-t border-panelborder/60">
-            <p class="text-gray-300 break-all"><span class="text-amber-400 font-bold">Crypto Wallet:</span> ${escapeHtml(cfg.cryptoWallet)}</p>
-          </div>
-        ` : ''}
+        <div class="space-y-1.5 pt-1 border-t border-panelborder/60">
+          <p class="text-[8.5px] font-extrabold text-sky-400">3. DAFTAR QRIS (${cfg.qrisList?.length || 0})</p>
+          ${qrisHtml}
+        </div>
       </div>
     `;
   }
@@ -1150,6 +1224,7 @@
           </span>
         </div>
         <p class="text-amber-300 font-bold">Paket ${escapeHtml(s.plan)} • ${escapeHtml(s.amountText)}</p>
+        <p class="text-sky-300">Tujuan Bayar: <b class="text-white">${escapeHtml(s.targetMethod || '-')}</b></p>
         <p class="text-gray-300">Rek/Wallet Pengirim: <b class="text-white">${escapeHtml(s.senderAccount || '-')}</b></p>
         <p class="text-gray-300">Atas Nama: <b class="text-white">${escapeHtml(s.senderName || '-')}</b></p>
         <p class="text-[8.5px] text-gray-500">${escapeHtml(s.uploadedAt || '')}</p>
@@ -1177,14 +1252,14 @@
     const cfg = getAdminPaymentConfig();
     const card = document.createElement('div');
     card.id = 'szAdminPaymentSettingsCard';
-    card.className = 'rounded-2xl border border-amber-500/35 bg-[#0e131d] p-4 space-y-3 my-4 shadow-xl';
+    card.className = 'rounded-2xl border border-amber-500/35 bg-[#0e131d] p-4 space-y-3.5 my-4 shadow-xl';
     card.innerHTML = `
       <div class="flex items-center justify-between border-b border-panelborder pb-2">
         <span class="text-xs font-extrabold text-amber-400 tracking-wide flex items-center gap-2">
           <i class="fa-solid fa-sliders"></i>
-          <span>Pengaturan Harga, QRIS & Pembayaran</span>
+          <span>Update Payment & Multi-Metode Pembayaran</span>
         </span>
-        <span class="text-[9px] font-mono px-2 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30">ADMIN CONFIG</span>
+        <span class="text-[9px] font-mono px-2 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30">MULTI-METHOD</span>
       </div>
 
       <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-[10px] font-mono">
@@ -1217,62 +1292,128 @@
         </div>
       </div>
 
-      <div class="border-t border-panelborder/70 pt-2.5 space-y-2 text-[10px] font-mono">
-        <label class="block text-gray-300 font-bold">UPLOAD GAMBAR QRIS / QR WALLET (OPSIONAL)</label>
-        <p class="text-[8.5px] text-gray-400">Jika kosong / tidak upload QRIS, halaman pembayaran klien otomatis memakai Metode Transfer Bank Lokal di bawah.</p>
-        <div class="flex items-center gap-2">
-          <input type="file" id="admQrisFileInp" accept="image/*" class="hidden">
-          <button type="button" id="admPickQrisBtn" class="px-3 py-2 rounded-xl bg-sky-500/15 border border-sky-500/40 text-sky-300 hover:bg-sky-500/25 font-bold">
-            <i class="fa-solid fa-qrcode mr-1"></i> Upload Gambar QRIS
-          </button>
-          <button type="button" id="admClearQrisBtn" class="${cfg.qrisDataUrl ? '' : 'hidden'} px-2.5 py-2 rounded-xl bg-red-500/15 border border-red-500/35 text-red-300 font-bold">
-            Hapus QRIS
-          </button>
-        </div>
-        <div id="admQrisPreviewWrap" class="${cfg.qrisDataUrl ? '' : 'hidden'} pt-1">
-          <img id="admQrisPreviewImg" src="${cfg.qrisDataUrl}" class="max-h-40 rounded-xl border border-panelborder bg-white p-1.5">
-        </div>
-      </div>
-
-      <div class="border-t border-panelborder/70 pt-2.5 space-y-2 text-[10px] font-mono">
-        <p class="text-emerald-400 font-bold">METODE TRANSFER BANK LOKAL (OTOMATIS AKTIF JIKA TANPA QRIS)</p>
-        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
-          <div>
-            <label class="block text-gray-400 mb-0.5">Nama Bank & No. Rekening</label>
-            <input type="text" id="admBankNameAccInp" value="${escapeHtml(cfg.bankNameAcc)}" placeholder="Contoh: BCA - 1234567890" class="w-full px-3 py-2 rounded-xl bg-darkbg border border-panelborder focus:border-emerald-400 text-white outline-none">
-          </div>
-          <div>
-            <label class="block text-gray-400 mb-0.5">Rekening Atas Nama</label>
-            <input type="text" id="admBankHolderInp" value="${escapeHtml(cfg.bankHolderName)}" placeholder="Contoh: Alu Toha" class="w-full px-3 py-2 rounded-xl bg-darkbg border border-panelborder focus:border-emerald-400 text-white outline-none">
-          </div>
-        </div>
-      </div>
-
-      <div class="border-t border-panelborder/70 pt-2.5 space-y-2 text-[10px] font-mono">
-        <p class="text-gray-300 font-bold">E-WALLET / WALLET CRYPTO (OPSIONAL)</p>
-        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
-          <div>
-            <label class="block text-gray-400 mb-0.5">E-Wallet & Nomor</label>
-            <input type="text" id="admEwalletInfoInp" value="${escapeHtml(cfg.ewalletInfo)}" placeholder="Contoh: DANA / GoPay 0812xxxx" class="w-full px-3 py-2 rounded-xl bg-darkbg border border-panelborder text-white outline-none">
-          </div>
-          <div>
-            <label class="block text-gray-400 mb-0.5">Atas Nama E-Wallet</label>
-            <input type="text" id="admEwalletHolderInp" value="${escapeHtml(cfg.ewalletHolderName)}" placeholder="Contoh: Alu Toha" class="w-full px-3 py-2 rounded-xl bg-darkbg border border-panelborder text-white outline-none">
-          </div>
-        </div>
-        <div>
-          <label class="block text-gray-400 mb-0.5">Kode Wallet Crypto (USDT TRC20 / BEP20)</label>
-          <input type="text" id="admCryptoWalletInp" value="${escapeHtml(cfg.cryptoWallet)}" placeholder="Contoh: USDT (TRC20): TDAkR3Uy..." class="w-full px-3 py-2 rounded-xl bg-darkbg border border-panelborder text-white outline-none">
-        </div>
-      </div>
-
-      <button type="button" id="admSavePaymentCfgBtn" class="w-full py-2.5 rounded-xl bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-400 hover:to-orange-400 text-black font-mono font-extrabold text-xs tracking-wider shadow-lg transition">
-        SIMPAN PENGATURAN HARGA & PEMBAYARAN
+      <button type="button" id="admSaveBaseCfgBtn" class="w-full py-2 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/45 text-amber-300 font-mono font-extrabold text-[10.5px] tracking-wider transition">
+        SIMPAN TARIF PAKET & NO. WHATSAPP ADMIN
       </button>
-      <p id="admSaveFeedback" class="hidden text-[10px] font-mono text-emerald-400 text-center"></p>
 
-      <div id="admLiveReviewBox" class="pt-1">${renderAdminPaymentLiveReview(cfg)}</div>
+      <!-- PILIH KATEGORI METODE PEMBAYARAN (CRYPTO > LOKAL BANK > QRIS) -->
+      <div class="border-t border-panelborder/70 pt-3 space-y-2.5 text-[10px] font-mono">
+        <div class="flex items-center justify-between">
+          <span class="text-white font-extrabold">TAMBAH METODE PEMBAYARAN (BISA BANYAK):</span>
+          <span class="text-[8.5px] text-gray-400">Crypto • Lokal Bank • QRIS</span>
+        </div>
 
+        <div class="grid grid-cols-3 gap-1.5 p-1 rounded-xl bg-darkbg border border-panelborder" id="admMethodTypeTabs">
+          <button type="button" data-adm-mtype="crypto" class="py-2 rounded-lg text-[9.5px] font-extrabold bg-amber-500 text-black transition">
+            CRYPTO
+          </button>
+          <button type="button" data-adm-mtype="bank" class="py-2 rounded-lg text-[9.5px] font-extrabold text-gray-400 hover:text-white transition">
+            LOKAL BANK
+          </button>
+          <button type="button" data-adm-mtype="qris" class="py-2 rounded-lg text-[9.5px] font-extrabold text-gray-400 hover:text-white transition">
+            QRIS
+          </button>
+        </div>
+
+        <!-- FORM 1: CRYPTO (TRC20 / BEP20 / BITCOIN) -->
+        <div id="admFormCrypto" class="rounded-xl bg-darkbg border border-amber-500/35 p-3 space-y-2.5">
+          <p class="text-[9.5px] font-extrabold text-amber-400">CRYPTO (TRC20 / BEP20 / BITCOIN)</p>
+
+          <div>
+            <label class="block text-gray-400 mb-1">Pilih Jaringan Crypto</label>
+            <select id="admCryptoNetSel" class="w-full px-3 py-2 rounded-xl bg-[#0b0f17] border border-panelborder focus:border-amber-400 text-white outline-none">
+              <option value="TRC20">USDT - TRC20 (Tron)</option>
+              <option value="BEP20">USDT / BNB - BEP20 (BNB Smart Chain)</option>
+              <option value="BITCOIN">BITCOIN (BTC)</option>
+              <option value="ERC20">USDT / ETH - ERC20</option>
+              <option value="SOLANA">SOL / USDT - SOLANA</option>
+            </select>
+          </div>
+
+          <div>
+            <label class="block text-gray-400 mb-1">Wallet Address</label>
+            <input type="text" id="admCryptoAddrInp" placeholder="Masukkan alamat wallet crypto..." class="w-full px-3 py-2 rounded-xl bg-[#0b0f17] border border-panelborder focus:border-amber-400 text-white outline-none">
+          </div>
+
+          <div>
+            <label class="block text-gray-400 mb-1">Upload Code (QR Wallet Crypto)</label>
+            <div class="flex items-center gap-2">
+              <input type="file" id="admCryptoQrFileInp" accept="image/*" class="hidden">
+              <button type="button" id="admPickCryptoQrBtn" class="px-3 py-2 rounded-xl bg-amber-500/15 border border-amber-500/40 text-amber-300 hover:bg-amber-500/25 font-bold">
+                <i class="fa-solid fa-qrcode mr-1"></i> Upload Code QR
+              </button>
+              <span id="admCryptoQrStatus" class="text-[8.5px] text-gray-400 truncate max-w-[160px]">Belum ada QR dipilih</span>
+            </div>
+            <div id="admCryptoQrPreviewWrap" class="hidden pt-1.5">
+              <img id="admCryptoQrPreviewImg" src="" class="max-h-32 rounded-lg bg-white p-1 border border-panelborder">
+            </div>
+          </div>
+
+          <button type="button" id="admAddCryptoBtn" class="w-full py-2.5 rounded-xl bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-400 hover:to-orange-400 text-black font-extrabold text-[10.5px] tracking-wider shadow-lg transition">
+            + SIMPAN & TAMBAH WALLET CRYPTO
+          </button>
+        </div>
+
+        <!-- FORM 2: LOKAL BANK TRANSFER -->
+        <div id="admFormBank" class="hidden rounded-xl bg-darkbg border border-emerald-500/35 p-3 space-y-2.5">
+          <p class="text-[9.5px] font-extrabold text-emerald-400">LOKAL BANK TRANSFER</p>
+
+          <div>
+            <label class="block text-gray-400 mb-1">Nama Pemilik Rekening</label>
+            <input type="text" id="admBankOwnerInp" placeholder="Contoh: Alu Toha" class="w-full px-3 py-2 rounded-xl bg-[#0b0f17] border border-panelborder focus:border-emerald-400 text-white outline-none">
+          </div>
+
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            <div>
+              <label class="block text-gray-400 mb-1">Nama Bank</label>
+              <input type="text" id="admBankNameInp" placeholder="Contoh: BCA / Mandiri / BRI / SeaBank" class="w-full px-3 py-2 rounded-xl bg-[#0b0f17] border border-panelborder focus:border-emerald-400 text-white outline-none">
+            </div>
+            <div>
+              <label class="block text-gray-400 mb-1">No. Rekening</label>
+              <input type="text" id="admBankAccNumInp" placeholder="Contoh: 1234567890" class="w-full px-3 py-2 rounded-xl bg-[#0b0f17] border border-panelborder focus:border-emerald-400 text-white outline-none">
+            </div>
+          </div>
+
+          <button type="button" id="admAddBankBtn" class="w-full py-2.5 rounded-xl bg-gradient-to-r from-emerald-500 to-green-600 hover:from-emerald-400 hover:to-green-500 text-white font-extrabold text-[10.5px] tracking-wider shadow-lg transition">
+            + SIMPAN & TAMBAH REKENING BANK LOKAL
+          </button>
+        </div>
+
+        <!-- FORM 3: QRIS -->
+        <div id="admFormQris" class="hidden rounded-xl bg-darkbg border border-sky-500/35 p-3 space-y-2.5">
+          <p class="text-[9.5px] font-extrabold text-sky-400">QRIS PAYMENT</p>
+
+          <div>
+            <label class="block text-gray-400 mb-1">Nama / Label QRIS (Opsional)</label>
+            <input type="text" id="admQrisLabelInp" placeholder="Contoh: QRIS Alu Signal Z / QRIS Merchant" class="w-full px-3 py-2 rounded-xl bg-[#0b0f17] border border-panelborder focus:border-sky-400 text-white outline-none">
+          </div>
+
+          <div>
+            <label class="block text-gray-400 mb-1">Upload QRIS</label>
+            <div class="flex items-center gap-2">
+              <input type="file" id="admQrisFileInp" accept="image/*" class="hidden">
+              <button type="button" id="admPickQrisBtn" class="px-3 py-2 rounded-xl bg-sky-500/15 border border-sky-500/40 text-sky-300 hover:bg-sky-500/25 font-bold">
+                <i class="fa-solid fa-qrcode mr-1"></i> Upload Gambar QRIS
+              </button>
+              <span id="admQrisStatus" class="text-[8.5px] text-gray-400 truncate max-w-[160px]">Belum ada QRIS dipilih</span>
+            </div>
+            <div id="admQrisPreviewWrap" class="hidden pt-1.5">
+              <img id="admQrisPreviewImg" src="" class="max-h-36 rounded-lg bg-white p-1 border border-panelborder">
+            </div>
+          </div>
+
+          <button type="button" id="admAddQrisBtn" class="w-full py-2.5 rounded-xl bg-gradient-to-r from-sky-500 to-blue-600 hover:from-sky-400 hover:to-blue-500 text-white font-extrabold text-[10.5px] tracking-wider shadow-lg transition">
+            + SIMPAN & TAMBAH QRIS
+          </button>
+        </div>
+
+        <p id="admSaveFeedback" class="hidden text-[10px] font-mono text-emerald-400 text-center"></p>
+      </div>
+
+      <!-- PANEL REVIEW SEMUA METODE PEMBAYARAN -->
+      <div id="admLiveReviewBox" class="pt-1">${renderAdminMultiMethodReview(cfg)}</div>
+
+      <!-- REVIEW UPLOAD BUKTI PEMBAYARAN PESERTA -->
       <div class="border-t border-panelborder/70 pt-3 space-y-2">
         <div class="flex items-center justify-between">
           <span class="text-[10px] font-mono font-extrabold text-sky-400">REVIEW UPLOAD BUKTI PEMBAYARAN PESERTA</span>
@@ -1284,75 +1425,196 @@
 
     clientListCard.parentElement.insertBefore(card, clientListCard);
 
-    let tempQrisDataUrl = cfg.qrisDataUrl || '';
+    let draftCryptoQrUrl = '';
+    let draftQrisUrl = '';
 
-    function readFormDraftCfg() {
+    function showFeedback(text, isError = false) {
+      const fb = document.getElementById('admSaveFeedback');
+      fb.className = `text-[10px] font-mono text-center ${isError ? 'text-red-400' : 'text-emerald-400'}`;
+      fb.textContent = text;
+      fb.classList.remove('hidden');
+      setTimeout(() => fb.classList.add('hidden'), 3000);
+    }
+
+    function syncBaseCfgFromInputs() {
+      const current = getAdminPaymentConfig();
       const rawWa = (document.getElementById('admWaNumberInp').value || '').replace(/[^0-9]/g, '');
       const cleanWa = rawWa.startsWith('0') ? '62' + rawWa.slice(1) : rawWa;
-      return {
-        waNumber: cleanWa,
-        qrisDataUrl: tempQrisDataUrl,
-        bankNameAcc: (document.getElementById('admBankNameAccInp').value || '').trim(),
-        bankHolderName: (document.getElementById('admBankHolderInp').value || '').trim(),
-        ewalletInfo: (document.getElementById('admEwalletInfoInp').value || '').trim(),
-        ewalletHolderName: (document.getElementById('admEwalletHolderInp').value || '').trim(),
-        cryptoWallet: (document.getElementById('admCryptoWalletInp').value || '').trim(),
-        usdRate: Math.max(1000, Number(document.getElementById('admUsdRateInp').value) || 16200),
-        prices: {
-          TRIAL: 0,
-          WEEKLY: Math.max(0, Number(document.getElementById('admPriceWeeklyInp').value) || 49000),
-          MONTHLY: Math.max(0, Number(document.getElementById('admPriceMonthlyInp').value) || 149000),
-          LIFETIME: Math.max(0, Number(document.getElementById('admPriceLifetimeInp').value) || 399000)
-        }
+      current.waNumber = cleanWa;
+      current.usdRate = Math.max(1000, Number(document.getElementById('admUsdRateInp').value) || 16200);
+      current.prices = {
+        TRIAL: 0,
+        WEEKLY: Math.max(0, Number(document.getElementById('admPriceWeeklyInp').value) || 49000),
+        MONTHLY: Math.max(0, Number(document.getElementById('admPriceMonthlyInp').value) || 149000),
+        LIFETIME: Math.max(0, Number(document.getElementById('admPriceLifetimeInp').value) || 399000)
       };
+      return current;
     }
 
-    function updateLiveAdminReviewAndConversion() {
-      const draft = readFormDraftCfg();
-      const rate = draft.usdRate;
-      document.getElementById('admConvWeekly').textContent = `Rp ${draft.prices.WEEKLY.toLocaleString('id-ID')} (~$${(draft.prices.WEEKLY / rate).toFixed(2)} USD)`;
-      document.getElementById('admConvMonthly').textContent = `Rp ${draft.prices.MONTHLY.toLocaleString('id-ID')} (~$${(draft.prices.MONTHLY / rate).toFixed(2)} USD)`;
-      document.getElementById('admConvLifetime').textContent = `Rp ${draft.prices.LIFETIME.toLocaleString('id-ID')} (~$${(draft.prices.LIFETIME / rate).toFixed(2)} USD)`;
-      document.getElementById('admLiveReviewBox').innerHTML = renderAdminPaymentLiveReview(draft);
+    function updatePriceLabels() {
+      const rate = Math.max(1000, Number(document.getElementById('admUsdRateInp').value) || 16200);
+      const w = Math.max(0, Number(document.getElementById('admPriceWeeklyInp').value) || 0);
+      const m = Math.max(0, Number(document.getElementById('admPriceMonthlyInp').value) || 0);
+      const l = Math.max(0, Number(document.getElementById('admPriceLifetimeInp').value) || 0);
+      document.getElementById('admConvWeekly').textContent = `Rp ${w.toLocaleString('id-ID')} (~$${(w / rate).toFixed(2)} USD)`;
+      document.getElementById('admConvMonthly').textContent = `Rp ${m.toLocaleString('id-ID')} (~$${(m / rate).toFixed(2)} USD)`;
+      document.getElementById('admConvLifetime').textContent = `Rp ${l.toLocaleString('id-ID')} (~$${(l / rate).toFixed(2)} USD)`;
     }
 
-    [
-      'admWaNumberInp', 'admUsdRateInp', 'admPriceWeeklyInp', 'admPriceMonthlyInp',
-      'admPriceLifetimeInp', 'admBankNameAccInp', 'admBankHolderInp',
-      'admEwalletInfoInp', 'admEwalletHolderInp', 'admCryptoWalletInp'
-    ].forEach((id) => {
-      document.getElementById(id).addEventListener('input', updateLiveAdminReviewAndConversion);
+    ['admUsdRateInp', 'admPriceWeeklyInp', 'admPriceMonthlyInp', 'admPriceLifetimeInp'].forEach((id) => {
+      document.getElementById(id).addEventListener('input', updatePriceLabels);
     });
 
+    document.getElementById('admSaveBaseCfgBtn').addEventListener('click', () => {
+      const next = syncBaseCfgFromInputs();
+      saveAdminPaymentConfig(next);
+      document.getElementById('admLiveReviewBox').innerHTML = renderAdminMultiMethodReview(next);
+      showFeedback('Tarif paket & nomor WA Admin berhasil diperbarui!');
+    });
+
+    // Tab switcher: CRYPTO > LOKAL BANK > QRIS
+    const tabBtns = card.querySelectorAll('#admMethodTypeTabs [data-adm-mtype]');
+    const formMap = {
+      crypto: document.getElementById('admFormCrypto'),
+      bank: document.getElementById('admFormBank'),
+      qris: document.getElementById('admFormQris')
+    };
+    const activeColors = {
+      crypto: 'bg-amber-500 text-black',
+      bank: 'bg-emerald-500 text-black',
+      qris: 'bg-sky-500 text-black'
+    };
+
+    tabBtns.forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const key = btn.dataset.admMtype;
+        tabBtns.forEach((b) => {
+          const isAct = b.dataset.admMtype === key;
+          b.className = `py-2 rounded-lg text-[9.5px] font-extrabold transition ${
+            isAct ? activeColors[key] : 'text-gray-400 hover:text-white'
+          }`;
+        });
+        Object.keys(formMap).forEach((k) => {
+          formMap[k].classList.toggle('hidden', k !== key);
+        });
+      });
+    });
+
+    // Upload QR untuk Crypto
+    const cryptoQrInp = document.getElementById('admCryptoQrFileInp');
+    document.getElementById('admPickCryptoQrBtn').addEventListener('click', () => cryptoQrInp.click());
+    cryptoQrInp.addEventListener('change', async () => {
+      const file = cryptoQrInp.files && cryptoQrInp.files[0];
+      if (!file) return;
+      draftCryptoQrUrl = await compressImageFile(file, 420, 0.85);
+      document.getElementById('admCryptoQrStatus').textContent = file.name;
+      document.getElementById('admCryptoQrPreviewImg').src = draftCryptoQrUrl;
+      document.getElementById('admCryptoQrPreviewWrap').classList.remove('hidden');
+    });
+
+    // Simpan & Tambah Crypto
+    document.getElementById('admAddCryptoBtn').addEventListener('click', () => {
+      const net = document.getElementById('admCryptoNetSel').value || 'TRC20';
+      const addr = (document.getElementById('admCryptoAddrInp').value || '').trim();
+      if (!addr) {
+        showFeedback('Harap isi Wallet Address terlebih dahulu.', true);
+        return;
+      }
+      const next = syncBaseCfgFromInputs();
+      next.cryptoList.push({
+        id: makeId('cry'),
+        network: net,
+        address: addr,
+        qrDataUrl: draftCryptoQrUrl || ''
+      });
+      saveAdminPaymentConfig(next);
+
+      document.getElementById('admCryptoAddrInp').value = '';
+      draftCryptoQrUrl = '';
+      cryptoQrInp.value = '';
+      document.getElementById('admCryptoQrStatus').textContent = 'Belum ada QR dipilih';
+      document.getElementById('admCryptoQrPreviewWrap').classList.add('hidden');
+
+      document.getElementById('admLiveReviewBox').innerHTML = renderAdminMultiMethodReview(next);
+      showFeedback(`Wallet Crypto (${net}) berhasil ditambahkan!`);
+    });
+
+    // Simpan & Tambah Lokal Bank
+    document.getElementById('admAddBankBtn').addEventListener('click', () => {
+      const owner = (document.getElementById('admBankOwnerInp').value || '').trim();
+      const bank = (document.getElementById('admBankNameInp').value || '').trim();
+      const accNum = (document.getElementById('admBankAccNumInp').value || '').trim();
+      if (!owner || !bank || !accNum) {
+        showFeedback('Harap isi Nama Pemilik, Nama Bank, dan No. Rekening.', true);
+        return;
+      }
+      const next = syncBaseCfgFromInputs();
+      next.bankList.push({
+        id: makeId('bnk'),
+        ownerName: owner,
+        bankName: bank,
+        accountNumber: accNum
+      });
+      saveAdminPaymentConfig(next);
+
+      document.getElementById('admBankOwnerInp').value = '';
+      document.getElementById('admBankNameInp').value = '';
+      document.getElementById('admBankAccNumInp').value = '';
+
+      document.getElementById('admLiveReviewBox').innerHTML = renderAdminMultiMethodReview(next);
+      showFeedback(`Rekening ${bank} (${accNum}) berhasil ditambahkan!`);
+    });
+
+    // Upload QRIS
     const qrisInp = document.getElementById('admQrisFileInp');
     document.getElementById('admPickQrisBtn').addEventListener('click', () => qrisInp.click());
-
     qrisInp.addEventListener('change', async () => {
       const file = qrisInp.files && qrisInp.files[0];
       if (!file) return;
-      tempQrisDataUrl = await compressImageFile(file, 520, 0.9);
-      document.getElementById('admQrisPreviewImg').src = tempQrisDataUrl;
+      draftQrisUrl = await compressImageFile(file, 440, 0.86);
+      document.getElementById('admQrisStatus').textContent = file.name;
+      document.getElementById('admQrisPreviewImg').src = draftQrisUrl;
       document.getElementById('admQrisPreviewWrap').classList.remove('hidden');
-      document.getElementById('admClearQrisBtn').classList.remove('hidden');
-      updateLiveAdminReviewAndConversion();
     });
 
-    document.getElementById('admClearQrisBtn').addEventListener('click', () => {
-      tempQrisDataUrl = '';
-      document.getElementById('admQrisPreviewImg').src = '';
+    // Simpan & Tambah QRIS
+    document.getElementById('admAddQrisBtn').addEventListener('click', () => {
+      if (!draftQrisUrl) {
+        showFeedback('Harap upload gambar QRIS terlebih dahulu.', true);
+        return;
+      }
+      const next = syncBaseCfgFromInputs();
+      const label = (document.getElementById('admQrisLabelInp').value || '').trim() || `QRIS #${next.qrisList.length + 1}`;
+      next.qrisList.push({
+        id: makeId('qrs'),
+        label,
+        qrDataUrl: draftQrisUrl
+      });
+      saveAdminPaymentConfig(next);
+
+      document.getElementById('admQrisLabelInp').value = '';
+      draftQrisUrl = '';
+      qrisInp.value = '';
+      document.getElementById('admQrisStatus').textContent = 'Belum ada QRIS dipilih';
       document.getElementById('admQrisPreviewWrap').classList.add('hidden');
-      document.getElementById('admClearQrisBtn').classList.add('hidden');
-      updateLiveAdminReviewAndConversion();
+
+      document.getElementById('admLiveReviewBox').innerHTML = renderAdminMultiMethodReview(next);
+      showFeedback(`Metode ${label} berhasil ditambahkan!`);
     });
 
-    document.getElementById('admSavePaymentCfgBtn').addEventListener('click', () => {
-      const nextCfg = readFormDraftCfg();
-      saveAdminPaymentConfig(nextCfg);
-      updateLiveAdminReviewAndConversion();
-      const fb = document.getElementById('admSaveFeedback');
-      fb.textContent = 'Pengaturan Harga, QRIS, Bank Lokal & Metode Pembayaran berhasil disimpan!';
-      fb.classList.remove('hidden');
-      setTimeout(() => fb.classList.add('hidden'), 3000);
+    // Hapus salah satu item metode dari panel Review Admin
+    document.getElementById('admLiveReviewBox').addEventListener('click', (e) => {
+      const delBtn = e.target.closest('[data-del-method]');
+      if (!delBtn) return;
+      const type = delBtn.dataset.delMethod;
+      const idx = Number(delBtn.dataset.delIdx);
+      const next = getAdminPaymentConfig();
+      if (type === 'crypto' && next.cryptoList[idx]) next.cryptoList.splice(idx, 1);
+      if (type === 'bank' && next.bankList[idx]) next.bankList.splice(idx, 1);
+      if (type === 'qris' && next.qrisList[idx]) next.qrisList.splice(idx, 1);
+      saveAdminPaymentConfig(next);
+      document.getElementById('admLiveReviewBox').innerHTML = renderAdminMultiMethodReview(next);
+      showFeedback('Item metode pembayaran dihapus.');
     });
 
     document.getElementById('admRefreshSubsBtn').addEventListener('click', () => {
@@ -1382,10 +1644,11 @@
   }
 
   // =========================================================================
-  // 8. MODAL PAYMENT KLIEN (QRIS / FALLBACK BANK LOKAL + UPLOAD & REVIEW)
+  // 8. MODAL PAYMENT KLIEN (MULTI-METODE: CRYPTO / LOKAL BANK / QRIS + REVIEW)
   // =========================================================================
   let selectedPaymentPlan = 'MONTHLY';
   let selectedPayCurrency = 'IDR';
+  let selectedClientMethodTab = 'auto';
   let uploadedProofDataUrl = '';
   let lastClientPaymentReview = null;
 
@@ -1422,7 +1685,7 @@
           <div class="grid grid-cols-3 gap-1.5" id="szPayPlanCards"></div>
         </div>
 
-        <div class="rounded-xl bg-darkbg border border-panelborder p-3 space-y-2 text-[10px] font-mono">
+        <div class="rounded-xl bg-darkbg border border-panelborder p-3 space-y-2.5 text-[10px] font-mono">
           <div class="flex justify-between">
             <span class="text-gray-400" data-sz-id="Akun Terdaftar:" data-sz-en="Registered Account:">Akun Terdaftar:</span>
             <span id="szPayUserEmail" class="text-white font-bold truncate max-w-[190px]">-</span>
@@ -1432,22 +1695,24 @@
             <span id="szPayPlanSummary" class="text-amber-400 font-extrabold">-</span>
           </div>
 
-          <div id="szPayQrisBox" class="hidden pt-2 border-t border-panelborder/70 text-center space-y-1">
-            <p class="text-[9px] font-bold text-sky-400">SCAN QRIS / QR PEMBAYARAN:</p>
-            <img id="szPayQrisImg" src="" class="max-h-44 mx-auto rounded-xl bg-white p-1.5 border border-panelborder">
+          <div class="pt-2 border-t border-panelborder/70 space-y-2">
+            <p class="text-[9px] font-extrabold text-sky-400">2. PILIH METODE PEMBAYARAN:</p>
+            <div id="szClientMethodTabs" class="grid grid-cols-3 gap-1.5"></div>
+            <div id="szClientMethodDetails" class="space-y-2"></div>
           </div>
-
-          <div id="szPayLocalBankBox" class="hidden pt-2 border-t border-panelborder/70 space-y-1"></div>
-
-          <div id="szPayMethodsBox" class="hidden pt-2 border-t border-panelborder/70 space-y-1.5 text-[9.5px]"></div>
         </div>
 
         <div class="rounded-xl bg-darkbg border border-sky-500/30 p-3 space-y-2.5 text-[10px] font-mono">
-          <p class="text-[9.5px] font-extrabold text-sky-400">2. UPLOAD BUKTI PEMBAYARAN & DATA PENGIRIM</p>
+          <p class="text-[9.5px] font-extrabold text-sky-400">3. UPLOAD BUKTI PEMBAYARAN & DATA PENGIRIM</p>
+
+          <div>
+            <label class="block text-[9px] text-gray-400 font-bold mb-1">TUJUAN TRANSFER / WALLET YANG DIPILIH</label>
+            <select id="szTargetMethodSel" class="w-full px-3 py-2 rounded-xl bg-[#0b0f17] border border-panelborder focus:border-sky-400 text-white outline-none"></select>
+          </div>
 
           <div>
             <label class="block text-[9px] text-gray-400 font-bold mb-1">REKENING / WALLET PENGIRIM</label>
-            <input type="text" id="szSenderAccInp" placeholder="Contoh: BCA 882019xxx / USDT TDAk..." class="w-full px-3 py-2 rounded-xl bg-[#0b0f17] border border-panelborder focus:border-sky-400 text-white outline-none">
+            <input type="text" id="szSenderAccInp" placeholder="Contoh: BCA 882019xxx / USDT 0x36dC..." class="w-full px-3 py-2 rounded-xl bg-[#0b0f17] border border-panelborder focus:border-sky-400 text-white outline-none">
           </div>
 
           <div>
@@ -1478,7 +1743,7 @@
               <i class="fa-solid fa-circle-check"></i>
               <span>HASIL REVIEW UPLOAD PEMBAYARAN</span>
             </span>
-            <span class="text-[8px] px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300">TERVERIFIKASI FORM</span>
+            <span class="text-[8px] px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300">SIAP KONFIRMASI</span>
           </div>
           <div id="szClientUploadReviewBody" class="space-y-1 text-gray-200"></div>
         </div>
@@ -1520,6 +1785,19 @@
       refreshPaymentModalUI();
     });
 
+    document.getElementById('szClientMethodTabs').addEventListener('click', (e) => {
+      const tabBtn = e.target.closest('[data-client-mtab]');
+      if (!tabBtn) return;
+      selectedClientMethodTab = tabBtn.dataset.clientMtab;
+      refreshPaymentModalUI();
+    });
+
+    document.getElementById('szClientMethodDetails').addEventListener('click', (e) => {
+      const copyBtn = e.target.closest('[data-copy-val]');
+      if (!copyBtn) return;
+      copyTextToClipboard(copyBtn.dataset.copyVal, copyBtn);
+    });
+
     const proofInp = document.getElementById('szProofFileInp');
     document.getElementById('szPickProofBtn').addEventListener('click', () => proofInp.click());
 
@@ -1527,11 +1805,12 @@
       const file = proofInp.files && proofInp.files[0];
       if (!file) return;
       document.getElementById('szProofFileName').textContent = file.name;
-      uploadedProofDataUrl = await compressImageFile(file, 560, 0.82);
+      uploadedProofDataUrl = await compressImageFile(file, 480, 0.82);
     });
 
     document.getElementById('szSubmitProofReviewBtn').addEventListener('click', () => {
       const alertEl = document.getElementById('szProofAlert');
+      const targetMethod = (document.getElementById('szTargetMethodSel').value || '').trim();
       const senderAcc = (document.getElementById('szSenderAccInp').value || '').trim();
       const senderHolder = (document.getElementById('szSenderHolderInp').value || '').trim();
 
@@ -1551,18 +1830,15 @@
       const cfg = getAdminPaymentConfig();
       const idrVal = cfg.prices[selectedPaymentPlan] || 0;
       const dualStr = formatDualPrice(idrVal);
-      const targetMethod = cfg.qrisDataUrl
-        ? 'QRIS / QR Payment'
-        : `${cfg.bankNameAcc || 'Bank Lokal'} (a.n. ${cfg.bankHolderName || '-'})`;
 
       lastClientPaymentReview = {
         userEmail: user?.email || 'trader@signalz.app',
         userName: user?.name || '-',
         plan: selectedPaymentPlan,
         amountText: dualStr,
+        targetMethod: targetMethod || 'Metode Terpilih',
         senderAccount: senderAcc,
         senderName: senderHolder,
-        targetMethod,
         proofDataUrl: uploadedProofDataUrl,
         uploadedAt: getNowTimestampWIB(),
         approved: false
@@ -1574,9 +1850,9 @@
       const reviewBody = document.getElementById('szClientUploadReviewBody');
       reviewBody.innerHTML = `
         <div class="flex justify-between"><span class="text-gray-400">Paket & Nominal:</span><span class="text-amber-300 font-bold">${escapeHtml(lastClientPaymentReview.plan)} • ${escapeHtml(lastClientPaymentReview.amountText)}</span></div>
-        <div class="flex justify-between"><span class="text-gray-400">Rekening / Wallet:</span><span class="text-white font-bold">${escapeHtml(lastClientPaymentReview.senderAccount)}</span></div>
+        <div class="flex justify-between gap-2"><span class="text-gray-400 shrink-0">Tujuan Bayar:</span><span class="text-sky-300 font-bold text-right truncate max-w-[200px]">${escapeHtml(lastClientPaymentReview.targetMethod)}</span></div>
+        <div class="flex justify-between"><span class="text-gray-400">Rek / Wallet Pengirim:</span><span class="text-white font-bold">${escapeHtml(lastClientPaymentReview.senderAccount)}</span></div>
         <div class="flex justify-between"><span class="text-gray-400">Atas Nama:</span><span class="text-white font-bold">${escapeHtml(lastClientPaymentReview.senderName)}</span></div>
-        <div class="flex justify-between"><span class="text-gray-400">Tujuan Bayar:</span><span class="text-sky-300 font-bold truncate max-w-[180px]">${escapeHtml(lastClientPaymentReview.targetMethod)}</span></div>
         <div class="flex justify-between"><span class="text-gray-400">Waktu Upload:</span><span class="text-gray-300">${escapeHtml(lastClientPaymentReview.uploadedAt)}</span></div>
         <div class="pt-1.5 text-center">
           <img src="${lastClientPaymentReview.proofDataUrl}" class="max-h-40 mx-auto rounded-lg border border-emerald-500/40">
@@ -1667,56 +1943,110 @@
     if (emailEl) emailEl.textContent = user?.email || 'trader@signalz.app';
     if (sumEl) sumEl.textContent = `${selectedPaymentPlan} • ${dualStr}`;
 
-    const qrisBox = document.getElementById('szPayQrisBox');
-    const qrisImg = document.getElementById('szPayQrisImg');
-    const hasQris = Boolean(cfg.qrisDataUrl);
-    if (qrisBox && qrisImg) {
-      if (hasQris) {
-        qrisImg.src = cfg.qrisDataUrl;
-        qrisBox.classList.remove('hidden');
-      } else {
-        qrisBox.classList.add('hidden');
-      }
+    // Multi-metode tabs: Crypto, Lokal Bank, QRIS
+    const hasCrypto = (cfg.cryptoList?.length || 0) > 0;
+    const hasBank = (cfg.bankList?.length || 0) > 0;
+    const hasQris = (cfg.qrisList?.length || 0) > 0;
+
+    if (
+      selectedClientMethodTab === 'auto' ||
+      (selectedClientMethodTab === 'crypto' && !hasCrypto) ||
+      (selectedClientMethodTab === 'bank' && !hasBank) ||
+      (selectedClientMethodTab === 'qris' && !hasQris)
+    ) {
+      if (hasCrypto) selectedClientMethodTab = 'crypto';
+      else if (hasBank) selectedClientMethodTab = 'bank';
+      else if (hasQris) selectedClientMethodTab = 'qris';
+      else selectedClientMethodTab = 'crypto';
     }
 
-    const bankBox = document.getElementById('szPayLocalBankBox');
-    if (bankBox) {
-      if (cfg.bankNameAcc || cfg.bankHolderName || !hasQris) {
-        const badge = !hasQris
-          ? '<span class="text-[8px] px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/40">METODE UTAMA</span>'
-          : '';
-        bankBox.innerHTML = `
-          <div class="flex items-center justify-between">
-            <span class="text-emerald-400 font-bold">TRANSFER BANK LOKAL:</span>
-            ${badge}
-          </div>
-          <div class="rounded-lg bg-[#0b0f17] border border-emerald-500/30 p-2 space-y-0.5">
-            <p class="text-white">Bank / No. Rek: <b class="select-all">${escapeHtml(cfg.bankNameAcc || 'Belum diatur Admin')}</b></p>
-            <p class="text-white">Atas Nama: <b class="text-amber-300">${escapeHtml(cfg.bankHolderName || '-')}</b></p>
-          </div>
+    const tabsEl = document.getElementById('szClientMethodTabs');
+    const detailsEl = document.getElementById('szClientMethodDetails');
+    const targetSel = document.getElementById('szTargetMethodSel');
+
+    if (tabsEl && detailsEl) {
+      const tabDefs = [
+        { key: 'crypto', label: `CRYPTO (${cfg.cryptoList?.length || 0})`, activeCls: 'bg-amber-500 text-black border-amber-400' },
+        { key: 'bank',   label: `BANK (${cfg.bankList?.length || 0})`,     activeCls: 'bg-emerald-500 text-black border-emerald-400' },
+        { key: 'qris',   label: `QRIS (${cfg.qrisList?.length || 0})`,     activeCls: 'bg-sky-500 text-black border-sky-400' }
+      ];
+
+      tabsEl.innerHTML = tabDefs.map((t) => {
+        const isAct = t.key === selectedClientMethodTab;
+        return `
+          <button type="button" data-client-mtab="${t.key}" class="py-1.5 px-2 rounded-lg border text-[9px] font-extrabold transition ${
+            isAct ? t.activeCls : 'bg-[#0b0f17] border-panelborder text-gray-400 hover:text-white'
+          }">${t.label}</button>
         `;
-        bankBox.classList.remove('hidden');
+      }).join('');
+
+      if (selectedClientMethodTab === 'crypto') {
+        detailsEl.innerHTML = hasCrypto
+          ? cfg.cryptoList.map((c) => `
+              <div class="rounded-xl bg-[#0b0f17] border border-amber-500/35 p-2.5 space-y-2">
+                <div class="flex items-center justify-between gap-2">
+                  <span class="px-2 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/40 text-[8.5px] font-extrabold">
+                    NETWORK: ${escapeHtml(c.network)}
+                  </span>
+                  <button type="button" data-copy-val="${escapeHtml(c.address)}" class="px-2 py-0.5 rounded bg-amber-500/15 border border-amber-500/40 text-amber-300 text-[8.5px] font-bold">
+                    <i class="fa-regular fa-copy"></i> Salin
+                  </button>
+                </div>
+                <p class="text-[9.5px] text-white font-bold break-all select-all bg-darkbg p-2 rounded-lg border border-panelborder">${escapeHtml(c.address)}</p>
+                ${c.qrDataUrl ? `
+                  <div class="text-center pt-1">
+                    <img src="${c.qrDataUrl}" class="max-h-40 mx-auto rounded-lg bg-white p-1.5 border border-panelborder">
+                  </div>
+                ` : ''}
+              </div>
+            `).join('')
+          : '<p class="text-[9px] text-gray-500 italic py-2">Admin belum menambahkan wallet Crypto.</p>';
+      } else if (selectedClientMethodTab === 'bank') {
+        detailsEl.innerHTML = hasBank
+          ? cfg.bankList.map((b) => `
+              <div class="rounded-xl bg-[#0b0f17] border border-emerald-500/35 p-2.5 space-y-1.5">
+                <div class="flex items-center justify-between gap-2">
+                  <span class="px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 text-[8.5px] font-extrabold">
+                    BANK ${escapeHtml(b.bankName)}
+                  </span>
+                  <button type="button" data-copy-val="${escapeHtml(b.accountNumber)}" class="px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 text-[8.5px] font-bold">
+                    <i class="fa-regular fa-copy"></i> Salin No. Rek
+                  </button>
+                </div>
+                <p class="text-[10.5px] text-white font-extrabold select-all">No. Rekening: ${escapeHtml(b.accountNumber)}</p>
+                <p class="text-[9px] text-gray-300">Nama Pemilik: <b class="text-emerald-300">${escapeHtml(b.ownerName)}</b></p>
+              </div>
+            `).join('')
+          : '<p class="text-[9px] text-gray-500 italic py-2">Admin belum menambahkan rekening Bank Lokal.</p>';
       } else {
-        bankBox.classList.add('hidden');
+        detailsEl.innerHTML = hasQris
+          ? cfg.qrisList.map((q, idx) => `
+              <div class="rounded-xl bg-[#0b0f17] border border-sky-500/35 p-2.5 text-center space-y-1.5">
+                <p class="text-[9px] font-extrabold text-sky-300">${escapeHtml(q.label || `QRIS #${idx + 1}`)}</p>
+                <img src="${q.qrDataUrl}" class="max-h-48 mx-auto rounded-xl bg-white p-1.5 border border-panelborder">
+              </div>
+            `).join('')
+          : '<p class="text-[9px] text-gray-500 italic py-2">Admin belum mengupload QRIS.</p>';
       }
     }
 
-    const methodsBox = document.getElementById('szPayMethodsBox');
-    if (methodsBox) {
-      const items = [];
-      if (cfg.ewalletInfo) {
-        const holder = cfg.ewalletHolderName ? ` (a.n. ${escapeHtml(cfg.ewalletHolderName)})` : '';
-        items.push(`<div><span class="text-sky-400 font-bold">E-Wallet:</span> <span class="text-white select-all">${escapeHtml(cfg.ewalletInfo)}${holder}</span></div>`);
+    if (targetSel) {
+      const options = [];
+      (cfg.cryptoList || []).forEach((c) => {
+        options.push(`Crypto ${c.network} - ${c.address}`);
+      });
+      (cfg.bankList || []).forEach((b) => {
+        options.push(`Bank ${b.bankName} - ${b.accountNumber} (a.n. ${b.ownerName})`);
+      });
+      (cfg.qrisList || []).forEach((q, idx) => {
+        options.push(`QRIS - ${q.label || `QRIS #${idx + 1}`}`);
+      });
+      if (!options.length) {
+        options.push('Konfirmasi Langsung ke Admin');
       }
-      if (cfg.cryptoWallet) {
-        items.push(`<div><span class="text-amber-400 font-bold">Crypto Wallet:</span> <span class="text-white select-all break-all">${escapeHtml(cfg.cryptoWallet)}</span></div>`);
-      }
-      if (items.length) {
-        methodsBox.innerHTML = items.join('');
-        methodsBox.classList.remove('hidden');
-      } else {
-        methodsBox.classList.add('hidden');
-      }
+      const prevVal = targetSel.value;
+      targetSel.innerHTML = options.map((opt) => `<option value="${escapeHtml(opt)}">${escapeHtml(opt)}</option>`).join('');
+      if (prevVal && options.includes(prevVal)) targetSel.value = prevVal;
     }
 
     const waBtn = document.getElementById('szConfirmWaBtn');
@@ -1725,7 +2055,7 @@
       if (cfg.waNumber) {
         if (warnEl) warnEl.classList.add('hidden');
         const extraLines = lastClientPaymentReview
-          ? `\n• Rek/Wallet Pengirim: ${lastClientPaymentReview.senderAccount}\n• Atas Nama: ${lastClientPaymentReview.senderName}\n• Bukti Upload: Terlampir (${lastClientPaymentReview.uploadedAt})`
+          ? `\n• Tujuan Bayar: ${lastClientPaymentReview.targetMethod}\n• Rek/Wallet Pengirim: ${lastClientPaymentReview.senderAccount}\n• Atas Nama: ${lastClientPaymentReview.senderName}\n• Bukti Upload: Terlampir (${lastClientPaymentReview.uploadedAt})`
           : '';
         const msg = lang === 'en'
           ? `Hello Admin Alu Signal Z, I want to confirm payment & activation:\n• Name: ${user?.name || '-'}\n• Email: ${user?.email || '-'}\n• Package: ${selectedPaymentPlan} (${dualStr})${extraLines}`
