@@ -1,11 +1,13 @@
-// access-payment-fix.js — Outer Registration/Login Integration, Admin Payment/QRIS/Currency Settings, & Active Session (WIB)
+// access-payment-fix.js — Outer Registration + Login Gate, Admin Panel via KMZWAY87AA Only, & Active Session (WIB)
 (function () {
   if (window.__SZ_ACCESS_CORE_INIT__) return;
   window.__SZ_ACCESS_CORE_INIT__ = true;
 
   const DAY_MS = 24 * 60 * 60 * 1000;
+  const ADMIN_ACCESS_CODE = 'KMZWAY87AA';
+
   const DEFAULT_ADMIN_CFG = {
-    waNumber: '', // Diatur langsung oleh Admin di Dashboard Pendaftaran Klien
+    waNumber: '',
     qrisDataUrl: '',
     bankInfo: '',
     ewalletInfo: '',
@@ -20,6 +22,7 @@
   };
 
   const ADMIN_CODES = {
+    'KMZWAY87AA': 'LIFETIME',
     'ALU2026': 'LIFETIME',
     'ALULIFETIME': 'LIFETIME',
     'SIGNALZVIP': 'LIFETIME',
@@ -62,7 +65,7 @@
   const PLACEHOLDER_ID_TO_EN = [
     ['Masukkan nama Anda...', 'Enter your name...'],
     ['nama@email.com', 'name@email.com'],
-    ['Masukkan email terdaftar atau kode admin...', 'Enter registered email or admin code...'],
+    ['Masukkan email terdaftar atau kode akses...', 'Enter registered email or access code...'],
     ['Masukkan kode aktivasi dari admin...', 'Enter activation code from admin...']
   ];
 
@@ -184,8 +187,22 @@
   }
 
   // =========================================================================
-  // 3. USER REGISTRY & SINKRONISASI KE DASHBOARD ADMIN
+  // 3. USER REGISTRY & ADMIN SESSION FLAG (KMZWAY87AA)
   // =========================================================================
+  function isAdminSessionActive() {
+    if (sessionStorage.getItem('sz_kmz_admin_auth') === '1') return true;
+    const txt = document.body ? (document.body.textContent || '') : '';
+    if (/Dashboard\s*Pendaftaran\s*Klien/i.test(txt) && /Akses\s*Khusus\s*Admin/i.test(txt)) {
+      sessionStorage.setItem('sz_kmz_admin_auth', '1');
+      return true;
+    }
+    return false;
+  }
+
+  function markAdminSessionActive() {
+    sessionStorage.setItem('sz_kmz_admin_auth', '1');
+  }
+
   function getUsersRegistry() {
     return JSON.parse(localStorage.getItem('sz_users_registry') || '{}');
   }
@@ -215,7 +232,6 @@
       localStorage.setItem('alu_current_user', JSON.stringify(Object.assign({}, cur, patched)));
     } catch (e) {}
 
-    // Masukkan otomatis ke daftar klien di Dashboard Pendaftaran Klien Admin
     ['alu_users', 'registeredClients', 'alu_clients'].forEach((storageKey) => {
       try {
         const raw = JSON.parse(localStorage.getItem(storageKey) || 'null');
@@ -387,13 +403,8 @@
   }
 
   // =========================================================================
-  // 4. REGISTRASI DI BAGIAN LUAR (TERINTEGRASI DENGAN LOGIN SCREEN BAWAAN)
+  // 4. REGISTRASI MENYATU DENGAN LOGIN AKSES DI BAGIAN DEPAN
   // =========================================================================
-  function isAdminDashboardVisible() {
-    const txt = (document.body.textContent || '');
-    return /Dashboard\s*Pendaftaran\s*Klien/i.test(txt) && /Akses\s*Khusus\s*Admin/i.test(txt);
-  }
-
   function refreshOuterPlanSelectOptions() {
     const sel = document.getElementById('szRegPlan');
     if (!sel) return;
@@ -404,8 +415,8 @@
       {
         val: 'TRIAL',
         label: lang === 'en'
-          ? `Free Trial Access (7 Days • 2/day - Free Instant)`
-          : `Free Trial Access (7 Hari • 2/hari - Gratis Langsung Aktif)`
+          ? 'Free Trial Access (7 Days • 2/day - Free Instant)'
+          : 'Free Trial Access (7 Hari • 2/hari - Gratis Langsung Aktif)'
       },
       {
         val: 'WEEKLY',
@@ -433,8 +444,7 @@
   }
 
   function mountOuterRegistrationGate() {
-    // Jika Admin sedang membuka Dashboard Pendaftaran Klien, jangan tutup dengan gate registrasi
-    if (isAdminDashboardVisible()) {
+    if (isAdminSessionActive()) {
       const gate = document.getElementById('szOuterAuthGate');
       if (gate) gate.classList.add('hidden');
       return;
@@ -443,7 +453,6 @@
     const user = getCurrentUser();
     const nativeLogin = document.getElementById('loginView') || document.getElementById('loginScreen') || document.getElementById('authScreen');
 
-    // Jika sudah terdaftar, pastikan layar luar tertutup
     if (user && user.isRegistered) {
       const gate = document.getElementById('szOuterAuthGate');
       if (gate) gate.classList.add('hidden');
@@ -451,14 +460,12 @@
       return;
     }
 
-    // Jika sudah ada gate, cukup tampilkan
     let gate = document.getElementById('szOuterAuthGate');
     if (gate) {
       gate.classList.remove('hidden');
       return;
     }
 
-    // Temukan kartu login luar bawaan jika ada, atau buat layar luar penuh sebelum masuk aplikasi
     gate = document.createElement('div');
     gate.id = 'szOuterAuthGate';
     gate.className = 'fixed inset-0 z-[9990] flex items-center justify-center p-4 overflow-y-auto';
@@ -477,7 +484,7 @@
             <span>ALU SIGNAL Z • TERMINAL</span>
           </div>
           <h2 class="text-lg font-black text-white tracking-wide" data-sz-id="Registrasi & Akses Member" data-sz-en="Member Registration & Access">Registrasi & Akses Member</h2>
-          <p class="text-[10.5px] font-mono text-gray-400" data-sz-id="Daftar gratis (Free Trial) atau pilih paket akses penuh." data-sz-en="Register free (Free Trial) or choose a full access package.">Daftar gratis (Free Trial) atau pilih paket akses penuh.</p>
+          <p class="text-[10.5px] font-mono text-gray-400" data-sz-id="Daftar akun baru atau masuk akses / admin." data-sz-en="Register a new account or sign in for member / admin access.">Daftar akun baru atau masuk akses / admin.</p>
         </div>
 
         <div class="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-darkbg border border-panelborder">
@@ -487,7 +494,7 @@
 
         <div id="szAuthAlert" class="hidden rounded-lg px-3 py-2 text-[10px] font-mono border"></div>
 
-        <!-- FORM REGISTRASI LUAR -->
+        <!-- FORM REGISTRASI MENYATU DI DEPAN -->
         <form id="szRegisterForm" class="space-y-3">
           <div>
             <label class="block text-[9px] font-mono font-bold text-gray-400 mb-1" data-sz-id="NAMA / USERNAME" data-sz-en="NAME / USERNAME">NAMA / USERNAME</label>
@@ -509,19 +516,15 @@
           </button>
         </form>
 
-        <!-- FORM LOGIN LUAR -->
+        <!-- FORM LOGIN AKSES / ADMIN (KMZWAY87AA) MENYATU DI DEPAN -->
         <form id="szLoginForm" class="hidden space-y-3">
           <div>
-            <label class="block text-[9px] font-mono font-bold text-gray-400 mb-1" data-sz-id="EMAIL TERDAFTAR / KODE ADMIN" data-sz-en="REGISTERED EMAIL / ADMIN CODE">EMAIL TERDAFTAR / KODE ADMIN</label>
-            <input type="text" id="szLoginInput" required placeholder="Masukkan email terdaftar atau kode admin..." class="w-full px-3 py-2.5 rounded-xl bg-darkbg border border-panelborder focus:border-sky-400 text-xs text-white font-mono outline-none">
+            <label class="block text-[9px] font-mono font-bold text-gray-400 mb-1" data-sz-id="EMAIL TERDAFTAR / KODE AKSES" data-sz-en="REGISTERED EMAIL / ACCESS CODE">EMAIL TERDAFTAR / KODE AKSES</label>
+            <input type="text" id="szLoginInput" required placeholder="Masukkan email terdaftar atau kode akses..." class="w-full px-3 py-2.5 rounded-xl bg-darkbg border border-panelborder focus:border-sky-400 text-xs text-white font-mono outline-none">
           </div>
 
           <button type="submit" class="w-full py-3 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-600 hover:from-emerald-400 hover:to-teal-500 text-white font-mono font-extrabold text-xs tracking-wider shadow-lg transition" data-sz-id="MASUK SISTEM" data-sz-en="SIGN IN">
             MASUK SISTEM
-          </button>
-
-          <button type="button" id="szOpenNativeAdminLoginBtn" class="w-full py-2 rounded-xl bg-darkbg border border-amber-500/35 text-amber-400 hover:bg-amber-500/10 font-mono font-bold text-[10px] transition" data-sz-id="LOGIN DASHBOARD ADMIN" data-sz-en="ADMIN DASHBOARD LOGIN">
-            LOGIN DASHBOARD ADMIN
           </button>
         </form>
       </div>
@@ -560,16 +563,7 @@
     logBtn.addEventListener('click', () => setAuthTab('LOGIN'));
     gate._setAuthTab = setAuthTab;
 
-    // Tombol Login Dashboard Admin: buka layar login bawaan agar admin bisa masuk ke Dashboard Pendaftaran Klien
-    document.getElementById('szOpenNativeAdminLoginBtn').addEventListener('click', () => {
-      gate.classList.add('hidden');
-      if (nativeLogin) {
-        nativeLogin.classList.remove('hidden');
-        nativeLogin.style.display = '';
-      }
-    });
-
-    // Submit Register Luar
+    // Submit Registrasi
     regForm.addEventListener('submit', (e) => {
       e.preventDefault();
       const lang = getLang();
@@ -596,13 +590,23 @@
       }
     });
 
-    // Submit Login Luar
+    // Submit Login Akses / Admin (KMZWAY87AA)
     logForm.addEventListener('submit', (e) => {
       e.preventDefault();
       const lang = getLang();
       const rawVal = (document.getElementById('szLoginInput').value || '').trim();
       const upperVal = rawVal.toUpperCase();
       const lowerVal = rawVal.toLowerCase();
+
+      if (upperVal === ADMIN_ACCESS_CODE) {
+        markAdminSessionActive();
+        const cur = getCurrentUser();
+        applyPlanToCurrentUser('LIFETIME', cur?.email || 'admin@signalz.app', cur?.name || 'Admin KMZWAY87AA');
+        gate.classList.add('hidden');
+        if (nativeLogin) nativeLogin.classList.add('hidden');
+        mountAdminPaymentSettingsPanel();
+        return;
+      }
 
       if (ADMIN_CODES[upperVal]) {
         const plan = ADMIN_CODES[upperVal];
@@ -623,7 +627,6 @@
         return;
       }
 
-      // Teruskan ke native login jika email terdaftar di database admin bawaan
       if (nativeLogin) {
         const nativeInp = nativeLogin.querySelector('input');
         const nativeBtn = Array.from(nativeLogin.querySelectorAll('button')).find((b) => /MASUK|LOGIN/i.test(b.textContent || ''));
@@ -632,8 +635,9 @@
           nativeInp.dispatchEvent(new Event('input', { bubbles: true }));
           nativeBtn.click();
           setTimeout(() => {
-            if (isAdminDashboardVisible()) {
+            if (isAdminSessionActive()) {
               gate.classList.add('hidden');
+              mountAdminPaymentSettingsPanel();
             }
           }, 300);
           return;
@@ -642,8 +646,8 @@
 
       alertBox.className = 'rounded-lg px-3 py-2 text-[10px] font-mono border border-amber-500/40 bg-amber-500/10 text-amber-300';
       alertBox.textContent = lang === 'en'
-        ? 'Email not registered yet. Please register on the REGISTER tab first.'
-        : 'Email belum terdaftar. Silakan daftar terlebih dahulu di tab REGISTRASI.';
+        ? 'Email or access code not recognized. Please register on REGISTER tab first.'
+        : 'Email atau kode akses tidak ditemukan. Silakan daftar di tab REGISTRASI.';
       alertBox.classList.remove('hidden');
     });
 
@@ -651,30 +655,27 @@
     applyFullTranslation(getLang());
   }
 
-  function openRegistrationModal(defaultTab = 'REGISTER') {
-    localStorage.removeItem('sz_active_user');
-    ['alu_current_user', 'alu_user', 'alu_session', 'alu_auth', 'currentUser', 'signalz_user'].forEach((k) => {
-      try { localStorage.removeItem(k); } catch (e) {}
-    });
-    mountOuterRegistrationGate();
-    const gate = document.getElementById('szOuterAuthGate');
-    if (gate) {
-      gate.classList.remove('hidden');
-      if (gate._setAuthTab) gate._setAuthTab(defaultTab);
-    }
-  }
-
   // =========================================================================
-  // 5. PANEL PENGATURAN HARGA, QRIS, WALLET & KURS DI DASHBOARD ADMIN
+  // 5. PANEL PENGATURAN HARGA, QRIS, WALLET & KURS DI DASHBOARD ADMIN (KMZWAY87AA)
   // =========================================================================
   function mountAdminPaymentSettingsPanel() {
-    if (!isAdminDashboardVisible()) return;
+    // Pastikan tidak pernah muncul di halaman utama (#pane-home)
+    const homeCard = document.querySelector('#pane-home #szAdminPaymentSettingsCard');
+    if (homeCard) homeCard.remove();
+
+    if (!isAdminSessionActive()) {
+      const existing = document.getElementById('szAdminPaymentSettingsCard');
+      if (existing) existing.remove();
+      return;
+    }
+
     if (document.getElementById('szAdminPaymentSettingsCard')) return;
 
-    // Cari container "Daftar Klien Terdaftar" di Dashboard Admin untuk menyisipkan panel pengaturan tepat di atasnya
+    // Cari area Dashboard Admin / Daftar Klien Terdaftar (di luar #pane-home)
     const targetAnchor = Array.from(document.querySelectorAll('div, section')).find((el) => {
+      if (el.closest('#pane-home')) return false;
       const txt = el.textContent || '';
-      return /Daftar\s*Klien\s*Terdaftar/i.test(txt) && el.getBoundingClientRect().height > 80 && el.getBoundingClientRect().height < 900;
+      return /Daftar\s*Klien\s*Terdaftar/i.test(txt) && el.getBoundingClientRect().height > 60 && el.getBoundingClientRect().height < 1000;
     });
 
     const cfg = getAdminPaymentConfig();
@@ -761,7 +762,8 @@
     if (targetAnchor && targetAnchor.parentElement) {
       targetAnchor.parentElement.insertBefore(card, targetAnchor);
     } else {
-      document.body.appendChild(card);
+      const mainApp = document.getElementById('mainApp');
+      if (mainApp) mainApp.appendChild(card);
     }
 
     let tempQrisDataUrl = cfg.qrisDataUrl || '';
@@ -831,7 +833,7 @@
   }
 
   // =========================================================================
-  // 6. MODAL PAYMENT KLIEN (MENAMPILKAN QRIS, WALLET, REKENING & KONVERSI KURS)
+  // 6. MODAL PAYMENT KLIEN
   // =========================================================================
   let selectedPaymentPlan = 'MONTHLY';
   let selectedPayCurrency = 'IDR';
@@ -883,13 +885,11 @@
             <span id="szPayPlanSummary" class="text-amber-400 font-extrabold">-</span>
           </div>
 
-          <!-- QRIS IMAGE JIKA DIUPLOAD ADMIN -->
           <div id="szPayQrisBox" class="hidden pt-2 border-t border-panelborder/70 text-center space-y-1">
             <p class="text-[9px] font-bold text-sky-400">SCAN QRIS PEMBAYARAN:</p>
             <img id="szPayQrisImg" src="" class="max-h-44 mx-auto rounded-xl bg-white p-1.5 border border-panelborder">
           </div>
 
-          <!-- METODE TRANSFER / E-WALLET / CRYPTO JIKA DIISI ADMIN -->
           <div id="szPayMethodsBox" class="hidden pt-2 border-t border-panelborder/70 space-y-1.5 text-[9.5px]"></div>
         </div>
 
@@ -942,8 +942,8 @@
         const lang = getLang();
         const warn = document.getElementById('szNoAdminWaWarn');
         warn.textContent = lang === 'en'
-          ? 'Admin WhatsApp number has not been configured in Admin Dashboard yet.'
-          : 'Nomor WhatsApp Admin belum diatur di Dashboard Admin.';
+          ? 'Admin WhatsApp number has not been configured yet.'
+          : 'Nomor WhatsApp Admin belum diatur.';
         warn.classList.remove('hidden');
       }
     });
@@ -1016,7 +1016,6 @@
     if (emailEl) emailEl.textContent = user?.email || 'trader@signalz.app';
     if (sumEl) sumEl.textContent = `${selectedPaymentPlan} • ${dualStr}`;
 
-    // QRIS
     const qrisBox = document.getElementById('szPayQrisBox');
     const qrisImg = document.getElementById('szPayQrisImg');
     if (qrisBox && qrisImg) {
@@ -1028,7 +1027,6 @@
       }
     }
 
-    // Rekening / E-Wallet / Crypto Wallet
     const methodsBox = document.getElementById('szPayMethodsBox');
     if (methodsBox) {
       const items = [];
@@ -1043,7 +1041,6 @@
       }
     }
 
-    // WA Button
     const waBtn = document.getElementById('szConfirmWaBtn');
     const warnEl = document.getElementById('szNoAdminWaWarn');
     if (waBtn) {
@@ -1299,7 +1296,7 @@
       <div class="flex flex-wrap items-center justify-between gap-2 border-b border-panelborder/80 pb-2">
         <div class="flex items-center gap-2 min-w-0">
           <span id="szHomePlanBadge" class="text-[9px] font-mono font-extrabold px-2 py-0.5 rounded-md bg-sky-500/15 text-sky-400 border border-sky-500/35 tracking-wider">TRIAL ACCESS</span>
-          <span id="szHomeEmailLabel" class="text-[9px] font-mono text-gray-400 truncate max-w-[145px]"></span>
+          <span id="szHomeEmailLabel" class="text-[9px] font-mono text-gray-400 truncate max-w-[155px]"></span>
         </div>
         <span id="szHomeCountdown" class="lux-cd-badge text-[9px]"><i class="fa-regular fa-clock"></i> 07d 00h</span>
       </div>
@@ -1332,16 +1329,12 @@
 
       <div class="flex flex-wrap items-center justify-between gap-2 pt-1">
         <p id="szHomeQuotaFooter" class="text-[8px] font-mono text-gray-400 flex items-center gap-1.5"></p>
-        <div class="flex items-center gap-1.5 shrink-0">
-          <button type="button" id="szOpenUpgradeBtn" class="text-[8.5px] font-mono font-extrabold px-2.5 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-500/40 transition" data-sz-id="UPGRADE / BAYAR" data-sz-en="UPGRADE / PAY">UPGRADE / BAYAR</button>
-          <button type="button" id="szSwitchAccountBtn" class="text-[8.5px] font-mono font-bold px-2 py-1 rounded-lg bg-darkbg hover:bg-gray-800 text-gray-300 border border-panelborder transition" data-sz-id="KELUAR / DAFTAR" data-sz-en="LOGOUT / REGISTER">KELUAR / DAFTAR</button>
-        </div>
+        <button type="button" id="szOpenUpgradeBtn" class="text-[8.5px] font-mono font-extrabold px-2.5 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-500/40 transition shrink-0" data-sz-id="UPGRADE / BAYAR" data-sz-en="UPGRADE / PAY">UPGRADE / BAYAR</button>
       </div>
     `;
     wrap.prepend(card);
 
     document.getElementById('szOpenUpgradeBtn').addEventListener('click', () => openPaymentModal('MONTHLY'));
-    document.getElementById('szSwitchAccountBtn').addEventListener('click', () => openRegistrationModal('REGISTER'));
   }
 
   function refreshHomeQuotaUI() {
@@ -1552,7 +1545,6 @@
     setLanguage,
     getCurrentUser,
     saveUser,
-    openRegistrationModal,
     openPaymentModal,
     syncLegacyAuthStorage: syncUserToNativeAdminClientList,
     refreshHomeQuotaUI,
