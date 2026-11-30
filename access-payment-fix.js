@@ -1,14 +1,23 @@
-// access-payment-fix.js — Core State, Register/Login, Quota (-/-), & Session Aktif (WIB)
+// access-payment-fix.js — Registration, Login, Payment/Activation Modal, Multi-Language (ID/EN), Quota (-/-), & Active Session (WIB)
 (function () {
   if (window.__SZ_ACCESS_CORE_INIT__) return;
   window.__SZ_ACCESS_CORE_INIT__ = true;
 
   const DAY_MS = 24 * 60 * 60 * 1000;
+  const ADMIN_WA_NUMBER = '6285156553226';
+  const ADMIN_CODES = {
+    'ALU2026': 'LIFETIME',
+    'ALULIFETIME': 'LIFETIME',
+    'SIGNALZVIP': 'LIFETIME',
+    'ALUMONTHLY': 'MONTHLY',
+    'ALUWEEKLY': 'WEEKLY'
+  };
+
   const PLAN_SPECS = {
-    TRIAL:    { days: 7,     sigMax: 2,      visMax: 2,      botMax: 2 },
-    WEEKLY:   { days: 7,     sigMax: 15,     visMax: 15,     botMax: 15 },
-    MONTHLY:  { days: 30,    sigMax: 30,     visMax: 30,     botMax: 30 },
-    LIFETIME: { days: 36500, sigMax: 999999, visMax: 999999, botMax: 999999 }
+    TRIAL:    { days: 7,     sigMax: 2,      visMax: 2,      botMax: 2,      priceId: 'Gratis (7 Hari)',     priceEn: 'Free (7 Days)',      amount: 'Rp 0' },
+    WEEKLY:   { days: 7,     sigMax: 15,     visMax: 15,     botMax: 15,     priceId: 'Rp 49.000 / 7 Hari',  priceEn: 'IDR 49,000 / 7 Days', amount: 'Rp 49.000' },
+    MONTHLY:  { days: 30,    sigMax: 30,     visMax: 30,     botMax: 30,     priceId: 'Rp 149.000 / 30 Hari',priceEn: 'IDR 149,000 / 30 Days',amount: 'Rp 149.000' },
+    LIFETIME: { days: 36500, sigMax: 999999, visMax: 999999, botMax: 999999, priceId: 'Rp 399.000 (Selamanya)',priceEn: 'IDR 399,000 (Forever)',amount: 'Rp 399.000' }
   };
 
   const DICT_ID_TO_EN = [
@@ -22,6 +31,8 @@
     ['PILIH AKSES PAKET', 'SELECT ACCESS PLAN'],
     ['Free Trial Access (Gratis - Langsung Aktif)', 'Free Trial Access (Free - Instant Active)'],
     ['Registrasi & Upgrade Paket', 'Registration & Package Upgrade'],
+    ['Aktivasi & Pembayaran', 'Activation & Payment'],
+    ['KONFIRMASI KE WA ADMIN', 'CONFIRM TO ADMIN WA'],
     ['SESI PASAR & SESSION AKTIF', 'MARKET SESSIONS & ACTIVE SESSION'],
     ['SESI PASAR & KILL ZONE', 'MARKET SESSIONS & KILL ZONES'],
     ['AKTIF', 'ACTIVE'],
@@ -46,7 +57,8 @@
     ['Masukkan nama Anda...', 'Enter your name...'],
     ['nama@email.com', 'name@email.com'],
     ['Masukkan email terdaftar atau kode admin...', 'Enter registered email or admin code...'],
-    ['Email terdaftar atau kode admin', 'Registered email or admin code']
+    ['Email terdaftar atau kode admin', 'Registered email or admin code'],
+    ['Masukkan kode aktivasi dari admin...', 'Enter activation code from admin...']
   ];
 
   function getCookie(name) {
@@ -118,7 +130,7 @@
   }
 
   // =========================================================================
-  // 1. AUTH, REGISTER & PLAN SYNC
+  // 1. AUTH, REGISTER, LOGOUT & PLAN SYNC
   // =========================================================================
   function detectActiveAuthState() {
     let email = null;
@@ -259,22 +271,8 @@
     }
 
     if (!user) {
-      const fallbackPlan = detected.plan || cookiePlan || 'TRIAL';
-      const spec = PLAN_SPECS[fallbackPlan] || PLAN_SPECS.TRIAL;
-      user = {
-        email: detected.email || 'trader@signalz.app',
-        name: detected.name || 'Trader',
-        plan: fallbackPlan,
-        sigMax: spec.sigMax,
-        visMax: spec.visMax,
-        botMax: spec.botMax,
-        sigRemaining: Number.isFinite(cookieSig) ? cookieSig : spec.sigMax,
-        visRemaining: Number.isFinite(cookieVis) ? cookieVis : spec.visMax,
-        botRemaining: Number.isFinite(cookieBot) ? cookieBot : spec.botMax,
-        expiresAt: Number.isFinite(cookieExp) && cookieExp > 0 ? cookieExp : (Date.now() + spec.days * DAY_MS),
-        lastQuotaDate: getTodayWIB(),
-        isRegistered: true
-      };
+      // Belum registrasi / login — kembalikan null agar modal Registrasi muncul
+      return null;
     }
 
     if (cookieTopup && user.lastTopupTs !== cookieTopup) {
@@ -319,67 +317,398 @@
     return user;
   }
 
-  // Hook form Login & Register tanpa memblokir proses asli
-  function hookLoginRegisterForms() {
-    const loginOverlay = document.getElementById('loginView') || document.getElementById('loginScreen') || document.getElementById('authScreen');
-    if (!loginOverlay || loginOverlay.dataset.szAuthHooked) return;
-    loginOverlay.dataset.szAuthHooked = '1';
+  function applyPlanToCurrentUser(planKey, customEmail, customName) {
+    const cleanPlan = PLAN_SPECS[planKey] ? planKey : 'TRIAL';
+    const spec = PLAN_SPECS[cleanPlan];
+    const registry = getUsersRegistry();
+    const cur = getCurrentUser();
+    const email = (customEmail || cur?.email || 'trader@signalz.app').trim().toLowerCase();
+    const name = (customName || cur?.name || email.split('@')[0]).trim();
 
-    loginOverlay.addEventListener(
-      'click',
-      (e) => {
-        const btn = e.target.closest('button');
-        if (!btn) return;
-        const txt = (btn.textContent || '').toUpperCase();
-        if (!/DAFTAR|REGISTER|MASUK|LOGIN|LANJUTKAN/i.test(txt)) return;
+    const updated = {
+      email,
+      name,
+      plan: cleanPlan,
+      sigMax: spec.sigMax,
+      visMax: spec.visMax,
+      botMax: spec.botMax,
+      sigRemaining: spec.sigMax,
+      visRemaining: spec.visMax,
+      botRemaining: spec.botMax,
+      expiresAt: Date.now() + spec.days * DAY_MS,
+      lastQuotaDate: getTodayWIB(),
+      isRegistered: true
+    };
 
-        const inputs = Array.from(loginOverlay.querySelectorAll('input'));
-        const emailInp = inputs.find((i) => i.type === 'email' || (i.value || '').includes('@') || /email/i.test(i.placeholder || ''));
-        const nameInp = inputs.find((i) => i !== emailInp && i.type === 'text');
-        const planSel = loginOverlay.querySelector('select');
+    saveUser(updated, registry);
+    switchHistoryForEmail(email);
+    refreshHomeQuotaUI();
+    return updated;
+  }
 
-        const emailVal = (emailInp?.value || '').trim().toLowerCase();
-        if (!emailVal || !emailVal.includes('@')) return;
+  function logoutCurrentUser() {
+    localStorage.removeItem('sz_active_user');
+    ['alu_current_user', 'alu_user', 'alu_session', 'alu_auth', 'currentUser', 'signalz_user'].forEach((k) => {
+      try { localStorage.removeItem(k); } catch (e) {}
+    });
+    ['sz_sig_quota', 'sz_vis_quota', 'sz_bot_quota', 'sz_expires', 'sz_plan', 'sz_topup_ts'].forEach((c) => {
+      document.cookie = `${c}=; Path=/; Max-Age=0`;
+    });
+    openRegistrationModal('REGISTER');
+  }
 
-        let chosenPlan = 'TRIAL';
-        if (planSel) {
-          const pTxt = (planSel.options[planSel.selectedIndex]?.text || planSel.value || '').toUpperCase();
-          if (pTxt.includes('LIFE')) chosenPlan = 'LIFETIME';
-          else if (pTxt.includes('MONTH')) chosenPlan = 'MONTHLY';
-          else if (pTxt.includes('WEEK')) chosenPlan = 'WEEKLY';
-        }
+  // =========================================================================
+  // 2. MODAL REGISTRASI & LOGIN (#szAuthModal)
+  // =========================================================================
+  function ensureRegistrationModalDOM() {
+    if (document.getElementById('szAuthModal')) return;
 
-        const registry = getUsersRegistry();
-        const existing = registry[emailVal];
-        const spec = PLAN_SPECS[chosenPlan] || PLAN_SPECS.TRIAL;
+    const modal = document.createElement('div');
+    modal.id = 'szAuthModal';
+    modal.className = 'fixed inset-0 z-[9998] hidden flex items-center justify-center p-4';
+    modal.style.background = 'rgba(5, 7, 10, 0.92)';
+    modal.style.backdropFilter = 'blur(10px)';
 
-        const user = existing || {
-          email: emailVal,
-          name: (nameInp?.value || '').trim() || emailVal.split('@')[0],
-          plan: chosenPlan,
-          sigMax: spec.sigMax,
-          visMax: spec.visMax,
-          botMax: spec.botMax,
-          sigRemaining: spec.sigMax,
-          visRemaining: spec.visMax,
-          botRemaining: spec.botMax,
-          expiresAt: Date.now() + spec.days * DAY_MS,
-          lastQuotaDate: getTodayWIB(),
-          isRegistered: true
-        };
+    modal.innerHTML = `
+      <div class="w-full max-w-md rounded-2xl border border-sky-500/35 bg-[#0b0f17] p-5 shadow-2xl relative space-y-4">
+        <div id="szInnerLangPill" style="position:absolute;top:14px;right:14px;z-index:25;display:inline-flex;align-items:center;background:rgba(5,7,10,0.9);border:1px solid rgba(56,189,248,0.4);border-radius:999px;padding:2px;gap:2px;">
+          <button type="button" data-sz-lang="id" style="font-size:9px;font-weight:800;padding:2px 7px;border-radius:999px;border:none;cursor:pointer;">ID</button>
+          <button type="button" data-sz-lang="en" style="font-size:9px;font-weight:800;padding:2px 7px;border-radius:999px;border:none;cursor:pointer;">EN</button>
+        </div>
 
-        saveUser(user, registry);
-        switchHistoryForEmail(emailVal);
-      },
-      true
-    );
+        <div class="space-y-1 pr-16">
+          <div class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-sky-500/15 border border-sky-500/30 text-sky-400 text-[9px] font-mono font-extrabold">
+            <i class="fa-solid fa-bolt"></i>
+            <span>ALU SIGNAL Z • TERMINAL</span>
+          </div>
+          <h2 class="text-base font-black text-white tracking-wide" data-sz-id="Registrasi & Akses Member" data-sz-en="Member Registration & Access">Registrasi & Akses Member</h2>
+          <p class="text-[10px] font-mono text-gray-400" data-sz-id="Daftar gratis (Free Trial) atau pilih paket akses penuh." data-sz-en="Register free (Free Trial) or select a full access package.">Daftar gratis (Free Trial) atau pilih paket akses penuh.</p>
+        </div>
+
+        <div class="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-darkbg border border-panelborder">
+          <button type="button" id="szTabRegBtn" class="py-2 rounded-lg text-[10px] font-mono font-extrabold bg-sky-500 text-black transition" data-sz-id="REGISTRASI" data-sz-en="REGISTER">REGISTRASI</button>
+          <button type="button" id="szTabLoginBtn" class="py-2 rounded-lg text-[10px] font-mono font-extrabold text-gray-400 hover:text-white transition" data-sz-id="MASUK" data-sz-en="LOGIN">MASUK</button>
+        </div>
+
+        <div id="szAuthAlert" class="hidden rounded-lg px-3 py-2 text-[10px] font-mono border"></div>
+
+        <!-- FORM REGISTRASI -->
+        <form id="szRegisterForm" class="space-y-3">
+          <div>
+            <label class="block text-[9px] font-mono font-bold text-gray-400 mb-1" data-sz-id="NAMA / USERNAME" data-sz-en="NAME / USERNAME">NAMA / USERNAME</label>
+            <input type="text" id="szRegName" required placeholder="Masukkan nama Anda..." class="w-full px-3 py-2.5 rounded-xl bg-darkbg border border-panelborder focus:border-sky-400 text-xs text-white font-mono outline-none">
+          </div>
+
+          <div>
+            <label class="block text-[9px] font-mono font-bold text-gray-400 mb-1" data-sz-id="EMAIL AKTIF" data-sz-en="ACTIVE EMAIL">EMAIL AKTIF</label>
+            <input type="email" id="szRegEmail" required placeholder="nama@email.com" class="w-full px-3 py-2.5 rounded-xl bg-darkbg border border-panelborder focus:border-sky-400 text-xs text-white font-mono outline-none">
+          </div>
+
+          <div>
+            <label class="block text-[9px] font-mono font-bold text-gray-400 mb-1" data-sz-id="PILIH AKSES PAKET" data-sz-en="SELECT ACCESS PLAN">PILIH AKSES PAKET</label>
+            <select id="szRegPlan" class="w-full px-3 py-2.5 rounded-xl bg-darkbg border border-panelborder focus:border-sky-400 text-xs text-white font-mono outline-none">
+              <option value="TRIAL" data-sz-id="Free Trial Access (7 Hari • 2/hari - Gratis Langsung Aktif)" data-sz-en="Free Trial Access (7 Days • 2/day - Free Instant Active)">Free Trial Access (7 Hari • 2/hari - Gratis Langsung Aktif)</option>
+              <option value="WEEKLY" data-sz-id="Weekly Access (7 Hari • 15/hari - Rp 49.000)" data-sz-en="Weekly Access (7 Days • 15/day - IDR 49,000)">Weekly Access (7 Hari • 15/hari - Rp 49.000)</option>
+              <option value="MONTHLY" data-sz-id="Monthly Access (30 Hari • 30/hari - Rp 149.000)" data-sz-en="Monthly Access (30 Days • 30/day - IDR 149,000)">Monthly Access (30 Hari • 30/hari - Rp 149.000)</option>
+              <option value="LIFETIME" data-sz-id="Lifetime Access ∞ (Selamanya • Unlimited - Rp 399.000)" data-sz-en="Lifetime Access ∞ (Forever • Unlimited - IDR 399,000)">Lifetime Access ∞ (Selamanya • Unlimited - Rp 399.000)</option>
+            </select>
+          </div>
+
+          <button type="submit" class="w-full py-2.5 rounded-xl bg-gradient-to-r from-sky-500 to-blue-600 hover:from-sky-400 hover:to-blue-500 text-white font-mono font-extrabold text-xs tracking-wider shadow-lg transition" data-sz-id="DAFTAR & LANJUTKAN" data-sz-en="REGISTER & CONTINUE">
+            DAFTAR & LANJUTKAN
+          </button>
+        </form>
+
+        <!-- FORM LOGIN -->
+        <form id="szLoginForm" class="hidden space-y-3">
+          <div>
+            <label class="block text-[9px] font-mono font-bold text-gray-400 mb-1" data-sz-id="EMAIL TERDAFTAR / KODE ADMIN" data-sz-en="REGISTERED EMAIL / ADMIN CODE">EMAIL TERDAFTAR / KODE ADMIN</label>
+            <input type="text" id="szLoginInput" required placeholder="Masukkan email terdaftar atau kode admin..." class="w-full px-3 py-2.5 rounded-xl bg-darkbg border border-panelborder focus:border-sky-400 text-xs text-white font-mono outline-none">
+          </div>
+
+          <button type="submit" class="w-full py-2.5 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-600 hover:from-emerald-400 hover:to-teal-500 text-white font-mono font-extrabold text-xs tracking-wider shadow-lg transition" data-sz-id="MASUK SISTEM" data-sz-en="SIGN IN">
+            MASUK SISTEM
+          </button>
+        </form>
+      </div>
+    `;
+
+    document.body.appendChild(modal);
+
+    // Language pill click
+    modal.querySelector('#szInnerLangPill').addEventListener('click', (e) => {
+      const b = e.target.closest('[data-sz-lang]');
+      if (b) setLanguage(b.dataset.szLang);
+    });
+
+    // Tab switch
+    const regBtn = document.getElementById('szTabRegBtn');
+    const logBtn = document.getElementById('szTabLoginBtn');
+    const regForm = document.getElementById('szRegisterForm');
+    const logForm = document.getElementById('szLoginForm');
+    const alertBox = document.getElementById('szAuthAlert');
+
+    function setAuthTab(tab) {
+      alertBox.classList.add('hidden');
+      if (tab === 'LOGIN') {
+        logBtn.className = 'py-2 rounded-lg text-[10px] font-mono font-extrabold bg-emerald-500 text-black transition';
+        regBtn.className = 'py-2 rounded-lg text-[10px] font-mono font-extrabold text-gray-400 hover:text-white transition';
+        logForm.classList.remove('hidden');
+        regForm.classList.add('hidden');
+      } else {
+        regBtn.className = 'py-2 rounded-lg text-[10px] font-mono font-extrabold bg-sky-500 text-black transition';
+        logBtn.className = 'py-2 rounded-lg text-[10px] font-mono font-extrabold text-gray-400 hover:text-white transition';
+        regForm.classList.remove('hidden');
+        logForm.classList.add('hidden');
+      }
+    }
+
+    regBtn.addEventListener('click', () => setAuthTab('REGISTER'));
+    logBtn.addEventListener('click', () => setAuthTab('LOGIN'));
+    modal._setAuthTab = setAuthTab;
+
+    // Submit Register
+    regForm.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const lang = getLang();
+      const nameVal = (document.getElementById('szRegName').value || '').trim();
+      const emailVal = (document.getElementById('szRegEmail').value || '').trim().toLowerCase();
+      const chosenPlan = (document.getElementById('szRegPlan').value || 'TRIAL').toUpperCase();
+
+      if (!emailVal || !emailVal.includes('@')) {
+        alertBox.className = 'rounded-lg px-3 py-2 text-[10px] font-mono border border-red-500/40 bg-red-500/10 text-red-300';
+        alertBox.textContent = lang === 'en' ? 'Please enter a valid active email.' : 'Masukkan alamat email aktif yang valid.';
+        alertBox.classList.remove('hidden');
+        return;
+      }
+
+      if (chosenPlan === 'TRIAL') {
+        applyPlanToCurrentUser('TRIAL', emailVal, nameVal);
+        closeRegistrationModal();
+      } else {
+        // Aktifkan Trial dulu agar user punya profil & email tersimpan, lalu buka Modal Payment untuk paket pilihan
+        applyPlanToCurrentUser('TRIAL', emailVal, nameVal);
+        closeRegistrationModal();
+        openPaymentModal(chosenPlan);
+      }
+    });
+
+    // Submit Login
+    logForm.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const lang = getLang();
+      const rawVal = (document.getElementById('szLoginInput').value || '').trim();
+      const upperVal = rawVal.toUpperCase();
+      const lowerVal = rawVal.toLowerCase();
+
+      // Cek kode admin
+      if (ADMIN_CODES[upperVal]) {
+        const plan = ADMIN_CODES[upperVal];
+        const cur = getCurrentUser();
+        applyPlanToCurrentUser(plan, cur?.email || 'vip@signalz.app', cur?.name || 'VIP Trader');
+        closeRegistrationModal();
+        return;
+      }
+
+      const registry = getUsersRegistry();
+      if (lowerVal.includes('@') && registry[lowerVal]) {
+        saveUser(registry[lowerVal], registry);
+        switchHistoryForEmail(lowerVal);
+        refreshHomeQuotaUI();
+        closeRegistrationModal();
+        return;
+      }
+
+      alertBox.className = 'rounded-lg px-3 py-2 text-[10px] font-mono border border-amber-500/40 bg-amber-500/10 text-amber-300';
+      alertBox.textContent = lang === 'en'
+        ? 'Email not registered yet. Please register on the REGISTER tab first.'
+        : 'Email belum terdaftar. Silakan daftar terlebih dahulu di tab REGISTRASI.';
+      alertBox.classList.remove('hidden');
+    });
+  }
+
+  function openRegistrationModal(defaultTab = 'REGISTER') {
+    ensureRegistrationModalDOM();
+    const modal = document.getElementById('szAuthModal');
+    if (!modal) return;
+    if (modal._setAuthTab) modal._setAuthTab(defaultTab);
+    modal.classList.remove('hidden');
+    updateLangPillsUI(getLang());
+    applyFullTranslation(getLang());
+  }
+
+  function closeRegistrationModal() {
+    const modal = document.getElementById('szAuthModal');
+    if (modal) modal.classList.add('hidden');
+    // Sembunyikan juga native login overlay jika masih tampil
+    const nativeLogin = document.getElementById('loginView') || document.getElementById('loginScreen');
+    if (nativeLogin) nativeLogin.classList.add('hidden');
+  }
+
+  // =========================================================================
+  // 3. MODAL PAYMENT & AKTIVASI PAKET (#szPaymentModal)
+  // =========================================================================
+  let selectedPaymentPlan = 'MONTHLY';
+
+  function ensurePaymentModalDOM() {
+    if (document.getElementById('szPaymentModal')) return;
+
+    const modal = document.createElement('div');
+    modal.id = 'szPaymentModal';
+    modal.className = 'fixed inset-0 z-[9999] hidden flex items-center justify-center p-4';
+    modal.style.background = 'rgba(5, 7, 10, 0.92)';
+    modal.style.backdropFilter = 'blur(10px)';
+
+    modal.innerHTML = `
+      <div class="w-full max-w-md rounded-2xl border border-amber-500/40 bg-[#0b0f17] p-5 shadow-2xl relative space-y-3.5 max-h-[92vh] overflow-y-auto">
+        <div class="flex items-center justify-between gap-2 border-b border-panelborder pb-2.5">
+          <div>
+            <span class="text-[9px] font-mono font-extrabold text-amber-400 tracking-wider">SIGNAL Z PRO ACCESS</span>
+            <h3 class="text-sm font-black text-white" data-sz-id="Aktivasi & Pembayaran" data-sz-en="Activation & Payment">Aktivasi & Pembayaran</h3>
+          </div>
+          <div class="flex items-center gap-2">
+            <div id="szPayLangPill" style="display:inline-flex;align-items:center;background:rgba(5,7,10,0.9);border:1px solid rgba(56,189,248,0.4);border-radius:999px;padding:2px;gap:2px;">
+              <button type="button" data-sz-lang="id" style="font-size:9px;font-weight:800;padding:2px 6px;border-radius:999px;border:none;cursor:pointer;">ID</button>
+              <button type="button" data-sz-lang="en" style="font-size:9px;font-weight:800;padding:2px 6px;border-radius:999px;border:none;cursor:pointer;">EN</button>
+            </div>
+            <button type="button" id="szClosePayModalBtn" class="w-7 h-7 rounded-lg bg-darkbg border border-panelborder text-gray-400 hover:text-white font-bold text-sm flex items-center justify-center">×</button>
+          </div>
+        </div>
+
+        <div class="space-y-1.5">
+          <p class="text-[9px] font-mono font-bold text-gray-400" data-sz-id="1. PILIH PAKET UPGRADE:" data-sz-en="1. SELECT UPGRADE PACKAGE:">1. PILIH PAKET UPGRADE:</p>
+          <div class="grid grid-cols-3 gap-1.5" id="szPayPlanCards">
+            <button type="button" data-pay-plan="WEEKLY" class="p-2.5 rounded-xl border border-panelborder bg-darkbg text-left transition">
+              <p class="text-[9px] font-mono font-extrabold text-sky-400">WEEKLY</p>
+              <p class="text-[11px] font-black text-white mt-0.5">Rp 49rb</p>
+              <p class="text-[8px] font-mono text-gray-400 mt-0.5">7 Hari • 15/hr</p>
+            </button>
+            <button type="button" data-pay-plan="MONTHLY" class="p-2.5 rounded-xl border border-amber-500/50 bg-amber-500/15 text-left transition">
+              <p class="text-[9px] font-mono font-extrabold text-amber-400">MONTHLY</p>
+              <p class="text-[11px] font-black text-white mt-0.5">Rp 149rb</p>
+              <p class="text-[8px] font-mono text-gray-400 mt-0.5">30 Hari • 30/hr</p>
+            </button>
+            <button type="button" data-pay-plan="LIFETIME" class="p-2.5 rounded-xl border border-panelborder bg-darkbg text-left transition">
+              <p class="text-[9px] font-mono font-extrabold text-emerald-400">LIFETIME ∞</p>
+              <p class="text-[11px] font-black text-white mt-0.5">Rp 399rb</p>
+              <p class="text-[8px] font-mono text-gray-400 mt-0.5">Unlimited ∞</p>
+            </button>
+          </div>
+        </div>
+
+        <div class="rounded-xl bg-darkbg border border-panelborder p-3 space-y-1.5 text-[10px] font-mono">
+          <div class="flex justify-between">
+            <span class="text-gray-400" data-sz-id="Akun Terdaftar:" data-sz-en="Registered Account:">Akun Terdaftar:</span>
+            <span id="szPayUserEmail" class="text-white font-bold truncate max-w-[190px]">-</span>
+          </div>
+          <div class="flex justify-between">
+            <span class="text-gray-400" data-sz-id="Paket Dipilih:" data-sz-en="Selected Plan:">Paket Dipilih:</span>
+            <span id="szPayPlanSummary" class="text-amber-400 font-extrabold">MONTHLY (Rp 149.000)</span>
+          </div>
+          <div class="border-t border-panelborder/70 pt-1.5 mt-1.5 text-[9px] text-gray-300 leading-relaxed">
+            <p class="font-bold text-sky-400 mb-0.5" data-sz-id="Metode Pembayaran (QRIS / Transfer / E-Wallet):" data-sz-en="Payment Methods (QRIS / Bank Transfer / E-Wallet):">Metode Pembayaran (QRIS / Transfer / E-Wallet):</p>
+            <p data-sz-id="Klik tombol Konfirmasi WA Admin di bawah untuk mendapatkan nomor rekening / QRIS resmi & aktivasi instan." data-sz-en="Tap Confirm to Admin WA below to receive official QRIS / transfer details & instant activation.">Klik tombol Konfirmasi WA Admin di bawah untuk mendapatkan nomor rekening / QRIS resmi & aktivasi instan.</p>
+          </div>
+        </div>
+
+        <a id="szConfirmWaBtn" href="#" target="_blank" rel="noopener" class="w-full py-2.5 rounded-xl bg-gradient-to-r from-emerald-500 to-green-600 hover:from-emerald-400 hover:to-green-500 text-white font-mono font-extrabold text-xs tracking-wider shadow-lg flex items-center justify-center gap-2 transition">
+          <i class="fa-brands fa-whatsapp text-sm"></i>
+          <span data-sz-id="KONFIRMASI KE WA ADMIN" data-sz-en="CONFIRM TO ADMIN WA">KONFIRMASI KE WA ADMIN</span>
+        </a>
+
+        <div class="pt-2 border-t border-panelborder/80 space-y-2">
+          <label class="block text-[9px] font-mono font-bold text-gray-400" data-sz-id="SUDAH PUNYA KODE AKTIVASI?" data-sz-en="ALREADY HAVE AN ACTIVATION CODE?">SUDAH PUNYA KODE AKTIVASI?</label>
+          <div class="flex gap-1.5">
+            <input type="text" id="szActivationCodeInp" placeholder="Masukkan kode aktivasi dari admin..." class="flex-1 px-3 py-2 rounded-xl bg-darkbg border border-panelborder focus:border-sky-400 text-[10px] text-white font-mono outline-none">
+            <button type="button" id="szRedeemCodeBtn" class="px-3 py-2 rounded-xl bg-sky-500/20 border border-sky-500/40 text-sky-300 hover:bg-sky-500/30 font-mono font-extrabold text-[10px]" data-sz-id="AKTIFKAN" data-sz-en="ACTIVATE">AKTIFKAN</button>
+          </div>
+          <p id="szPayCodeFeedback" class="hidden text-[9.5px] font-mono"></p>
+        </div>
+      </div>
+    `;
+
+    document.body.appendChild(modal);
+
+    modal.querySelector('#szPayLangPill').addEventListener('click', (e) => {
+      const b = e.target.closest('[data-sz-lang]');
+      if (b) setLanguage(b.dataset.szLang);
+    });
+
+    document.getElementById('szClosePayModalBtn').addEventListener('click', () => {
+      modal.classList.add('hidden');
+    });
+
+    document.getElementById('szPayPlanCards').addEventListener('click', (e) => {
+      const cardBtn = e.target.closest('[data-pay-plan]');
+      if (!cardBtn) return;
+      selectedPaymentPlan = cardBtn.dataset.payPlan;
+      refreshPaymentModalUI();
+    });
+
+    document.getElementById('szRedeemCodeBtn').addEventListener('click', () => {
+      const lang = getLang();
+      const code = (document.getElementById('szActivationCodeInp').value || '').trim().toUpperCase();
+      const fb = document.getElementById('szPayCodeFeedback');
+      if (ADMIN_CODES[code]) {
+        const plan = ADMIN_CODES[code];
+        applyPlanToCurrentUser(plan);
+        fb.className = 'text-[9.5px] font-mono text-emerald-400';
+        fb.textContent = lang === 'en' ? `Activated ${plan} package successfully!` : `Paket ${plan} berhasil diaktifkan!`;
+        fb.classList.remove('hidden');
+        setTimeout(() => modal.classList.add('hidden'), 900);
+      } else {
+        fb.className = 'text-[9.5px] font-mono text-red-400';
+        fb.textContent = lang === 'en' ? 'Invalid activation code.' : 'Kode aktivasi tidak valid.';
+        fb.classList.remove('hidden');
+      }
+    });
+  }
+
+  function refreshPaymentModalUI() {
+    const user = getCurrentUser();
+    const lang = getLang();
+    const spec = PLAN_SPECS[selectedPaymentPlan] || PLAN_SPECS.MONTHLY;
+
+    const emailEl = document.getElementById('szPayUserEmail');
+    const sumEl = document.getElementById('szPayPlanSummary');
+    const waBtn = document.getElementById('szConfirmWaBtn');
+
+    if (emailEl) emailEl.textContent = user?.email || 'trader@signalz.app';
+    if (sumEl) sumEl.textContent = `${selectedPaymentPlan} (${spec.amount})`;
+
+    document.querySelectorAll('#szPayPlanCards [data-pay-plan]').forEach((btn) => {
+      const act = btn.dataset.payPlan === selectedPaymentPlan;
+      btn.className = act
+        ? 'p-2.5 rounded-xl border border-amber-400 bg-amber-500/20 text-left transition ring-1 ring-amber-400/50'
+        : 'p-2.5 rounded-xl border border-panelborder bg-darkbg hover:border-gray-600 text-left transition';
+    });
+
+    if (waBtn) {
+      const msg = lang === 'en'
+        ? `Hello Admin Alu Signal Z, I want to confirm payment & activation:\n• Name: ${user?.name || '-'}\n• Email: ${user?.email || '-'}\n• Package: ${selectedPaymentPlan} (${spec.amount})`
+        : `Halo Admin Alu Signal Z, saya ingin konfirmasi pembayaran & aktivasi paket:\n• Nama: ${user?.name || '-'}\n• Email: ${user?.email || '-'}\n• Paket: ${selectedPaymentPlan} (${spec.amount})`;
+      waBtn.href = `https://wa.me/${ADMIN_WA_NUMBER}?text=${encodeURIComponent(msg)}`;
+    }
+  }
+
+  function openPaymentModal(planKey = 'MONTHLY') {
+    if (PLAN_SPECS[planKey] && planKey !== 'TRIAL') {
+      selectedPaymentPlan = planKey;
+    }
+    ensurePaymentModalDOM();
+    const modal = document.getElementById('szPaymentModal');
+    if (!modal) return;
+    modal.classList.remove('hidden');
+    refreshPaymentModalUI();
+    updateLangPillsUI(getLang());
+    applyFullTranslation(getLang());
   }
 
   function hidePaymentModalImmediatelyIfLifetime() {
     const user = getCurrentUser();
     if (!user || user.plan !== 'LIFETIME') return;
     document.querySelectorAll('div[id*="modal" i], div[id*="upgrade" i], div[id*="pay" i], div[class*="fixed"]').forEach((el) => {
-      if (el.id === 'loginView' || el.id === 'loginScreen') return;
+      if (el.id === 'szPaymentModal' || el.id === 'szAuthModal') return;
       const txt = el.textContent || '';
       if (/Aktivasi\s*&\s*Pembayaran/i.test(txt) && /KONFIRMASI\s*KE\s*WA\s*ADMIN/i.test(txt)) {
         el.classList.add('hidden');
@@ -389,7 +718,7 @@
   }
 
   // =========================================================================
-  // 2. ISOLASI RIWAYAT PER EMAIL
+  // 4. ISOLASI RIWAYAT PER EMAIL
   // =========================================================================
   let currentHistoryEmail = null;
 
@@ -457,7 +786,7 @@
   }
 
   // =========================================================================
-  // 3. HOME QUOTA CARD (-/-) & SESSION AKTIF (SESI PASAR & KILL ZONE WIB)
+  // 5. HOME QUOTA CARD (-/-) & SESSION AKTIF (SESI PASAR & KILL ZONE WIB)
   // =========================================================================
   function getWIBParts() {
     const now = new Date();
@@ -481,7 +810,6 @@
     const paneHome = document.getElementById('pane-home');
     if (!paneHome) return;
 
-    // 1. Jika ada elemen bawaan Sesi Pasar / Kill Zone yang tersembunyi, tampilkan kembali
     let nativeSessionFound = false;
     Array.from(paneHome.querySelectorAll('div, section')).forEach((el) => {
       if (el.id === 'szHomeQuotaLuxuryCard' || el.id === 'szHomeActiveSessionCard') return;
@@ -493,7 +821,6 @@
       }
     });
 
-    // 2. Pastikan kartu Session Aktif WIB tersedia jika tidak ada panel bawaan yang aktif
     let sessionCard = document.getElementById('szHomeActiveSessionCard');
     if (nativeSessionFound) {
       if (sessionCard) sessionCard.style.display = 'none';
@@ -595,7 +922,6 @@
       paneHome.prepend(wrap);
     }
 
-    // Hanya sembunyikan banner Trial teks polos jika LIFETIME, JANGAN sembunyikan widget Session!
     Array.from(wrap.children).forEach((child) => {
       if (child.id === 'szHomeQuotaLuxuryCard' || child.id === 'szHomeActiveSessionCard') return;
       const txt = (child.textContent || '').toUpperCase();
@@ -615,10 +941,10 @@
     card.innerHTML = `
       <div class="flex flex-wrap items-center justify-between gap-2 border-b border-panelborder/80 pb-2">
         <div class="flex items-center gap-2 min-w-0">
-          <span id="szHomePlanBadge" class="text-[9px] font-mono font-extrabold px-2 py-0.5 rounded-md bg-amber-500/15 text-amber-400 border border-amber-500/35 tracking-wider">LIFETIME ∞</span>
-          <span id="szHomeEmailLabel" class="text-[9px] font-mono text-gray-400 truncate max-w-[150px]"></span>
+          <span id="szHomePlanBadge" class="text-[9px] font-mono font-extrabold px-2 py-0.5 rounded-md bg-sky-500/15 text-sky-400 border border-sky-500/35 tracking-wider">TRIAL ACCESS</span>
+          <span id="szHomeEmailLabel" class="text-[9px] font-mono text-gray-400 truncate max-w-[145px]"></span>
         </div>
-        <span id="szHomeCountdown" class="lux-cd-badge text-[9px]"><i class="fa-solid fa-infinity"></i> UNLIMITED</span>
+        <span id="szHomeCountdown" class="lux-cd-badge text-[9px]"><i class="fa-regular fa-clock"></i> 07d 00h</span>
       </div>
 
       <div class="grid grid-cols-3 gap-2">
@@ -647,14 +973,24 @@
         </div>
       </div>
 
-      <p id="szHomeQuotaFooter" class="text-[8px] font-mono text-gray-400 flex items-center gap-1.5"></p>
+      <div class="flex flex-wrap items-center justify-between gap-2 pt-1">
+        <p id="szHomeQuotaFooter" class="text-[8px] font-mono text-gray-400 flex items-center gap-1.5"></p>
+        <div class="flex items-center gap-1.5 shrink-0">
+          <button type="button" id="szOpenUpgradeBtn" class="text-[8.5px] font-mono font-extrabold px-2.5 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-500/40 transition" data-sz-id="UPGRADE / BAYAR" data-sz-en="UPGRADE / PAY">UPGRADE / BAYAR</button>
+          <button type="button" id="szSwitchAccountBtn" class="text-[8.5px] font-mono font-bold px-2 py-1 rounded-lg bg-darkbg hover:bg-gray-800 text-gray-300 border border-panelborder transition" data-sz-id="AKUN / DAFTAR" data-sz-en="ACCOUNT / REGISTER">AKUN / DAFTAR</button>
+        </div>
+      </div>
     `;
     wrap.prepend(card);
+
+    document.getElementById('szOpenUpgradeBtn').addEventListener('click', () => openPaymentModal('MONTHLY'));
+    document.getElementById('szSwitchAccountBtn').addEventListener('click', () => openRegistrationModal('REGISTER'));
   }
 
   function refreshHomeQuotaUI() {
     const user = getCurrentUser();
     const lang = getLang();
+    if (!user) return;
     const isLife = user.plan === 'LIFETIME';
 
     const planBadge = document.getElementById('szHomePlanBadge');
@@ -680,7 +1016,7 @@
     if (footerEl) {
       const msg = isLife
         ? (lang === 'id' ? 'Akses Tanpa Batas • Seluruh Fitur Aktif' : 'Unlimited Access • All Features Active')
-        : (lang === 'id' ? 'Reset harian pukul 00:00 WIB • Kuota SignalZ dipotong hanya saat entry trigger' : 'Daily reset at 00:00 WIB • SignalZ quota deducts only on entry trigger');
+        : (lang === 'id' ? 'Reset 00:00 WIB • Potong kuota hanya saat entry trigger' : 'Resets 00:00 WIB • Quota deducts only on entry trigger');
       footerEl.innerHTML = `<i class="fa-solid fa-shield-halved text-sky-400"></i><span>${msg}</span>`;
     }
 
@@ -709,7 +1045,7 @@
   }
 
   // =========================================================================
-  // 4. HELPER TINY (!) INFO & TRANSLASI GLOBAL
+  // 6. HELPER TINY (!) INFO & MULTI-BAHASA GLOBAL (ID / EN)
   // =========================================================================
   function createTinyInfoWidget(sectionKey, accentColor, copyMap) {
     const btn = document.createElement('button');
@@ -765,7 +1101,7 @@
     let node;
     while ((node = walker.nextNode())) {
       const parent = node.parentElement;
-      if (!parent || parent.closest('script, style, #szInnerLangPill, [data-sz-id]')) continue;
+      if (!parent || parent.closest('script, style, #szInnerLangPill, #szHeaderLangPill, #szPayLangPill, [data-sz-id]')) continue;
       const raw = node.nodeValue || '';
       const trimmed = raw.trim();
       if (!trimmed || trimmed.length < 2) continue;
@@ -786,42 +1122,31 @@
         if (lang === 'id' && ph.toLowerCase() === enPh.toLowerCase()) { inp.placeholder = idPh; break; }
       }
     });
-
-    const headerBtn = Array.from(document.querySelectorAll('#mainApp header button')).find((b) =>
-      /\b(ID|EN)\b/i.test((b.textContent || '').trim())
-    );
-    if (headerBtn) {
-      const w = document.createTreeWalker(headerBtn, NodeFilter.SHOW_TEXT, null);
-      let tNode;
-      while ((tNode = w.nextNode())) {
-        if (/^(ID|EN)$/i.test(tNode.nodeValue.trim())) {
-          tNode.nodeValue = tNode.nodeValue.replace(/ID|EN/i, lang.toUpperCase());
-        }
-      }
-    }
   }
 
-  function setLanguage(lang) {
-    const cleanLang = lang === 'en' ? 'en' : 'id';
-    localStorage.setItem('signalz_lang', cleanLang);
-    setCookie('sz_lang', cleanLang);
-    if (typeof window.setLang === 'function') {
-      try { window.setLang(cleanLang); } catch (e) {}
-    }
-    enhanceLoginCardPill();
-    refreshHomeQuotaUI();
-    ensureActiveSessionCardVisible();
-    applyFullTranslation(cleanLang);
-    window.dispatchEvent(new CustomEvent('sz:lang-changed', { detail: { lang: cleanLang } }));
+  function updateLangPillsUI(lang) {
+    ['#szInnerLangPill', '#szHeaderLangPill', '#szPayLangPill'].forEach((sel) => {
+      const pill = document.querySelector(sel);
+      if (!pill) return;
+      pill.querySelectorAll('[data-sz-lang]').forEach((b) => {
+        const act = b.dataset.szLang === lang;
+        b.style.background = act ? '#38bdf8' : 'transparent';
+        b.style.color = act ? '#05070a' : '#94a3b8';
+      });
+    });
   }
 
-  function hookHeaderLangButton() {
-    const btn = Array.from(document.querySelectorAll('#mainApp header button')).find((b) =>
-      /\b(ID|EN)\b/i.test((b.textContent || '').trim())
+  function ensureHeaderLangSwitcher() {
+    const header = document.querySelector('#mainApp header') || document.querySelector('header');
+    if (!header) return;
+
+    // Hook tombol bahasa bawaan jika ada
+    const nativeBtn = Array.from(header.querySelectorAll('button')).find((b) =>
+      !b.closest('#szHeaderLangPill') && /\b(ID|EN)\b/i.test((b.textContent || '').trim())
     );
-    if (btn && !btn.dataset.szLangHooked) {
-      btn.dataset.szLangHooked = '1';
-      btn.addEventListener(
+    if (nativeBtn && !nativeBtn.dataset.szLangHooked) {
+      nativeBtn.dataset.szLangHooked = '1';
+      nativeBtn.addEventListener(
         'click',
         (e) => {
           e.preventDefault();
@@ -831,26 +1156,12 @@
         true
       );
     }
-  }
 
-  function enhanceLoginCardPill() {
-    const loginOverlay = document.getElementById('loginView') || document.getElementById('loginScreen') || document.getElementById('authScreen');
-    if (!loginOverlay) return;
-
-    const card = Array.from(loginOverlay.querySelectorAll('div')).find((box) => {
-      if (box === loginOverlay) return false;
-      const rect = box.getBoundingClientRect();
-      return /Welcome,\s*Alu\s*Signal\s*Z/i.test(box.textContent || '') && !!box.querySelector('input') && rect.width > 240 && rect.width < window.innerWidth * 0.96;
-    });
-    if (!card) return;
-
-    const lang = getLang();
-    if (getComputedStyle(card).position === 'static') card.style.position = 'relative';
-
-    if (!card.querySelector('#szInnerLangPill')) {
+    // Jika tidak ada tombol bahasa bawaan yang terlihat, sisipkan pill ID | EN di header
+    if (!nativeBtn && !document.getElementById('szHeaderLangPill')) {
       const pill = document.createElement('div');
-      pill.id = 'szInnerLangPill';
-      pill.style.cssText = 'position:absolute;top:10px;right:10px;z-index:25;display:inline-flex;align-items:center;background:rgba(5,7,10,0.88);border:1px solid rgba(56,189,248,0.35);border-radius:999px;padding:2px;gap:2px;';
+      pill.id = 'szHeaderLangPill';
+      pill.style.cssText = 'display:inline-flex;align-items:center;background:rgba(5,7,10,0.88);border:1px solid rgba(56,189,248,0.4);border-radius:999px;padding:2px;gap:2px;margin-left:auto;';
       pill.innerHTML = `
         <button type="button" data-sz-lang="id" style="font-size:9px;font-weight:800;padding:2px 6px;border-radius:999px;border:none;cursor:pointer;line-height:1.2;">ID</button>
         <button type="button" data-sz-lang="en" style="font-size:9px;font-weight:800;padding:2px 6px;border-radius:999px;border:none;cursor:pointer;line-height:1.2;">EN</button>
@@ -859,14 +1170,25 @@
         const b = e.target.closest('[data-sz-lang]');
         if (b) setLanguage(b.dataset.szLang);
       });
-      card.appendChild(pill);
+      header.appendChild(pill);
     }
 
-    card.querySelectorAll('[data-sz-lang]').forEach((b) => {
-      const act = b.dataset.szLang === lang;
-      b.style.background = act ? '#38bdf8' : 'transparent';
-      b.style.color = act ? '#05070a' : '#94a3b8';
-    });
+    updateLangPillsUI(getLang());
+  }
+
+  function setLanguage(lang) {
+    const cleanLang = lang === 'en' ? 'en' : 'id';
+    localStorage.setItem('signalz_lang', cleanLang);
+    setCookie('sz_lang', cleanLang);
+    if (typeof window.setLang === 'function') {
+      try { window.setLang(cleanLang); } catch (e) {}
+    }
+    updateLangPillsUI(cleanLang);
+    refreshHomeQuotaUI();
+    refreshPaymentModalUI();
+    ensureActiveSessionCardVisible();
+    applyFullTranslation(cleanLang);
+    window.dispatchEvent(new CustomEvent('sz:lang-changed', { detail: { lang: cleanLang } }));
   }
 
   // Ekspor Core API untuk digunakan oleh signalz-fix, visionz-fix, botz-fix, & charting-fix
@@ -875,6 +1197,9 @@
     setLanguage,
     getCurrentUser,
     saveUser,
+    logoutCurrentUser,
+    openRegistrationModal,
+    openPaymentModal,
     syncLegacyAuthStorage,
     refreshHomeQuotaUI,
     switchHistoryForEmail,
@@ -888,12 +1213,19 @@
   };
 
   function bootAccessCore() {
+    ensureRegistrationModalDOM();
+    ensurePaymentModalDOM();
+    ensureHeaderLangSwitcher();
+
     const user = getCurrentUser();
-    if (user && user.email) switchHistoryForEmail(user.email);
-    hookLoginRegisterForms();
+    if (!user || !user.isRegistered) {
+      openRegistrationModal('REGISTER');
+    } else {
+      closeRegistrationModal();
+      if (user.email) switchHistoryForEmail(user.email);
+    }
+
     hidePaymentModalImmediatelyIfLifetime();
-    enhanceLoginCardPill();
-    hookHeaderLangButton();
     mountHomeQuotaCard();
     refreshHomeQuotaUI();
     ensureActiveSessionCardVisible();
@@ -902,10 +1234,8 @@
     setInterval(() => {
       const u = getCurrentUser();
       if (u && u.email) switchHistoryForEmail(u.email);
-      hookLoginRegisterForms();
       hidePaymentModalImmediatelyIfLifetime();
-      enhanceLoginCardPill();
-      hookHeaderLangButton();
+      ensureHeaderLangSwitcher();
       mountHomeQuotaCard();
       refreshHomeQuotaUI();
       ensureActiveSessionCardVisible();
