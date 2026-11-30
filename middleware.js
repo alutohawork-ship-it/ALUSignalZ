@@ -12,7 +12,8 @@ export function normalizePairSymbol(rawPair = 'XAUUSD') {
   return cleaned || 'XAUUSD';
 }
 
-// Urutan penting: ui-luxury-fix menyiapkan #pane-chart, lalu chart-markets-fix & chart-tab-fix;
+// Urutan penting: ui-luxury-fix menyiapkan #pane-home & #pane-chart,
+// lalu access-payment-fix memasang registrasi, kuota, payment, & admin panel luxury;
 // markets-fix.js tetap paling akhir khusus untuk tab Signal.
 const SCRIPTS = [
   'notif-fix.js',
@@ -25,6 +26,7 @@ const SCRIPTS = [
   'state-fix.js',
   'live-fx-fix.js',
   'ui-luxury-fix.js',
+  'access-payment-fix.js',
   'chart-markets-fix.js',
   'chart-tab-fix.js',
   'live-i18n.js',
