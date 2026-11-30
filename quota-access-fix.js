@@ -1,31 +1,38 @@
-// quota-access-fix.js — Luxury Quota (-/- SignalZ & Vision), Compact Language Badge Inside Login Card,
-// Built-in Self-Registration (ID/EN), Trigger-Only Deduction, & Browser Resume Sync
+// quota-access-fix.js — In-Place Bilingual Translation (No Duplicate Form),
+// Compact ID/EN Pill Inside Login Card, Luxury -/- Quota, Trigger-Only Deduction & Resume Sync
 (function () {
   if (window.__QUOTA_ACCESS_FIX_INIT__) return;
   window.__QUOTA_ACCESS_FIX_INIT__ = true;
 
   const DAY_MS = 24 * 60 * 60 * 1000;
   const PLAN_SPECS = {
-    TRIAL:   { days: 7,  sigMax: 2,  visMax: 2,  labelId: 'Free Trial — 7 Hari (2/2 Req/Hari)', labelEn: 'Free Trial — 7 Days (2/2 Req/Day)' },
-    WEEKLY:  { days: 7,  sigMax: 15, visMax: 15, labelId: 'Weekly Access — 7 Hari (15/15 Req)',  labelEn: 'Weekly Access — 7 Days (15/15 Req)' },
-    MONTHLY: { days: 30, sigMax: 30, visMax: 30, labelId: 'Monthly Access — 30 Hari (30/30 Req)', labelEn: 'Monthly Access — 30 Days (30/30 Req)' }
+    TRIAL:   { days: 7,  sigMax: 2,  visMax: 2 },
+    WEEKLY:  { days: 7,  sigMax: 15, visMax: 15 },
+    MONTHLY: { days: 30, sigMax: 30, visMax: 30 }
   };
 
-  const I18N = {
+  // Kamus terjemahan teks bawaan kartu Login & Registrasi (ID <-> EN)
+  const AUTH_TEXT_MAP = [
+    ['Silakan masukkan email terdaftar atau kode admin', 'Please enter your registered email or admin code'],
+    ['DAFTAR & LANJUTKAN', 'REGISTER & CONTINUE'],
+    ['MASUK SISTEM', 'SIGN IN'],
+    ['REGISTRASI', 'REGISTER'],
+    ['MASUK', 'LOGIN'],
+    ['NAMA / USERNAME', 'NAME / USERNAME'],
+    ['EMAIL AKTIF', 'ACTIVE EMAIL'],
+    ['PILIH AKSES PAKET', 'SELECT ACCESS PLAN'],
+    ['Free Trial Access (Gratis - Langsung Aktif)', 'Free Trial Access (Free - Instant Active)']
+  ];
+
+  const AUTH_PLACEHOLDER_MAP = [
+    ['Masukkan nama Anda...', 'Enter your name...'],
+    ['nama@email.com', 'name@email.com'],
+    ['Masukkan email terdaftar atau kode admin...', 'Enter registered email or admin code...'],
+    ['Email terdaftar atau kode admin', 'Registered email or admin code']
+  ];
+
+  const HUD_I18N = {
     id: {
-      welcomeSub: 'Silakan masukkan email terdaftar atau daftar akses baru',
-      tabLogin: 'MASUK / LOGIN',
-      tabRegister: 'DAFTAR / REGISTER',
-      accessLoginLbl: 'ACCESS LOGIN',
-      loginPlaceholder: 'Email terdaftar atau kode admin',
-      loginBtn: 'MASUK SISTEM',
-      regTitle: 'REGISTRASI AKSES BARU',
-      namePlaceholder: 'Nama Lengkap / Username',
-      emailPlaceholder: 'Alamat Email Aktif',
-      regBtn: 'DAFTAR & AKTIFKAN TRIAL',
-      regSuccess: 'Registrasi berhasil! Akun aktif.',
-      errEmpty: 'Harap isi nama dan alamat email yang valid.',
-      notRegAlert: 'Email belum terdaftar. Silakan klik tab DAFTAR / REGISTER di atas.',
       sigReq: 'SignalZ Request',
       visReq: 'Vision Request',
       expired: 'MASA AKTIF HABIS',
@@ -35,19 +42,6 @@
       planExpiredAlert: 'Masa aktif paket Anda telah berakhir. Silakan perpanjang akses.'
     },
     en: {
-      welcomeSub: 'Enter your registered email or sign up for new access',
-      tabLogin: 'SIGN IN / LOGIN',
-      tabRegister: 'REGISTER / SIGN UP',
-      accessLoginLbl: 'ACCESS LOGIN',
-      loginPlaceholder: 'Registered email or admin code',
-      loginBtn: 'SIGN IN SYSTEM',
-      regTitle: 'NEW ACCESS REGISTRATION',
-      namePlaceholder: 'Full Name / Username',
-      emailPlaceholder: 'Active Email Address',
-      regBtn: 'REGISTER & ACTIVATE TRIAL',
-      regSuccess: 'Registration successful! Account activated.',
-      errEmpty: 'Please enter a valid name and email address.',
-      notRegAlert: 'Email not registered. Please switch to REGISTER / SIGN UP tab above.',
       sigReq: 'SignalZ Request',
       visReq: 'Vision Request',
       expired: 'PACKAGE EXPIRED',
@@ -76,7 +70,7 @@
   }
 
   // =========================================================================
-  // 1. DATABASE USER PERSISTEN (TIDAK PERNAH HILANG SAAT KUOTA HARI KE-1 HABIS)
+  // 1. DATABASE USER PERSISTEN (AKUN TETAP TERDAFTAR SAAT KUOTA HARI KE-1 = 0)
   // =========================================================================
   function getUsersRegistry() {
     const reg = JSON.parse(localStorage.getItem('sz_users_registry') || '{}');
@@ -107,7 +101,6 @@
       registry[cleanEmail] = user;
       localStorage.setItem('sz_users_registry', JSON.stringify(registry));
 
-      // Sinkronkan juga ke key legacy agar kompatibel dengan access-payment-fix.js
       try {
         localStorage.setItem('alu_current_user', JSON.stringify(user));
         const legacyMap = JSON.parse(localStorage.getItem('alu_users') || '{}');
@@ -166,7 +159,7 @@
     user.expiresAt = Number.isFinite(user.expiresAt) ? user.expiresAt : (Date.now() + spec.days * DAY_MS);
     user.isRegistered = true;
 
-    // Sinkronkan Top-Up dari middleware.js jika ada
+    // Sinkronisasi Top-Up dari middleware.js
     const mwTopupTs = getCookie('sz_topup_ts');
     if (mwTopupTs && user.lastTopupTs !== mwTopupTs) {
       const mwSig = getCookie('sz_sig_quota');
@@ -186,7 +179,7 @@
       user.lastQuotaDate = getTodayWIB();
     }
 
-    // Reset otomatis pukul 00:00 WIB selama paket aktif
+    // Reset harian pukul 00:00 WIB selama masa aktif berlaku
     const todayWIB = getTodayWIB();
     if (user.lastQuotaDate !== todayWIB && Date.now() < user.expiresAt) {
       user.sigRemaining = user.sigMax;
@@ -199,7 +192,7 @@
   }
 
   // =========================================================================
-  // 2. KARTU LOGIN & REGISTRASI 2 BAHASA (TOMBOL BAHASA KECIL DI DALAM CARD)
+  // 2. TOMBOL BAHASA KECIL DI DALAM CARD LOGIN & TERJEMAHAN IN-PLACE (TANPA DOUBLE)
   // =========================================================================
   function findInnerLoginCard() {
     const loginOverlay = document.getElementById('loginView') ||
@@ -207,7 +200,6 @@
                          document.getElementById('authScreen');
     if (!loginOverlay) return null;
 
-    // Cari kotak kartu di dalam overlay yang memuat judul "Welcome, Alu Signal Z" atau tombol "MASUK SISTEM"
     const candidates = Array.from(loginOverlay.querySelectorAll('div'));
     for (const box of candidates) {
       if (box === loginOverlay) continue;
@@ -222,21 +214,77 @@
     return loginOverlay.firstElementChild || loginOverlay;
   }
 
-  function unlockDashboardWithUser(user) {
-    saveUser(user);
-    refreshQuotaUI();
+  function translateTextInPlace(card, lang) {
+    // 1. Terjemahkan text node tanpa merusak ikon <i> di dalam tombol
+    const walker = document.createTreeWalker(card, NodeFilter.SHOW_TEXT, null);
+    let node;
+    while ((node = walker.nextNode())) {
+      if (node.parentElement && node.parentElement.closest('#szInnerLangPill')) continue;
 
-    const loginOverlay = document.getElementById('loginView') ||
-                         document.getElementById('loginScreen') ||
-                         document.getElementById('authScreen');
-    const mainApp = document.getElementById('mainApp');
+      const raw = node.nodeValue || '';
+      const trimmed = raw.trim();
+      if (!trimmed) continue;
 
-    if (loginOverlay) loginOverlay.classList.add('hidden');
-    if (mainApp) mainApp.classList.remove('hidden');
+      if (!node.__szOrigValue) {
+        node.__szOrigValue = raw;
+      }
 
-    if (typeof window.luxSwitchTab === 'function') {
-      window.luxSwitchTab('home');
+      if (lang === 'id') {
+        node.nodeValue = node.__szOrigValue;
+      } else {
+        const origTrimmed = node.__szOrigValue.trim();
+        let translated = origTrimmed;
+        for (const [idStr, enStr] of AUTH_TEXT_MAP) {
+          if (origTrimmed.toUpperCase() === idStr.toUpperCase()) {
+            translated = enStr;
+            break;
+          }
+        }
+        if (translated !== origTrimmed) {
+          node.nodeValue = node.__szOrigValue.replace(origTrimmed, translated);
+        }
+      }
     }
+
+    // 2. Terjemahkan placeholder input secara langsung
+    card.querySelectorAll('input').forEach((inp) => {
+      if (!inp.dataset.szOrigPh && inp.placeholder) {
+        inp.dataset.szOrigPh = inp.placeholder;
+      }
+      const origPh = inp.dataset.szOrigPh || '';
+      if (!origPh) return;
+
+      if (lang === 'id') {
+        inp.placeholder = origPh;
+      } else {
+        let translatedPh = origPh;
+        for (const [idPh, enPh] of AUTH_PLACEHOLDER_MAP) {
+          if (origPh.toLowerCase() === idPh.toLowerCase()) {
+            translatedPh = enPh;
+            break;
+          }
+        }
+        inp.placeholder = translatedPh;
+      }
+    });
+
+    // 3. Terjemahkan opsi <select> paket secara langsung
+    card.querySelectorAll('option').forEach((opt) => {
+      if (!opt.dataset.szOrigOpt) {
+        opt.dataset.szOrigOpt = opt.textContent;
+      }
+      const origOpt = opt.dataset.szOrigOpt;
+      if (lang === 'id') {
+        opt.textContent = origOpt;
+      } else {
+        let enOpt = origOpt
+          .replace(/Gratis\s*-\s*Langsung\s*Aktif/gi, 'Free - Instant Active')
+          .replace(/Hari/gi, 'Days')
+          .replace(/Mingguan/gi, 'Weekly')
+          .replace(/Bulanan/gi, 'Monthly');
+        opt.textContent = enOpt;
+      }
+    });
   }
 
   function enhanceLoginCardUI() {
@@ -244,14 +292,12 @@
     if (!card) return;
 
     const lang = getLang();
-    const t = I18N[lang] || I18N.id;
 
-    // Pastikan card berposisi relative agar tombol bahasa kecil menempel rapi di pojok kanan atas DALAM card
     if (getComputedStyle(card).position === 'static') {
       card.style.position = 'relative';
     }
 
-    // 1. Tombol bahasa kecil di bagian dalam pojok kanan atas badge/card login
+    // Pasang tombol bahasa kecil (ID | EN) tepat di pojok kanan atas DALAM kartu login
     if (!card.querySelector('#szInnerLangPill')) {
       const pill = document.createElement('div');
       pill.id = 'szInnerLangPill';
@@ -259,10 +305,10 @@
         'position:absolute',
         'top:10px',
         'right:10px',
-        'z-index:20',
+        'z-index:25',
         'display:inline-flex',
         'align-items:center',
-        'background:rgba(5,7,10,0.85)',
+        'background:rgba(5,7,10,0.88)',
         'border:1px solid rgba(56,189,248,0.35)',
         'border-radius:999px',
         'padding:2px',
@@ -282,181 +328,47 @@
       card.appendChild(pill);
     }
 
-    // Update tampilan aktif tombol ID / EN kecil di dalam card
+    // Highlight tombol bahasa aktif
     card.querySelectorAll('[data-sz-lang]').forEach((btn) => {
       const isAct = btn.dataset.szLang === lang;
       btn.style.background = isAct ? '#38bdf8' : 'transparent';
       btn.style.color = isAct ? '#05070a' : '#94a3b8';
     });
 
-    // 2. Perbaiki teks subtitle & placeholder login (jangan tertimpa jadi "Nama Lengkap")
-    const loginInput = card.querySelector('input:not([data-sz-reg])');
-    if (loginInput) {
-      loginInput.placeholder = t.loginPlaceholder;
-    }
+    // Terjemahkan teks kartu login/registrasi bawaan secara in-place
+    translateTextInPlace(card, lang);
 
-    // 3. Tambahkan Switcher Tab (LOGIN | REGISTER) & Form Registrasi di dalam card jika belum ada
-    if (!card.querySelector('#szAuthTabSwitcher')) {
-      const accessLabelEl = Array.from(card.querySelectorAll('p, span, label, div')).find(
-        (el) => el.children.length === 0 && /ACCESS\s*LOGIN/i.test(el.textContent || '')
+    // Pastikan tombol Login bawaan tetap meloloskan akun yang sudah terdaftar meski kuota hari ke-1 habis
+    const loginBtn = Array.from(card.querySelectorAll('button')).find(
+      (b) => /MASUK\s*SISTEM|SIGN\s*IN/i.test(b.textContent || '')
+    );
+    if (loginBtn && !loginBtn.dataset.szPersistHooked) {
+      loginBtn.dataset.szPersistHooked = '1';
+      loginBtn.addEventListener(
+        'click',
+        (e) => {
+          const emailInp = card.querySelector('input[type="email"], input[type="text"]');
+          const emailVal = (emailInp?.value || '').trim().toLowerCase();
+          if (!emailVal) return;
+
+          const registry = getUsersRegistry();
+          if (registry[emailVal]) {
+            e.preventDefault();
+            e.stopImmediatePropagation();
+            saveUser(registry[emailVal], registry);
+            refreshQuotaUI();
+
+            const loginOverlay = document.getElementById('loginView') ||
+                                 document.getElementById('loginScreen') ||
+                                 document.getElementById('authScreen');
+            const mainApp = document.getElementById('mainApp');
+            if (loginOverlay) loginOverlay.classList.add('hidden');
+            if (mainApp) mainApp.classList.remove('hidden');
+            if (typeof window.luxSwitchTab === 'function') window.luxSwitchTab('home');
+          }
+        },
+        true
       );
-
-      // Bungkus form login bawaan agar bisa di-toggle dengan tab Registrasi
-      const loginSection = document.createElement('div');
-      loginSection.id = 'szBuiltInLoginWrap';
-
-      const nodesToMove = [];
-      let startCollecting = false;
-      Array.from(card.children).forEach((child) => {
-        if (child.id === 'szInnerLangPill' || child.classList.contains('alu-z-badge-logo')) return;
-        if (accessLabelEl && (child === accessLabelEl || child.contains(accessLabelEl))) {
-          startCollecting = true;
-        }
-        if (startCollecting) {
-          nodesToMove.push(child);
-        }
-      });
-
-      const tabBar = document.createElement('div');
-      tabBar.id = 'szAuthTabSwitcher';
-      tabBar.style.cssText = 'display:grid;grid-template-columns:1fr 1fr;gap:4px;background:#080b10;border:1px solid rgba(255,255,255,0.08);border-radius:10px;padding:3px;margin:10px 0 10px 0;';
-      tabBar.innerHTML = `
-        <button type="button" id="szShowLoginTabBtn" style="font-size:10px;font-weight:800;padding:6px 4px;border-radius:7px;border:none;cursor:pointer;transition:0.2s;">${t.tabLogin}</button>
-        <button type="button" id="szShowRegTabBtn" style="font-size:10px;font-weight:800;padding:6px 4px;border-radius:7px;border:none;cursor:pointer;transition:0.2s;">${t.tabRegister}</button>
-      `;
-
-      const regSection = document.createElement('div');
-      regSection.id = 'szBuiltInRegisterWrap';
-      regSection.style.cssText = 'display:none;flex-direction:column;gap:8px;text-align:left;margin-top:4px;';
-      regSection.innerHTML = `
-        <p id="szRegFormTitle" style="font-size:9px;font-weight:800;color:#38bdf8;letter-spacing:0.05em;margin:0;">${t.regTitle}</p>
-        <input type="text" id="szRegNameInp" data-sz-reg="1" placeholder="${t.namePlaceholder}"
-          style="width:100%;box-sizing:border-box;background:#080b10;border:1px solid rgba(255,255,255,0.12);border-radius:9px;padding:9px 11px;font-size:12px;color:#f8fafc;outline:none;">
-        <input type="email" id="szRegEmailInp" data-sz-reg="1" placeholder="${t.emailPlaceholder}"
-          style="width:100%;box-sizing:border-box;background:#080b10;border:1px solid rgba(255,255,255,0.12);border-radius:9px;padding:9px 11px;font-size:12px;color:#f8fafc;outline:none;">
-        <select id="szRegPlanSel" data-sz-reg="1"
-          style="width:100%;box-sizing:border-box;background:#080b10;border:1px solid rgba(56,189,248,0.35);border-radius:9px;padding:9px 10px;font-size:11px;font-weight:700;color:#f8fafc;outline:none;">
-          <option value="TRIAL">${lang === 'id' ? PLAN_SPECS.TRIAL.labelId : PLAN_SPECS.TRIAL.labelEn}</option>
-          <option value="WEEKLY">${lang === 'id' ? PLAN_SPECS.WEEKLY.labelId : PLAN_SPECS.WEEKLY.labelEn}</option>
-          <option value="MONTHLY">${lang === 'id' ? PLAN_SPECS.MONTHLY.labelId : PLAN_SPECS.MONTHLY.labelEn}</option>
-        </select>
-        <button type="button" id="szRegSubmitBtn"
-          style="width:100%;background:linear-gradient(135deg,#0ea5e9,#2563eb);color:#ffffff;font-weight:800;font-size:11px;padding:10px;border-radius:9px;border:none;cursor:pointer;letter-spacing:0.03em;box-shadow:0 4px 14px rgba(14,165,233,0.35);">
-          ${t.regBtn}
-        </button>
-      `;
-
-      if (nodesToMove.length > 0) {
-        card.insertBefore(tabBar, nodesToMove[0]);
-        card.insertBefore(loginSection, nodesToMove[0]);
-        nodesToMove.forEach((n) => loginSection.appendChild(n));
-        card.appendChild(regSection);
-      } else {
-        card.appendChild(tabBar);
-        card.appendChild(loginSection);
-        card.appendChild(regSection);
-      }
-
-      const btnLoginTab = document.getElementById('szShowLoginTabBtn');
-      const btnRegTab = document.getElementById('szShowRegTabBtn');
-
-      const switchAuthMode = (mode) => {
-        const isReg = mode === 'register';
-        loginSection.style.display = isReg ? 'none' : 'block';
-        regSection.style.display = isReg ? 'flex' : 'none';
-
-        btnLoginTab.style.background = !isReg ? '#38bdf8' : 'transparent';
-        btnLoginTab.style.color = !isReg ? '#05070a' : '#94a3b8';
-
-        btnRegTab.style.background = isReg ? '#38bdf8' : 'transparent';
-        btnRegTab.style.color = isReg ? '#05070a' : '#94a3b8';
-      };
-
-      switchAuthMode('login');
-      btnLoginTab.addEventListener('click', () => switchAuthMode('login'));
-      btnRegTab.addEventListener('click', () => switchAuthMode('register'));
-
-      // Proses Submit Registrasi Mandiri
-      document.getElementById('szRegSubmitBtn').addEventListener('click', () => {
-        const curLang = getLang();
-        const curT = I18N[curLang] || I18N.id;
-        const nameVal = (document.getElementById('szRegNameInp')?.value || '').trim();
-        const emailVal = (document.getElementById('szRegEmailInp')?.value || '').trim().toLowerCase();
-        const planVal = (document.getElementById('szRegPlanSel')?.value || 'TRIAL').toUpperCase();
-
-        if (!nameVal || !emailVal || !emailVal.includes('@')) {
-          alert(curT.errEmpty);
-          return;
-        }
-
-        const registry = getUsersRegistry();
-        const spec = PLAN_SPECS[planVal] || PLAN_SPECS.TRIAL;
-
-        // Jika email sudah pernah daftar sebelumnya, pertahankan data & sisa kuotanya
-        let user = registry[emailVal];
-        if (!user) {
-          user = {
-            email: emailVal,
-            name: nameVal,
-            plan: planVal,
-            sigMax: spec.sigMax,
-            visMax: spec.visMax,
-            sigRemaining: spec.sigMax,
-            visRemaining: spec.visMax,
-            expiresAt: Date.now() + spec.days * DAY_MS,
-            lastQuotaDate: getTodayWIB(),
-            isRegistered: true
-          };
-        }
-
-        unlockDashboardWithUser(user);
-      });
-
-      // Hook tombol Login bawaan agar akun terdaftar tetap bisa masuk meski kuota hari ke-1 sudah 0/2
-      const origLoginBtn = Array.from(loginSection.querySelectorAll('button')).find(
-        (b) => /MASUK|LOGIN|SIGN\s*IN/i.test(b.textContent || '')
-      );
-      if (origLoginBtn && !origLoginBtn.dataset.szLoginHooked) {
-        origLoginBtn.dataset.szLoginHooked = '1';
-        origLoginBtn.addEventListener(
-          'click',
-          (e) => {
-            const inp = loginSection.querySelector('input');
-            const rawVal = (inp?.value || '').trim().toLowerCase();
-            if (!rawVal) return;
-
-            const registry = getUsersRegistry();
-            if (registry[rawVal]) {
-              e.preventDefault();
-              e.stopImmediatePropagation();
-              unlockDashboardWithUser(registry[rawVal]);
-            }
-          },
-          true
-        );
-      }
-    }
-
-    // Perbarui label tab & form registrasi saat bahasa diganti (ID <-> EN)
-    const btnLoginTab = document.getElementById('szShowLoginTabBtn');
-    const btnRegTab = document.getElementById('szShowRegTabBtn');
-    const regTitle = document.getElementById('szRegFormTitle');
-    const regName = document.getElementById('szRegNameInp');
-    const regEmail = document.getElementById('szRegEmailInp');
-    const regPlan = document.getElementById('szRegPlanSel');
-    const regSubmit = document.getElementById('szRegSubmitBtn');
-
-    if (btnLoginTab) btnLoginTab.textContent = t.tabLogin;
-    if (btnRegTab) btnRegTab.textContent = t.tabRegister;
-    if (regTitle) regTitle.textContent = t.regTitle;
-    if (regName) regName.placeholder = t.namePlaceholder;
-    if (regEmail) regEmail.placeholder = t.emailPlaceholder;
-    if (regSubmit) regSubmit.textContent = t.regBtn;
-    if (regPlan) {
-      Array.from(regPlan.options).forEach((opt) => {
-        const sp = PLAN_SPECS[opt.value];
-        if (sp) opt.textContent = lang === 'id' ? sp.labelId : sp.labelEn;
-      });
     }
   }
 
@@ -543,7 +455,7 @@
   function refreshQuotaUI() {
     const user = getCurrentUser();
     const lang = getLang();
-    const t = I18N[lang] || I18N.id;
+    const t = HUD_I18N[lang] || HUD_I18N.id;
 
     const planBadge = document.getElementById('szPlanBadge');
     const sigVal = document.getElementById('szSigQuotaVal');
@@ -578,7 +490,7 @@
   function updateCountdown() {
     const user = getCurrentUser();
     const lang = getLang();
-    const t = I18N[lang] || I18N.id;
+    const t = HUD_I18N[lang] || HUD_I18N.id;
     const badge = document.getElementById('szCountdownBadge');
     if (!badge) return;
 
@@ -806,7 +718,7 @@
         function (e) {
           const user = getCurrentUser();
           const lang = getLang();
-          const t = I18N[lang] || I18N.id;
+          const t = HUD_I18N[lang] || HUD_I18N.id;
           const marketVal = (document.getElementById('marketSelect')?.value || '').toUpperCase();
 
           if (Date.now() >= user.expiresAt) {
