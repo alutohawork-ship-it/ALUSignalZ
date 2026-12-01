@@ -22,7 +22,7 @@ import { monitorLTFStructure, calculatePreciseSL, LTF_TF } from '../lib/ltf-dyna
 import { renderSignalChart } from '../lib/chart-render.js';
 
 export const config = { maxDuration: 60 };
-const VERSION = 'v225';
+const VERSION = 'v226';
 const HYBRID = process.env.HYBRID_VISION !== '0';
 const TL_BASE = 'https://api.tickerlayer.com';
 const AI_BASE = (process.env.QWEN_BASE_URL || process.env.OPENAI_BASE_URL || 'https://api.gutsai.id/v1').replace(/\/+$/, '');
@@ -428,7 +428,7 @@ function sigOf(p, ctx, style) {
     tp1: nf(tps[0]), tp2: nf(tps[1]), tp3: nf(tps[2]), tp4: null, tp5: null,
     tpCount: 3, tpMode: p.tpMode || 'RISK_R',
     invalidLevel: isNum(p.invalidLevel) ? f(p.invalidLevel) : null,
-    zone: null,
+    zone: p.zone ? { min: f(p.entry), max: f(p.entry), label: p.zone.kind } : null,
     zoneMode: 'single',
     entryPrice: f(p.entry),
     zoneLabel: p.zone ? p.zone.kind : '',
@@ -532,7 +532,7 @@ async function aiVisionImg(sys, text, dataUrl, ms) {
   return null;
 }
 
-const SYS_HYB = `Anda analis trading XAUUSD/BTCUSD membaca gambar chart 3 panel bertumpuk (HTF/MTF/LTF) dengan gridline harga ber-label, zona transparan, dan garis kolam likuiditas ber-label. Keluarkan SATU sinyal.
+const SYS_HYB = `Anda analis trading XAUUSD/BTCUSD membaca gambar chart 3 panel bertumpuk (HTF/MTF/LTF) dengan gridline harga ber-label, zona transparan, dan garis kolam likuiditas ber-label. Keluarkan SATU sinyal. Fakta engine (skenario dan LTF dinamis) diberikan di pesan; jangan bertentangan dengannya tanpa alasan visual yang jelas.
 ATURAN:
 1. Wajib pilih BUY atau SELL (dilarang HOLD/WAIT). Choppy/tipis → tetap pilih, conviction LOW.
 2. NOW hanya bila momentum LTF SEARAH dan harga di titik reaksi; selain itu LIMIT di tepi zona (kuartil terjauh dari SL) agar SL dekat dan R:R layak.
@@ -618,6 +618,8 @@ async function reasonManual(f) {
     const mk = en => {
       const L = ['[' + f.symbol + ' · ' + f.style + ' · ' + (f.scenarioName || '') + ']'];
       (f.tfSummary || []).forEach(s => L.push('• ' + s));
+      if (f.scenarioName) L.push('• Skenario: ' + f.scenarioName + ' — ' + (f.scenarioWhy || ''));
+      if (f.ltfPhase) L.push('• LTF: ' + f.ltfPhase + ' (' + f.ltfConfidence + '/100) — ' + (f.ltfReason || ''));
       L.push('• Entry: ' + f.signal + ' ' + (f.orderType === 'MARKET' ? 'NOW' : 'LIMIT') + ' @ ' + f.entry + ' — ' + (f.orderReason || ''));
       L.push('• SL: ' + f.sl + ' (' + f.riskPips + ' pip) · TP: ' + tpList);
       L.push('• Conviction: ' + f.conviction + '/100 ' + f.convictionLevel + ' · Risk ' + f.riskMultiplier + 'x · Prob ' + f.probability);
@@ -716,7 +718,7 @@ async function runManual(ctx, d, style) {
 
   const ltfMonRows0 = cl[LTF_TF[style] || role.ltf] || ltfRows;
   const healthOf = ddir => {
-    const mon = monitorLTFStructure(ltfMonRows0, ddir, ctx, style);
+    const mon = monitorLTFStructure(ltfMonRows0, ddir, chosen && chosen.z ? { lo: chosen.z.lo, hi: chosen.z.hi } : null, style);
     let h = mon.confidence;
     if (lt.dir === ddir) h += 15;
     if (it.dir === ddir) h += 10;
@@ -860,7 +862,7 @@ async function runManual(ctx, d, style) {
         });
       } catch (e) { lastVision = { status: 'render-error', err: String(e.message || e).slice(0, 200) }; }
       if (img) {
-        const text = 'Aset ' + ctx.symbol + ', gaya ' + style + '. Harga live ' + ctx.f(ctx.price) + '. Sesi ' + sess.key + ' (' + sess.wib + ') liq ' + sess.liq + 'x. ATR ' + slRef.atrTf.toUpperCase() + ' ' + ctx.dp(atrUse / ctx.pip) + ' pip. Gambar: 3 panel bertumpuk HTF/MTF/LTF, gridline harga ber-label, zona = kotak transparan, kolam = garis putus ber-label. Tentukan SATU sinyal sesuai aturan.';
+        const text = 'Aset ' + ctx.symbol + ', gaya ' + style + '. Harga live ' + ctx.f(ctx.price) + '. Sesi ' + sess.key + ' (' + sess.wib + ') liq ' + sess.liq + 'x. ATR ' + slRef.atrTf.toUpperCase() + ' ' + ctx.dp(atrUse / ctx.pip) + ' pip. Gambar: 3 panel bertumpuk HTF/MTF/LTF, gridline harga ber-label, zona = kotak transparan, kolam = garis putus ber-label. Skenario engine: ' + scenario.name + ' (' + scenario.why + '). LTF dinamis: fase ' + mon0.phase + ', confidence ' + mon0.confidence + '/100 (' + mon0.reason + '). Tentukan SATU sinyal sesuai aturan; bila tidak ada alasan kuat lain, pilih setup yang selaras dengan skenario engine dan LTF di atas.';
         let raw = await aiVisionImg(SYS_HYB, text, img, 25000);
         hybrid = guardVision(raw, ctx, style, b, ctx.price, sess);
         if (!hybrid && raw) {
@@ -958,6 +960,7 @@ async function runManual(ctx, d, style) {
     entry: s.entry, sl: s.sl, tp1: s.tp1, tp2: s.tp2, tp3: s.tp3, tp4: null, tp5: null,
     tpCount: 3, tpMode: s.tpMode, riskPips: s.riskPips, invalidLevel: s.invalidLevel,
     setup: setupType.type, scenarioName: scenario.name, scenarioWhy: scenario.why, scenarioId: scenario.id,
+    ltfConfidence: mon0.confidence, ltfPhase: mon0.phase, ltfReason: mon0.reason,
     orderReason: p.orderReason, tfSummary,
     conviction: p.conviction, convictionLevel: s.convictionLevel, probability: s.probability, riskMultiplier: s.riskMultiplier,
     session: sess.key, sessionWib: sess.wib, sessionLiq: sess.liq, volRegime: vol.regime,
@@ -1121,7 +1124,7 @@ async function handleVision(body, lang, res) {
     zoneMode: 'single', entryPrice: entry,
     riskPips: Math.round((risk / pip) * pipScaleOf(sym)), pipDisplayScale: pipScaleOf(sym),
     tpHits: [], tpHitCount: 0, maxTpHit: 0, be: false, slBe: null,
-    zone: null,
+    zone: { min: entry, max: entry, label: (j.zone || 'Entry') + ' ' + entry },
     reason: lang === 'en' ? ren : rid, reasons: { id: rid, en: ren },
     reasonSource: 'AI', aiReasoning: true,
     createdAt: Date.now(), lastTickAt: Date.now(), filledAt: isLimit ? null : Date.now(),
