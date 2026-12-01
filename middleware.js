@@ -1,4 +1,4 @@
-// middleware.js — v12: mode aman + Chart-Z (chart-markets-fix, chart-tab-fix, chart-indicators-ai).
+// middleware.js — v13: v12 + penggantian kartu entry tunggal (HTML_PATCHES) tanpa mengubah index.
 // Syarat: paket_candles_v13 sudah dideploy. ws-auth-sync-fix & quota-access-fix tetap tidak dimuat.
 // chart-indicators-ai: tombol AI akan gagal sampai /api/qwen-strategy dibuat; overlay indikator tetap jalan.
 export const config = { matcher: ['/'] };
@@ -26,11 +26,36 @@ const SCRIPTS = [
   'chart-indicators-ai.js',
 ];
 
+// Penggantian teks pada index.html yang sudah terpasang (tanpa mengubah file index).
+// Hanya diterapkan bila teks asli cocok persis dan unik; kalau tidak, dilewati.
+const HTML_PATCHES = [
+  {
+    name: 'kartu-entry-tunggal',
+    from: "    setTxt('cardZone', t.zone ? fmt(t.zone.min) + ' - ' + fmt(t.zone.max) : fmt(t.entry));",
+    to: "    setTxt('cardZone', fmt(t.entry));",
+  },
+  {
+    name: 'riwayat-entry-tunggal',
+    from: "    const z = t.zone ? fmt(t.zone.min) + ' \u2013 ' + fmt(t.zone.max) : '--';\n    return { main: `ZONA ${z} \u00b7 entry ${fmt(t.entry)}`,",
+    to: "    return { main: `ENTRY ${fmt(t.entry)}`,",
+  },
+];
+
+function applyHtmlPatches(html) {
+  const applied = [];
+  for (const p of HTML_PATCHES) {
+    const n = html.split(p.from).length - 1;
+    if (n === 1) { html = html.replace(p.from, () => p.to); applied.push(p.name); }
+  }
+  return { html, applied };
+}
+
 export default async function middleware(request) {
   const res = await fetch(new URL('/index.html', request.url));
   const type = res.headers.get('content-type') || '';
   if (!type.includes('text/html')) return res;
   let html = await res.text();
+  html = applyHtmlPatches(html).html;
   const add = SCRIPTS.filter(f => !html.includes(f)).map(f => '<script src="/' + f + '"></script>').join('\n');
   if (add) html = html.replace('</body>', add + '\n</body>');
   return new Response(html, {
