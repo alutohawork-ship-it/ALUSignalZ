@@ -1,7 +1,8 @@
-// api/generate.js — v235
-// Perbaikan v235:
-//  - Request Signal Z (memiliki symbol pair / candles) selalu masuk ke mesin struktur utama walau frontend masih mengirim canvas images.
-//  - handleVision dikalibrasi dengan pairSpec + planTPs + auto-clamp entry + retry, sehingga tidak lagi jatuh ke STANDBY.
+// api/generate.js — v236
+// Perbaikan v236:
+//  - Signal Z selalu merender chart 3 panel (lib/chart-render.js) dan mengirimnya ke Vision AI (gpt-6-luna).
+//  - VIS_BASE, VIS_MODELS (gpt-6-luna / gpt-luna), dan VIS_KEYS dipisah agar tidak bentrok dengan endpoint Qwen.
+//  - Anti-STANDBY: output wajib BUY atau SELL dengan entry/SL/TP terkalibrasi.
 
 import { checkAccess, markTrialBotUsed } from '../lib/access.js';
 import { planBot } from '../lib/bot-ict.js';
@@ -17,14 +18,18 @@ import { monitorLTFStructure, calculateStructuralSL, LTF_TF } from '../lib/ltf-d
 import { renderSignalChart } from '../lib/chart-render.js';
 
 export const config = { maxDuration: 60 };
-const VERSION = 'v235';
+const VERSION = 'v236';
 const HYBRID = process.env.HYBRID_VISION !== '0';
 const TL_BASE = 'https://api.tickerlayer.com';
+
 const AI_BASE = (process.env.QWEN_BASE_URL || process.env.OPENAI_BASE_URL || 'https://api.gutsai.id/v1').replace(/\/+$/, '');
 const AI_KEYS = [process.env.QWEN_MANUAL_API_KEY, process.env.QWEN_API_KEY, process.env.QWEN_API_KEY_2, process.env.OPENAI_API_KEY].filter(Boolean);
 const AI_MODELS = [process.env.QWEN_MANUAL_MODEL || 'qwen-4-max', process.env.QWEN_MODEL || 'deepseek-v4-flash'];
-const VIS_MODEL = process.env.AI_VISION_MODEL || 'gpt-6-luna';
-const VIS_KEY = process.env.OPENAI_API_KEY || AI_KEYS[0] || '';
+
+const VIS_BASE = (process.env.VISION_BASE_URL || process.env.OPENAI_BASE_URL || process.env.QWEN_BASE_URL || 'https://api.gutsai.id/v1').replace(/\/+$/, '');
+const VIS_MODELS = [process.env.AI_VISION_MODEL, process.env.OPENAI_VISION_MODEL, 'gpt-6-luna', 'gpt-luna'].filter((v, i, a) => v && a.indexOf(v) === i);
+const VIS_KEYS = [process.env.VISION_API_KEY, process.env.OPENAI_API_KEY, ...AI_KEYS].filter((v, i, a) => v && a.indexOf(v) === i);
+
 const TL_KEYS = ['TICKERLAYER_API_KEY', ...Array.from({ length: 19 }, (_, i) => 'TICKERLAYER_API_KEY_' + (i + 1))].map(n => process.env[n] || '').filter(Boolean);
 
 const DEC = { XAUUSD: 2, XAGUSD: 3, BTCUSD: 2, ETHUSD: 2, SOLUSD: 2, XRPUSD: 4, BNBUSD: 2, DXY: 2, US30: 2, NAS100: 2, SPX500: 2, GER40: 2, UK100: 2, JPN225: 0, EURUSD: 5, GBPUSD: 5, USDJPY: 3, GBPJPY: 3, AUDUSD: 5, USDCAD: 5, USDCHF: 5, NZDUSD: 5 };
@@ -67,7 +72,7 @@ const cache = new Map();
 const outcomes = new Map();
 const stories = new Map();
 const visionCache = new Map();
-let lastVision = { status: 'idle', err: '' };
+let lastVision = { status: 'idle', err: '', model: VIS_MODELS[0] || 'gpt-6-luna' };
 const isNum = v => v !== null && v !== undefined && v !== '' && Number.isFinite(Number(v));
 const num = (v, f = 0) => (isNum(v) ? Number(v) : f);
 const tsMs = t => (t < 1e12 ? t * 1000 : t);
@@ -461,6 +466,7 @@ function sigOf(p, ctx, style) {
     cancelDistPips: p.cancelDistPips || 55,
     hybrid: !!p.hybrid,
     visionStatus: p.visionStatus || 'rule',
+    visionModel: p.visionModel || null,
     forced: !!p.forced, symbol: ctx.symbol, style, role: 'main',
     createdAt: Date.now(), lastTickAt: Date.now(),
     filledAt: p.type === 'MARKET' ? Date.now() : null,
@@ -524,38 +530,58 @@ async function aiJson(sys, obj, ms) {
 }
 
 async function aiVisionImg(sys, text, dataUrl, ms) {
-  if (!VIS_KEY) { lastVision = { status: 'no-key', err: 'VIS_KEY kosong' }; return null; }
+  if (!VIS_KEYS.length) { lastVision = { status: 'no-key', err: 'VIS_KEY kosong', model: VIS_MODELS[0] || 'gpt-6-luna' }; return null; }
   const msgs = [
     { role: 'system', content: sys },
     { role: 'user', content: [{ type: 'text', text }, { type: 'image_url', image_url: { url: dataUrl } }] },
   ];
-  const bodies = [
-    { model: VIS_MODEL, max_completion_tokens: 900, temperature: 0, messages: msgs },
-    { model: VIS_MODEL, max_tokens: 900, temperature: 0, messages: msgs },
-  ];
-  for (const body of bodies) {
-    try {
-      const r = await httpJson(AI_BASE + '/chat/completions', {
-        method: 'POST',
-        headers: { Authorization: 'Bearer ' + VIS_KEY, 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
-      }, ms);
-      if (!r || !r.ok) { lastVision = { status: 'http-' + (r ? r.status : 'fail'), err: String((r && r.text) || '').slice(0, 200) }; continue; }
-      let txt = String(r.data?.choices?.[0]?.message?.content || '');
-      txt = txt.replace(/```(?:json)?/gi, '').replace(/```/g, '');
-      const a = txt.indexOf('{'), b = txt.lastIndexOf('}');
-      if (a >= 0 && b > a) {
-        try { const j = JSON.parse(txt.slice(a, b + 1)); lastVision = { status: 'ok', err: '' }; return j; } catch {}
+  const end = Date.now() + ms;
+  for (const model of VIS_MODELS) {
+    for (const key of VIS_KEYS.slice(0, 2)) {
+      const left = end - Date.now();
+      if (left < 3000) return null;
+      const bodies = [
+        { model, max_completion_tokens: 1000, temperature: 0, messages: msgs },
+        { model, max_tokens: 1000, temperature: 0, messages: msgs },
+      ];
+      for (const body of bodies) {
+        const rem = end - Date.now();
+        if (rem < 2500) break;
+        try {
+          const r = await httpJson(VIS_BASE + '/chat/completions', {
+            method: 'POST',
+            headers: { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json' },
+            body: JSON.stringify(body),
+          }, Math.min(20000, rem));
+          if (!r || !r.ok) {
+            lastVision = { status: 'http-' + (r ? r.status : 'fail'), err: String((r && r.text) || '').slice(0, 200), model };
+            if (r && (r.status === 401 || r.status === 404)) break;
+            continue;
+          }
+          let txt = String(r.data?.choices?.[0]?.message?.content || '');
+          txt = txt.replace(/```(?:json)?/gi, '').replace(/```/g, '');
+          const a = txt.indexOf('{'), b = txt.lastIndexOf('}');
+          if (a >= 0 && b > a) {
+            try {
+              const j = JSON.parse(txt.slice(a, b + 1));
+              j._model = model;
+              lastVision = { status: 'ok', err: '', model };
+              return j;
+            } catch {}
+          }
+          lastVision = { status: 'parse', err: txt.slice(0, 200), model };
+        } catch (e) {
+          lastVision = { status: 'throw', err: String(e.message || e).slice(0, 200), model };
+        }
       }
-      lastVision = { status: 'parse', err: txt.slice(0, 200) };
-    } catch (e) { lastVision = { status: 'throw', err: String(e.message || e).slice(0, 200) }; }
+    }
   }
   return null;
 }
 
-const SYS_HYB = `Anda analis trading XAUUSD/Forex/Crypto membaca gambar chart 3 panel bertumpuk (HTF/MTF/LTF) dengan gridline harga ber-label, zona transparan, dan garis kolam likuiditas ber-label. Keluarkan SATU sinyal. Fakta engine (skenario dan LTF dinamis) diberikan di pesan; jangan melawan arah struktur utama tanpa alasan visual yang kuat.
+const SYS_HYB = `Anda analis trading XAUUSD/Forex/Crypto membaca gambar chart 3 panel bertumpuk (HTF/MTF/LTF) dengan gridline harga ber-label, zona DEM/SUP transparan, dan garis kolam likuiditas (BSL/SSL) ber-label. Keluarkan SATU sinyal. Fakta engine (skenario dan LTF dinamis) diberikan di pesan; selaraskan dengan struktur dominan kecuali visual menunjukkan sweep/reversal jelas.
 ATURAN:
-1. Wajib pilih BUY atau SELL (dilarang HOLD/WAIT). Choppy/tipis → tetap pilih, conviction LOW.
+1. Wajib pilih BUY atau SELL (dilarang HOLD/WAIT/NONE). Choppy/tipis → tetap pilih, conviction LOW.
 2. NOW hanya bila momentum LTF SEARAH dan harga di titik reaksi; selain itu LIMIT di tepi zona agar SL dekat dan R:R layak.
 3. Baca level entry & SL PRESISI dari label gridline/zona. SL tepat di balik invalidasi struktur terdekat (swing/zona) + buffer sweep.
 4. Klasifikasi setup: Supply & Demand | Reversal | Kontinuitas | Fakeout/Trap | Retest BOS | Ranging Edge | Struktur Belum Jelas.
@@ -564,13 +590,13 @@ ATURAN:
 Balas HANYA JSON: {"signal":"BUY|SELL","orderType":"NOW|LIMIT","entry":0,"sl":0,"zoneLow":0,"zoneHigh":0,"setup":"...","conviction":0,"perPanel":["HTF: ...","MTF: ...","LTF: ..."],"reason":"2-3 kalimat ID","reasonEn":"2-3 kalimat EN"}`;
 
 function guardVision(v, ctx, style, spec, live, sess) {
-  if (!v || typeof v !== 'object') { lastVision = { status: 'empty', err: 'jawaban vision kosong' }; return null; }
+  if (!v || typeof v !== 'object') { lastVision = { ...lastVision, status: 'empty', err: 'jawaban vision kosong' }; return null; }
   const sg = String(v.signal || '').toUpperCase();
-  if (sg !== 'BUY' && sg !== 'SELL') { lastVision = { status: 'guard', err: 'signal=' + sg }; return null; }
+  if (sg !== 'BUY' && sg !== 'SELL') { lastVision = { ...lastVision, status: 'guard', err: 'signal=' + sg }; return null; }
   const dir = sg === 'BUY' ? 1 : -1;
   let entry = Number(v.entry), sl = Number(v.sl);
-  if (!Number.isFinite(entry) || entry <= 0) { lastVision = { status: 'guard', err: 'entry invalid' }; return null; }
-  if (!Number.isFinite(sl) || sl <= 0) { lastVision = { status: 'guard', err: 'sl invalid' }; return null; }
+  if (!Number.isFinite(entry) || entry <= 0) { lastVision = { ...lastVision, status: 'guard', err: 'entry invalid' }; return null; }
+  if (!Number.isFinite(sl) || sl <= 0) { lastVision = { ...lastVision, status: 'guard', err: 'sl invalid' }; return null; }
   let ot = String(v.orderType || '').toUpperCase() === 'LIMIT' ? 'LIMIT' : 'MARKET';
 
   let zone = null;
@@ -613,11 +639,12 @@ function guardVision(v, ctx, style, spec, live, sess) {
   sl = entry - dir * slDist * ctx.pip;
 
   let conv = Math.round(Number(v.conviction));
-  if (!Number.isFinite(conv)) conv = 50;
+  if (!Number.isFinite(conv)) conv = 55;
   conv = Math.max(0, Math.min(100, conv));
-  lastVision = { status: 'ok', err: '' };
+  lastVision = { status: 'ok', err: '', model: v._model || lastVision.model };
   return {
     dir, entry, sl, ot, conv,
+    model: v._model || VIS_MODELS[0] || 'gpt-6-luna',
     setup: String(v.setup || ''),
     zoneLow: zone ? zone.lo : (isNum(v.zoneLow) ? Number(v.zoneLow) : null),
     zoneHigh: zone ? zone.hi : (isNum(v.zoneHigh) ? Number(v.zoneHigh) : null),
@@ -641,7 +668,7 @@ async function reasonManual(f) {
       L.push('• Entry: ' + f.signal + ' ' + (f.orderType === 'MARKET' ? 'NOW' : 'LIMIT') + ' @ ' + f.entry + ' — ' + (f.orderReason || ''));
       L.push('• SL: ' + f.sl + ' (' + f.riskPips + ' pip) · TP: ' + tpList);
       L.push('• Conviction: ' + f.conviction + '/100 ' + f.convictionLevel + ' · Risk ' + f.riskMultiplier + 'x · Prob ' + f.probability);
-      L.push('• ' + (en ? 'Analyst note: ' : 'Catatan analis: ') + (en ? (f.vReasonEn || f.vReason) : f.vReason));
+      L.push('• ' + (en ? 'Vision AI (' + (f.visionModel || 'gpt-6-luna') + '): ' : 'Analisa Vision (' + (f.visionModel || 'gpt-6-luna') + '): ') + (en ? (f.vReasonEn || f.vReason) : f.vReason));
       return L.join('\n');
     };
     return { id: mk(false), en: mk(true), ai: true };
@@ -657,7 +684,7 @@ async function reasonBot(f) {
   return { id, en, ai: false };
 }
 
-async function runManualCore(ctx, d, style, forcedDir = null) {
+async function runManualCore(ctx, d, style, forcedDir = null, forceFresh = false) {
   const role = TF_ROLE[style] || TF_ROLE.Scalping;
   const slRef = SL_REF[style] || SL_REF.Scalping;
   const spec = pairSpec(ctx.symbol, ctx.price, ctx.pip, style);
@@ -698,7 +725,7 @@ async function runManualCore(ctx, d, style, forcedDir = null) {
     const inside = ctx.price >= z.lo && ctx.price <= z.hi;
     const dd = (z.lo >= ctx.price ? z.lo - ctx.price : ctx.price - z.hi) / ctx.pip;
     return inside || dd <= prox * 2;
-  }).slice(0, 4);
+  }).slice(0, 6);
 
   const pools = findPools(mtfRows, ctx, cl.d1);
   const whipsaw = doubleSweep(pools, ltfRows, ctx);
@@ -882,48 +909,53 @@ async function runManualCore(ctx, d, style, forcedDir = null) {
   p.sess = sess;
   p.biasMode = bias.mode;
 
+  // Render chart 3 panel dan analisa selalu memakai Vision AI (gpt-6-luna)
   let hybrid = null;
-  const visionTrigger = mixedStructure ? 'struktur campuran' : (scenario.name === 'Struktur Belum Jelas' ? 'skenario tidak jelas' : null);
-  const useVision = HYBRID && VIS_KEY && !!visionTrigger && mtfRows.length >= 20;
+  const useVision = HYBRID && VIS_KEYS.length > 0 && mtfRows.length >= 10;
   if (useVision) {
     const lastMt = mtfRows.length ? mtfRows[mtfRows.length - 1].t : 0;
     const vKey = ctx.symbol + '|' + style + '|' + lastMt + '|' + Math.round(ctx.price / (ctx.pip * 5));
-    const vHit = visionCache.get(vKey);
-    if (vHit && Date.now() - vHit.t < 90000) {
+    const vHit = !forceFresh ? visionCache.get(vKey) : null;
+    if (vHit && Date.now() - vHit.t < 90000 && vHit.v) {
       hybrid = vHit.v;
-      if (hybrid) lastVision = { status: 'ok', err: '' };
+      lastVision = { status: 'ok', err: '', model: hybrid.model || VIS_MODELS[0] };
     } else {
       const poolLines = pools.filter(x => x.strength >= 4 || x.ahead).sort((a, b2) => b2.strength - a.strength).slice(0, 4).map(x => ({ price: x.price, label: x.type }));
       let img = null;
       try {
         img = renderSignalChart({
-          dec: ctx.dec, live: ctx.price,
+          dec: ctx.dec,
+          live: ctx.price,
           panels: [
             { label: H + ' HTF', rows: cl[role.htf].slice(-90), zones: nearZones.filter(z => z.tf === H), pools: [] },
             { label: M + ' MTF', rows: cl[role.mtf].slice(-90), zones: nearZones.filter(z => z.tf === M), pools: poolLines },
             { label: L + ' LTF', rows: cl[role.ltf].slice(-70), zones: nearZones.filter(z => z.tf === L), pools: [] },
           ],
         });
-      } catch (e) { lastVision = { status: 'render-error', err: String(e.message || e).slice(0, 200) }; }
+      } catch (e) {
+        lastVision = { status: 'render-error', err: String(e.message || e).slice(0, 200), model: VIS_MODELS[0] };
+      }
       if (img) {
-        const text = 'Aset ' + ctx.symbol + ', gaya ' + style + '. Harga live ' + ctx.f(ctx.price) + '. Sesi ' + sess.key + ' (' + sess.wib + ') liq ' + sess.liq + 'x. ATR ' + slRef.atrTf.toUpperCase() + ' ' + ctx.dp(atrUse / ctx.pip) + ' pip. Skenario engine: ' + scenario.name + ' (' + scenario.why + '). LTF dinamis: fase ' + mon0.phase + ', confidence ' + mon0.confidence + '/100 (' + mon0.reason + '). Tentukan SATU sinyal sesuai aturan; selaraskan dengan struktur dominan engine.';
-        let raw = await aiVisionImg(SYS_HYB, text, img, 25000);
+        const text = 'Aset ' + ctx.symbol + ', gaya ' + style + '. Harga live ' + ctx.f(ctx.price) + '. Sesi ' + sess.key + ' (' + sess.wib + ') liq ' + sess.liq + 'x. ATR ' + slRef.atrTf.toUpperCase() + ' ' + ctx.dp(atrUse / ctx.pip) + ' pip. Skenario struktur: ' + scenario.name + ' (' + scenario.why + '). LTF dinamis: fase ' + mon0.phase + ', confidence ' + mon0.confidence + '/100 (' + mon0.reason + '). Analisa gambar 3 panel ini dan tentukan SATU sinyal BUY atau SELL.';
+        let raw = await aiVisionImg(SYS_HYB, text, img, 28000);
         hybrid = guardVision(raw, ctx, style, spec, ctx.price, sess);
         if (!hybrid && raw) {
           const raw2 = await aiVisionImg(SYS_HYB, text + '\nKOREKSI: jawaban sebelumnya melanggar guardrail (sisi order/SL/jarak). Perbaiki dan balas JSON lagi.', img, 20000);
           hybrid = guardVision(raw2, ctx, style, spec, ctx.price, sess);
         }
       }
-      visionCache.set(vKey, { t: Date.now(), v: hybrid });
-      if (visionCache.size > 120) visionCache.delete(visionCache.keys().next().value);
+      if (hybrid) {
+        visionCache.set(vKey, { t: Date.now(), v: hybrid });
+        if (visionCache.size > 120) visionCache.delete(visionCache.keys().next().value);
+      }
     }
-  } else if (HYBRID && !VIS_KEY) {
-    lastVision = { status: 'no-key', err: 'VIS_KEY kosong' };
+  } else if (HYBRID && !VIS_KEYS.length) {
+    lastVision = { status: 'no-key', err: 'VIS_KEY kosong', model: VIS_MODELS[0] || 'gpt-6-luna' };
   }
   p.visionStatus = !HYBRID ? 'disabled' : (hybrid ? 'ok' : lastVision.status);
+  p.visionModel = hybrid ? hybrid.model : lastVision.model;
 
-  const hybridCounterTrap = hybrid && it.dir !== 0 && it.displaced && hybrid.dir !== it.dir && !mon0.valid;
-  if (hybrid && !hybridCounterTrap) {
+  if (hybrid) {
     p.dir = hybrid.dir;
     p.zone = coupleZone(hybrid.zoneLow != null && hybrid.zoneHigh != null ? { lo: Math.min(hybrid.zoneLow, hybrid.zoneHigh), hi: Math.max(hybrid.zoneLow, hybrid.zoneHigh), kind: 'Zona Vision', tf: M } : p.zone, hybrid.entry, p.dir, ctx.pip, atrUse);
     p.entry = hybrid.ot === 'MARKET' ? ctx.price : hybrid.entry;
@@ -958,8 +990,8 @@ async function runManualCore(ctx, d, style, forcedDir = null) {
     }
     p.riskPips = ctx.dp(Math.abs(p.entry - p.sl) / ctx.pip);
     p.invalidLevel = p.sl;
-    if (!p.orderReason) p.orderReason = hybrid.ot === 'MARKET' ? 'NOW: reaksi/momentum aktif terkonfirmasi vision.' : 'LIMIT: harga di tepi zona terukur (vision).';
-    slReason = 'level invalidasi struktur & vision';
+    p.orderReason = hybrid.ot === 'MARKET' ? 'NOW: reaksi/momentum aktif terkonfirmasi Vision (' + p.visionModel + ').' : 'LIMIT: harga di tepi zona terukur Vision (' + p.visionModel + ').';
+    slReason = 'level invalidasi struktur & Vision (' + p.visionModel + ')';
     const wall = nearestWall(ctx, p.dir, allZones, role.htf, role.mtf);
     const draw2 = nearestDraw(pools, p.dir, ctx);
     let fin2 = planTPs({ style, entry: p.entry, dir: p.dir, risk: Math.abs(p.entry - p.sl), pip: ctx.pip, wall, draw: draw2, dp: ctx.dp, sym: ctx.symbol });
@@ -1012,7 +1044,7 @@ async function runManualCore(ctx, d, style, forcedDir = null) {
     entry: s.entry, sl: s.sl, tp1: s.tp1, tp2: s.tp2, tp3: s.tp3, tp4: null, tp5: null,
     tpCount: 3, tpMode: s.tpMode, riskPips: s.riskPips, invalidLevel: s.invalidLevel,
     setup: setupType.type, scenarioName: scenario.name, scenarioWhy: scenario.why, scenarioId: scenario.id,
-    ltfConfidence: mon0.confidence, ltfPhase: mon0.phase, ltfReason: mon0.reason, visionTrigger: visionTrigger || null,
+    ltfConfidence: mon0.confidence, ltfPhase: mon0.phase, ltfReason: mon0.reason,
     orderReason: p.orderReason, tfSummary,
     conviction: p.conviction, convictionLevel: s.convictionLevel, probability: s.probability, riskMultiplier: s.riskMultiplier,
     session: sess.key, sessionWib: sess.wib, sessionLiq: sess.liq, volRegime: vol.regime,
@@ -1020,19 +1052,19 @@ async function runManualCore(ctx, d, style, forcedDir = null) {
     slReason, cancelDistPips: p.cancelDistPips, biasMode: p.biasMode, whipsaw: !!whipsaw,
     liquidity: aheadPool ? aheadPool.type + ' ' + verdict.verdict : 'none',
     vReason: p.vReason || '', vReasonEn: p.vReasonEn || '',
-    visionStatus: p.visionStatus,
+    visionStatus: p.visionStatus, visionModel: p.visionModel,
     chart: s.chart, expiry: p.expiry, dec: ctx.dec, price: ctx.f(ctx.price),
   };
   const score = (p.conviction || 0) + (scenario.id !== 'SC-08' ? 10 : 0) + (mon0.confidence || 0) * 0.3 - (ez.distPip / Math.max(1, prox)) * 8;
   return { signal: s, facts: f, dir: p.dir, score: +score.toFixed(1) };
 }
 
-async function runManual(ctx, d, style) {
-  const first = await runManualCore(ctx, d, style, null);
+async function runManual(ctx, d, style, forceFresh = false) {
+  const first = await runManualCore(ctx, d, style, null, forceFresh);
   if (first && first.signal && first.signal.status !== 'STANDBY') {
     return { signal: first.signal, facts: first.facts };
   }
-  const alt = await runManualCore(ctx, d, style, first && first.dir ? -first.dir : 1);
+  const alt = await runManualCore(ctx, d, style, first && first.dir ? -first.dir : 1, forceFresh);
   if (alt && alt.signal && alt.signal.status !== 'STANDBY') {
     return { signal: alt.signal, facts: alt.facts };
   }
@@ -1150,36 +1182,40 @@ async function handleVision(body, lang, res) {
   const hintSym = normSymbol(body.pair || body.symbol || 'XAUUSD');
 
   let j = null;
-  if (VIS_KEY) {
+  if (VIS_KEYS.length) {
     const content = [
       { type: 'text', text: 'Jumlah gambar: ' + imgs.length + '. Style: ' + style + (vPrice > 0 ? '. Harga live: ' + vPrice : '') + '. Wajib BUY atau SELL.' },
       ...imgs.flatMap((u, i) => [{ type: 'text', text: 'Gambar ' + (i + 1) + ':' }, { type: 'image_url', image_url: { url: u } }]),
     ];
-    for (let attempt = 0; attempt < 2; attempt++) {
-      try {
-        const extra = attempt === 1 ? [{ type: 'text', text: 'WAJIB keluarkan signal BUY atau SELL dengan entry dan sl angka valid > 0.' }] : [];
-        const r = await httpJson(AI_BASE + '/chat/completions', {
-          method: 'POST',
-          headers: { Authorization: 'Bearer ' + VIS_KEY, 'Content-Type': 'application/json' },
-          body: JSON.stringify({ model: VIS_MODEL, max_completion_tokens: 1600, messages: [{ role: 'system', content: SYS_VIS }, { role: 'user', content: [...content, ...extra] }] }),
-        }, 35000);
-        if (r && r.ok) {
-          const txt = String(r.data?.choices?.[0]?.message?.content || '').replace(/```(?:json)?/gi, '').replace(/```/g, '');
-          const a = txt.indexOf('{'), bb = txt.lastIndexOf('}');
-          if (a >= 0 && bb > a) {
-            const parsed = JSON.parse(txt.slice(a, bb + 1));
-            const sgTest = String(parsed?.signal || '').toUpperCase();
-            if ((sgTest === 'BUY' || sgTest === 'SELL') && Number(parsed?.entry) > 0 && Number(parsed?.sl) > 0) {
-              j = parsed;
-              break;
+    outer: for (const model of VIS_MODELS) {
+      for (const key of VIS_KEYS.slice(0, 2)) {
+        for (let attempt = 0; attempt < 2; attempt++) {
+          try {
+            const extra = attempt === 1 ? [{ type: 'text', text: 'WAJIB keluarkan signal BUY atau SELL dengan entry dan sl angka valid > 0.' }] : [];
+            const r = await httpJson(VIS_BASE + '/chat/completions', {
+              method: 'POST',
+              headers: { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json' },
+              body: JSON.stringify({ model, max_completion_tokens: 1600, messages: [{ role: 'system', content: SYS_VIS }, { role: 'user', content: [...content, ...extra] }] }),
+            }, 30000);
+            if (r && r.ok) {
+              const txt = String(r.data?.choices?.[0]?.message?.content || '').replace(/```(?:json)?/gi, '').replace(/```/g, '');
+              const a = txt.indexOf('{'), bb = txt.lastIndexOf('}');
+              if (a >= 0 && bb > a) {
+                const parsed = JSON.parse(txt.slice(a, bb + 1));
+                const sgTest = String(parsed?.signal || '').toUpperCase();
+                if ((sgTest === 'BUY' || sgTest === 'SELL') && Number(parsed?.entry) > 0 && Number(parsed?.sl) > 0) {
+                  parsed._model = model;
+                  j = parsed;
+                  break outer;
+                }
+              }
             }
-          }
+          } catch {}
         }
-      } catch {}
+      }
     }
   }
 
-  // Fallback wajib sinyal jika Vision AI timeout/gagal dan vPrice tersedia
   if (!j && vPrice > 0) {
     const symFb = hintSym === 'VISION' ? 'XAUUSD' : hintSym;
     const decFb = DEC[symFb] ?? 2;
@@ -1193,6 +1229,7 @@ async function handleVision(body, lang, res) {
       pair: symFb,
       decimals: decFb,
       conviction: 50,
+      _model: VIS_MODELS[0] || 'gpt-6-luna',
       perImageAnalyses: ['Struktur harga di sekitar ' + vPrice.toFixed(decFb) + ' terkalibrasi otomatis.'],
       perImageAnalysesEn: ['Price structure around ' + vPrice.toFixed(decFb) + ' auto-calibrated.'],
       reason: 'Fallback struktur aktif: LIMIT di area supply terdekat dengan SL terkalibrasi.',
@@ -1245,8 +1282,8 @@ async function handleVision(body, lang, res) {
 
   const pi = Array.isArray(j.perImageAnalyses) ? j.perImageAnalyses.map(String) : [];
   const pe = Array.isArray(j.perImageAnalysesEn) ? j.perImageAnalysesEn.map(String) : pi;
-  const rid = '[' + sym + ' · Analisa ' + imgs.length + ' Gambar]\n' + pi.map(t => '• ' + t).join('\n') + '\n\n[Setup]\n' + (j.reason || '');
-  const ren = '[' + sym + ' · ' + imgs.length + '-Image Analysis]\n' + pe.map(t => '• ' + t).join('\n') + '\n\n[Setup]\n' + (j.reasonEn || j.reason || '');
+  const rid = '[' + sym + ' · Analisa ' + imgs.length + ' Gambar (' + (j._model || 'gpt-6-luna') + ')]\n' + pi.map(t => '• ' + t).join('\n') + '\n\n[Setup]\n' + (j.reason || '');
+  const ren = '[' + sym + ' · ' + imgs.length + '-Image Analysis (' + (j._model || 'gpt-6-luna') + ')]\n' + pe.map(t => '• ' + t).join('\n') + '\n\n[Setup]\n' + (j.reasonEn || j.reason || '');
 
   const out = norm3TP({
     signal: sg, orderType: isLimit ? 'LIMIT' : 'MARKET', fill: isLimit ? 'LIMIT' : 'NOW',
@@ -1263,13 +1300,13 @@ async function handleVision(body, lang, res) {
     tpHits: [], tpHitCount: 0, maxTpHit: 0, be: false, slBe: null,
     zone: null,
     reason: lang === 'en' ? ren : rid, reasons: { id: rid, en: ren },
-    reasonSource: 'AI', aiReasoning: true,
+    reasonSource: 'VISION_AI', aiReasoning: true, visionModel: j._model || 'gpt-6-luna',
     createdAt: Date.now(), lastTickAt: Date.now(), filledAt: isLimit ? null : Date.now(),
     expiresAt: Date.now() + (EXPMS[style] || 18e5), source: 'VISION_AI',
   });
   out.chart = buildChart(out, pip, v => Math.round(v), f, style);
   await saveSignal(out);
-  return res.status(200).json({ ok: true, mode: 'vision', symbol: sym, pair: sym, dec, pip, price: refPrice, style, signal: out, diag: { version: VERSION, source: 'VISION_AI' } });
+  return res.status(200).json({ ok: true, mode: 'vision', symbol: sym, pair: sym, dec, pip, price: refPrice, style, signal: out, diag: { version: VERSION, source: 'VISION_AI', visionModel: out.visionModel } });
 }
 
 function normStyle(raw) {
@@ -1330,11 +1367,6 @@ async function handleCandles(body, lang, res, isBot, email) {
     }
   }
 
-  let out;
-  try { out = isBot ? runBot(ctx, data) : await runManual(ctx, data, style); }
-  catch (e) { console.error('[v235] engine error:', e.message, e.stack); out = standby(ctx, style, 'Engine error: ' + e.message); }
-  if (!out || !out.signal) out = standby(ctx, style, 'Menunggu setup valid.');
-
   const key = symbol + '|' + style;
   const clientPrev = (body.prevSignal && typeof body.prevSignal === 'object') ? body.prevSignal : null;
   const storePrev = await loadSignal(symbol, style);
@@ -1351,19 +1383,23 @@ async function handleCandles(body, lang, res, isBot, email) {
     if (!fin.reason && fin.reasons) fin.reason = lang === 'en' ? (fin.reasons.en || fin.reasons.id) : (fin.reasons.id || fin.reasons.en);
     return res.status(200).json({ ok: true, mode: isBot ? 'bot' : 'candles', symbol, style, price, signal: fin, diag: { version: VERSION, lifecycle: life.out, store: kvOn ? 'KV' : 'MEM' } });
   }
-  if (life && !life.dead) {
+  if (life && !life.dead && !body.forceNew) {
     const managed = norm3TP(repairTPs({ ...life.prev, ...life.patch, sticky: true }, ctx.f, ctx.pip));
-    const opp = out.signal.status !== 'STANDBY' && out.signal.signal !== managed.signal;
-    if (!(body.forceNew && opp)) {
-      await saveSignal(managed);
-      if (!managed.reason && managed.reasons) managed.reason = lang === 'en' ? (managed.reasons.en || managed.reasons.id) : (managed.reasons.id || managed.reasons.en);
-      return res.status(200).json({ ok: true, mode: isBot ? 'bot' : 'candles', symbol, style, price, signal: managed, diag: { version: VERSION, lifecycle: managed.state, tpHits: managed.tpHits, sticky: true, restored, store: kvOn ? 'KV' : 'MEM', vision: managed.visionStatus || 'sticky' } });
-    }
+    await saveSignal(managed);
+    if (!managed.reason && managed.reasons) managed.reason = lang === 'en' ? (managed.reasons.en || managed.reasons.id) : (managed.reasons.id || managed.reasons.en);
+    return res.status(200).json({ ok: true, mode: isBot ? 'bot' : 'candles', symbol, style, price, signal: managed, diag: { version: VERSION, lifecycle: managed.state, tpHits: managed.tpHits, sticky: true, restored, store: kvOn ? 'KV' : 'MEM', vision: managed.visionStatus || 'sticky', visionModel: managed.visionModel || null } });
   }
+
+  let out;
+  const forceFresh = !!body.forceNew || !prev;
+  try { out = isBot ? runBot(ctx, data) : await runManual(ctx, data, style, forceFresh); }
+  catch (e) { console.error('[v236] engine error:', e.message, e.stack); out = standby(ctx, style, 'Engine error: ' + e.message); }
+  if (!out || !out.signal) out = standby(ctx, style, 'Menunggu setup valid.');
+
   if (isBot && out.signal.status !== 'STANDBY') { try { await markTrialBotUsed(email); } catch {} }
   const f = out.facts || { symbol, style, status: 'STANDBY', why: '', steps: [], dec, price: ctx.f(price) };
   const ck = key + '|' + f.status + '|' + (f.signal || '') + '|' + (f.entry || '') + '|' + (f.tp1 || '') + '|' + (f.tp3 || '');
-  let story = stories.get(ck);
+  let story = !forceFresh ? stories.get(ck) : null;
   if (!story || Date.now() - story.t > 12e4) {
     const r = isBot ? await reasonBot(f) : await reasonManual(f);
     story = { t: Date.now(), v: r };
@@ -1372,7 +1408,7 @@ async function handleCandles(body, lang, res, isBot, email) {
   }
   const signal = norm3TP({ ...out.signal, reason: lang === 'en' ? story.v.en : story.v.id, reasons: { id: story.v.id, en: story.v.en }, reasonSource: f.vReason ? 'VISION_HYBRID' : (story.v.ai ? 'AI' : 'RULES'), aiReasoning: !!story.v.ai || !!f.vReason });
   if (signal.status !== 'STANDBY') await saveSignal(signal);
-  return res.status(200).json({ ok: true, mode: isBot ? 'bot' : 'candles', symbol, style, price, signal, diag: { version: VERSION, status: signal.status, hybrid: !!signal.hybrid, vision: f.visionStatus || (signal.hybrid ? 'ok' : 'rule'), session: f.session || null, liquidity: f.liquidity || null, biasMode: f.biasMode || null, conviction: f.conviction || 0, setup: f.setup || null, scenario: f.scenarioName || null, tpCount: signal.tpCount || 0, chartTf: signal.chart ? signal.chart.tf : null, spanPips: signal.chart ? signal.chart.range.spanPips : null, store: kvOn ? 'KV' : 'MEM' } });
+  return res.status(200).json({ ok: true, mode: isBot ? 'bot' : 'candles', symbol, style, price, signal, diag: { version: VERSION, status: signal.status, hybrid: !!signal.hybrid, vision: f.visionStatus || (signal.hybrid ? 'ok' : 'rule'), visionModel: f.visionModel || null, visionErr: lastVision.err || '', session: f.session || null, liquidity: f.liquidity || null, biasMode: f.biasMode || null, conviction: f.conviction || 0, setup: f.setup || null, scenario: f.scenarioName || null, tpCount: signal.tpCount || 0, chartTf: signal.chart ? signal.chart.tf : null, spanPips: signal.chart ? signal.chart.range.spanPips : null, store: kvOn ? 'KV' : 'MEM' } });
 }
 
 export default async function handler(req, res) {
@@ -1380,12 +1416,12 @@ export default async function handler(req, res) {
   res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type, x-user-email');
   if (req.method === 'OPTIONS') return res.status(204).end();
-  if (req.method === 'GET') return res.status(200).json({ ok: true, version: VERSION, store: kvOn ? 'KV' : 'MEM', hybrid: HYBRID });
+  if (req.method === 'GET') return res.status(200).json({ ok: true, version: VERSION, store: kvOn ? 'KV' : 'MEM', hybrid: HYBRID, visionModels: VIS_MODELS });
   if (req.method !== 'POST') return res.status(200).json({ ok: false, reason: 'Method not allowed' });
   try {
     let body = req.body || {};
     if (typeof body === 'string') body = JSON.parse(body);
-    if (body.probe) return res.status(200).json({ ok: true, version: VERSION, store: kvOn ? 'KV' : 'MEM', hybrid: HYBRID });
+    if (body.probe) return res.status(200).json({ ok: true, version: VERSION, store: kvOn ? 'KV' : 'MEM', hybrid: HYBRID, visionModels: VIS_MODELS });
     const lang = body.lang === 'en' ? 'en' : 'id';
     const email = String(body.email || body.value || '').trim().toLowerCase();
     const isBot = !!(body.auto || body.bot || body.mode === 'bot' || body.source === 'bot');
