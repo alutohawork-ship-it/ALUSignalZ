@@ -55,11 +55,12 @@ export default async function middleware(request) {
   const type = res.headers.get('content-type') || '';
   if (!type.includes('text/html')) return res;
   let html = await res.text();
-  html = applyHtmlPatches(html).html;
+  const patched = applyHtmlPatches(html);
+  html = patched.html;
   const add = SCRIPTS.filter(f => !html.includes(f)).map(f => '<script src="/' + f + '"></script>').join('\n');
   if (add) html = html.replace('</body>', add + '\n</body>');
   return new Response(html, {
     status: res.status,
-    headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'x-supported-pairs': SUPPORTED_PAIRS.join(',') },
+    headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'x-supported-pairs': SUPPORTED_PAIRS.join(','), 'x-middleware': 'v13', 'x-html-patches': patched.applied.join(',') || 'none' },
   });
 }
