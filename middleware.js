@@ -1,6 +1,4 @@
-// middleware.js — v15: v14 + SMC Swing H1 + live map timeframe per gaya (M1/M5/H1).
-// Syarat: paket_candles_v13 sudah dideploy. ws-auth-sync-fix & quota-access-fix tetap tidak dimuat.
-// chart-indicators-ai: tombol AI akan gagal sampai /api/qwen-strategy dibuat; overlay indikator tetap jalan.
+// middleware.js — v14: Live Map candle types (tanpa indikator), SMC Map pan/zoom Chart-Z, & single-price badge.
 export const config = { matcher: ['/'] };
 
 export const ADDED_PAIRS = ['ETHUSD', 'GBPJPY', 'USDJPY', 'EURUSD', 'XAGUSD', 'GBPUSD'];
@@ -11,7 +9,7 @@ export function normalizePairSymbol(rawPair = 'XAUUSD') {
   return cleaned || 'XAUUSD';
 }
 
-// Urutan: UI & i18n dulu, lalu harga/berita/kalender, pendaftaran pair paling akhir.
+// Urutan: UI & i18n dulu, lalu harga/berita/kalender, pendaftaran pair & patch Live Map/SMC/Badge di akhir.
 const SCRIPTS = [
   'ui-luxury-fix.js',
   'botz-fix.js',
@@ -24,46 +22,55 @@ const SCRIPTS = [
   'chart-markets-fix.js',
   'chart-tab-fix.js',
   'chart-indicators-ai.js',
+  'live-map-smc-fix.js',
 ];
 
-// Penggantian teks pada index.html yang sudah terpasang (tanpa mengubah file index).
-// Hanya diterapkan bila teks asli cocok persis dan unik; kalau tidak, dilewati.
+// Penggantian teks pada index.html (hanya diterapkan jika cocok persis dan unik).
 const HTML_PATCHES = [
+  {
+    name: 'live-map-candle-types',
+    from: `        <div class="flex flex-wrap gap-1 pb-1">
+          <button data-live-type="candle" onclick="setLiveType('candle')" class="text-[8px] font-mono font-bold px-1.5 py-0.5 rounded border border-panelborder text-gray-500 hover:text-white transition">CANDLE</button>
+          <button data-live-type="line" onclick="setLiveType('line')" class="text-[8px] font-mono font-bold px-1.5 py-0.5 rounded border border-panelborder text-gray-500 hover:text-white transition">LINE</button>
+          <button data-live-ind="fvg" onclick="toggleLiveInd('fvg')" class="text-[8px] font-mono font-bold px-1.5 py-0.5 rounded border border-panelborder text-gray-500 hover:text-white transition">FVG</button>
+          <button data-live-ind="ob" onclick="toggleLiveInd('ob')" class="text-[8px] font-mono font-bold px-1.5 py-0.5 rounded border border-panelborder text-gray-500 hover:text-white transition">OB</button>
+          <button data-live-ind="liq" onclick="toggleLiveInd('liq')" class="text-[8px] font-mono font-bold px-1.5 py-0.5 rounded border border-panelborder text-gray-500 hover:text-white transition">BSL/SSL</button>
+          <button data-live-ind="str" onclick="toggleLiveInd('str')" class="text-[8px] font-mono font-bold px-1.5 py-0.5 rounded border border-panelborder text-gray-500 hover:text-white transition">BOS/CHoCH</button>
+          <button data-live-ind="sma" onclick="toggleLiveInd('sma')" class="text-[8px] font-mono font-bold px-1.5 py-0.5 rounded border border-panelborder text-gray-500 hover:text-white transition">SMA20</button>
+        </div>`,
+    to: `        <div id="liveTypeBar" class="flex flex-wrap gap-1 pb-1">
+          <button data-live-type="candle" onclick="setLiveType('candle')" class="text-[8px] font-mono font-bold px-1.5 py-0.5 rounded border border-panelborder text-gray-500 hover:text-white transition">CANDLE</button>
+          <button data-live-type="heikin" onclick="setLiveType('heikin')" class="text-[8px] font-mono font-bold px-1.5 py-0.5 rounded border border-panelborder text-gray-500 hover:text-white transition">HEIKIN ASHI</button>
+          <button data-live-type="hollow" onclick="setLiveType('hollow')" class="text-[8px] font-mono font-bold px-1.5 py-0.5 rounded border border-panelborder text-gray-500 hover:text-white transition">HOLLOW</button>
+          <button data-live-type="bar" onclick="setLiveType('bar')" class="text-[8px] font-mono font-bold px-1.5 py-0.5 rounded border border-panelborder text-gray-500 hover:text-white transition">BAR</button>
+          <button data-live-type="line" onclick="setLiveType('line')" class="text-[8px] font-mono font-bold px-1.5 py-0.5 rounded border border-panelborder text-gray-500 hover:text-white transition">LINE</button>
+          <button data-live-type="area" onclick="setLiveType('area')" class="text-[8px] font-mono font-bold px-1.5 py-0.5 rounded border border-panelborder text-gray-500 hover:text-white transition">AREA</button>
+        </div>`,
+  },
+  {
+    name: 'kartu-entry-placeholder',
+    from: '<h2 id="cardZone" class="text-xl font-black text-white font-mono tracking-tight">-- - --</h2>',
+    to: '<h2 id="cardZone" class="text-xl font-black text-white font-mono tracking-tight">--</h2>',
+  },
   {
     name: 'kartu-entry-tunggal',
     from: "    setTxt('cardZone', t.zone ? fmt(t.zone.min) + ' - ' + fmt(t.zone.max) : fmt(t.entry));",
     to: "    setTxt('cardZone', fmt(t.entry));",
   },
   {
-    name: 'badge-entry-label',
-    from: "entryZone: 'ENTRY ZONE',",
-    to: "entryZone: 'ENTRY',",
-    expect: 2,
-  },
-  {
-    name: 'live-map-tanpa-indikator',
-    from: "const LIVE_IND = { fvg: true, ob: true, liq: true, str: true, sma: true };",
-    to: "const LIVE_IND = { fvg: false, ob: false, liq: false, str: false, sma: false };",
-  },
-  {
-    name: 'smc-swing-h1',
-    from: "const SMC_TF_MAP = { 'Scalping': '1m', 'Intraday': '5m', 'Swing': '15m' };",
-    to: "const SMC_TF_MAP = { 'Scalping': '1m', 'Intraday': '5m', 'Swing': '1h' };",
-  },
-  {
-    name: 'live-map-iv-per-gaya',
-    from: "function drawLiveMap(cv, cx, t, k) {",
-    to: "function liveIvFor(t) { const st = (t && t.style) || ($('tradingStyleSelect') ? $('tradingStyleSelect').value : 'Scalping'); return ({ Scalping: '1m', Intraday: '5m', Swing: '1h' })[st] || '1m'; }\nfunction drawLiveMap(cv, cx, t, k) {",
-  },
-  {
-    name: 'live-map-iv-dipakai',
-    from: "  syncLiveBtns();\n  const d = fitCv(cv, cx);\n  if (!d) return;\n  const CW = d.w, CH = d.h;\n\n  const iv = '1m';",
-    to: "  syncLiveBtns();\n  const d = fitCv(cv, cx);\n  if (!d) return;\n  const CW = d.w, CH = d.h;\n\n  const iv = liveIvFor(t);",
-  },
-  {
     name: 'riwayat-entry-tunggal',
     from: "    const z = t.zone ? fmt(t.zone.min) + ' \u2013 ' + fmt(t.zone.max) : '--';\n    return { main: `ZONA ${z} \u00b7 entry ${fmt(t.entry)}`,",
-    to: "    return { main: `ENTRY ${fmt(t.entry)}`,",
+    to: "    return { main: `${t.mode === 'LIMIT' ? 'LIMIT' : 'NOW'} ${fmt(t.entry)}`,",
+  },
+  {
+    name: 'label-entry-id',
+    from: "standby1: 'Chart di bawah sudah aktif. Tekan Analisa Signal untuk membuat sinyal.', entryZone: 'ENTRY ZONE',",
+    to: "standby1: 'Chart di bawah sudah aktif. Tekan Analisa Signal untuk membuat sinyal.', entryZone: 'ENTRY',",
+  },
+  {
+    name: 'label-entry-en',
+    from: "standby1: 'The chart below is active. Press Analyze Signal to create a signal.', entryZone: 'ENTRY ZONE',",
+    to: "standby1: 'The chart below is active. Press Analyze Signal to create a signal.', entryZone: 'ENTRY',",
   },
 ];
 
@@ -71,8 +78,10 @@ function applyHtmlPatches(html) {
   const applied = [];
   for (const p of HTML_PATCHES) {
     const n = html.split(p.from).length - 1;
-    const want = p.expect || 1;
-    if (n === want) { html = html.split(p.from).join(p.to); applied.push(p.name); }
+    if (n === 1) {
+      html = html.replace(p.from, () => p.to);
+      applied.push(p.name);
+    }
   }
   return { html, applied };
 }
@@ -88,6 +97,12 @@ export default async function middleware(request) {
   if (add) html = html.replace('</body>', add + '\n</body>');
   return new Response(html, {
     status: res.status,
-    headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'x-supported-pairs': SUPPORTED_PAIRS.join(','), 'x-middleware': 'v15', 'x-html-patches': patched.applied.join(',') || 'none' },
+    headers: {
+      'content-type': 'text/html; charset=utf-8',
+      'cache-control': 'no-store',
+      'x-supported-pairs': SUPPORTED_PAIRS.join(','),
+      'x-middleware': 'v14',
+      'x-html-patches': patched.applied.join(',') || 'none',
+    },
   });
 }
