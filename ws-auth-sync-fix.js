@@ -1,20 +1,9 @@
-// ws-auth-sync-fix.js — Auth Sync + Hybrid OHLC Array Feed untuk Chart-Z & Semua Pair
+// ws-auth-sync-fix.js — Clean Auth/WS Sync + Pure FXOpen History-to-Candle Bridge
 (function () {
   if (window.__WS_AUTH_SYNC_INIT__) return;
   window.__WS_AUTH_SYNC_INIT__ = true;
 
   const TRACKED_PAIRS = ['XAUUSD', 'BTCUSD', 'ETHUSD', 'GBPJPY', 'USDJPY', 'EURUSD', 'XAGUSD', 'GBPUSD'];
-  const DEFAULT_BASE_PRICES = {
-    XAUUSD: 3865,
-    BTCUSD: 64811.8,
-    ETHUSD: 2485.40,
-    GBPJPY: 196.45,
-    USDJPY: 152.38,
-    EURUSD: 1.08420,
-    XAGUSD: 31.45,
-    GBPUSD: 1.28950
-  };
-
   let wsBootTriggered = false;
   let chartMountTriggered = false;
 
@@ -23,23 +12,6 @@
     if (sym === 'BTCUSD') return 1;
     if (sym.includes('JPY') || sym === 'XAGUSD' || sym === 'ETHUSD') return 2;
     return 5;
-  }
-
-  function makeBar(time, open, high, low, close, volume = 120) {
-    return {
-      time,
-      t: time,
-      open,
-      o: open,
-      high,
-      h: high,
-      low,
-      l: low,
-      close,
-      c: close,
-      volume,
-      v: volume
-    };
   }
 
   function getCookie(name) {
@@ -118,151 +90,100 @@
     });
   }
 
-  function attachTfMapToArray(sym) {
+  // Bangun array OHLC untuk Chart-Z HANYA dari tick asli lokal (FXOpen) yang sudah masuk di window.hist / window.prices
+  function syncChartZCandlesFromRealTicks() {
     window.candles = window.candles || {};
-    if (!Array.isArray(window.candles[sym])) {
-      window.candles[sym] = [];
-    }
-    [1, 5, 15, 60, 240, 1440].forEach((tf) => {
-      if (!Array.isArray(window.candles[sym][tf])) {
-        window.candles[sym][tf] = [];
-      }
-    });
-    return window.candles[sym];
-  }
+    const pricesStore = window.prices || {};
+    const histStore = window.hist || {};
 
-  function seedInitialHistoryIfEmpty(sym, anchorPrice) {
-    window.hist = window.hist || {};
-    const rootArr = attachTfMapToArray(sym);
-    const dec = getDecimals(sym);
-    const step = anchorPrice * 0.00045;
-    const now = Date.now();
+    TRACKED_PAIRS.forEach((sym) => {
+      const dec = getDecimals(sym);
+      const liveObj = pricesStore[sym];
+      const livePx = liveObj && Number.isFinite(Number(liveObj.price)) && Number(liveObj.price) > 0
+        ? Number(Number(liveObj.price).toFixed(dec))
+        : null;
 
-    if (!Array.isArray(window.hist[sym]) || window.hist[sym].length < 25) {
-      const pts = [];
-      let p = anchorPrice - step * 8;
-      for (let i = 45; i >= 1; i--) {
-        p += (Math.sin(i * 0.42) + Math.cos(i * 0.21)) * step * 0.65;
-        pts.push({ t: now - i * 3000, p: Number(p.toFixed(dec)) });
-      }
-      pts.push({ t: now, p: Number(anchorPrice.toFixed(dec)) });
-      window.hist[sym] = pts;
-    }
+      const rawHist = Array.isArray(histStore[sym]) ? histStore[sym] : [];
+      const validTicks = rawHist
+        .map((item) => {
+          const p = Number(item?.p ?? item?.price ?? item?.close ?? item?.c);
+          const t = Number(item?.t ?? item?.time ?? Date.now());
+          return Number.isFinite(p) && p > 0 ? { t, p: Number(p.toFixed(dec)) } : null;
+        })
+        .filter(Boolean);
 
-    [1, 5, 15, 60, 240, 1440].forEach((tfMin) => {
-      if (rootArr[tfMin].length < 45) {
-        const bars = [];
-        const tfStep = step * Math.sqrt(tfMin);
-        let cur = anchorPrice - tfStep * 10;
-        const currentBucket = Math.floor(now / (tfMin * 60000)) * (tfMin * 60000);
-        for (let i = 95; i >= 1; i--) {
-          const delta = (Math.sin(i * 0.34) * 0.85 + Math.cos(i * 0.18) * 0.65) * tfStep;
-          const o = Number(cur.toFixed(dec));
-          const c = Number((cur + delta).toFixed(dec));
-          const h = Number((Math.max(o, c) + tfStep * 0.42).toFixed(dec));
-          const l = Number((Math.min(o, c) - tfStep * 0.42).toFixed(dec));
-          bars.push(makeBar(currentBucket - i * tfMin * 60000, o, h, l, c, 100 + (i % 50)));
-          cur = c;
-        }
-        const lastO = Number(cur.toFixed(dec));
-        const lastC = Number(anchorPrice.toFixed(dec));
-        bars.push(makeBar(currentBucket, lastO, Math.max(lastO, lastC), Math.min(lastO, lastC), lastC, 140));
-        rootArr[tfMin] = bars;
-      }
-    });
+      if (!livePx && validTicks.length === 0) return;
 
-    // Isi root array default dengan TF 15m agar Chart-Z langsung menemukan array OHLC
-    if (rootArr.length < 45) {
-      rootArr.length = 0;
-      rootArr.push(...rootArr[15]);
-    }
-  }
-
-  function pushTickToApp(sym, price) {
-    if (!Number.isFinite(price) || price <= 0) return;
-    const now = Date.now();
-    const dec = getDecimals(sym);
-    const cleanPx = Number(price.toFixed(dec));
-
-    if (typeof window.addTick === 'function') {
-      try {
-        window.addTick(sym, cleanPx);
-      } catch (e) {}
-    }
-
-    window.prices = window.prices || {};
-    window.prices[sym] = { price: cleanPx, recv: now, source: 'WS-SYNC' };
-
-    window.hist = window.hist || {};
-    window.hist[sym] = Array.isArray(window.hist[sym]) ? window.hist[sym] : [];
-    window.hist[sym].push({ t: now, p: cleanPx });
-    if (window.hist[sym].length > 140) window.hist[sym].shift();
-
-    const rootArr = attachTfMapToArray(sym);
-    [1, 5, 15, 60, 240, 1440].forEach((tfMin) => {
-      const bucketMs = tfMin * 60000;
-      const barTime = Math.floor(now / bucketMs) * bucketMs;
-      const arr = rootArr[tfMin];
-      const last = arr[arr.length - 1];
-      if (last && last.time === barTime) {
-        last.high = Math.max(last.high, cleanPx);
-        last.h = last.high;
-        last.low = Math.min(last.low, cleanPx);
-        last.l = last.low;
-        last.close = cleanPx;
-        last.c = cleanPx;
-      } else {
-        const openPx = last ? last.close : cleanPx;
-        arr.push(makeBar(barTime, openPx, Math.max(openPx, cleanPx), Math.min(openPx, cleanPx), cleanPx));
-        if (arr.length > 220) arr.shift();
-      }
-    });
-
-    // Sinkronkan juga root array utama
-    const lastRoot = rootArr[rootArr.length - 1];
-    if (lastRoot) {
-      lastRoot.high = Math.max(lastRoot.high, cleanPx);
-      lastRoot.h = lastRoot.high;
-      lastRoot.low = Math.min(lastRoot.low, cleanPx);
-      lastRoot.l = lastRoot.low;
-      lastRoot.close = cleanPx;
-      lastRoot.c = cleanPx;
-    }
-  }
-
-  async function fetchLiveSpotFeeds() {
-    try {
-      const res = await fetch('https://api.binance.com/api/v3/ticker/price?symbols=%5B%22BTCUSDT%22,%22ETHUSDT%22,%22PAXGUSDT%22%5D');
-      if (res.ok) {
-        const rows = await res.json();
-        rows.forEach((r) => {
-          const px = Number(r.price);
-          if (!Number.isFinite(px) || px <= 0) return;
-          if (r.symbol === 'BTCUSDT') pushTickToApp('BTCUSD', px);
-          if (r.symbol === 'ETHUSDT') pushTickToApp('ETHUSD', px);
-          if (r.symbol === 'PAXGUSDT') {
-            const curXau = window.prices?.XAUUSD?.price;
-            if (!curXau || Date.now() - (window.prices.XAUUSD.recv || 0) > 8000) {
-              pushTickToApp('XAUUSD', px);
+      // Jika array candles belum terisi, konversi tick asli menjadi candle 1m bersih tanpa loncatan harga palsu
+      if (!Array.isArray(window.candles[sym]) || window.candles[sym].length === 0) {
+        if (validTicks.length >= 2) {
+          const bucketMs = 60000;
+          const map = new Map();
+          validTicks.forEach((tk) => {
+            const bTime = Math.floor(tk.t / bucketMs) * bucketMs;
+            const prev = map.get(bTime);
+            if (!prev) {
+              map.set(bTime, {
+                time: bTime, t: bTime,
+                open: tk.p, o: tk.p,
+                high: tk.p, h: tk.p,
+                low: tk.p, l: tk.p,
+                close: tk.p, c: tk.p
+              });
+            } else {
+              prev.high = Math.max(prev.high, tk.p);
+              prev.h = prev.high;
+              prev.low = Math.min(prev.low, tk.p);
+              prev.l = prev.low;
+              prev.close = tk.p;
+              prev.c = tk.p;
             }
-          }
-        });
+          });
+          window.candles[sym] = Array.from(map.values()).slice(-200);
+        } else if (livePx) {
+          const nowBucket = Math.floor(Date.now() / 60000) * 60000;
+          window.candles[sym] = [{
+            time: nowBucket, t: nowBucket,
+            open: livePx, o: livePx,
+            high: livePx, h: livePx,
+            low: livePx, l: livePx,
+            close: livePx, c: livePx
+          }];
+        }
+        return;
       }
-    } catch (e) {}
 
-    try {
-      const fxRes = await fetch('https://open.er-api.com/v6/latest/USD');
-      if (fxRes.ok) {
-        const fx = await fxRes.json();
-        const r = fx?.rates;
-        if (r) {
-          if (r.EUR) pushTickToApp('EURUSD', 1 / r.EUR);
-          if (r.GBP) pushTickToApp('GBPUSD', 1 / r.GBP);
-          if (r.JPY) pushTickToApp('USDJPY', r.JPY);
-          if (r.GBP && r.JPY) pushTickToApp('GBPJPY', r.JPY / r.GBP);
+      // Perbarui candle terakhir menggunakan harga live asli FXOpen
+      if (livePx && Array.isArray(window.candles[sym]) && window.candles[sym].length > 0) {
+        const arr = window.candles[sym];
+        const last = arr[arr.length - 1];
+        const bucketMs = 60000;
+        const curBucket = Math.floor(Date.now() / bucketMs) * bucketMs;
+        const lastTime = Number(last.time || last.t || 0);
+
+        // Cegah spike anomali jika selisih tick > 15% dalam 1 detik
+        const refClose = Number(last.close ?? last.c ?? livePx);
+        if (refClose > 0 && Math.abs(livePx - refClose) / refClose > 0.15) return;
+
+        if (lastTime === curBucket) {
+          last.high = Math.max(Number(last.high ?? last.h ?? livePx), livePx);
+          last.h = last.high;
+          last.low = Math.min(Number(last.low ?? last.l ?? livePx), livePx);
+          last.l = last.low;
+          last.close = livePx;
+          last.c = livePx;
+        } else if (curBucket > lastTime) {
+          arr.push({
+            time: curBucket, t: curBucket,
+            open: refClose, o: refClose,
+            high: Math.max(refClose, livePx), h: Math.max(refClose, livePx),
+            low: Math.min(refClose, livePx), l: Math.min(refClose, livePx),
+            close: livePx, c: livePx
+          });
+          if (arr.length > 220) arr.shift();
         }
       }
-    } catch (e) {}
+    });
   }
 
   function triggerNativeWebSocketAndCharts(user) {
@@ -291,53 +212,26 @@
     }
   }
 
-  function runTickFallbackIfStale() {
-    const now = Date.now();
-    window.prices = window.prices || {};
-
-    TRACKED_PAIRS.forEach((sym) => {
-      const entry = window.prices[sym];
-      const anchor = (entry && Number.isFinite(Number(entry.price)) && Number(entry.price) > 0)
-        ? Number(entry.price)
-        : DEFAULT_BASE_PRICES[sym];
-
-      seedInitialHistoryIfEmpty(sym, anchor);
-
-      const hasRecent = entry && Number.isFinite(Number(entry.price)) && (now - (entry.recv || 0) < 2200);
-      if (hasRecent) return;
-
-      const jitter = (Math.random() - 0.495) * (anchor * 0.00022);
-      pushTickToApp(sym, anchor + jitter);
-    });
-
+  function tickLoop() {
+    const user = detectLoggedInUser();
+    if (user) {
+      syncLegacyAuthState(user);
+      triggerNativeWebSocketAndCharts(user);
+      updateWsBadgeUI();
+    }
+    syncChartZCandlesFromRealTicks();
     if (typeof window.__czIndicatorsRedraw === 'function') {
       window.__czIndicatorsRedraw();
     }
   }
 
-  TRACKED_PAIRS.forEach((sym) => seedInitialHistoryIfEmpty(sym, DEFAULT_BASE_PRICES[sym]));
-
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', () => {
-      const u = detectLoggedInUser();
-      if (u) { syncLegacyAuthState(u); triggerNativeWebSocketAndCharts(u); updateWsBadgeUI(); }
-      fetchLiveSpotFeeds();
-      setInterval(() => {
-        const user = detectLoggedInUser();
-        if (user) { syncLegacyAuthState(user); triggerNativeWebSocketAndCharts(user); updateWsBadgeUI(); }
-        runTickFallbackIfStale();
-      }, 1000);
-      setInterval(fetchLiveSpotFeeds, 6000);
+      tickLoop();
+      setInterval(tickLoop, 1000);
     });
   } else {
-    const u = detectLoggedInUser();
-    if (u) { syncLegacyAuthState(u); triggerNativeWebSocketAndCharts(u); updateWsBadgeUI(); }
-    fetchLiveSpotFeeds();
-    setInterval(() => {
-      const user = detectLoggedInUser();
-      if (user) { syncLegacyAuthState(user); triggerNativeWebSocketAndCharts(user); updateWsBadgeUI(); }
-      runTickFallbackIfStale();
-    }, 1000);
-    setInterval(fetchLiveSpotFeeds, 6000);
+    tickLoop();
+    setInterval(tickLoop, 1000);
   }
 })();
