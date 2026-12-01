@@ -1,4 +1,4 @@
-// middleware.js — v14: Live Map candle types (tanpa indikator), SMC Map pan/zoom Chart-Z, & single-price badge.
+// middleware.js — v15: Menambahkan signalz-engine-fix.js tanpa mengubah fungsi lain.
 export const config = { matcher: ['/'] };
 
 export const ADDED_PAIRS = ['ETHUSD', 'GBPJPY', 'USDJPY', 'EURUSD', 'XAGUSD', 'GBPUSD'];
@@ -9,7 +9,6 @@ export function normalizePairSymbol(rawPair = 'XAUUSD') {
   return cleaned || 'XAUUSD';
 }
 
-// Urutan: UI & i18n dulu, lalu harga/berita/kalender, pendaftaran pair & patch Live Map/SMC/Badge di akhir.
 const SCRIPTS = [
   'ui-luxury-fix.js',
   'botz-fix.js',
@@ -23,9 +22,9 @@ const SCRIPTS = [
   'chart-tab-fix.js',
   'chart-indicators-ai.js',
   'live-map-smc-fix.js',
+  'signalz-engine-fix.js',
 ];
 
-// Penggantian teks pada index.html (hanya diterapkan jika cocok persis dan unik).
 const HTML_PATCHES = [
   {
     name: 'live-map-candle-types',
@@ -101,7 +100,7 @@ export default async function middleware(request) {
       'content-type': 'text/html; charset=utf-8',
       'cache-control': 'no-store',
       'x-supported-pairs': SUPPORTED_PAIRS.join(','),
-      'x-middleware': 'v14',
+      'x-middleware': 'v15',
       'x-html-patches': patched.applied.join(',') || 'none',
     },
   });
