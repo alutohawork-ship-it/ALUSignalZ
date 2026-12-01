@@ -22,7 +22,7 @@ import { monitorLTFStructure, calculatePreciseSL, LTF_TF } from '../lib/ltf-dyna
 import { renderSignalChart } from '../lib/chart-render.js';
 
 export const config = { maxDuration: 60 };
-const VERSION = 'v226';
+const VERSION = 'v227';
 const HYBRID = process.env.HYBRID_VISION !== '0';
 const TL_BASE = 'https://api.tickerlayer.com';
 const AI_BASE = (process.env.QWEN_BASE_URL || process.env.OPENAI_BASE_URL || 'https://api.gutsai.id/v1').replace(/\/+$/, '');
@@ -841,7 +841,9 @@ async function runManual(ctx, d, style) {
 
   // ── HYBRID VISION dengan diagnostik ──
   let hybrid = null;
-  if (HYBRID && VIS_KEY) {
+  const visionTrigger = mixedStructure ? 'struktur campuran' : (scenario.name === 'Struktur Belum Jelas' ? 'skenario tidak jelas' : null);
+  const useVision = HYBRID && VIS_KEY && !!visionTrigger;
+  if (useVision) {
     const lastMt = mtfRows.length ? mtfRows[mtfRows.length - 1].t : 0;
     const vKey = ctx.symbol + '|' + style + '|' + lastMt + '|' + Math.round(ctx.price / (ctx.pip * 5));
     const vHit = visionCache.get(vKey);
@@ -960,7 +962,7 @@ async function runManual(ctx, d, style) {
     entry: s.entry, sl: s.sl, tp1: s.tp1, tp2: s.tp2, tp3: s.tp3, tp4: null, tp5: null,
     tpCount: 3, tpMode: s.tpMode, riskPips: s.riskPips, invalidLevel: s.invalidLevel,
     setup: setupType.type, scenarioName: scenario.name, scenarioWhy: scenario.why, scenarioId: scenario.id,
-    ltfConfidence: mon0.confidence, ltfPhase: mon0.phase, ltfReason: mon0.reason,
+    ltfConfidence: mon0.confidence, ltfPhase: mon0.phase, ltfReason: mon0.reason, visionTrigger: visionTrigger || null,
     orderReason: p.orderReason, tfSummary,
     conviction: p.conviction, convictionLevel: s.convictionLevel, probability: s.probability, riskMultiplier: s.riskMultiplier,
     session: sess.key, sessionWib: sess.wib, sessionLiq: sess.liq, volRegime: vol.regime,
