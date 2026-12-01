@@ -1,4 +1,4 @@
-// chart-indicators-ai.js — Built-in Live Chart-Z Renderer + SMC + Supply & Demand + Multi-TF Auto S&R + AI Script (Qwen 4 Max)
+// chart-indicators-ai.js — Unified Indicator Hub (+ TAMBAH INDIKATOR KE CHART) + Live Candle Chart-Z Engine
 (function () {
   if (window.__CZ_INDICATORS_AI_INIT__) return;
   window.__CZ_INDICATORS_AI_INIT__ = true;
@@ -9,21 +9,8 @@
   const KEY_SR_CFG = 'cz_builtin_autosr_cfg_v1';
   const KEY_AI_SCRIPTS = 'cz_saved_ai_scripts_v1';
 
-  const ALL_PAIRS = ['XAUUSD', 'BTCUSD', 'ETHUSD', 'GBPJPY', 'USDJPY', 'EURUSD', 'XAGUSD', 'GBPUSD'];
-  const TF_OPTIONS = [
-    { label: 'M1', min: 1 },
-    { label: 'M5', min: 5 },
-    { label: 'M15', min: 15 },
-    { label: 'H1', min: 60 },
-    { label: 'H4', min: 240 },
-    { label: 'D1', min: 1440 }
-  ];
-
-  let selectedChartPair = 'XAUUSD';
-  let selectedChartTfMin = 15;
-
   const DEFAULT_SMC_CFG = {
-    enabled: true,
+    enabled: false,
     fvgBull: true,
     fvgBear: true,
     hideMitigatedFvg: true,
@@ -39,7 +26,7 @@
   };
 
   const DEFAULT_SND_CFG = {
-    enabled: true,
+    enabled: false,
     rbs: true,
     sbr: true,
     rbr: true,
@@ -50,7 +37,7 @@
   };
 
   const DEFAULT_SR_CFG = {
-    enabled: true,
+    enabled: false,
     timeframe: 'AUTO',
     maxLevels: 4,
     pivotLen: 4
@@ -70,6 +57,7 @@
 
   function saveJson(key, obj) {
     localStorage.setItem(key, JSON.stringify(obj));
+    injectIntoNativeIndicatorPopup();
     redrawAllIndicators();
   }
 
@@ -88,6 +76,7 @@
 
   function saveAiScripts(list) {
     localStorage.setItem(KEY_AI_SCRIPTS, JSON.stringify(list));
+    injectIntoNativeIndicatorPopup();
     renderSavedScriptsFolder();
     redrawAllIndicators();
   }
@@ -114,7 +103,34 @@
   }
 
   // =========================================================================
-  // 2. DATA CANDLE & MULTI-TIMEFRAME ENGINE
+  // 2. BACA PAIR & TIMEFRAME AKTIF DARI HEADER CHART-Z BAWAAN
+  // =========================================================================
+  function getActiveChartPairAndTf() {
+    const paneChart = document.getElementById('pane-chart');
+    let pair = 'XAUUSD';
+    let tfMin = 15;
+
+    if (paneChart) {
+      const headerBtns = paneChart.querySelectorAll('button, select');
+      headerBtns.forEach((el) => {
+        const txt = (el.value || el.textContent || '').toUpperCase().trim();
+        const pairMatch = txt.match(/\b(XAUUSD|BTCUSD|ETHUSD|GBPJPY|USDJPY|EURUSD|XAGUSD|GBPUSD)\b/);
+        if (pairMatch) pair = pairMatch[1];
+
+        if (/^(M1|1M)$/.test(txt)) tfMin = 1;
+        else if (/^(M5|5M)$/.test(txt)) tfMin = 5;
+        else if (/^(M15|15M)$/.test(txt)) tfMin = 15;
+        else if (/^(M30|30M)$/.test(txt)) tfMin = 30;
+        else if (/^(H1|1H)$/.test(txt)) tfMin = 60;
+        else if (/^(H4|4H)$/.test(txt)) tfMin = 240;
+        else if (/^(D1|1D)$/.test(txt)) tfMin = 1440;
+      });
+    }
+    return { pair, tfMin };
+  }
+
+  // =========================================================================
+  // 3. DATA CANDLE & MULTI-TIMEFRAME ENGINE
   // =========================================================================
   function normalizeCandleObj(c) {
     if (!c) return null;
@@ -126,67 +142,37 @@
     return { open, high, low, close, time: c.time || c.t || 0 };
   }
 
-  function resampleCandles(baseBars, factor) {
-    if (!Array.isArray(baseBars) || !baseBars.length || factor <= 1) return baseBars;
-    const out = [];
-    for (let i = 0; i < baseBars.length; i += factor) {
-      const chunk = baseBars.slice(i, i + factor);
-      if (!chunk.length) continue;
-      out.push({
-        open: chunk[0].open,
-        high: Math.max(...chunk.map((b) => b.high)),
-        low: Math.min(...chunk.map((b) => b.low)),
-        close: chunk[chunk.length - 1].close,
-        time: chunk[0].time
-      });
-    }
-    return out;
-  }
-
-  function getCandlesForPairAndTf(pair, targetTfMin, limit = 85) {
+  function getCandlesForPairAndTf(pair, targetTfMin, limit = 80) {
     const cleanPair = String(pair || 'XAUUSD').toUpperCase().replace(/[^A-Z0-9]/g, '');
     try {
-      const store = window.candles || (typeof candles !== 'undefined' ? candles : null);
+      const store = window.candles;
       if (store && store[cleanPair]) {
         const bucket = store[cleanPair];
+        if (Array.isArray(bucket[targetTfMin]) && bucket[targetTfMin].length >= 10) {
+          return bucket[targetTfMin].map(normalizeCandleObj).filter(Boolean).slice(-limit);
+        }
         if (Array.isArray(bucket) && bucket.length >= 10) {
           return bucket.map(normalizeCandleObj).filter(Boolean).slice(-limit);
-        }
-        if (bucket && typeof bucket === 'object') {
-          if (Array.isArray(bucket[targetTfMin]) && bucket[targetTfMin].length >= 10) {
-            return bucket[targetTfMin].map(normalizeCandleObj).filter(Boolean).slice(-limit);
-          }
-          const availTfs = Object.keys(bucket).map(Number).filter((n) => Array.isArray(bucket[n]) && bucket[n].length >= 10).sort((a, b) => a - b);
-          if (availTfs.length) {
-            const smallestTf = availTfs[0];
-            const rawBars = bucket[smallestTf].map(normalizeCandleObj).filter(Boolean);
-            const factor = Math.max(1, Math.round(targetTfMin / smallestTf));
-            const resampled = resampleCandles(rawBars, factor);
-            if (resampled.length >= 8) return resampled.slice(-limit);
-            return rawBars.slice(-limit);
-          }
         }
       }
     } catch (e) {}
 
     let base = 3865;
-    try {
-      const pStore = window.prices || (typeof prices !== 'undefined' ? prices : {});
-      if (pStore[cleanPair] && Number.isFinite(Number(pStore[cleanPair].price))) {
-        base = Number(pStore[cleanPair].price);
-      } else if (cleanPair.includes('BTC')) base = 64800;
-      else if (cleanPair.includes('ETH')) base = 2485;
-      else if (cleanPair.includes('GBPJPY')) base = 196.45;
-      else if (cleanPair.includes('USDJPY')) base = 152.38;
-      else if (cleanPair.includes('EUR')) base = 1.0842;
-      else if (cleanPair.includes('GBP')) base = 1.2895;
-      else if (cleanPair.includes('XAG')) base = 31.45;
-    } catch (e) {}
+    const pStore = window.prices || {};
+    if (pStore[cleanPair] && Number.isFinite(Number(pStore[cleanPair].price))) {
+      base = Number(pStore[cleanPair].price);
+    } else if (cleanPair.includes('BTC')) base = 64811.8;
+    else if (cleanPair.includes('ETH')) base = 2485.4;
+    else if (cleanPair.includes('GBPJPY')) base = 196.45;
+    else if (cleanPair.includes('USDJPY')) base = 152.38;
+    else if (cleanPair.includes('EUR')) base = 1.0842;
+    else if (cleanPair.includes('GBP')) base = 1.2895;
+    else if (cleanPair.includes('XAG')) base = 31.45;
 
     const stepSize = base * 0.0011 * Math.sqrt(Math.max(1, targetTfMin) / 15);
     const synth = [];
     let cur = base - stepSize * 6;
-    for (let i = 0; i < 85; i++) {
+    for (let i = 0; i < limit; i++) {
       const wave = Math.sin(i * 0.28) * stepSize + Math.cos(i * 0.13) * (stepSize * 0.7);
       const open = cur;
       const close = cur + wave;
@@ -195,7 +181,7 @@
         high: Math.max(open, close) + stepSize * 0.4,
         low: Math.min(open, close) - stepSize * 0.4,
         close,
-        time: Date.now() - (85 - i) * targetTfMin * 60000
+        time: Date.now() - (limit - i) * targetTfMin * 60000
       });
       cur = close;
     }
@@ -203,7 +189,7 @@
   }
 
   // =========================================================================
-  // 3. ENGINE 1: SMART MONEY CONCEPT (SMC)
+  // 4. ENGINE INDIKATOR: SMC, SUPPLY & DEMAND, AUTO S&R
   // =========================================================================
   function computeSmcAnalysis(bars, cfg) {
     const n = bars.length;
@@ -237,9 +223,7 @@
       if (ev.type === 'SH') {
         if (lastSH && ev.price > lastSH.price) {
           let breakIdx = ev.idx;
-          for (let k = lastSH.idx + 1; k <= ev.idx; k++) {
-            if (bars[k].close > lastSH.price) { breakIdx = k; break; }
-          }
+          for (let k = lastSH.idx + 1; k <= ev.idx; k++) if (bars[k].close > lastSH.price) { breakIdx = k; break; }
           result.structures.push({ kind: trend === -1 ? 'CHoCH' : 'BOS', dir: 'BULL', fromIdx: lastSH.idx, toIdx: breakIdx, price: lastSH.price });
           trend = 1;
         }
@@ -247,9 +231,7 @@
       } else {
         if (lastSL && ev.price < lastSL.price) {
           let breakIdx = ev.idx;
-          for (let k = lastSL.idx + 1; k <= ev.idx; k++) {
-            if (bars[k].close < lastSL.price) { breakIdx = k; break; }
-          }
+          for (let k = lastSL.idx + 1; k <= ev.idx; k++) if (bars[k].close < lastSL.price) { breakIdx = k; break; }
           result.structures.push({ kind: trend === 1 ? 'CHoCH' : 'BOS', dir: 'BEAR', fromIdx: lastSL.idx, toIdx: breakIdx, price: lastSL.price });
           trend = -1;
         }
@@ -259,7 +241,6 @@
 
     const avgRange = bars.slice(-30).reduce((acc, b) => acc + (b.high - b.low), 0) / Math.min(30, n);
     const eqTol = avgRange * 0.25;
-
     for (let i = 1; i < swingHighs.length; i++) {
       if (Math.abs(swingHighs[i - 1].price - swingHighs[i].price) <= eqTol) {
         result.eqLevels.push({ kind: 'EQH', fromIdx: swingHighs[i - 1].idx, toIdx: swingHighs[i].idx, price: Math.max(swingHighs[i - 1].price, swingHighs[i].price) });
@@ -271,12 +252,8 @@
       }
     }
 
-    if (swingHighs.length >= 2) {
-      result.inducements.push({ dir: 'BEAR', idx: swingHighs[swingHighs.length - 2].idx, price: swingHighs[swingHighs.length - 2].price });
-    }
-    if (swingLows.length >= 2) {
-      result.inducements.push({ dir: 'BULL', idx: swingLows[swingLows.length - 2].idx, price: swingLows[swingLows.length - 2].price });
-    }
+    if (swingHighs.length >= 2) result.inducements.push({ dir: 'BEAR', idx: swingHighs[swingHighs.length - 2].idx, price: swingHighs[swingHighs.length - 2].price });
+    if (swingLows.length >= 2) result.inducements.push({ dir: 'BULL', idx: swingLows[swingLows.length - 2].idx, price: swingLows[swingLows.length - 2].price });
 
     for (let i = 2; i < n; i++) {
       if (bars[i].low > bars[i - 2].high) {
@@ -306,13 +283,9 @@
     const rangeHigh = Math.max(...rangeBars.map((b) => b.high));
     const rangeLow = Math.min(...rangeBars.map((b) => b.low));
     result.dealingRange = { startIdx: Math.max(0, n - 60), high: rangeHigh, low: rangeLow, eq: (rangeHigh + rangeLow) / 2 };
-
     return result;
   }
 
-  // =========================================================================
-  // 4. ENGINE 2: SUPPLY & DEMAND (RBS, SBR, RBR, DBD, DBR, RBD)
-  // =========================================================================
   function computeSupplyDemandZones(bars, cfg) {
     const n = bars.length;
     if (n < 8) return [];
@@ -362,13 +335,9 @@
         }
       }
     }
-
     return zones.slice(-(Number(cfg.maxZones) || 6));
   }
 
-  // =========================================================================
-  // 5. ENGINE 3: AUTO SUPPORT & RESISTANCE (MULTI-TIMEFRAME)
-  // =========================================================================
   function tfStringToMinutes(tfStr, curMin) {
     const c = String(tfStr || 'AUTO').toUpperCase();
     if (c === 'AUTO') return curMin;
@@ -382,8 +351,7 @@
   }
 
   function tfMinutesToLabel(min) {
-    const map = { 1: 'M1', 5: 'M5', 15: 'M15', 60: 'H1', 240: 'H4', 1440: 'D1' };
-    return map[min] || `${min}M`;
+    return ({ 1: 'M1', 5: 'M5', 15: 'M15', 30: 'M30', 60: 'H1', 240: 'H4', 1440: 'D1' })[min] || `${min}M`;
   }
 
   function computeAutoSupportResistance(pair, currentChartTfMin, cfg) {
@@ -423,102 +391,13 @@
     const curClose = bars[bars.length - 1].close;
     merged.forEach((m) => { m.role = m.price >= curClose ? 'RES' : 'SUP'; });
     merged.sort((a, b) => b.touches - a.touches || Math.abs(a.price - curClose) - Math.abs(b.price - curClose));
-
     return { levels: merged.slice(0, Number(cfg.maxLevels) || 4), tfLabel };
-  }
-
-  // =========================================================================
-  // 6. BUILT-IN LIVE CHART-Z CANVAS + OVERLAY INDIKATOR GABUNGAN
-  // =========================================================================
-  function ensureChartZInteractiveCanvas() {
-    const paneChart = document.getElementById('pane-chart');
-    if (!paneChart) return null;
-
-    // Cek apakah sudah ada canvas aktif dari chart-tab-fix.js dengan tinggi memadai
-    const externalCanvases = Array.from(paneChart.querySelectorAll('canvas')).filter(
-      (c) => c.id !== 'czBuiltInIndicatorsCanvas' && c.id !== 'czBuiltinMainCandleCanvas' && c.height > 80 && c.offsetParent !== null
-    );
-    if (externalCanvases.length) {
-      const fbBox = document.getElementById('czBuiltinChartBox');
-      if (fbBox) fbBox.classList.add('hidden');
-      return { host: externalCanvases[0].parentElement, drawCandles: false };
-    }
-
-    // Jika chart eksternal belum aktif/kosong, tampilkan Built-in Live Chart-Z
-    let box = document.getElementById('czBuiltinChartBox');
-    if (!box) {
-      box = document.createElement('div');
-      box.id = 'czBuiltinChartBox';
-      box.className = 'w-full rounded-2xl border border-panelborder bg-[#080b10] overflow-hidden shadow-2xl';
-      box.innerHTML = `
-        <div class="px-3 py-2 border-b border-panelborder bg-[#0b0f17] flex flex-wrap items-center justify-between gap-2">
-          <div class="flex items-center gap-2">
-            <select id="czBuiltinPairSel" class="bg-darkbg border border-sky-500/40 rounded-lg px-2.5 py-1 text-xs font-mono font-extrabold text-white outline-none">
-              ${ALL_PAIRS.map((p) => `<option value="${p}">${p}</option>`).join('')}
-            </select>
-            <span id="czBuiltinLivePriceBadge" class="text-xs font-mono font-black text-emerald-400">--.--</span>
-          </div>
-
-          <div class="flex items-center gap-1" id="czBuiltinTfBtns">
-            ${TF_OPTIONS.map((tf) => `
-              <button type="button" data-cz-tf="${tf.min}" class="px-2 py-1 rounded-md text-[9.5px] font-mono font-extrabold ${tf.min === selectedChartTfMin ? 'bg-sky-500 text-black' : 'bg-darkbg text-gray-400 hover:text-white'} cursor-pointer">
-                ${tf.label}
-              </button>
-            `).join('')}
-            <button type="button" id="czBuiltinFullscreenBtn" title="Fullscreen" class="ml-1 px-2 py-1 rounded-md bg-darkbg border border-panelborder text-gray-300 hover:text-white text-[10px] cursor-pointer">
-              <i class="fa-solid fa-expand"></i>
-            </button>
-          </div>
-        </div>
-
-        <div id="czBuiltinCanvasHost" class="relative w-full" style="height:370px;">
-          <canvas id="czBuiltinMainCandleCanvas" class="w-full h-full block"></canvas>
-        </div>
-      `;
-
-      const toolbar = document.getElementById('czBuiltInIndicatorToolbar');
-      if (toolbar && toolbar.nextSibling) {
-        paneChart.insertBefore(box, toolbar.nextSibling);
-      } else {
-        paneChart.appendChild(box);
-      }
-
-      document.getElementById('czBuiltinPairSel').addEventListener('change', (e) => {
-        selectedChartPair = e.target.value;
-        redrawAllIndicators();
-      });
-
-      document.getElementById('czBuiltinTfBtns').addEventListener('click', (e) => {
-        const btn = e.target.closest('[data-cz-tf]');
-        if (!btn) return;
-        selectedChartTfMin = Number(btn.dataset.czTf) || 15;
-        document.querySelectorAll('#czBuiltinTfBtns [data-cz-tf]').forEach((b) => {
-          b.className = `px-2 py-1 rounded-md text-[9.5px] font-mono font-extrabold ${Number(b.dataset.czTf) === selectedChartTfMin ? 'bg-sky-500 text-black' : 'bg-darkbg text-gray-400 hover:text-white'} cursor-pointer`;
-        });
-        redrawAllIndicators();
-      });
-
-      document.getElementById('czBuiltinFullscreenBtn').addEventListener('click', () => {
-        document.body.classList.toggle('alu-chart-fullscreen');
-        const host = document.getElementById('czBuiltinCanvasHost');
-        if (host) {
-          host.style.height = document.body.classList.contains('alu-chart-fullscreen') ? 'calc(100vh - 145px)' : '370px';
-        }
-        redrawAllIndicators();
-      });
-    }
-
-    box.classList.remove('hidden');
-    return { host: document.getElementById('czBuiltinCanvasHost'), drawCandles: true };
   }
 
   function calcEMA(closes, period) {
     const k = 2 / (period + 1);
     let prev = closes[0];
-    return closes.map((c, i) => {
-      prev = i === 0 ? c : c * k + prev * (1 - k);
-      return prev;
-    });
+    return closes.map((c, i) => { prev = i === 0 ? c : c * k + prev * (1 - k); return prev; });
   }
 
   function calcSMA(closes, period) {
@@ -528,26 +407,69 @@
     });
   }
 
-  function redrawAllIndicators() {
-    const target = ensureChartZInteractiveCanvas();
-    if (!target || !target.host) return;
-
-    const host = target.host;
-    if (getComputedStyle(host).position === 'static') {
-      host.style.position = 'relative';
+  // =========================================================================
+  // 5. LIVE CANDLE + INDICATOR CANVAS RENDERER DI CHART-Z
+  // =========================================================================
+  function isNativeCanvasBlank(canvas) {
+    if (!canvas || !canvas.width || !canvas.height) return true;
+    try {
+      const ctx = canvas.getContext('2d');
+      const w = canvas.width;
+      const h = canvas.height;
+      const sample = ctx.getImageData(Math.floor(w * 0.2), Math.floor(h * 0.2), Math.floor(w * 0.6), Math.floor(h * 0.6)).data;
+      let candleColorPixels = 0;
+      for (let i = 0; i < sample.length; i += 64) {
+        const r = sample[i];
+        const g = sample[i + 1];
+        const b = sample[i + 2];
+        const a = sample[i + 3];
+        if (a > 120 && (Math.abs(g - r) > 35 || Math.abs(b - r) > 45)) {
+          candleColorPixels++;
+          if (candleColorPixels > 12) return false;
+        }
+      }
+      return true;
+    } catch (e) {
+      return false;
     }
+  }
+
+  function redrawAllIndicators() {
+    const paneChart = document.getElementById('pane-chart');
+    if (!paneChart) return;
+
+    // Hapus toolbar lama yang terpisah jika masih ada di cache DOM
+    const oldTopBar = document.getElementById('czBuiltInIndicatorToolbar');
+    if (oldTopBar) oldTopBar.remove();
+    const oldBotBar = document.getElementById('szBuildStrategyBottomBar');
+    if (oldBotBar) oldBotBar.remove();
+
+    // Pastikan header tombol Chart-Z (Pair, Candles, + fx, TF) bisa di-scroll horizontal di HP
+    const fxBtn = Array.from(paneChart.querySelectorAll('button')).find((b) => /\+\s*fx/i.test((b.textContent || '').trim()));
+    if (fxBtn && fxBtn.parentElement) {
+      fxBtn.parentElement.style.overflowX = 'auto';
+      fxBtn.parentElement.style.flexWrap = 'nowrap';
+    }
+
+    const nativeCanvases = Array.from(paneChart.querySelectorAll('canvas')).filter(
+      (c) => c.id !== 'czBuiltInIndicatorsCanvas' && c.offsetParent !== null
+    );
+    const nativeCanvas = nativeCanvases[0] || null;
+    const host = nativeCanvas ? nativeCanvas.parentElement : paneChart;
+    if (!host) return;
+    if (getComputedStyle(host).position === 'static') host.style.position = 'relative';
 
     let overlay = document.getElementById('czBuiltInIndicatorsCanvas');
     if (!overlay) {
       overlay = document.createElement('canvas');
       overlay.id = 'czBuiltInIndicatorsCanvas';
-      overlay.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:22;';
+      overlay.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:15;';
       host.appendChild(overlay);
     }
 
     const rect = host.getBoundingClientRect();
     const w = Math.max(280, Math.floor(rect.width || host.clientWidth || 360));
-    const h = Math.max(220, Math.floor(rect.height || host.clientHeight || 340));
+    const h = Math.max(260, Math.floor(rect.height || host.clientHeight || 380));
     const dpr = window.devicePixelRatio || 1;
     overlay.width = w * dpr;
     overlay.height = h * dpr;
@@ -556,17 +478,9 @@
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, w, h);
 
-    const pair = selectedChartPair;
-    const tfMin = selectedChartTfMin;
-    const bars = getCandlesForPairAndTf(pair, tfMin, 75);
+    const { pair, tfMin } = getActiveChartPairAndTf();
+    const bars = getCandlesForPairAndTf(pair, tfMin, 72);
     if (!bars || bars.length < 6) return;
-
-    const lastBar = bars[bars.length - 1];
-    const pxBadge = document.getElementById('czBuiltinLivePriceBadge');
-    if (pxBadge) {
-      pxBadge.textContent = formatPriceByPair(pair, lastBar.close);
-      pxBadge.className = `text-xs font-mono font-black ${lastBar.close >= lastBar.open ? 'text-emerald-400' : 'text-red-400'}`;
-    }
 
     const smcCfg = getSmcCfg();
     const sndCfg = getSndCfg();
@@ -587,35 +501,43 @@
     const botP = minP - padP;
 
     const padLeft = 10;
-    const padRight = 58;
+    const padRight = 60;
     const plotW = Math.max(80, w - padLeft - padRight);
     const stepX = plotW / Math.max(1, bars.length - 1);
 
     const xOf = (idx) => padLeft + Math.max(0, Math.min(bars.length - 1, idx)) * stepX;
-    const yOf = (price) => 18 + ((topP - price) / (topP - botP)) * (h - 38);
+    const yOf = (price) => 36 + ((topP - price) / (topP - botP)) * (h - 54);
 
-    // -----------------------------------------------------------------------
-    // LAYER 0: CANDLESTICKS & GRID (Jika pakai Built-in Chart-Z Canvas)
-    // -----------------------------------------------------------------------
-    if (target.drawCandles) {
-      // Grid Horizontal & Skala Harga Kanan
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.05)';
+    // Jika canvas bawaan masih menampilkan grid kosong (0.17 - 0.89), gambar live candlesticks & skala harga asli
+    if (isNativeCanvasBlank(nativeCanvas)) {
+      ctx.fillStyle = '#070a10';
+      ctx.fillRect(0, 0, w, h);
+
+      // Garis pembatas skala kanan
+      ctx.strokeStyle = 'rgba(148, 163, 184, 0.15)';
       ctx.lineWidth = 1;
-      for (let g = 0; g <= 4; g++) {
-        const py = 18 + (g / 4) * (h - 38);
-        const pVal = topP - (g / 4) * (topP - botP);
+      ctx.beginPath();
+      ctx.moveTo(w - padRight, 0);
+      ctx.lineTo(w - padRight, h);
+      ctx.stroke();
+
+      // Grid horizontal & angka harga kanan
+      for (let g = 0; g <= 5; g++) {
+        const py = 36 + (g / 5) * (h - 54);
+        const pVal = topP - (g / 5) * (topP - botP);
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.05)';
         ctx.beginPath();
         ctx.moveTo(padLeft, py);
         ctx.lineTo(w - padRight, py);
         ctx.stroke();
 
-        ctx.fillStyle = '#64748b';
-        ctx.font = '9px monospace';
-        ctx.fillText(formatPriceByPair(pair, pVal), w - padRight + 4, py + 3);
+        ctx.fillStyle = '#94a3b8';
+        ctx.font = '10px monospace';
+        ctx.fillText(formatPriceByPair(pair, pVal), w - padRight + 5, py + 3);
       }
 
       // Candlesticks OHLC
-      const candleW = Math.max(2.5, Math.min(8, stepX * 0.65));
+      const candleW = Math.max(2.5, Math.min(7.5, stepX * 0.65));
       bars.forEach((b, idx) => {
         const cx = xOf(idx);
         const yO = yOf(b.open);
@@ -625,7 +547,6 @@
         const isBull = b.close >= b.open;
         const col = isBull ? '#10b981' : '#ef4444';
 
-        // Wick
         ctx.strokeStyle = col;
         ctx.lineWidth = 1;
         ctx.beginPath();
@@ -633,14 +554,12 @@
         ctx.lineTo(cx, yL);
         ctx.stroke();
 
-        // Body
         ctx.fillStyle = col;
-        const topBody = Math.min(yO, yC);
-        const bodyH = Math.max(1.5, Math.abs(yC - yO));
-        ctx.fillRect(cx - candleW / 2, topBody, candleW, bodyH);
+        ctx.fillRect(cx - candleW / 2, Math.min(yO, yC), candleW, Math.max(1.5, Math.abs(yC - yO)));
       });
 
-      // Garis Harga Live Terkini
+      // Garis & Badge Harga Live Terkini
+      const lastBar = bars[bars.length - 1];
       const liveY = yOf(lastBar.close);
       const liveCol = lastBar.close >= lastBar.open ? '#10b981' : '#ef4444';
       ctx.save();
@@ -653,9 +572,9 @@
       ctx.restore();
 
       ctx.fillStyle = liveCol;
-      ctx.fillRect(w - padRight + 2, liveY - 7, 54, 14);
+      ctx.fillRect(w - padRight + 1, liveY - 8, padRight - 2, 16);
       ctx.fillStyle = '#ffffff';
-      ctx.font = 'bold 8.5px monospace';
+      ctx.font = 'bold 9.5px monospace';
       ctx.fillText(formatPriceByPair(pair, lastBar.close), w - padRight + 4, liveY + 3);
     }
 
@@ -688,19 +607,15 @@
         ctx.restore();
 
         ctx.font = 'bold 8px monospace';
-        ctx.fillStyle = 'rgba(248, 113, 113, 0.85)';
-        ctx.fillText('PREMIUM', xStart + 4, yHigh + 10);
         ctx.fillStyle = '#fbbf24';
-        ctx.fillText('EQUILIBRIUM 50%', xStart + 4, yEq - 3);
-        ctx.fillStyle = 'rgba(52, 211, 153, 0.85)';
-        ctx.fillText('DISCOUNT', xStart + 4, yLow - 4);
+        ctx.fillText('EQ 50%', xStart + 4, yEq - 3);
       }
 
       smc.fvgs.slice(-8).forEach((fvg) => {
         if (fvg.dir === 'BULL' && !smcCfg.fvgBull) return;
         if (fvg.dir === 'BEAR' && !smcCfg.fvgBear) return;
         const x1 = xOf(fvg.idx);
-        const x2 = Math.min(w - padRight, x1 + 90);
+        const x2 = Math.min(w - padRight, x1 + 85);
         const y1 = yOf(fvg.top);
         const y2 = yOf(fvg.bot);
         const boxH = Math.max(4, y2 - y1);
@@ -729,7 +644,7 @@
         ctx.strokeRect(x1, y1, x2 - x1, boxH);
         ctx.fillStyle = ob.dir === 'BULL' ? '#6ee7b7' : '#fca5a5';
         ctx.font = 'bold 8px monospace';
-        ctx.fillText(ob.dir === 'BULL' ? 'OB BULL' : 'OB BEAR', x1 + 4, y1 + 9);
+        ctx.fillText(ob.dir === 'BULL' ? 'OB+' : 'OB-', x1 + 4, y1 + 9);
       });
 
       smc.structures.slice(-8).forEach((st) => {
@@ -776,7 +691,7 @@
       if (smcCfg.inducement) {
         smc.inducements.forEach((idm) => {
           const x1 = xOf(idm.idx);
-          const x2 = Math.min(w - padRight, x1 + 45);
+          const x2 = Math.min(w - padRight, x1 + 42);
           const y = yOf(idm.price);
           ctx.save();
           ctx.strokeStyle = '#c084fc';
@@ -794,8 +709,7 @@
     }
 
     // -----------------------------------------------------------------------
-    // LAYER 2: SUPPLY & DEMAND (RBS, SBR, RBR, DBD, DBR, RBD)
-    // Supply = MERAH (#ef4444) | Demand = HIJAU (#10b981)
+    // LAYER 2: SUPPLY (MERAH) & DEMAND (HIJAU)
     // -----------------------------------------------------------------------
     if (sndCfg.enabled) {
       computeSupplyDemandZones(bars, sndCfg).forEach((z) => {
@@ -887,102 +801,230 @@
   window.__czIndicatorsRedraw = redrawAllIndicators;
 
   // =========================================================================
-  // 7. TOOLBAR & MODAL PENGATURAN SMC, SND, AUTO S&R
+  // 6. INTEGRASI LANGSUNG KE POPUP "+ TAMBAH INDIKATOR KE CHART" & "TERPASANG"
   // =========================================================================
-  function mountBuiltInIndicatorsToolbar() {
-    const paneChart = document.getElementById('pane-chart');
-    if (!paneChart || document.getElementById('czBuiltInIndicatorToolbar')) return;
+  function injectIntoNativeIndicatorPopup() {
+    const allEls = Array.from(document.querySelectorAll('div, p, span, h3, h4'));
+    const headerTitle = allEls.find(
+      (el) => el.children.length === 0 && /TAMBAH INDIKATOR KE CHART/i.test((el.textContent || '').trim())
+    );
+    if (!headerTitle) return;
 
-    const toolbar = document.createElement('div');
-    toolbar.id = 'czBuiltInIndicatorToolbar';
-    toolbar.className = 'w-full rounded-xl border border-panelborder bg-[#0b0f17]/95 px-2.5 py-2 flex flex-wrap items-center justify-between gap-1.5 shadow-md';
+    const popupContainer = headerTitle.parentElement;
+    if (!popupContainer) return;
 
-    toolbar.innerHTML = `
-      <div class="flex flex-wrap items-center gap-1.5 text-[9.5px] font-mono font-extrabold">
-        <div class="inline-flex items-center rounded-lg border border-sky-500/40 bg-darkbg overflow-hidden">
-          <button type="button" id="czToggleSmcBtn" class="px-2 py-1 text-sky-300 hover:bg-sky-500/15 flex items-center gap-1 cursor-pointer">
-            <span id="czSmcDot" class="w-1.5 h-1.5 rounded-full bg-emerald-400"></span>
-            <span>SMC</span>
-          </button>
-          <button type="button" id="czOpenSmcCfgBtn" title="Pengaturan SMC" class="px-1.5 py-1 border-l border-panelborder text-gray-400 hover:text-white cursor-pointer">
-            <i class="fa-solid fa-sliders text-[9px]"></i>
-          </button>
-        </div>
+    // Cari elemen yang mengandung tulisan "TERPASANG" di dalam popup yang sama
+    const terpasangLabel = Array.from(popupContainer.querySelectorAll('div, p, span')).find(
+      (el) => el.children.length === 0 && /^TERPASANG/i.test((el.textContent || '').trim())
+    );
 
-        <div class="inline-flex items-center rounded-lg border border-emerald-500/40 bg-darkbg overflow-hidden">
-          <button type="button" id="czToggleSndBtn" class="px-2 py-1 text-emerald-300 hover:bg-emerald-500/15 flex items-center gap-1 cursor-pointer">
-            <span id="czSndDot" class="w-1.5 h-1.5 rounded-full bg-emerald-400"></span>
-            <span>SnD</span>
-          </button>
-          <button type="button" id="czOpenSndCfgBtn" title="Pengaturan Supply & Demand" class="px-1.5 py-1 border-l border-panelborder text-gray-400 hover:text-white cursor-pointer">
-            <i class="fa-solid fa-sliders text-[9px]"></i>
-          </button>
-        </div>
-
-        <div class="inline-flex items-center rounded-lg border border-amber-500/40 bg-darkbg overflow-hidden">
-          <button type="button" id="czToggleSrBtn" class="px-2 py-1 text-amber-300 hover:bg-amber-500/15 flex items-center gap-1 cursor-pointer">
-            <span id="czSrDot" class="w-1.5 h-1.5 rounded-full bg-emerald-400"></span>
-            <span>Auto S&R</span>
-            <span id="czSrTfTag" class="text-[8px] px-1 rounded bg-amber-500/20 text-amber-200">AUTO</span>
-          </button>
-          <button type="button" id="czOpenSrCfgBtn" title="Pengaturan Timeframe Auto S&R" class="px-1.5 py-1 border-l border-panelborder text-gray-400 hover:text-white cursor-pointer">
-            <i class="fa-solid fa-sliders text-[9px]"></i>
-          </button>
-        </div>
-      </div>
-
-      <button type="button" id="czForceRedrawBtn" class="px-2 py-1 rounded-lg bg-darkbg border border-panelborder text-[8.5px] font-mono text-gray-400 hover:text-white cursor-pointer">
-        <i class="fa-solid fa-rotate"></i> Sync
-      </button>
-    `;
-
-    paneChart.prepend(toolbar);
-    ensureSettingsModalsDOM();
-    syncToolbarBadges();
-
-    document.getElementById('czToggleSmcBtn').addEventListener('click', () => {
-      const cfg = getSmcCfg();
-      cfg.enabled = !cfg.enabled;
-      saveJson(KEY_SMC_CFG, cfg);
-      syncToolbarBadges();
-    });
-    document.getElementById('czOpenSmcCfgBtn').addEventListener('click', () => openIndicatorSettingsModal('smc'));
-
-    document.getElementById('czToggleSndBtn').addEventListener('click', () => {
-      const cfg = getSndCfg();
-      cfg.enabled = !cfg.enabled;
-      saveJson(KEY_SND_CFG, cfg);
-      syncToolbarBadges();
-    });
-    document.getElementById('czOpenSndCfgBtn').addEventListener('click', () => openIndicatorSettingsModal('snd'));
-
-    document.getElementById('czToggleSrBtn').addEventListener('click', () => {
-      const cfg = getSrCfg();
-      cfg.enabled = !cfg.enabled;
-      saveJson(KEY_SR_CFG, cfg);
-      syncToolbarBadges();
-    });
-    document.getElementById('czOpenSrCfgBtn').addEventListener('click', () => openIndicatorSettingsModal('sr'));
-
-    document.getElementById('czForceRedrawBtn').addEventListener('click', redrawAllIndicators);
-  }
-
-  function syncToolbarBadges() {
     const smc = getSmcCfg();
     const snd = getSndCfg();
     const sr = getSrCfg();
-    if (document.getElementById('czSmcDot')) document.getElementById('czSmcDot').className = `w-1.5 h-1.5 rounded-full ${smc.enabled ? 'bg-emerald-400' : 'bg-gray-600'}`;
-    if (document.getElementById('czSndDot')) document.getElementById('czSndDot').className = `w-1.5 h-1.5 rounded-full ${snd.enabled ? 'bg-emerald-400' : 'bg-gray-600'}`;
-    if (document.getElementById('czSrDot')) document.getElementById('czSrDot').className = `w-1.5 h-1.5 rounded-full ${sr.enabled ? 'bg-emerald-400' : 'bg-gray-600'}`;
-    if (document.getElementById('czSrTfTag')) document.getElementById('czSrTfTag').textContent = sr.timeframe || 'AUTO';
+    const scripts = getSavedAiScripts();
+    const activeScripts = scripts.filter((s) => s.active);
+
+    // 1. Suntikkan SMC, SnD, Auto S&R, dan AI Script / Build Strategy ke grup "+ TAMBAH INDIKATOR KE CHART"
+    let customAddGroup = popupContainer.querySelector('#czUnifiedAddIndicatorsGroup');
+    if (!customAddGroup) {
+      customAddGroup = document.createElement('div');
+      customAddGroup.id = 'czUnifiedAddIndicatorsGroup';
+      customAddGroup.className = 'space-y-2 mt-2';
+      if (terpasangLabel) {
+        popupContainer.insertBefore(customAddGroup, terpasangLabel);
+      } else {
+        popupContainer.appendChild(customAddGroup);
+      }
+    }
+
+    const availableRows = [];
+    if (!smc.enabled) {
+      availableRows.push(`
+        <div data-cz-add="smc" class="flex items-center justify-between px-3.5 py-2.5 rounded-xl bg-[#0d131f] border border-slate-800 hover:border-sky-500/50 cursor-pointer transition">
+          <span class="text-xs font-mono text-gray-200 font-semibold">Smart Money Concept (SMC)</span>
+          <span class="text-sky-400 font-bold text-sm">+</span>
+        </div>
+      `);
+    }
+    if (!snd.enabled) {
+      availableRows.push(`
+        <div data-cz-add="snd" class="flex items-center justify-between px-3.5 py-2.5 rounded-xl bg-[#0d131f] border border-slate-800 hover:border-emerald-500/50 cursor-pointer transition">
+          <span class="text-xs font-mono text-gray-200 font-semibold">Supply &amp; Demand (SnD)</span>
+          <span class="text-sky-400 font-bold text-sm">+</span>
+        </div>
+      `);
+    }
+    if (!sr.enabled) {
+      availableRows.push(`
+        <div data-cz-add="sr" class="flex items-center justify-between px-3.5 py-2.5 rounded-xl bg-[#0d131f] border border-slate-800 hover:border-amber-500/50 cursor-pointer transition">
+          <span class="text-xs font-mono text-gray-200 font-semibold">Auto Support &amp; Resistance (S&amp;R)</span>
+          <span class="text-sky-400 font-bold text-sm">+</span>
+        </div>
+      `);
+    }
+
+    // Script AI yang tersimpan tapi belum aktif
+    scripts.filter((s) => !s.active).forEach((s) => {
+      availableRows.push(`
+        <div data-cz-add-script="${escapeHtml(s.id)}" class="flex items-center justify-between px-3.5 py-2.5 rounded-xl bg-[#0d131f] border border-slate-800 hover:border-sky-500/50 cursor-pointer transition">
+          <span class="text-xs font-mono text-gray-200 font-semibold truncate pr-2">AI Script: ${escapeHtml(s.name)}</span>
+          <span class="text-sky-400 font-bold text-sm">+</span>
+        </div>
+      `);
+    });
+
+    // Tombol Build Strategy (Qwen 4 Max) & Folder Script berada di tempat yang sama
+    availableRows.push(`
+      <div class="pt-1.5 border-t border-slate-800/80 space-y-2">
+        <div data-cz-open-ai="builder" class="flex items-center justify-between px-3.5 py-2.5 rounded-xl bg-gradient-to-r from-sky-500/15 to-indigo-500/15 border border-sky-500/40 hover:border-sky-400 cursor-pointer transition">
+          <div class="flex items-center gap-2">
+            <i class="fa-solid fa-wand-magic-sparkles text-sky-400 text-xs"></i>
+            <span class="text-xs font-mono text-sky-300 font-extrabold">Build Strategy (AI Script • Qwen 4 Max)</span>
+          </div>
+          <span class="text-sky-300 font-bold text-sm">+</span>
+        </div>
+        <div data-cz-open-ai="folder" class="flex items-center justify-between px-3.5 py-2 rounded-xl bg-[#0d131f] border border-amber-500/35 hover:border-amber-400 cursor-pointer transition">
+          <div class="flex items-center gap-2">
+            <i class="fa-solid fa-folder-open text-amber-400 text-xs"></i>
+            <span class="text-[11px] font-mono text-amber-300 font-bold">Folder Badge Script (${scripts.length})</span>
+          </div>
+          <span class="text-[10px] font-mono text-amber-300 font-bold">BUKA</span>
+        </div>
+      </div>
+    `);
+
+    customAddGroup.innerHTML = availableRows.join('');
+
+    // Bind klik pada grup tambah indikator
+    customAddGroup.querySelectorAll('[data-cz-add]').forEach((row) => {
+      row.onclick = (e) => {
+        e.stopPropagation();
+        const type = row.getAttribute('data-cz-add');
+        if (type === 'smc') { const c = getSmcCfg(); c.enabled = true; saveJson(KEY_SMC_CFG, c); }
+        if (type === 'snd') { const c = getSndCfg(); c.enabled = true; saveJson(KEY_SND_CFG, c); }
+        if (type === 'sr')  { const c = getSrCfg();  c.enabled = true; saveJson(KEY_SR_CFG, c); }
+      };
+    });
+
+    customAddGroup.querySelectorAll('[data-cz-add-script]').forEach((row) => {
+      row.onclick = (e) => {
+        e.stopPropagation();
+        const id = row.getAttribute('data-cz-add-script');
+        const list = getSavedAiScripts();
+        const target = list.find((s) => s.id === id);
+        if (target) { target.active = true; saveAiScripts(list); }
+      };
+    });
+
+    customAddGroup.querySelectorAll('[data-cz-open-ai]').forEach((row) => {
+      row.onclick = (e) => {
+        e.stopPropagation();
+        const tab = row.getAttribute('data-cz-open-ai');
+        openAiScriptModal(tab);
+      };
+    });
+
+    // 2. Suntikkan indikator aktif ke bagian "TERPASANG (N)" dengan tombol ⚙️ & ✕ yang seragam
+    let activeGroup = popupContainer.querySelector('#czUnifiedActiveIndicatorsGroup');
+    if (!activeGroup) {
+      activeGroup = document.createElement('div');
+      activeGroup.id = 'czUnifiedActiveIndicatorsGroup';
+      activeGroup.className = 'space-y-2 mt-2';
+      popupContainer.appendChild(activeGroup);
+    }
+
+    const activeRows = [];
+    if (smc.enabled) {
+      activeRows.push(`
+        <div class="flex items-center justify-between px-3.5 py-2.5 rounded-xl bg-[#0d131f] border border-slate-800">
+          <span class="text-xs font-mono text-sky-400 font-bold">SMC (FVG • OB • BOS/CHoCH)</span>
+          <div class="flex items-center gap-1.5">
+            <button type="button" data-cz-cfg="smc" class="w-7 h-7 rounded-lg bg-sky-500/15 border border-sky-500/35 text-sky-400 flex items-center justify-center cursor-pointer"><i class="fa-solid fa-gear text-xs"></i></button>
+            <button type="button" data-cz-rem="smc" class="w-7 h-7 rounded-lg bg-red-500/15 border border-red-500/35 text-red-400 flex items-center justify-center cursor-pointer">✕</button>
+          </div>
+        </div>
+      `);
+    }
+    if (snd.enabled) {
+      activeRows.push(`
+        <div class="flex items-center justify-between px-3.5 py-2.5 rounded-xl bg-[#0d131f] border border-slate-800">
+          <span class="text-xs font-mono text-emerald-400 font-bold">SnD (Supply Merah • Demand Hijau)</span>
+          <div class="flex items-center gap-1.5">
+            <button type="button" data-cz-cfg="snd" class="w-7 h-7 rounded-lg bg-sky-500/15 border border-sky-500/35 text-sky-400 flex items-center justify-center cursor-pointer"><i class="fa-solid fa-gear text-xs"></i></button>
+            <button type="button" data-cz-rem="snd" class="w-7 h-7 rounded-lg bg-red-500/15 border border-red-500/35 text-red-400 flex items-center justify-center cursor-pointer">✕</button>
+          </div>
+        </div>
+      `);
+    }
+    if (sr.enabled) {
+      activeRows.push(`
+        <div class="flex items-center justify-between px-3.5 py-2.5 rounded-xl bg-[#0d131f] border border-slate-800">
+          <span class="text-xs font-mono text-amber-400 font-bold">Auto S&amp;R (${escapeHtml(sr.timeframe || 'AUTO')})</span>
+          <div class="flex items-center gap-1.5">
+            <button type="button" data-cz-cfg="sr" class="w-7 h-7 rounded-lg bg-sky-500/15 border border-sky-500/35 text-sky-400 flex items-center justify-center cursor-pointer"><i class="fa-solid fa-gear text-xs"></i></button>
+            <button type="button" data-cz-rem="sr" class="w-7 h-7 rounded-lg bg-red-500/15 border border-red-500/35 text-red-400 flex items-center justify-center cursor-pointer">✕</button>
+          </div>
+        </div>
+      `);
+    }
+    activeScripts.forEach((s) => {
+      activeRows.push(`
+        <div class="flex items-center justify-between px-3.5 py-2.5 rounded-xl bg-[#0d131f] border border-slate-800">
+          <span class="text-xs font-mono text-purple-300 font-bold truncate pr-2">AI: ${escapeHtml(s.name)}</span>
+          <div class="flex items-center gap-1.5">
+            <button type="button" data-cz-edit-script="${escapeHtml(s.id)}" class="w-7 h-7 rounded-lg bg-sky-500/15 border border-sky-500/35 text-sky-400 flex items-center justify-center cursor-pointer"><i class="fa-solid fa-gear text-xs"></i></button>
+            <button type="button" data-cz-rem-script="${escapeHtml(s.id)}" class="w-7 h-7 rounded-lg bg-red-500/15 border border-red-500/35 text-red-400 flex items-center justify-center cursor-pointer">✕</button>
+          </div>
+        </div>
+      `);
+    });
+
+    activeGroup.innerHTML = activeRows.join('');
+
+    activeGroup.querySelectorAll('[data-cz-cfg]').forEach((btn) => {
+      btn.onclick = (e) => {
+        e.stopPropagation();
+        openIndicatorSettingsModal(btn.getAttribute('data-cz-cfg'));
+      };
+    });
+
+    activeGroup.querySelectorAll('[data-cz-rem]').forEach((btn) => {
+      btn.onclick = (e) => {
+        e.stopPropagation();
+        const type = btn.getAttribute('data-cz-rem');
+        if (type === 'smc') { const c = getSmcCfg(); c.enabled = false; saveJson(KEY_SMC_CFG, c); }
+        if (type === 'snd') { const c = getSndCfg(); c.enabled = false; saveJson(KEY_SND_CFG, c); }
+        if (type === 'sr')  { const c = getSrCfg();  c.enabled = false; saveJson(KEY_SR_CFG, c); }
+      };
+    });
+
+    activeGroup.querySelectorAll('[data-cz-edit-script]').forEach((btn) => {
+      btn.onclick = (e) => {
+        e.stopPropagation();
+        openAiScriptModal('folder');
+      };
+    });
+
+    activeGroup.querySelectorAll('[data-cz-rem-script]').forEach((btn) => {
+      btn.onclick = (e) => {
+        e.stopPropagation();
+        const id = btn.getAttribute('data-cz-rem-script');
+        const list = getSavedAiScripts();
+        const target = list.find((s) => s.id === id);
+        if (target) { target.active = false; saveAiScripts(list); }
+      };
+    });
   }
 
+  // =========================================================================
+  // 7. MODAL PENGATURAN SMC, SND, AUTO S&R
+  // =========================================================================
   function ensureSettingsModalsDOM() {
     if (document.getElementById('czBuiltInSettingsModal')) return;
     const modal = document.createElement('div');
     modal.id = 'czBuiltInSettingsModal';
     modal.className = 'fixed inset-0 hidden flex items-center justify-center p-4';
-    modal.style.zIndex = '99997';
+    modal.style.zIndex = '99998';
     modal.style.background = 'rgba(4,6,10,0.88)';
     modal.style.backdropFilter = 'blur(8px)';
 
@@ -1030,7 +1072,6 @@
               <label class="flex items-center gap-1.5 p-1.5 rounded bg-darkbg border border-red-500/30 cursor-pointer"><input type="checkbox" id="cfgSndSbr"> <span class="text-red-300 font-bold">SBR</span></label>
             </div>
           </div>
-
           <div class="rounded-lg bg-emerald-500/10 border border-emerald-500/35 p-2.5 space-y-1.5">
             <p class="text-emerald-400 font-extrabold">ZONA DEMAND (WARNA HIJAU)</p>
             <div class="grid grid-cols-3 gap-1.5">
@@ -1039,7 +1080,6 @@
               <label class="flex items-center gap-1.5 p-1.5 rounded bg-darkbg border border-emerald-500/30 cursor-pointer"><input type="checkbox" id="cfgSndRbs"> <span class="text-emerald-300 font-bold">RBS</span></label>
             </div>
           </div>
-
           <div class="flex items-center justify-between p-2 rounded-lg bg-darkbg border border-panelborder">
             <span class="text-gray-300 font-bold">Maksimal Zona Aktif:</span>
             <select id="cfgSndMaxZones" class="px-2.5 py-1 rounded bg-[#0b0f17] border border-panelborder text-white">
@@ -1049,12 +1089,12 @@
               <option value="12">12 Zona</option>
             </select>
           </div>
-          <button type="button" id="czSaveSndCfgBtn" class="w-full py-2.5 rounded-xl bg-emerald-500 text-black font-extrabold cursor-pointer">SIMPAN PENGATURAN SUPPLY & DEMAND</button>
+          <button type="button" id="czSaveSndCfgBtn" class="w-full py-2.5 rounded-xl bg-emerald-500 text-black font-extrabold cursor-pointer">SIMPAN PENGATURAN SUPPLY &amp; DEMAND</button>
         </div>
 
         <div id="czPaneCfgSr" class="hidden space-y-2.5">
           <div>
-            <label class="block text-gray-300 font-bold mb-1">PILIH TIME FRAME AUTO SUPPORT & RESISTEN:</label>
+            <label class="block text-gray-300 font-bold mb-1">PILIH TIME FRAME AUTO SUPPORT &amp; RESISTEN:</label>
             <select id="cfgSrTimeframeSel" class="w-full px-3 py-2.5 rounded-xl bg-darkbg border border-amber-500/40 text-white font-bold outline-none">
               <option value="AUTO">AUTO (Ikuti Timeframe Chart Aktif)</option>
               <option value="1m">M1 (1 Menit)</option>
@@ -1066,14 +1106,14 @@
             </select>
           </div>
           <div class="flex items-center justify-between p-2 rounded-lg bg-darkbg border border-panelborder">
-            <span class="text-gray-300 font-bold">Jumlah Garis S&R Utama:</span>
+            <span class="text-gray-300 font-bold">Jumlah Garis S&amp;R Utama:</span>
             <select id="cfgSrMaxLevels" class="px-2.5 py-1 rounded bg-[#0b0f17] border border-panelborder text-white">
               <option value="2">2 Level</option>
               <option value="4">4 Level</option>
               <option value="6">6 Level</option>
             </select>
           </div>
-          <button type="button" id="czSaveSrCfgBtn" class="w-full py-2.5 rounded-xl bg-amber-500 text-black font-extrabold cursor-pointer">SIMPAN PENGATURAN AUTO S&R</button>
+          <button type="button" id="czSaveSrCfgBtn" class="w-full py-2.5 rounded-xl bg-amber-500 text-black font-extrabold cursor-pointer">SIMPAN PENGATURAN AUTO S&amp;R</button>
         </div>
       </div>
     `;
@@ -1097,7 +1137,6 @@
         swingLen: Number(document.getElementById('cfgSmcSwingLen').value) || 5,
         hideMitigatedFvg: document.getElementById('cfgSmcHideMit').checked
       });
-      syncToolbarBadges();
       modal.classList.add('hidden');
       modal.style.display = 'none';
     });
@@ -1113,7 +1152,6 @@
         rbs: document.getElementById('cfgSndRbs').checked,
         maxZones: Number(document.getElementById('cfgSndMaxZones').value) || 6
       });
-      syncToolbarBadges();
       modal.classList.add('hidden');
       modal.style.display = 'none';
     });
@@ -1125,7 +1163,6 @@
         maxLevels: Number(document.getElementById('cfgSrMaxLevels').value) || 4,
         pivotLen: 4
       });
-      syncToolbarBadges();
       modal.classList.add('hidden');
       modal.style.display = 'none';
     });
@@ -1183,7 +1220,7 @@
   }
 
   // =========================================================================
-  // 8. BOTTOM DOCK: BUILD STRATEGY & AI SCRIPT (QWEN 4 MAX) + FOLDER BADGE
+  // 8. MODAL AI SCRIPT & BUILD STRATEGY (QWEN 4 MAX) + FOLDER BADGE
   // =========================================================================
   let pendingDraftProposal = null;
   let editingScriptId = null;
@@ -1249,43 +1286,12 @@
     return null;
   }
 
-  function mountBuildStrategyBottomDock() {
-    const paneChart = document.getElementById('pane-chart');
-    if (!paneChart || document.getElementById('szBuildStrategyBottomBar')) return;
-
-    const bar = document.createElement('div');
-    bar.id = 'szBuildStrategyBottomBar';
-    bar.className = 'w-full mt-2 rounded-xl border border-sky-500/35 bg-[#0b0f17]/95 px-3 py-2 flex items-center justify-between gap-2 shadow-lg';
-    bar.innerHTML = `
-      <button type="button" id="szOpenBuildStrategyBtn" class="flex items-center gap-2.5 text-left cursor-pointer group">
-        <span class="w-8 h-8 rounded-xl bg-gradient-to-br from-sky-500 to-indigo-600 text-white flex items-center justify-center text-xs shadow-md">
-          <i class="fa-solid fa-wand-magic-sparkles"></i>
-        </span>
-        <div>
-          <p class="text-[11px] font-mono font-extrabold text-white group-hover:text-sky-300 transition">Build Strategy</p>
-          <p class="text-[8.5px] font-mono text-gray-400">AI Script • Qwen 4 Max</p>
-        </div>
-      </button>
-
-      <button type="button" id="szOpenScriptFolderQuickBtn" class="px-3 py-1.5 rounded-xl bg-darkbg border border-amber-500/40 text-amber-300 hover:bg-amber-500/15 font-mono font-extrabold text-[9.5px] flex items-center gap-1.5 cursor-pointer">
-        <i class="fa-solid fa-folder-open"></i>
-        <span>Folder Script</span>
-        <span id="szScriptCountPill" class="px-1.5 py-0.5 rounded-md bg-amber-500/20 text-amber-200 text-[8.5px]">${getSavedAiScripts().length}</span>
-      </button>
-    `;
-    paneChart.appendChild(bar);
-    ensureAiScriptModalDOM();
-
-    document.getElementById('szOpenBuildStrategyBtn').addEventListener('click', () => openAiScriptModal('builder'));
-    document.getElementById('szOpenScriptFolderQuickBtn').addEventListener('click', () => openAiScriptModal('folder'));
-  }
-
   function ensureAiScriptModalDOM() {
     if (document.getElementById('szAiScriptDrawerModal')) return;
     const modal = document.createElement('div');
     modal.id = 'szAiScriptDrawerModal';
     modal.className = 'fixed inset-0 hidden flex items-end sm:items-center justify-center p-2 sm:p-4';
-    modal.style.zIndex = '99998';
+    modal.style.zIndex = '99999';
     modal.style.background = 'rgba(4,6,10,0.88)';
     modal.style.backdropFilter = 'blur(8px)';
 
@@ -1293,7 +1299,7 @@
       <div class="w-full max-w-lg rounded-2xl border border-sky-500/40 bg-[#0b0f17] p-4 shadow-2xl space-y-3 max-h-[90vh] overflow-y-auto text-[10px] font-mono">
         <div class="flex items-center justify-between gap-2 border-b border-panelborder pb-2.5">
           <div>
-            <h3 class="text-xs font-black text-white">AI SCRIPT & BUILD STRATEGY</h3>
+            <h3 class="text-xs font-black text-white">BUILD STRATEGY &amp; AI SCRIPT</h3>
             <p class="text-[8.5px] text-emerald-400">Engine: Qwen 4 Max • Charting Z</p>
           </div>
           <button type="button" id="szCloseAiDrawerBtn" class="w-7 h-7 rounded-lg bg-darkbg border border-panelborder text-gray-400 hover:text-white font-bold text-sm cursor-pointer">×</button>
@@ -1562,10 +1568,8 @@
   function renderSavedScriptsFolder() {
     const wrap = document.getElementById('szSavedScriptsCardsWrap');
     const tabCnt = document.getElementById('szTabFolderCount');
-    const dockCnt = document.getElementById('szScriptCountPill');
     const list = getSavedAiScripts();
     if (tabCnt) tabCnt.textContent = String(list.length);
-    if (dockCnt) dockCnt.textContent = String(list.length);
     if (!wrap) return;
 
     if (!list.length) {
@@ -1575,14 +1579,12 @@
 
     wrap.innerHTML = list.map((s) => `
       <div class="rounded-xl bg-darkbg border ${s.active ? 'border-emerald-500/45' : 'border-panelborder'} p-3 space-y-2">
-        <div class="flex items-center justify-between gap-2">
-          <div class="min-w-0">
-            <span class="px-1.5 py-0.5 rounded ${s.active ? 'bg-emerald-500/20 text-emerald-300' : 'bg-gray-800 text-gray-400'} text-[8px] font-extrabold">
-              ${s.active ? 'AKTIF DI CHART' : 'NONAKTIF'}
-            </span>
-            <p class="text-[11px] font-extrabold text-white mt-1 truncate">${escapeHtml(s.name)}</p>
-            <p class="text-[8.5px] text-sky-300 truncate">${escapeHtml(s.summary || '')}</p>
-          </div>
+        <div class="min-w-0">
+          <span class="px-1.5 py-0.5 rounded ${s.active ? 'bg-emerald-500/20 text-emerald-300' : 'bg-gray-800 text-gray-400'} text-[8px] font-extrabold">
+            ${s.active ? 'AKTIF DI CHART' : 'NONAKTIF'}
+          </span>
+          <p class="text-[11px] font-extrabold text-white mt-1 truncate">${escapeHtml(s.name)}</p>
+          <p class="text-[8.5px] text-sky-300 truncate">${escapeHtml(s.summary || '')}</p>
         </div>
         <div class="grid grid-cols-4 gap-1.5 pt-1 border-t border-panelborder/70 text-[8.5px] font-extrabold">
           <button type="button" data-scr-act="toggle" data-scr-id="${escapeHtml(s.id)}" class="py-1.5 rounded-lg ${s.active ? 'bg-emerald-500/20 text-emerald-300' : 'bg-gray-800 text-gray-300'} cursor-pointer">${s.active ? 'ON' : 'OFF'}</button>
@@ -1595,8 +1597,7 @@
   }
 
   function mountAll() {
-    mountBuiltInIndicatorsToolbar();
-    mountBuildStrategyBottomDock();
+    injectIntoNativeIndicatorPopup();
     redrawAllIndicators();
   }
 
@@ -1605,10 +1606,10 @@
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', () => {
       mountAll();
-      setInterval(mountAll, 1000);
+      setInterval(mountAll, 900);
     });
   } else {
     mountAll();
-    setInterval(mountAll, 1000);
+    setInterval(mountAll, 900);
   }
 })();
