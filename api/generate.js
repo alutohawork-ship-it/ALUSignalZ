@@ -22,7 +22,7 @@ import { monitorLTFStructure, calculatePreciseSL, LTF_TF } from '../lib/ltf-dyna
 import { renderSignalChart } from '../lib/chart-render.js';
 
 export const config = { maxDuration: 60 };
-const VERSION = 'v224';
+const VERSION = 'v225';
 const HYBRID = process.env.HYBRID_VISION !== '0';
 const TL_BASE = 'https://api.tickerlayer.com';
 const AI_BASE = (process.env.QWEN_BASE_URL || process.env.OPENAI_BASE_URL || 'https://api.gutsai.id/v1').replace(/\/+$/, '');
@@ -428,7 +428,7 @@ function sigOf(p, ctx, style) {
     tp1: nf(tps[0]), tp2: nf(tps[1]), tp3: nf(tps[2]), tp4: null, tp5: null,
     tpCount: 3, tpMode: p.tpMode || 'RISK_R',
     invalidLevel: isNum(p.invalidLevel) ? f(p.invalidLevel) : null,
-    zone: p.zone ? { min: f(p.entry), max: f(p.entry), label: p.zone.kind } : null,
+    zone: null,
     zoneMode: 'single',
     entryPrice: f(p.entry),
     zoneLabel: p.zone ? p.zone.kind : '',
@@ -1121,7 +1121,7 @@ async function handleVision(body, lang, res) {
     zoneMode: 'single', entryPrice: entry,
     riskPips: Math.round((risk / pip) * pipScaleOf(sym)), pipDisplayScale: pipScaleOf(sym),
     tpHits: [], tpHitCount: 0, maxTpHit: 0, be: false, slBe: null,
-    zone: { min: entry, max: entry, label: (j.zone || 'Entry') + ' ' + entry },
+    zone: null,
     reason: lang === 'en' ? ren : rid, reasons: { id: rid, en: ren },
     reasonSource: 'AI', aiReasoning: true,
     createdAt: Date.now(), lastTickAt: Date.now(), filledAt: isLimit ? null : Date.now(),
