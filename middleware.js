@@ -1,4 +1,4 @@
-// middleware.js — v13: v12 + penggantian kartu entry tunggal (HTML_PATCHES) tanpa mengubah index.
+// middleware.js — v15: v14 + SMC Swing H1 + live map timeframe per gaya (M1/M5/H1).
 // Syarat: paket_candles_v13 sudah dideploy. ws-auth-sync-fix & quota-access-fix tetap tidak dimuat.
 // chart-indicators-ai: tombol AI akan gagal sampai /api/qwen-strategy dibuat; overlay indikator tetap jalan.
 export const config = { matcher: ['/'] };
@@ -35,6 +35,32 @@ const HTML_PATCHES = [
     to: "    setTxt('cardZone', fmt(t.entry));",
   },
   {
+    name: 'badge-entry-label',
+    from: "entryZone: 'ENTRY ZONE',",
+    to: "entryZone: 'ENTRY',",
+    expect: 2,
+  },
+  {
+    name: 'live-map-tanpa-indikator',
+    from: "const LIVE_IND = { fvg: true, ob: true, liq: true, str: true, sma: true };",
+    to: "const LIVE_IND = { fvg: false, ob: false, liq: false, str: false, sma: false };",
+  },
+  {
+    name: 'smc-swing-h1',
+    from: "const SMC_TF_MAP = { 'Scalping': '1m', 'Intraday': '5m', 'Swing': '15m' };",
+    to: "const SMC_TF_MAP = { 'Scalping': '1m', 'Intraday': '5m', 'Swing': '1h' };",
+  },
+  {
+    name: 'live-map-iv-per-gaya',
+    from: "function drawLiveMap(cv, cx, t, k) {",
+    to: "function liveIvFor(t) { const st = (t && t.style) || ($('tradingStyleSelect') ? $('tradingStyleSelect').value : 'Scalping'); return ({ Scalping: '1m', Intraday: '5m', Swing: '1h' })[st] || '1m'; }\nfunction drawLiveMap(cv, cx, t, k) {",
+  },
+  {
+    name: 'live-map-iv-dipakai',
+    from: "  syncLiveBtns();\n  const d = fitCv(cv, cx);\n  if (!d) return;\n  const CW = d.w, CH = d.h;\n\n  const iv = '1m';",
+    to: "  syncLiveBtns();\n  const d = fitCv(cv, cx);\n  if (!d) return;\n  const CW = d.w, CH = d.h;\n\n  const iv = liveIvFor(t);",
+  },
+  {
     name: 'riwayat-entry-tunggal',
     from: "    const z = t.zone ? fmt(t.zone.min) + ' \u2013 ' + fmt(t.zone.max) : '--';\n    return { main: `ZONA ${z} \u00b7 entry ${fmt(t.entry)}`,",
     to: "    return { main: `ENTRY ${fmt(t.entry)}`,",
@@ -45,7 +71,8 @@ function applyHtmlPatches(html) {
   const applied = [];
   for (const p of HTML_PATCHES) {
     const n = html.split(p.from).length - 1;
-    if (n === 1) { html = html.replace(p.from, () => p.to); applied.push(p.name); }
+    const want = p.expect || 1;
+    if (n === want) { html = html.split(p.from).join(p.to); applied.push(p.name); }
   }
   return { html, applied };
 }
@@ -61,6 +88,6 @@ export default async function middleware(request) {
   if (add) html = html.replace('</body>', add + '\n</body>');
   return new Response(html, {
     status: res.status,
-    headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'x-supported-pairs': SUPPORTED_PAIRS.join(','), 'x-middleware': 'v13', 'x-html-patches': patched.applied.join(',') || 'none' },
+    headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'x-supported-pairs': SUPPORTED_PAIRS.join(','), 'x-middleware': 'v15', 'x-html-patches': patched.applied.join(',') || 'none' },
   });
 }
