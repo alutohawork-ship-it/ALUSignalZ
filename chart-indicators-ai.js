@@ -1,4 +1,4 @@
-// chart-indicators-ai.js — Unified Indicator Hub (+ TAMBAH INDIKATOR KE CHART) + Live Candle Chart-Z Engine
+// chart-indicators-ai.js — Unified Indicator Hub (+ TAMBAH INDIKATOR KE CHART) + Exact Axis Overlay
 (function () {
   if (window.__CZ_INDICATORS_AI_INIT__) return;
   window.__CZ_INDICATORS_AI_INIT__ = true;
@@ -44,7 +44,58 @@
   };
 
   // =========================================================================
-  // 1. STORAGE & HELPERS
+  // 1. PASIF AXIS TRACKER (MENANGKAP SKALA Y ASLI DARI CANVAS CHART-Z BAWAAN)
+  // =========================================================================
+  const capturedAxisTicks = new Map(); // canvas -> Map(roundedY -> numericPrice)
+
+  (function hookNativeCanvasAxisReader() {
+    const origFillText = CanvasRenderingContext2D.prototype.fillText;
+    CanvasRenderingContext2D.prototype.fillText = function (text, x, y, ...rest) {
+      try {
+        const cvs = this.canvas;
+        if (cvs && cvs.id !== 'czBuiltInIndicatorsCanvas' && cvs.closest('#pane-chart')) {
+          const w = cvs.clientWidth || cvs.width;
+          if (x > w - 85) {
+            const num = Number(String(text || '').replace(/,/g, '').trim());
+            if (Number.isFinite(num) && num > 0) {
+              let tickMap = capturedAxisTicks.get(cvs);
+              if (!tickMap) {
+                tickMap = new Map();
+                capturedAxisTicks.set(cvs, tickMap);
+              }
+              if (tickMap.size > 24) tickMap.clear();
+              tickMap.set(Math.round(y), num);
+            }
+          }
+        }
+      } catch (e) {}
+      return origFillText.call(this, text, x, y, ...rest);
+    };
+  })();
+
+  function getNativeYMapper(nativeCanvas, fallbackTopP, fallbackBotP, h) {
+    const fallbackMapper = (price) => 28 + ((fallbackTopP - price) / Math.max(0.000001, fallbackTopP - fallbackBotP)) * (h - 48);
+    if (!nativeCanvas) return fallbackMapper;
+
+    const tickMap = capturedAxisTicks.get(nativeCanvas);
+    if (!tickMap || tickMap.size < 2) return fallbackMapper;
+
+    const pts = Array.from(tickMap.entries())
+      .map(([y, price]) => ({ y, price }))
+      .sort((a, b) => a.y - b.y);
+
+    const first = pts[0];
+    const last = pts[pts.length - 1];
+    if (Math.abs(last.y - first.y) < 30 || Math.abs(first.price - last.price) < 0.000001) {
+      return fallbackMapper;
+    }
+
+    const slope = (last.y - first.y) / (last.price - first.price);
+    return (price) => first.y + (price - first.price) * slope;
+  }
+
+  // =========================================================================
+  // 2. STORAGE & HELPERS
   // =========================================================================
   function loadJson(key, fallback) {
     try {
@@ -103,7 +154,7 @@
   }
 
   // =========================================================================
-  // 2. BACA PAIR & TIMEFRAME AKTIF DARI HEADER CHART-Z BAWAAN
+  // 3. BACA PAIR, TIMEFRAME, & DATA CANDLE ASLI DARI CHART-Z
   // =========================================================================
   function getActiveChartPairAndTf() {
     const paneChart = document.getElementById('pane-chart');
@@ -129,9 +180,6 @@
     return { pair, tfMin };
   }
 
-  // =========================================================================
-  // 3. DATA CANDLE & MULTI-TIMEFRAME ENGINE
-  // =========================================================================
   function normalizeCandleObj(c) {
     if (!c) return null;
     const open = Number(c.open ?? c.o);
@@ -142,50 +190,35 @@
     return { open, high, low, close, time: c.time || c.t || 0 };
   }
 
-  function getCandlesForPairAndTf(pair, targetTfMin, limit = 80) {
-    const cleanPair = String(pair || 'XAUUSD').toUpperCase().replace(/[^A-Z0-9]/g, '');
-    try {
-      const store = window.candles;
-      if (store && store[cleanPair]) {
-        const bucket = store[cleanPair];
-        if (Array.isArray(bucket[targetTfMin]) && bucket[targetTfMin].length >= 10) {
-          return bucket[targetTfMin].map(normalizeCandleObj).filter(Boolean).slice(-limit);
-        }
-        if (Array.isArray(bucket) && bucket.length >= 10) {
-          return bucket.map(normalizeCandleObj).filter(Boolean).slice(-limit);
-        }
+  function resampleBars(bars1m, targetTfMin) {
+    if (!Array.isArray(bars1m) || bars1m.length === 0) return [];
+    if (targetTfMin <= 1) return bars1m;
+    const bucketMs = targetTfMin * 60000;
+    const grouped = new Map();
+    bars1m.forEach((b) => {
+      const t = Number(b.time || 0);
+      const key = t > 0 ? Math.floor(t / bucketMs) * bucketMs : 0;
+      if (!key) return;
+      const ex = grouped.get(key);
+      if (!ex) {
+        grouped.set(key, { time: key, open: b.open, high: b.high, low: b.low, close: b.close });
+      } else {
+        ex.high = Math.max(ex.high, b.high);
+        ex.low = Math.min(ex.low, b.low);
+        ex.close = b.close;
       }
-    } catch (e) {}
+    });
+    const out = Array.from(grouped.values());
+    return out.length >= 6 ? out : bars1m;
+  }
 
-    let base = 3865;
-    const pStore = window.prices || {};
-    if (pStore[cleanPair] && Number.isFinite(Number(pStore[cleanPair].price))) {
-      base = Number(pStore[cleanPair].price);
-    } else if (cleanPair.includes('BTC')) base = 64811.8;
-    else if (cleanPair.includes('ETH')) base = 2485.4;
-    else if (cleanPair.includes('GBPJPY')) base = 196.45;
-    else if (cleanPair.includes('USDJPY')) base = 152.38;
-    else if (cleanPair.includes('EUR')) base = 1.0842;
-    else if (cleanPair.includes('GBP')) base = 1.2895;
-    else if (cleanPair.includes('XAG')) base = 31.45;
-
-    const stepSize = base * 0.0011 * Math.sqrt(Math.max(1, targetTfMin) / 15);
-    const synth = [];
-    let cur = base - stepSize * 6;
-    for (let i = 0; i < limit; i++) {
-      const wave = Math.sin(i * 0.28) * stepSize + Math.cos(i * 0.13) * (stepSize * 0.7);
-      const open = cur;
-      const close = cur + wave;
-      synth.push({
-        open,
-        high: Math.max(open, close) + stepSize * 0.4,
-        low: Math.min(open, close) - stepSize * 0.4,
-        close,
-        time: Date.now() - (limit - i) * targetTfMin * 60000
-      });
-      cur = close;
-    }
-    return synth;
+  function getRealCandlesForPair(pair, targetTfMin = 1, limit = 80) {
+    const cleanPair = String(pair || 'XAUUSD').toUpperCase().replace(/[^A-Z0-9]/g, '');
+    const store = window.candles || {};
+    const raw = Array.isArray(store[cleanPair]) ? store[cleanPair].map(normalizeCandleObj).filter(Boolean) : [];
+    if (raw.length === 0) return [];
+    const resampled = targetTfMin > 1 ? resampleBars(raw, targetTfMin) : raw;
+    return resampled.slice(-limit);
   }
 
   // =========================================================================
@@ -357,13 +390,13 @@
   function computeAutoSupportResistance(pair, currentChartTfMin, cfg) {
     const targetMin = tfStringToMinutes(cfg.timeframe, currentChartTfMin);
     const tfLabel = tfMinutesToLabel(targetMin);
-    const bars = getCandlesForPairAndTf(pair, targetMin, 110);
+    const bars = getRealCandlesForPair(pair, targetMin, 120);
     if (!bars || bars.length < 8) return { levels: [], tfLabel };
 
     const pLen = Math.max(2, Number(cfg.pivotLen) || 4);
     const rawLevels = [];
     const avgRange = bars.slice(-30).reduce((a, b) => a + (b.high - b.low), 0) / Math.min(30, bars.length);
-    const clusterTol = avgRange * 0.45;
+    const clusterTol = Math.max(0.00001, avgRange * 0.45);
 
     for (let i = pLen; i < bars.length - pLen; i++) {
       let isH = true;
@@ -408,47 +441,24 @@
   }
 
   // =========================================================================
-  // 5. LIVE CANDLE + INDICATOR CANVAS RENDERER DI CHART-Z
+  // 5. TRANSPARENT INDICATOR OVERLAY (TIDAK MENIMPA CANDLESTICK BAWAAN)
   // =========================================================================
-  function isNativeCanvasBlank(canvas) {
-    if (!canvas || !canvas.width || !canvas.height) return true;
-    try {
-      const ctx = canvas.getContext('2d');
-      const w = canvas.width;
-      const h = canvas.height;
-      const sample = ctx.getImageData(Math.floor(w * 0.2), Math.floor(h * 0.2), Math.floor(w * 0.6), Math.floor(h * 0.6)).data;
-      let candleColorPixels = 0;
-      for (let i = 0; i < sample.length; i += 64) {
-        const r = sample[i];
-        const g = sample[i + 1];
-        const b = sample[i + 2];
-        const a = sample[i + 3];
-        if (a > 120 && (Math.abs(g - r) > 35 || Math.abs(b - r) > 45)) {
-          candleColorPixels++;
-          if (candleColorPixels > 12) return false;
-        }
-      }
-      return true;
-    } catch (e) {
-      return false;
-    }
-  }
-
   function redrawAllIndicators() {
     const paneChart = document.getElementById('pane-chart');
     if (!paneChart) return;
 
-    // Hapus toolbar lama yang terpisah jika masih ada di cache DOM
+    // Bersihkan toolbar terpisah lama jika masih tersisa
     const oldTopBar = document.getElementById('czBuiltInIndicatorToolbar');
     if (oldTopBar) oldTopBar.remove();
     const oldBotBar = document.getElementById('szBuildStrategyBottomBar');
     if (oldBotBar) oldBotBar.remove();
 
-    // Pastikan header tombol Chart-Z (Pair, Candles, + fx, TF) bisa di-scroll horizontal di HP
+    // Rapikan header bar Chart-Z agar bisa di-scroll horizontal di HP tanpa memotong tombol
     const fxBtn = Array.from(paneChart.querySelectorAll('button')).find((b) => /\+\s*fx/i.test((b.textContent || '').trim()));
     if (fxBtn && fxBtn.parentElement) {
       fxBtn.parentElement.style.overflowX = 'auto';
       fxBtn.parentElement.style.flexWrap = 'nowrap';
+      fxBtn.parentElement.style.scrollbarWidth = 'none';
     }
 
     const nativeCanvases = Array.from(paneChart.querySelectorAll('canvas')).filter(
@@ -463,7 +473,7 @@
     if (!overlay) {
       overlay = document.createElement('canvas');
       overlay.id = 'czBuiltInIndicatorsCanvas';
-      overlay.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:15;';
+      overlay.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:12;';
       host.appendChild(overlay);
     }
 
@@ -478,105 +488,41 @@
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, w, h);
 
-    const { pair, tfMin } = getActiveChartPairAndTf();
-    const bars = getCandlesForPairAndTf(pair, tfMin, 72);
-    if (!bars || bars.length < 6) return;
-
     const smcCfg = getSmcCfg();
     const sndCfg = getSndCfg();
     const srCfg = getSrCfg();
     const activeAiScripts = getSavedAiScripts().filter((s) => s.active);
 
+    if (!smcCfg.enabled && !sndCfg.enabled && !srCfg.enabled && activeAiScripts.length === 0) {
+      return;
+    }
+
+    const { pair, tfMin } = getActiveChartPairAndTf();
+    const bars = getRealCandlesForPair(pair, 1, 70);
+    if (!bars || bars.length < 6) return;
+
     const highs = bars.map((b) => b.high);
     const lows = bars.map((b) => b.low);
     const closes = bars.map((b) => b.close);
 
-    const autoSrData = srCfg.enabled ? computeAutoSupportResistance(pair, tfMin, srCfg) : { levels: [], tfLabel: '' };
-    const srPrices = autoSrData.levels.map((l) => l.price);
-
-    const maxP = Math.max(...highs, ...(srPrices.length ? srPrices : [-Infinity]));
-    const minP = Math.min(...lows, ...(srPrices.length ? srPrices : [Infinity]));
-    const padP = (maxP - minP) * 0.1 || 1;
+    const maxP = Math.max(...highs);
+    const minP = Math.min(...lows);
+    const padP = (maxP - minP) * 0.08 || 1;
     const topP = maxP + padP;
     const botP = minP - padP;
 
     const padLeft = 10;
-    const padRight = 60;
+    const padRight = 62;
     const plotW = Math.max(80, w - padLeft - padRight);
     const stepX = plotW / Math.max(1, bars.length - 1);
 
     const xOf = (idx) => padLeft + Math.max(0, Math.min(bars.length - 1, idx)) * stepX;
-    const yOf = (price) => 36 + ((topP - price) / (topP - botP)) * (h - 54);
+    const yOf = getNativeYMapper(nativeCanvas, topP, botP, h);
 
-    // Jika canvas bawaan masih menampilkan grid kosong (0.17 - 0.89), gambar live candlesticks & skala harga asli
-    if (isNativeCanvasBlank(nativeCanvas)) {
-      ctx.fillStyle = '#070a10';
-      ctx.fillRect(0, 0, w, h);
-
-      // Garis pembatas skala kanan
-      ctx.strokeStyle = 'rgba(148, 163, 184, 0.15)';
-      ctx.lineWidth = 1;
-      ctx.beginPath();
-      ctx.moveTo(w - padRight, 0);
-      ctx.lineTo(w - padRight, h);
-      ctx.stroke();
-
-      // Grid horizontal & angka harga kanan
-      for (let g = 0; g <= 5; g++) {
-        const py = 36 + (g / 5) * (h - 54);
-        const pVal = topP - (g / 5) * (topP - botP);
-        ctx.strokeStyle = 'rgba(255, 255, 255, 0.05)';
-        ctx.beginPath();
-        ctx.moveTo(padLeft, py);
-        ctx.lineTo(w - padRight, py);
-        ctx.stroke();
-
-        ctx.fillStyle = '#94a3b8';
-        ctx.font = '10px monospace';
-        ctx.fillText(formatPriceByPair(pair, pVal), w - padRight + 5, py + 3);
-      }
-
-      // Candlesticks OHLC
-      const candleW = Math.max(2.5, Math.min(7.5, stepX * 0.65));
-      bars.forEach((b, idx) => {
-        const cx = xOf(idx);
-        const yO = yOf(b.open);
-        const yC = yOf(b.close);
-        const yH = yOf(b.high);
-        const yL = yOf(b.low);
-        const isBull = b.close >= b.open;
-        const col = isBull ? '#10b981' : '#ef4444';
-
-        ctx.strokeStyle = col;
-        ctx.lineWidth = 1;
-        ctx.beginPath();
-        ctx.moveTo(cx, yH);
-        ctx.lineTo(cx, yL);
-        ctx.stroke();
-
-        ctx.fillStyle = col;
-        ctx.fillRect(cx - candleW / 2, Math.min(yO, yC), candleW, Math.max(1.5, Math.abs(yC - yO)));
-      });
-
-      // Garis & Badge Harga Live Terkini
-      const lastBar = bars[bars.length - 1];
-      const liveY = yOf(lastBar.close);
-      const liveCol = lastBar.close >= lastBar.open ? '#10b981' : '#ef4444';
-      ctx.save();
-      ctx.strokeStyle = liveCol;
-      ctx.setLineDash([3, 3]);
-      ctx.beginPath();
-      ctx.moveTo(padLeft, liveY);
-      ctx.lineTo(w - padRight, liveY);
-      ctx.stroke();
-      ctx.restore();
-
-      ctx.fillStyle = liveCol;
-      ctx.fillRect(w - padRight + 1, liveY - 8, padRight - 2, 16);
-      ctx.fillStyle = '#ffffff';
-      ctx.font = 'bold 9.5px monospace';
-      ctx.fillText(formatPriceByPair(pair, lastBar.close), w - padRight + 4, liveY + 3);
-    }
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(0, 0, w - padRight, h);
+    ctx.clip();
 
     // -----------------------------------------------------------------------
     // LAYER 1: SMART MONEY CONCEPT (SMC)
@@ -738,9 +684,11 @@
     // -----------------------------------------------------------------------
     // LAYER 3: AUTO SUPPORT & RESISTANCE (MULTI-TIMEFRAME)
     // -----------------------------------------------------------------------
-    if (srCfg.enabled && autoSrData.levels.length) {
+    if (srCfg.enabled) {
+      const autoSrData = computeAutoSupportResistance(pair, tfMin, srCfg);
       autoSrData.levels.forEach((lv) => {
         const y = yOf(lv.price);
+        if (y < 12 || y > h - 12) return;
         const lineCol = lv.role === 'RES' ? '#f97316' : '#06b6d4';
         ctx.save();
         ctx.strokeStyle = lineCol;
@@ -796,6 +744,8 @@
         }
       }
     });
+
+    ctx.restore();
   }
 
   window.__czIndicatorsRedraw = redrawAllIndicators;
@@ -813,7 +763,11 @@
     const popupContainer = headerTitle.parentElement;
     if (!popupContainer) return;
 
-    // Cari elemen yang mengandung tulisan "TERPASANG" di dalam popup yang sama
+    // Pastikan popup indikator bisa di-scroll penuh di layar mobile
+    popupContainer.style.maxHeight = '76vh';
+    popupContainer.style.overflowY = 'auto';
+    popupContainer.style.webkitOverflowScrolling = 'touch';
+
     const terpasangLabel = Array.from(popupContainer.querySelectorAll('div, p, span')).find(
       (el) => el.children.length === 0 && /^TERPASANG/i.test((el.textContent || '').trim())
     );
@@ -824,7 +778,7 @@
     const scripts = getSavedAiScripts();
     const activeScripts = scripts.filter((s) => s.active);
 
-    // 1. Suntikkan SMC, SnD, Auto S&R, dan AI Script / Build Strategy ke grup "+ TAMBAH INDIKATOR KE CHART"
+    // 1. Suntikkan SMC, SnD, Auto S&R, dan Build Strategy ke "+ TAMBAH INDIKATOR KE CHART"
     let customAddGroup = popupContainer.querySelector('#czUnifiedAddIndicatorsGroup');
     if (!customAddGroup) {
       customAddGroup = document.createElement('div');
@@ -863,7 +817,6 @@
       `);
     }
 
-    // Script AI yang tersimpan tapi belum aktif
     scripts.filter((s) => !s.active).forEach((s) => {
       availableRows.push(`
         <div data-cz-add-script="${escapeHtml(s.id)}" class="flex items-center justify-between px-3.5 py-2.5 rounded-xl bg-[#0d131f] border border-slate-800 hover:border-sky-500/50 cursor-pointer transition">
@@ -873,7 +826,6 @@
       `);
     });
 
-    // Tombol Build Strategy (Qwen 4 Max) & Folder Script berada di tempat yang sama
     availableRows.push(`
       <div class="pt-1.5 border-t border-slate-800/80 space-y-2">
         <div data-cz-open-ai="builder" class="flex items-center justify-between px-3.5 py-2.5 rounded-xl bg-gradient-to-r from-sky-500/15 to-indigo-500/15 border border-sky-500/40 hover:border-sky-400 cursor-pointer transition">
@@ -895,7 +847,6 @@
 
     customAddGroup.innerHTML = availableRows.join('');
 
-    // Bind klik pada grup tambah indikator
     customAddGroup.querySelectorAll('[data-cz-add]').forEach((row) => {
       row.onclick = (e) => {
         e.stopPropagation();
@@ -919,12 +870,11 @@
     customAddGroup.querySelectorAll('[data-cz-open-ai]').forEach((row) => {
       row.onclick = (e) => {
         e.stopPropagation();
-        const tab = row.getAttribute('data-cz-open-ai');
-        openAiScriptModal(tab);
+        openAiScriptModal(row.getAttribute('data-cz-open-ai'));
       };
     });
 
-    // 2. Suntikkan indikator aktif ke bagian "TERPASANG (N)" dengan tombol ⚙️ & ✕ yang seragam
+    // 2. Suntikkan indikator aktif ke bagian "TERPASANG (N)"
     let activeGroup = popupContainer.querySelector('#czUnifiedActiveIndicatorsGroup');
     if (!activeGroup) {
       activeGroup = document.createElement('div');
@@ -980,6 +930,19 @@
     });
 
     activeGroup.innerHTML = activeRows.join('');
+
+    // Sinkronkan jumlah di judul "TERPASANG (N)"
+    if (terpasangLabel) {
+      const m = (terpasangLabel.textContent || '').match(/TERPASANG\s*\((\d+)\)/i);
+      if (m) {
+        const baseCount = Number(terpasangLabel.dataset.nativeBaseCount ?? m[1]);
+        if (!terpasangLabel.dataset.nativeBaseCount) {
+          terpasangLabel.dataset.nativeBaseCount = String(Math.max(0, baseCount - activeRows.length));
+        }
+        const nativeCount = Number(terpasangLabel.dataset.nativeBaseCount || 0);
+        terpasangLabel.textContent = `TERPASANG (${nativeCount + activeRows.length})`;
+      }
+    }
 
     activeGroup.querySelectorAll('[data-cz-cfg]').forEach((btn) => {
       btn.onclick = (e) => {
