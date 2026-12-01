@@ -2528,4 +2528,1066 @@
         <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
           <div>
             <label style="color:#94a3b8;display:block;margin-bottom:3px;">Length (Period)</label>
-            <input id="alu-iset-period" type="number" min="2" max="300" value="${p.period || 20}" s
+            <input id="alu-iset-period" type="number" min="2" max="300" value="${p.period || 20}" style="width:100%;box-sizing:border-box;padding:7px;border-radius:8px;border:1px solid #334155;background:#090d16;color:#fff;font-family:monospace;">
+          </div>
+          <div>
+            <label style="color:#94a3b8;display:block;margin-bottom:3px;">StdDev Multiplier</label>
+            <input id="alu-iset-mult" type="number" step="0.1" min="0.5" max="6" value="${p.mult || 2}" style="width:100%;box-sizing:border-box;padding:7px;border-radius:8px;border:1px solid #334155;background:#090d16;color:#fff;font-family:monospace;">
+          </div>
+        </div>
+      `;
+    } else if (ind.type === 'rsi') {
+      fieldsHtml = `
+        <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px;">
+          <div>
+            <label style="color:#94a3b8;display:block;margin-bottom:3px;">Period</label>
+            <input id="alu-iset-period" type="number" min="2" max="100" value="${p.period || 14}" style="width:100%;box-sizing:border-box;padding:7px;border-radius:8px;border:1px solid #334155;background:#090d16;color:#fff;font-family:monospace;">
+          </div>
+          <div>
+            <label style="color:#f87171;font-weight:700;display:block;margin-bottom:3px;">Overbought</label>
+            <input id="alu-iset-ob" type="number" min="1" max="99" value="${p.ob || 70}" style="width:100%;box-sizing:border-box;padding:7px;border-radius:8px;border:1px solid #7f1d1d;background:#090d16;color:#fca5a5;font-family:monospace;font-weight:700;">
+          </div>
+          <div>
+            <label style="color:#34d399;font-weight:700;display:block;margin-bottom:3px;">Oversold</label>
+            <input id="alu-iset-os" type="number" min="1" max="99" value="${p.os || 30}" style="width:100%;box-sizing:border-box;padding:7px;border-radius:8px;border:1px solid #065f46;background:#090d16;color:#6ee7b7;font-family:monospace;font-weight:700;">
+          </div>
+        </div>
+        <div>
+          <label style="color:#94a3b8;display:block;margin-bottom:4px;">Preset Cepat OB / OS</label>
+          <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:5px;">
+            <button type="button" class="alu-rsi-preset" data-ob="70" data-os="30" style="padding:5px;border-radius:6px;border:1px solid #334155;background:#1e293b;color:#e2e8f0;font-weight:700;font-size:10px;">70 / 30</button>
+            <button type="button" class="alu-rsi-preset" data-ob="80" data-os="20" style="padding:5px;border-radius:6px;border:1px solid #334155;background:#1e293b;color:#e2e8f0;font-weight:700;font-size:10px;">80 / 20</button>
+            <button type="button" class="alu-rsi-preset" data-ob="75" data-os="25" style="padding:5px;border-radius:6px;border:1px solid #334155;background:#1e293b;color:#e2e8f0;font-weight:700;font-size:10px;">75 / 25</button>
+          </div>
+        </div>
+      `;
+    } else if (ind.type === 'stoch') {
+      fieldsHtml = `
+        <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px;">
+          <div>
+            <label style="color:#94a3b8;display:block;margin-bottom:3px;">%K Length</label>
+            <input id="alu-iset-kp" type="number" min="2" max="100" value="${p.kPeriod || 14}" style="width:100%;box-sizing:border-box;padding:7px;border-radius:8px;border:1px solid #334155;background:#090d16;color:#fff;font-family:monospace;">
+          </div>
+          <div>
+            <label style="color:#94a3b8;display:block;margin-bottom:3px;">Smooth %K</label>
+            <input id="alu-iset-sk" type="number" min="1" max="50" value="${p.smoothK || 3}" style="width:100%;box-sizing:border-box;padding:7px;border-radius:8px;border:1px solid #334155;background:#090d16;color:#fff;font-family:monospace;">
+          </div>
+          <div>
+            <label style="color:#94a3b8;display:block;margin-bottom:3px;">%D Length</label>
+            <input id="alu-iset-dp" type="number" min="1" max="50" value="${p.dPeriod || 3}" style="width:100%;box-sizing:border-box;padding:7px;border-radius:8px;border:1px solid #334155;background:#090d16;color:#fff;font-family:monospace;">
+          </div>
+        </div>
+      `;
+    } else if (ind.type === 'macd') {
+      fieldsHtml = `
+        <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px;">
+          <div>
+            <label style="color:#94a3b8;display:block;margin-bottom:3px;">Fast</label>
+            <input id="alu-iset-fast" type="number" min="2" max="100" value="${p.fast || 12}" style="width:100%;box-sizing:border-box;padding:7px;border-radius:8px;border:1px solid #334155;background:#090d16;color:#fff;font-family:monospace;">
+          </div>
+          <div>
+            <label style="color:#94a3b8;display:block;margin-bottom:3px;">Slow</label>
+            <input id="alu-iset-slow" type="number" min="3" max="200" value="${p.slow || 26}" style="width:100%;box-sizing:border-box;padding:7px;border-radius:8px;border:1px solid #334155;background:#090d16;color:#fff;font-family:monospace;">
+          </div>
+          <div>
+            <label style="color:#94a3b8;display:block;margin-bottom:3px;">Signal</label>
+            <input id="alu-iset-sig" type="number" min="2" max="100" value="${p.sig || 9}" style="width:100%;box-sizing:border-box;padding:7px;border-radius:8px;border:1px solid #334155;background:#090d16;color:#fff;font-family:monospace;">
+          </div>
+        </div>
+      `;
+    } else if (ind.type === 'vol') {
+      fieldsHtml = `
+        <div>
+          <label style="color:#94a3b8;display:block;margin-bottom:3px;">Tinggi Histogram (% layar)</label>
+          <input id="alu-iset-hpct" type="number" min="5" max="45" value="${p.heightPct || 18}" style="width:100%;box-sizing:border-box;padding:7px;border-radius:8px;border:1px solid #334155;background:#090d16;color:#fff;font-family:monospace;">
+        </div>
+      `;
+    }
+
+    modal = document.createElement('div');
+    modal.id = 'alu-ct-indset-modal';
+    modal.style.cssText = 'position:fixed;inset:0;z-index:99999;background:rgba(2,6,23,0.85);display:flex;align-items:center;justify-content:center;padding:16px;font-family:sans-serif;';
+    modal.innerHTML = `
+      <div style="width:100%;max-width:345px;background:#0f172a;border:1px solid #334155;border-radius:16px;padding:14px;color:#f8fafc;box-shadow:0 20px 40px rgba(0,0,0,0.65);">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;border-bottom:1px solid #1e293b;padding-bottom:8px;">
+          <strong style="font-size:13px;color:#38bdf8;">⚙ Setting ${formatIndicatorTitle(ind)}</strong>
+          <button id="alu-iset-close" style="background:#1e293b;color:#fff;border:none;border-radius:6px;padding:4px 9px;font-weight:700;">✕</button>
+        </div>
+
+        <div style="display:flex;flex-direction:column;gap:10px;font-size:11px;">
+          ${fieldsHtml}
+          <div>
+            <label style="color:#94a3b8;display:block;margin-bottom:4px;">Warna Garis Utama</label>
+            <div style="display:flex;gap:7px;">
+              ${PALETTE.map(c => `<button type="button" class="alu-iset-col" data-c="${c}" style="width:22px;height:22px;border-radius:50%;border:2px solid ${(ind.color || '#38bdf8') === c ? '#fff' : '#334155'};background:${c};"></button>`).join('')}
+            </div>
+          </div>
+
+          <div style="display:flex;gap:8px;margin-top:4px;">
+            <button id="alu-iset-save" style="flex:1;padding:8px;border-radius:8px;border:none;background:#38bdf8;color:#090d16;font-weight:800;font-size:12px;">Terapkan</button>
+            <button id="alu-iset-del" style="padding:8px 12px;border-radius:8px;border:1px solid #7f1d1d;background:#450a0a;color:#fca5a5;font-weight:700;font-size:12px;">Hapus</button>
+          </div>
+        </div>
+      </div>
+    `;
+    document.body.appendChild(modal);
+
+    if (ind.type === 'ma') {
+      const srcSelect = modal.querySelector('#alu-iset-source');
+      const syncSrcBtns = val => {
+        modal.querySelectorAll('.alu-iset-srcbtn').forEach(b => {
+          const act = b.dataset.src === val;
+          b.style.borderColor = act ? '#38bdf8' : '#334155';
+          b.style.background = act ? '#38bdf8' : '#090d16';
+          b.style.color = act ? '#090d16' : '#e2e8f0';
+        });
+      };
+      modal.querySelectorAll('.alu-iset-srcbtn').forEach(btn => {
+        btn.onclick = () => {
+          srcSelect.value = btn.dataset.src;
+          syncSrcBtns(btn.dataset.src);
+        };
+      });
+      srcSelect.onchange = () => syncSrcBtns(srcSelect.value);
+    }
+
+    if (ind.type === 'rsi') {
+      modal.querySelectorAll('.alu-rsi-preset').forEach(btn => {
+        btn.onclick = () => {
+          modal.querySelector('#alu-iset-ob').value = btn.dataset.ob;
+          modal.querySelector('#alu-iset-os').value = btn.dataset.os;
+        };
+      });
+    }
+
+    let pickedCol = ind.color || '#38bdf8';
+    modal.querySelectorAll('.alu-iset-col').forEach(btn => {
+      btn.onclick = () => {
+        pickedCol = btn.dataset.c;
+        modal.querySelectorAll('.alu-iset-col').forEach(b => {
+          b.style.borderColor = b.dataset.c === pickedCol ? '#fff' : '#334155';
+        });
+      };
+    });
+
+    modal.querySelector('#alu-iset-close').onclick = () => modal.remove();
+    modal.querySelector('#alu-iset-del').onclick = () => {
+      removeIndicatorInstance(uid);
+      modal.remove();
+    };
+    modal.querySelector('#alu-iset-save').onclick = () => {
+      ind.color = pickedCol;
+      if (ind.type === 'ma') {
+        ind.params.method = modal.querySelector('#alu-iset-method').value;
+        ind.params.period = Math.max(1, parseInt(modal.querySelector('#alu-iset-period').value, 10) || 20);
+        ind.params.source = modal.querySelector('#alu-iset-source').value || 'close';
+      } else if (ind.type === 'bb') {
+        ind.params.period = Math.max(2, parseInt(modal.querySelector('#alu-iset-period').value, 10) || 20);
+        ind.params.mult = parseFloat(modal.querySelector('#alu-iset-mult').value) || 2;
+      } else if (ind.type === 'rsi') {
+        ind.params.period = Math.max(2, parseInt(modal.querySelector('#alu-iset-period').value, 10) || 14);
+        ind.params.ob = Math.max(1, Math.min(99, parseInt(modal.querySelector('#alu-iset-ob').value, 10) || 70));
+        ind.params.os = Math.max(1, Math.min(99, parseInt(modal.querySelector('#alu-iset-os').value, 10) || 30));
+      } else if (ind.type === 'stoch') {
+        ind.params.kPeriod = Math.max(2, parseInt(modal.querySelector('#alu-iset-kp').value, 10) || 14);
+        ind.params.smoothK = Math.max(1, parseInt(modal.querySelector('#alu-iset-sk').value, 10) || 3);
+        ind.params.dPeriod = Math.max(1, parseInt(modal.querySelector('#alu-iset-dp').value, 10) || 3);
+      } else if (ind.type === 'macd') {
+        ind.params.fast = Math.max(2, parseInt(modal.querySelector('#alu-iset-fast').value, 10) || 12);
+        ind.params.slow = Math.max(3, parseInt(modal.querySelector('#alu-iset-slow').value, 10) || 26);
+        ind.params.sig = Math.max(2, parseInt(modal.querySelector('#alu-iset-sig').value, 10) || 9);
+      } else if (ind.type === 'vol') {
+        ind.params.heightPct = Math.max(5, Math.min(45, parseInt(modal.querySelector('#alu-iset-hpct').value, 10) || 18));
+      }
+
+      saveLocalState();
+      renderIndicatorLegend();
+      renderCanvas();
+      modal.remove();
+    };
+  }
+
+  // ---- Edit Tool Modal ----
+  function openEditToolModal() {
+    if (!st.selectedId) return;
+    const d = getDrawings().find(item => item.id === st.selectedId);
+    if (!d) return;
+
+    let modal = document.getElementById('alu-ct-edit-modal');
+    if (modal) modal.remove();
+
+    const isPos = d.type === 'long' || d.type === 'short' || d.type === 'forecast';
+    const isFib = d.type.startsWith('fib');
+    const isLineTool = ['trend', 'ray', 'extline', 'infoline', 'angle', 'arrow', 'sineline'].includes(d.type);
+    const hasP1 = d.p1 != null;
+    const hasP2 = d.p2 != null && !isPos;
+
+    if (isFib && (!Array.isArray(d.fibLevels) || !d.fibLevels.length)) {
+      d.fibLevels = JSON.parse(JSON.stringify(defaultFibLevels));
+    }
+
+    let pickedWidth = Number(d.lineWidth) || 1.5;
+    let pickedStyle = d.lineStyle || (d.dashed ? 'dashed' : 'solid');
+    let pickedFontSize = Number(d.fontSize) || 11;
+    let pickedColor = d.color || '#38bdf8';
+
+    modal = document.createElement('div');
+    modal.id = 'alu-ct-edit-modal';
+    modal.style.cssText = 'position:fixed;inset:0;z-index:99999;background:rgba(2,6,23,0.85);display:flex;align-items:center;justify-content:center;padding:14px;font-family:sans-serif;';
+    modal.innerHTML = `
+      <div style="width:100%;max-width:365px;max-height:88vh;overflow-y:auto;background:#0f172a;border:1px solid #334155;border-radius:16px;padding:14px;color:#f8fafc;box-shadow:0 20px 40px rgba(0,0,0,0.65);">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;border-bottom:1px solid #1e293b;padding-bottom:8px;">
+          <strong style="font-size:13px;color:#38bdf8;">✎ Edit Tool (${d.type.toUpperCase()})</strong>
+          <button id="alu-ed-close" style="background:#1e293b;color:#fff;border:none;border-radius:6px;padding:4px 9px;font-weight:700;">✕</button>
+        </div>
+
+        <div style="display:flex;flex-direction:column;gap:9px;font-size:11px;">
+          <div>
+            <label style="color:#94a3b8;display:block;margin-bottom:3px;">Nama / Teks Label</label>
+            <input id="alu-ed-label" type="text" value="${(d.label || d.text || '').replace(/"/g, '&quot;')}" placeholder="Contoh: OB H1 / Trendline / Setup Buy..."
+              style="width:100%;box-sizing:border-box;padding:8px 10px;border-radius:8px;border:1px solid #334155;background:#090d16;color:#fff;font-size:12px;">
+          </div>
+
+          <div>
+            <label style="color:#94a3b8;display:block;margin-bottom:4px;">Ketebalan Garis (Pixel)</label>
+            <div style="display:flex;gap:4px;">
+              ${LINE_WIDTH_PRESETS.map(px => `
+                <button type="button" class="alu-ed-lw" data-lw="${px}" style="flex:1;padding:6px 0;border-radius:7px;border:1px solid ${pickedWidth === px ? '#38bdf8' : '#334155'};background:${pickedWidth === px ? '#38bdf8' : '#090d16'};color:${pickedWidth === px ? '#090d16' : '#e2e8f0'};font-weight:800;font-size:10.5px;">${px}px</button>
+              `).join('')}
+            </div>
+          </div>
+
+          <div>
+            <label style="color:#94a3b8;display:block;margin-bottom:4px;">Jenis Garis</label>
+            <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:5px;">
+              ${[
+                { id: 'solid', label: '━━ Solid' },
+                { id: 'dashed', label: '╌╌ Putus-putus' },
+                { id: 'dotted', label: '···· Titik-titik' },
+              ].map(s => `
+                <button type="button" class="alu-ed-ls" data-ls="${s.id}" style="padding:6px 4px;border-radius:7px;border:1px solid ${pickedStyle === s.id ? '#38bdf8' : '#334155'};background:${pickedStyle === s.id ? '#38bdf8' : '#090d16'};color:${pickedStyle === s.id ? '#090d16' : '#e2e8f0'};font-weight:800;font-size:10.5px;">${s.label}</button>
+              `).join('')}
+            </div>
+          </div>
+
+          <div>
+            <label style="color:#94a3b8;display:block;margin-bottom:4px;">Ukuran Huruf / Teks (Pixel)</label>
+            <div style="display:flex;gap:4px;flex-wrap:wrap;">
+              ${FONT_SIZE_PRESETS.map(fs => `
+                <button type="button" class="alu-ed-fs" data-fs="${fs}" style="flex:1;min-width:36px;padding:5px 0;border-radius:7px;border:1px solid ${pickedFontSize === fs ? '#38bdf8' : '#334155'};background:${pickedFontSize === fs ? '#38bdf8' : '#090d16'};color:${pickedFontSize === fs ? '#090d16' : '#e2e8f0'};font-weight:800;font-size:10.5px;">${fs}px</button>
+              `).join('')}
+            </div>
+          </div>
+
+          ${isPos ? `
+            <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px;">
+              <div>
+                <label style="color:#94a3b8;display:block;margin-bottom:2px;">Entry</label>
+                <input id="alu-ed-p1" type="number" step="any" value="${d.p1}" style="width:100%;box-sizing:border-box;padding:6px;border-radius:6px;border:1px solid #334155;background:#090d16;color:#fff;font-family:monospace;">
+              </div>
+              <div>
+                <label style="color:#34d399;display:block;margin-bottom:2px;">Take Profit</label>
+                <input id="alu-ed-p2" type="number" step="any" value="${d.p2}" style="width:100%;box-sizing:border-box;padding:6px;border-radius:6px;border:1px solid #334155;background:#090d16;color:#34d399;font-family:monospace;">
+              </div>
+              <div>
+                <label style="color:#f87171;display:block;margin-bottom:2px;">Stop Loss</label>
+                <input id="alu-ed-sl" type="number" step="any" value="${d.sl ?? ''}" style="width:100%;box-sizing:border-box;padding:6px;border-radius:6px;border:1px solid #334155;background:#090d16;color:#f87171;font-family:monospace;">
+              </div>
+            </div>
+          ` : hasP1 ? `
+            <div style="display:grid;grid-template-columns:${hasP2 ? '1fr 1fr' : '1fr'};gap:6px;">
+              <div>
+                <label style="color:#94a3b8;display:block;margin-bottom:2px;">Titik Harga 1 (Ujung Awal)</label>
+                <input id="alu-ed-p1" type="number" step="any" value="${d.p1}" style="width:100%;box-sizing:border-box;padding:6px;border-radius:6px;border:1px solid #334155;background:#090d16;color:#fff;font-family:monospace;">
+              </div>
+              ${hasP2 ? `
+                <div>
+                  <label style="color:#94a3b8;display:block;margin-bottom:2px;">Titik Harga 2 (Ujung Akhir)</label>
+                  <input id="alu-ed-p2" type="number" step="any" value="${d.p2}" style="width:100%;box-sizing:border-box;padding:6px;border-radius:6px;border:1px solid #334155;background:#090d16;color:#fff;font-family:monospace;">
+                </div>
+              ` : ''}
+            </div>
+          ` : ''}
+
+          ${isLineTool ? `
+            <label style="display:flex;align-items:center;gap:6px;color:#38bdf8;font-weight:700;cursor:pointer;">
+              <input id="alu-ed-endpx" type="checkbox" ${d.showEndpointPrices !== false ? 'checked' : ''}>
+              <span>Tampilkan Titik Harga di Kedua Ujung Garis</span>
+            </label>
+          ` : ''}
+
+          ${isFib ? `
+            <div style="border-top:1px solid #1e293b;padding-top:8px;">
+              <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:5px;">
+                <label style="color:#38bdf8;font-weight:700;">Atur Level Fibonacci (0.50, 0.60, dll.)</label>
+              </div>
+              <div id="alu-fib-rows" style="display:flex;flex-direction:column;gap:5px;max-height:155px;overflow-y:auto;padding-right:2px;"></div>
+              <div style="display:flex;gap:6px;margin-top:6px;">
+                <input id="alu-fib-newval" type="number" step="0.001" placeholder="Tambah level (cth: 0.60 / 0.705)"
+                  style="flex:1;padding:6px 8px;border-radius:7px;border:1px solid #334155;background:#090d16;color:#fff;font-family:monospace;">
+                <button type="button" id="alu-fib-addbtn" style="padding:6px 10px;border-radius:7px;border:none;background:#1e293b;color:#38bdf8;font-weight:800;">+ Level</button>
+              </div>
+            </div>
+          ` : ''}
+
+          <div>
+            <label style="color:#94a3b8;display:block;margin-bottom:4px;">Warna</label>
+            <div style="display:flex;gap:7px;">
+              ${PALETTE.map(c => `<button type="button" class="alu-ed-col" data-c="${c}" style="width:23px;height:23px;border-radius:50%;border:2px solid ${pickedColor === c ? '#fff' : '#334155'};background:${c};"></button>`).join('')}
+            </div>
+          </div>
+
+          <div style="display:flex;gap:8px;margin-top:6px;">
+            <button id="alu-ed-save" style="flex:1;padding:9px;border-radius:8px;border:none;background:#38bdf8;color:#090d16;font-weight:800;font-size:12px;">Simpan</button>
+            <button id="alu-ed-del" style="padding:9px 12px;border-radius:8px;border:1px solid #7f1d1d;background:#450a0a;color:#fca5a5;font-weight:700;font-size:12px;">Hapus</button>
+          </div>
+        </div>
+      </div>
+    `;
+    document.body.appendChild(modal);
+
+    modal.querySelectorAll('.alu-ed-lw').forEach(btn => {
+      btn.onclick = () => {
+        pickedWidth = parseFloat(btn.dataset.lw);
+        modal.querySelectorAll('.alu-ed-lw').forEach(b => {
+          const act = parseFloat(b.dataset.lw) === pickedWidth;
+          b.style.borderColor = act ? '#38bdf8' : '#334155';
+          b.style.background = act ? '#38bdf8' : '#090d16';
+          b.style.color = act ? '#090d16' : '#e2e8f0';
+        });
+      };
+    });
+
+    modal.querySelectorAll('.alu-ed-ls').forEach(btn => {
+      btn.onclick = () => {
+        pickedStyle = btn.dataset.ls;
+        modal.querySelectorAll('.alu-ed-ls').forEach(b => {
+          const act = b.dataset.ls === pickedStyle;
+          b.style.borderColor = act ? '#38bdf8' : '#334155';
+          b.style.background = act ? '#38bdf8' : '#090d16';
+          b.style.color = act ? '#090d16' : '#e2e8f0';
+        });
+      };
+    });
+
+    modal.querySelectorAll('.alu-ed-fs').forEach(btn => {
+      btn.onclick = () => {
+        pickedFontSize = parseInt(btn.dataset.fs, 10);
+        modal.querySelectorAll('.alu-ed-fs').forEach(b => {
+          const act = parseInt(b.dataset.fs, 10) === pickedFontSize;
+          b.style.borderColor = act ? '#38bdf8' : '#334155';
+          b.style.background = act ? '#38bdf8' : '#090d16';
+          b.style.color = act ? '#090d16' : '#e2e8f0';
+        });
+      };
+    });
+
+    if (isFib) {
+      const renderFibRows = () => {
+        const box = modal.querySelector('#alu-fib-rows');
+        box.innerHTML = d.fibLevels.map((lv, idx) => `
+          <div style="display:flex;align-items:center;gap:6px;background:#090d16;border:1px solid #1e293b;padding:4px 7px;border-radius:7px;">
+            <input type="checkbox" data-fib-chk="${idx}" ${lv.enabled !== false ? 'checked' : ''}>
+            <input type="number" step="0.001" data-fib-num="${idx}" value="${lv.ratio}"
+              style="width:74px;padding:4px 6px;border-radius:5px;border:1px solid #334155;background:#0f172a;color:#fff;font-family:monospace;">
+            <input type="color" data-fib-col="${idx}" value="${lv.color || '#38bdf8'}"
+              style="width:26px;height:22px;border:none;background:none;padding:0;">
+            <button type="button" data-fib-rm="${idx}" style="margin-left:auto;background:none;border:none;color:#f87171;font-weight:700;">✕</button>
+          </div>
+        `).join('');
+
+        box.querySelectorAll('[data-fib-chk]').forEach(el => {
+          el.onchange = () => { d.fibLevels[Number(el.dataset.fibChk)].enabled = el.checked; };
+        });
+        box.querySelectorAll('[data-fib-num]').forEach(el => {
+          el.onchange = () => {
+            const v = parseFloat(el.value);
+            if (Number.isFinite(v)) d.fibLevels[Number(el.dataset.fibNum)].ratio = v;
+          };
+        });
+        box.querySelectorAll('[data-fib-col]').forEach(el => {
+          el.onchange = () => { d.fibLevels[Number(el.dataset.fibCol)].color = el.value; };
+        });
+        box.querySelectorAll('[data-fib-rm]').forEach(el => {
+          el.onclick = () => {
+            d.fibLevels.splice(Number(el.dataset.fibRm), 1);
+            renderFibRows();
+          };
+        });
+      };
+      renderFibRows();
+
+      modal.querySelector('#alu-fib-addbtn').onclick = () => {
+        const inp = modal.querySelector('#alu-fib-newval');
+        const val = parseFloat(inp.value);
+        if (!Number.isFinite(val)) return;
+        d.fibLevels.push({ ratio: val, color: '#38bdf8', enabled: true });
+        d.fibLevels.sort((a, b) => a.ratio - b.ratio);
+        inp.value = '';
+        renderFibRows();
+      };
+    }
+
+    modal.querySelectorAll('.alu-ed-col').forEach(btn => {
+      btn.onclick = () => {
+        pickedColor = btn.dataset.c;
+        modal.querySelectorAll('.alu-ed-col').forEach(b => {
+          b.style.borderColor = b.dataset.c === pickedColor ? '#fff' : '#334155';
+        });
+      };
+    });
+
+    modal.querySelector('#alu-ed-close').onclick = () => modal.remove();
+    modal.querySelector('#alu-ed-del').onclick = () => {
+      st.drawingsBySymbol[st.symbol] = getDrawings().filter(x => x.id !== d.id);
+      st.selectedId = null;
+      updateSelectionToolbar();
+      scheduleSaveDrawings();
+      renderCanvas();
+      modal.remove();
+    };
+    modal.querySelector('#alu-ed-save').onclick = () => {
+      const lbl = modal.querySelector('#alu-ed-label').value.trim();
+      d.label = lbl;
+      if (['text', 'callout', 'note', 'pricenote'].includes(d.type)) d.text = lbl || 'Note';
+      d.color = pickedColor;
+      d.lineWidth = pickedWidth;
+      d.lineStyle = pickedStyle;
+      d.dashed = pickedStyle !== 'solid';
+      d.fontSize = pickedFontSize;
+
+      const endPxEl = modal.querySelector('#alu-ed-endpx');
+      if (endPxEl) d.showEndpointPrices = endPxEl.checked;
+
+      const p1El = modal.querySelector('#alu-ed-p1');
+      const p2El = modal.querySelector('#alu-ed-p2');
+      const slEl = modal.querySelector('#alu-ed-sl');
+      if (p1El && Number.isFinite(parseFloat(p1El.value))) d.p1 = parseFloat(p1El.value);
+      if (p2El && Number.isFinite(parseFloat(p2El.value))) d.p2 = parseFloat(p2El.value);
+      if (slEl && Number.isFinite(parseFloat(slEl.value))) d.sl = parseFloat(slEl.value);
+
+      if (isFib) {
+        defaultFibLevels = JSON.parse(JSON.stringify(d.fibLevels));
+        try { localStorage.setItem(FIB_DEFAULT_KEY, JSON.stringify(defaultFibLevels)); } catch (e) {}
+      }
+
+      scheduleSaveDrawings();
+      renderCanvas();
+      modal.remove();
+    };
+  }
+
+  function cloneSelectedTool() {
+    if (!st.selectedId) return;
+    const orig = getDrawings().find(x => x.id === st.selectedId);
+    if (!orig) return;
+    const pip = meta().pip || 0.01;
+    const tfMs = TF_MS[st.tf] || 900e3;
+    const copy = JSON.parse(JSON.stringify(orig));
+    copy.id = 'd-' + Date.now();
+    if (copy.p1 != null) copy.p1 += pip * 15;
+    if (copy.p2 != null) copy.p2 += pip * 15;
+    if (copy.sl != null) copy.sl += pip * 15;
+    if (copy.t1 != null) copy.t1 += tfMs * 3;
+    if (copy.t2 != null) copy.t2 += tfMs * 3;
+    getDrawings().push(copy);
+    st.selectedId = copy.id;
+    scheduleSaveDrawings();
+    renderCanvas();
+  }
+
+  // ---- Bottom-Sheet Drawer Pilihan Tool Gambar + Favorit ----
+  function openToolsDrawer() {
+    closeAllPopovers();
+    let drawer = document.getElementById('alu-ct-tools-drawer');
+    if (drawer) drawer.remove();
+
+    drawer = document.createElement('div');
+    drawer.id = 'alu-ct-tools-drawer';
+    drawer.style.cssText = 'position:fixed;inset:0;z-index:99998;background:rgba(2,6,23,0.78);display:flex;align-items:flex-end;justify-content:center;font-family:sans-serif;';
+    drawer.innerHTML = `
+      <div style="width:100%;max-width:560px;max-height:82vh;background:#111622;border-top:1px solid #334155;border-radius:18px 18px 0 0;padding:10px 12px 18px;display:flex;flex-direction:column;gap:9px;color:#f8fafc;box-shadow:0 -16px 40px rgba(0,0,0,0.75);">
+        <div style="width:36px;height:4px;background:#334155;border-radius:4px;margin:0 auto;"></div>
+        <div style="display:flex;justify-content:space-between;align-items:center;">
+          <strong style="font-size:15px;color:#f8fafc;">✎ Gambar & Alat Analisis</strong>
+          <button id="alu-td-close" style="background:#1e293b;color:#cbd5e1;border:none;border-radius:8px;padding:4px 10px;font-weight:700;">✕</button>
+        </div>
+
+        <input id="alu-td-search" type="text" placeholder="🔍 Cari alat gambar (Fib, Garis Tren, Posisi Pembelian, Persegi...)"
+          style="width:100%;box-sizing:border-box;padding:8px 11px;border-radius:10px;border:1px solid #334155;background:#090d16;color:#fff;font-size:12px;outline:none;">
+
+        <div id="alu-td-cats" style="display:flex;gap:6px;overflow-x:auto;padding-bottom:2px;"></div>
+        <div id="alu-td-grid" style="flex:1;overflow-y:auto;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;padding-bottom:6px;"></div>
+      </div>
+    `;
+    document.body.appendChild(drawer);
+
+    const searchEl = drawer.querySelector('#alu-td-search');
+    const catsEl = drawer.querySelector('#alu-td-cats');
+    const gridEl = drawer.querySelector('#alu-td-grid');
+
+    const renderDrawerCats = () => {
+      catsEl.innerHTML = TOOL_CATEGORIES.map(cat => {
+        const active = st.activeToolCat === cat;
+        return `
+          <button type="button" data-td-cat="${cat}" style="padding:5px 10px;border-radius:8px;border:none;background:${active ? '#38bdf8' : '#1e293b'};color:${active ? '#090d16' : '#cbd5e1'};font-size:11px;font-weight:700;white-space:nowrap;cursor:pointer;">
+            ${cat === 'Favorit' ? '⭐ Favorit' : cat}
+          </button>
+        `;
+      }).join('');
+
+      catsEl.querySelectorAll('[data-td-cat]').forEach(btn => {
+        btn.onclick = () => {
+          st.activeToolCat = btn.dataset.tdCat;
+          renderDrawerCats();
+          renderDrawerGrid();
+        };
+      });
+    };
+
+    const renderDrawerGrid = () => {
+      const q = searchEl.value.trim().toLowerCase();
+      const filtered = DRAWING_TOOLS_CATALOG.filter(t => {
+        if (q) return t.name.toLowerCase().includes(q) || t.cat.toLowerCase().includes(q);
+        if (st.activeToolCat === 'Favorit') return favoriteTools.includes(t.id);
+        return t.cat === st.activeToolCat;
+      });
+
+      if (!filtered.length) {
+        gridEl.innerHTML = `<div style="grid-column:1/-1;text-align:center;padding:24px;color:#64748b;font-size:11px;">Belum ada alat di kategori ini. Ketuk ★ pada alat mana saja untuk menambah ke Favorit.</div>`;
+        return;
+      }
+
+      gridEl.innerHTML = filtered.map(t => {
+        const starred = favoriteTools.includes(t.id);
+        const isCur = st.tool === t.id;
+        return `
+          <div data-td-pick="${t.id}" style="position:relative;background:${isCur ? 'rgba(56,189,248,0.18)' : '#1a202e'};border:1px solid ${isCur ? '#38bdf8' : '#262f42'};border-radius:11px;padding:12px 6px 10px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;text-align:center;cursor:pointer;min-height:68px;">
+            <button type="button" data-td-star="${t.id}" style="position:absolute;top:4px;right:5px;background:none;border:none;font-size:14px;color:${starred ? '#f59e0b' : '#475569'};padding:2px;">★</button>
+            <span style="font-size:18px;line-height:1;">${t.icon}</span>
+            <span style="font-size:10.5px;line-height:1.2;color:#e2e8f0;font-weight:600;">${t.name}</span>
+          </div>
+        `;
+      }).join('');
+
+      gridEl.querySelectorAll('[data-td-star]').forEach(btn => {
+        btn.onclick = e => {
+          e.stopPropagation();
+          const id = btn.dataset.tdStar;
+          if (favoriteTools.includes(id)) {
+            favoriteTools = favoriteTools.filter(x => x !== id);
+          } else {
+            favoriteTools.push(id);
+          }
+          saveFavorites();
+          renderDrawerGrid();
+        };
+      });
+
+      gridEl.querySelectorAll('[data-td-pick]').forEach(card => {
+        card.onclick = e => {
+          if (e.target && e.target.dataset && e.target.dataset.tdStar) return;
+          st.tool = card.dataset.tdPick;
+          updateToolButtons();
+          drawer.remove();
+        };
+      });
+    };
+
+    drawer.onclick = e => { if (e.target === drawer) drawer.remove(); };
+    drawer.querySelector('#alu-td-close').onclick = () => drawer.remove();
+    searchEl.oninput = renderDrawerGrid;
+    renderDrawerCats();
+    renderDrawerGrid();
+  }
+
+  // ---- UI DOM & 1-Click Installed Indicators Shortcut ----
+  function renderFavQuickBar() {
+    const box = document.getElementById('alu-ct-favbar');
+    if (!box) return;
+    box.innerHTML = favoriteTools.map(id => {
+      const t = DRAWING_TOOLS_CATALOG.find(x => x.id === id);
+      if (!t) return '';
+      const active = st.tool === t.id;
+      return `
+        <button type="button" data-fav-tool="${t.id}" style="padding:4px 7px;border-radius:7px;border:1px solid ${active ? '#38bdf8' : '#334155'};background:${active ? '#38bdf8' : '#1e293b'};color:${active ? '#090d16' : '#e2e8f0'};font-size:10px;font-weight:700;white-space:nowrap;display:inline-flex;align-items:center;gap:4px;">
+          <span>${t.icon}</span>
+          <span>${t.name.split(' ')[0]}</span>
+        </button>
+      `;
+    }).join('');
+
+    box.querySelectorAll('[data-fav-tool]').forEach(btn => {
+      btn.onclick = () => {
+        st.tool = st.tool === btn.dataset.favTool ? 'cursor' : btn.dataset.favTool;
+        updateToolButtons();
+      };
+    });
+  }
+
+  function renderIndicatorLegend() {
+    const box = document.getElementById('alu-ct-indlegend');
+    if (!box) return;
+    const count = st.activeIndicators.length;
+
+    box.innerHTML = `
+      <div style="display:flex;flex-direction:column;align-items:flex-start;gap:4px;">
+        <button type="button" id="alu-ind-shortcut-toggle" style="display:inline-flex;align-items:center;gap:5px;background:rgba(15,23,42,0.92);border:1px solid ${st.indDrawerOpen ? '#38bdf8' : '#334155'};border-radius:8px;padding:4px 8px;font-size:10px;font-weight:800;color:#e2e8f0;box-shadow:0 4px 12px rgba(0,0,0,0.45);cursor:pointer;">
+          <span style="color:#38bdf8;">📊 Indikator</span>
+          <span style="background:#1e293b;color:#38bdf8;padding:1px 5px;border-radius:999px;font-family:monospace;font-size:9.5px;">${count}</span>
+          <span style="color:#94a3b8;font-size:9px;">${st.indDrawerOpen ? '▴' : '▾'}</span>
+        </button>
+
+        ${st.indDrawerOpen ? `
+          <div style="background:rgba(15,23,42,0.96);border:1px solid #334155;border-radius:10px;padding:6px;display:flex;flex-direction:column;gap:4px;min-width:215px;max-width:270px;box-shadow:0 10px 26px rgba(0,0,0,0.7);">
+            <div style="display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid #1e293b;padding-bottom:4px;margin-bottom:1px;">
+              <span style="font-size:9.5px;font-weight:800;color:#94a3b8;">TERPASANG (${count})</span>
+              <button type="button" id="alu-ind-quick-add" style="background:#38bdf8;color:#090d16;border:none;border-radius:5px;padding:2px 6px;font-size:9.5px;font-weight:800;">+ Tambah</button>
+            </div>
+            ${count ? st.activeIndicators.map(ind => {
+              const isVis = ind.visible !== false;
+              return `
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:5px;background:#090d16;border:1px solid #1e293b;border-radius:6px;padding:4px 6px;opacity:${isVis ? '1' : '0.52'};">
+                  <span data-iset-open="${ind.uid}" style="cursor:pointer;font-size:9.5px;font-family:monospace;font-weight:700;color:${ind.color || '#38bdf8'};white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
+                    ${formatIndicatorTitle(ind)}
+                  </span>
+                  <div style="display:flex;align-items:center;gap:3px;flex-shrink:0;">
+                    <button type="button" data-iset-vis="${ind.uid}" title="Show/Hide" style="background:#1e293b;border:none;border-radius:4px;padding:2px 5px;font-size:9.5px;color:${isVis ? '#cbd5e1' : '#64748b'};">${isVis ? '👁' : '🚫'}</button>
+                    <button type="button" data-iset-open="${ind.uid}" title="Setting" style="background:#1e293b;border:none;border-radius:4px;padding:2px 5px;font-size:9.5px;color:#38bdf8;">⚙</button>
+                    <button type="button" data-iset-rm="${ind.uid}" title="Hapus" style="background:#450a0a;border:none;border-radius:4px;padding:2px 5px;font-size:9.5px;color:#fca5a5;">✕</button>
+                  </div>
+                </div>
+              `;
+            }).join('') : '<div style="font-size:10px;color:#64748b;text-align:center;padding:6px;">Belum ada indikator terpasang</div>'}
+          </div>
+        ` : ''}
+      </div>
+    `;
+
+    const toggleBtn = box.querySelector('#alu-ind-shortcut-toggle');
+    if (toggleBtn) {
+      toggleBtn.onclick = e => {
+        e.stopPropagation();
+        st.indDrawerOpen = !st.indDrawerOpen;
+        renderIndicatorLegend();
+      };
+    }
+
+    const quickAddBtn = box.querySelector('#alu-ind-quick-add');
+    if (quickAddBtn) {
+      quickAddBtn.onclick = e => {
+        e.stopPropagation();
+        toggleIndicatorsPopover();
+      };
+    }
+
+    box.querySelectorAll('[data-iset-vis]').forEach(el => {
+      el.onclick = e => { e.stopPropagation(); toggleIndicatorVisibility(el.dataset.isetVis); };
+    });
+    box.querySelectorAll('[data-iset-open]').forEach(el => {
+      el.onclick = e => { e.stopPropagation(); openIndicatorSettingsModal(el.dataset.isetOpen); };
+    });
+    box.querySelectorAll('[data-iset-rm]').forEach(el => {
+      el.onclick = e => { e.stopPropagation(); removeIndicatorInstance(el.dataset.isetRm); };
+    });
+  }
+
+  function updatePriceHeader() {
+    const symEl = document.getElementById('alu-ct-sym');
+    const catEl = document.getElementById('alu-ct-cat');
+    if (symEl) symEl.textContent = st.symbol;
+    if (catEl) catEl.textContent = meta().category || 'FXOPEN';
+  }
+
+  function updateTfButtons() {
+    document.querySelectorAll('.alu-ct-tf').forEach(btn => {
+      const active = btn.dataset.tf === st.tf;
+      btn.style.background = active ? '#38bdf8' : 'rgba(30,41,59,0.85)';
+      btn.style.color = active ? '#090d16' : '#cbd5e1';
+      btn.style.fontWeight = active ? '800' : '600';
+    });
+  }
+
+  function updateToolButtons() {
+    const curBtn = document.getElementById('alu-ct-cursor-btn');
+    if (curBtn) {
+      const active = st.tool === 'cursor';
+      curBtn.style.background = active ? '#38bdf8' : 'rgba(30,41,59,0.9)';
+      curBtn.style.color = active ? '#090d16' : '#e2e8f0';
+    }
+    const penBtn = document.getElementById('alu-ct-pencil-btn');
+    if (penBtn) {
+      const active = st.tool !== 'cursor';
+      penBtn.style.background = active ? '#38bdf8' : '#1e293b';
+      penBtn.style.color = active ? '#090d16' : '#38bdf8';
+    }
+    renderFavQuickBar();
+  }
+
+  function updateSelectionToolbar() {
+    const bar = document.getElementById('alu-ct-selbar');
+    if (!bar) return;
+    bar.style.display = st.selectedId ? 'flex' : 'none';
+  }
+
+  function closeAllPopovers() {
+    ['alu-ct-ind-pop', 'alu-ct-type-pop', 'alu-ct-style-pop'].forEach(id => {
+      const el = document.getElementById(id);
+      if (el) el.remove();
+    });
+    if (st.indDrawerOpen) {
+      st.indDrawerOpen = false;
+      renderIndicatorLegend();
+    }
+  }
+
+  function toggleChartTypePopover(anchorBtn) {
+    const existing = document.getElementById('alu-ct-type-pop');
+    closeAllPopovers();
+    if (existing) return;
+
+    const pop = document.createElement('div');
+    pop.id = 'alu-ct-type-pop';
+    pop.style.cssText = 'position:absolute;top:40px;left:95px;z-index:60;background:#0f172a;border:1px solid #334155;border-radius:12px;padding:6px;display:flex;flex-direction:column;gap:4px;min-width:130px;box-shadow:0 12px 28px rgba(0,0,0,0.65);';
+    pop.innerHTML = CHART_TYPES.map(t => `
+      <button data-ctype="${t.id}" style="text-align:left;padding:7px 10px;border-radius:8px;border:none;background:${st.chartType === t.id ? '#38bdf8' : 'transparent'};color:${st.chartType === t.id ? '#090d16' : '#f1f5f9'};font-size:11px;font-weight:700;cursor:pointer;">
+        ${t.label}
+      </button>
+    `).join('');
+    document.getElementById('alu-ct-root').appendChild(pop);
+
+    pop.querySelectorAll('[data-ctype]').forEach(b => {
+      b.onclick = () => {
+        st.chartType = b.dataset.ctype;
+        saveLocalState();
+        const lbl = CHART_TYPES.find(x => x.id === st.chartType)?.label || 'Candles';
+        if (anchorBtn) anchorBtn.textContent = lbl + ' ▾';
+        closeAllPopovers();
+        renderCanvas();
+      };
+    });
+  }
+
+  function toggleIndicatorsPopover() {
+    const existing = document.getElementById('alu-ct-ind-pop');
+    closeAllPopovers();
+    if (existing) return;
+
+    const pop = document.createElement('div');
+    pop.id = 'alu-ct-ind-pop';
+    pop.style.cssText = 'position:absolute;top:40px;left:12px;z-index:60;background:#0f172a;border:1px solid #334155;border-radius:12px;padding:8px;display:flex;flex-direction:column;gap:6px;width:255px;max-height:72vh;overflow-y:auto;box-shadow:0 12px 28px rgba(0,0,0,0.75);';
+
+    const renderPopContent = () => {
+      pop.innerHTML = `
+        <div style="font-size:10px;font-weight:800;color:#38bdf8;padding-bottom:3px;border-bottom:1px solid #1e293b;">
+          + TAMBAH INDIKATOR KE CHART
+        </div>
+        <div style="display:flex;flex-direction:column;gap:4px;">
+          ${INDICATOR_CATALOG.map(cat => `
+            <button type="button" data-add-ind="${cat.type}" style="display:flex;align-items:center;justify-content:space-between;padding:7px 9px;border-radius:8px;border:1px solid #1e293b;background:#090d16;color:#f1f5f9;font-size:11px;font-weight:600;text-align:left;cursor:pointer;">
+              <span>${cat.name}</span>
+              <span style="color:#38bdf8;font-weight:900;font-size:13px;">+</span>
+            </button>
+          `).join('')}
+        </div>
+
+        <div style="font-size:10px;font-weight:800;color:#94a3b8;padding-top:4px;border-top:1px solid #1e293b;">
+          TERPASANG (${st.activeIndicators.length})
+        </div>
+        <div style="display:flex;flex-direction:column;gap:4px;">
+          ${st.activeIndicators.length ? st.activeIndicators.map(ind => `
+            <div style="display:flex;align-items:center;justify-content:space-between;padding:5px 8px;border-radius:8px;background:#1e293b;font-size:10.5px;">
+              <span style="color:${ind.color || '#38bdf8'};font-weight:700;font-family:monospace;">${formatIndicatorTitle(ind)}</span>
+              <div style="display:flex;gap:4px;">
+                <button type="button" data-cfg-ind="${ind.uid}" style="padding:3px 7px;border-radius:6px;border:none;background:#0f172a;color:#38bdf8;font-size:10px;font-weight:700;">⚙</button>
+                <button type="button" data-del-ind="${ind.uid}" style="padding:3px 7px;border-radius:6px;border:none;background:#450a0a;color:#fca5a5;font-size:10px;font-weight:700;">✕</button>
+              </div>
+            </div>
+          `).join('') : '<div style="font-size:10px;color:#64748b;text-align:center;padding:6px;">Belum ada indikator aktif</div>'}
+        </div>
+      `;
+
+      pop.querySelectorAll('[data-add-ind]').forEach(btn => {
+        btn.onclick = () => { addIndicatorInstance(btn.dataset.addInd); renderPopContent(); };
+      });
+      pop.querySelectorAll('[data-cfg-ind]').forEach(btn => {
+        btn.onclick = () => { const uid = btn.dataset.cfgInd; closeAllPopovers(); openIndicatorSettingsModal(uid); };
+      });
+      pop.querySelectorAll('[data-del-ind]').forEach(btn => {
+        btn.onclick = () => { removeIndicatorInstance(btn.dataset.delInd); renderPopContent(); };
+      });
+    };
+
+    renderPopContent();
+    document.getElementById('alu-ct-root').appendChild(pop);
+  }
+
+  function openSymbolModal() {
+    closeAllPopovers();
+    let modal = document.getElementById('alu-ct-modal');
+    if (modal) { modal.style.display = 'flex'; renderSymbolList('', 'ALL'); return; }
+
+    modal = document.createElement('div');
+    modal.id = 'alu-ct-modal';
+    modal.style.cssText = 'position:fixed;inset:0;z-index:99999;background:rgba(2,6,23,0.94);display:flex;flex-direction:column;padding:14px;color:#f8fafc;font-family:sans-serif;';
+    modal.innerHTML = `
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+        <strong style="font-size:15px;color:#38bdf8;">Chart-Z • Pilih Pair FXOpen (<span id="alu-ct-count">0</span>)</strong>
+        <button id="alu-ct-close" style="background:#1e293b;color:#fff;border:none;border-radius:8px;padding:6px 12px;font-weight:700;">✕</button>
+      </div>
+      <input id="alu-ct-search" type="text" placeholder="Cari pair (XAUUSD, US30, EURJPY, AAPL, BTCUSD)..."
+        style="width:100%;box-sizing:border-box;padding:10px 12px;border-radius:10px;border:1px solid #334155;background:#0f172a;color:#fff;font-size:14px;margin-bottom:8px;outline:none;" />
+      <div id="alu-ct-cats" style="display:flex;gap:6px;overflow-x:auto;padding-bottom:8px;margin-bottom:6px;">
+        ${['FAV', 'ALL', 'METALS', 'FOREX', 'CRYPTO', 'INDICES', 'COMMODITIES', 'STOCKS']
+          .map(c => `<button class="alu-ct-catbtn" data-cat="${c}" style="padding:5px 10px;border-radius:999px;border:1px solid #334155;background:#1e293b;color:#e2e8f0;font-size:11px;white-space:nowrap;">${c}</button>`).join('')}
+      </div>
+      <div id="alu-ct-list" style="flex:1;overflow-y:auto;display:flex;flex-direction:column;gap:6px;"></div>
+    `;
+    document.body.appendChild(modal);
+
+    let activeCat = 'ALL';
+    const searchEl = modal.querySelector('#alu-ct-search');
+    modal.querySelector('#alu-ct-close').onclick = () => { modal.style.display = 'none'; };
+    searchEl.oninput = () => renderSymbolList(searchEl.value, activeCat);
+    modal.querySelectorAll('.alu-ct-catbtn').forEach(b => {
+      b.onclick = () => { activeCat = b.dataset.cat; renderSymbolList(searchEl.value, activeCat); };
+    });
+    renderSymbolList('', 'ALL');
+  }
+
+  function renderSymbolList(query, cat) {
+    const listEl = document.getElementById('alu-ct-list');
+    const countEl = document.getElementById('alu-ct-count');
+    if (!listEl) return;
+    const reg = window.__aluChartMarkets;
+    const allKeys = reg ? reg.keys : ['XAUUSD', 'BTCUSD'];
+    const favs = new Set(reg ? reg.getFavorites() : []);
+    if (countEl) countEl.textContent = allKeys.length;
+
+    const q = String(query || '').trim().toUpperCase();
+    const filtered = allKeys.filter(sym => {
+      const m = reg ? reg.getMeta(sym) : { category: 'ALL', desc: sym };
+      if (cat === 'FAV' && !favs.has(sym)) return false;
+      if (cat !== 'ALL' && cat !== 'FAV' && m.category !== cat) return false;
+      if (q && !sym.toUpperCase().includes(q) && !(m.desc || '').toUpperCase().includes(q)) return false;
+      return true;
+    }).slice(0, 150);
+
+    listEl.innerHTML = filtered.map(sym => {
+      const m = reg ? reg.getMeta(sym) : { category: '', desc: sym };
+      const isFav = favs.has(sym);
+      return `
+        <div class="alu-ct-row" data-sym="${sym}" style="display:flex;justify-content:space-between;align-items:center;padding:10px 12px;border-radius:10px;background:#0f172a;border:1px solid ${sym === st.symbol ? '#38bdf8' : '#1e293b'};">
+          <div>
+            <div style="font-weight:700;font-size:14px;">${sym} <span style="font-size:10px;color:#94a3b8;font-weight:400;">${m.category}</span></div>
+            <div style="font-size:11px;color:#64748b;">${m.desc}</div>
+          </div>
+          <button class="alu-ct-fav" data-fav="${sym}" style="background:none;border:none;font-size:18px;color:${isFav ? '#38bdf8' : '#475569'};padding:4px 8px;">★</button>
+        </div>
+      `;
+    }).join('');
+
+    listEl.querySelectorAll('.alu-ct-row').forEach(row => {
+      row.onclick = ev => {
+        if (ev.target && ev.target.dataset && ev.target.dataset.fav) return;
+        const sym = row.dataset.sym;
+        document.getElementById('alu-ct-modal').style.display = 'none';
+        selectSymbol(sym);
+      };
+    });
+    listEl.querySelectorAll('.alu-ct-fav').forEach(btn => {
+      btn.onclick = ev => {
+        ev.stopPropagation();
+        if (reg) reg.toggleFavorite(btn.dataset.fav);
+        renderSymbolList(query, cat);
+      };
+    });
+  }
+
+  function resizeCanvas() {
+    const root = document.getElementById('alu-ct-root');
+    const wrap = document.getElementById('alu-ct-wrap');
+    if (!root || !wrap || !canvas || !ctx) return;
+
+    const isFs = document.body.classList.contains('alu-chart-fullscreen');
+    if (isFs) {
+      root.style.height = 'calc(100dvh - 8px)';
+    } else {
+      const topPos = Math.max(0, root.getBoundingClientRect().top);
+      let bottomNavH = 60;
+      document.querySelectorAll('nav, .bottom-nav, #bottom-nav, [class*="nav"]').forEach(n => {
+        const r = n.getBoundingClientRect();
+        if (r.height >= 42 && r.height <= 90 && r.bottom >= window.innerHeight - 10 && r.width > window.innerWidth * 0.7) {
+          bottomNavH = r.height;
+        }
+      });
+      const availH = Math.max(300, Math.floor(window.innerHeight - topPos - bottomNavH - 6));
+      root.style.height = `${availH}px`;
+    }
+
+    const rect = wrap.getBoundingClientRect();
+    if (rect.width > 0 && rect.height > 0) {
+      const dpr = window.devicePixelRatio || 1;
+      width = rect.width;
+      height = rect.height;
+      canvas.width = width * dpr;
+      canvas.height = height * dpr;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      renderCanvas();
+    }
+  }
+
+  function mountChartTab() {
+    const container = document.getElementById('pane-chart');
+    if (!container || container.dataset.mounted) return;
+    container.dataset.mounted = '1';
+
+    const curTypeLabel = CHART_TYPES.find(x => x.id === st.chartType)?.label || 'Candles';
+
+    container.innerHTML = `
+      <div id="alu-ct-root" style="position:relative;display:flex;flex-direction:column;height:calc(100dvh - 76px);min-height:320px;background:#090d16;color:#f8fafc;font-family:sans-serif;user-select:none;border-radius:14px;overflow:hidden;border:1px solid rgba(255,255,255,0.08);">
+        <!-- Header Bar Chart-Z (Bersih tanpa WS & Harga di atas) -->
+        <div style="display:flex;justify-content:space-between;align-items:center;padding:5px 7px;background:#0f172a;border-bottom:1px solid #1e293b;gap:4px;flex-wrap:nowrap;">
+          <div style="display:flex;align-items:center;gap:4px;overflow-x:auto;flex:1;min-width:0;">
+            <button id="alu-ct-picker" style="display:flex;align-items:center;gap:4px;background:#1e293b;color:#fff;border:1px solid #334155;border-radius:7px;padding:4px 7px;font-weight:800;font-size:11px;white-space:nowrap;">
+              <span id="alu-ct-sym">${st.symbol}</span>
+              <span id="alu-ct-cat" style="font-size:7.5px;padding:1px 4px;border-radius:4px;background:#334155;color:#cbd5e1;">FXOPEN</span>
+              <span>▾</span>
+            </button>
+            <button id="alu-ct-typebtn" style="background:#1e293b;color:#e2e8f0;border:1px solid #334155;border-radius:7px;padding:4px 6px;font-size:10px;font-weight:700;white-space:nowrap;">
+              ${curTypeLabel} ▾
+            </button>
+            <button id="alu-ct-indbtn" style="background:#1e293b;color:#38bdf8;border:1px solid #334155;border-radius:7px;padding:4px 6px;font-size:10px;font-weight:700;white-space:nowrap;">
+              + ƒx
+            </button>
+            ${TFS.map(tf => `<button class="alu-ct-tf" data-tf="${tf}" style="padding:3.5px 6px;border-radius:6px;border:none;font-size:10px;text-transform:uppercase;">${tf}</button>`).join('')}
+          </div>
+          <div style="display:flex;align-items:center;gap:4px;flex-shrink:0;">
+            <button id="alu-ct-capbtn" title="Capture & Download Gambar Chart" style="padding:4px 6px;border-radius:6px;border:1px solid #334155;background:#1e293b;color:#34d399;font-size:11px;font-weight:800;">📷</button>
+            <button id="alu-ct-reset" title="Auto Fit" style="padding:4px 6px;border-radius:6px;border:1px solid #334155;background:#1e293b;color:#cbd5e1;font-size:10px;font-weight:700;">Auto</button>
+            <button id="alu-ct-fsbtn" title="Fullscreen" style="padding:4px 6px;border-radius:6px;border:1px solid #334155;background:#1e293b;color:#38bdf8;font-size:11px;font-weight:800;">⛶</button>
+          </div>
+        </div>
+
+        <!-- Main Canvas Wrap -->
+        <div id="alu-ct-wrap" style="flex:1;position:relative;overflow:hidden;">
+          <canvas id="alu-ct-canvas" style="display:block;width:100%;height:100%;touch-action:none;"></canvas>
+
+          <!-- 1-Click Installed Indicators Shortcut Pill + Dropdown -->
+          <div id="alu-ct-indlegend" style="position:absolute;top:6px;left:6px;z-index:22;"></div>
+
+          <!-- Floating Edit/Clone/Delete Toolbar saat Tool Dipilih -->
+          <div id="alu-ct-selbar" style="display:none;position:absolute;top:36px;left:8px;z-index:25;background:rgba(15,23,42,0.95);border:1px solid #38bdf8;border-radius:10px;padding:4px 6px;gap:5px;align-items:center;box-shadow:0 8px 20px rgba(0,0,0,0.6);">
+            <button id="alu-ct-editbtn" style="padding:4px 8px;border-radius:6px;border:none;background:#38bdf8;color:#090d16;font-size:10.5px;font-weight:800;">✎ Edit</button>
+            <button id="alu-ct-clonebtn" style="padding:4px 8px;border-radius:6px;border:1px solid #334155;background:#1e293b;color:#e2e8f0;font-size:10.5px;font-weight:700;">⧉ Clone</button>
+            <button id="alu-ct-del" style="padding:4px 8px;border-radius:6px;border:1px solid #7f1d1d;background:#450a0a;color:#fca5a5;font-size:10.5px;font-weight:700;">🗑</button>
+          </div>
+        </div>
+
+        <!-- Toolbar Bawah -->
+        <div style="display:flex;align-items:center;gap:5px;padding:5px 7px;background:#0f172a;border-top:1px solid #1e293b;overflow-x:auto;">
+          <button id="alu-ct-cursor-btn" title="Mode Geser / Seleksi" style="padding:5px 8px;border-radius:7px;border:1px solid #334155;font-size:11px;font-weight:700;white-space:nowrap;">✛</button>
+          <button id="alu-ct-pencil-btn" title="Pilih Alat Gambar & Favorit" style="padding:5px 9px;border-radius:7px;border:1px solid #38bdf8;background:#1e293b;color:#38bdf8;display:inline-flex;align-items:center;gap:4px;font-size:11px;font-weight:800;white-space:nowrap;">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/>
+              <path d="m15 5 4 4"/>
+            </svg>
+            <span>Tool</span>
+          </button>
+          <button id="alu-ct-stylebtn" title="Ukuran Pixel Garis & Huruf / Jenis Garis" style="padding:5px 8px;border-radius:7px;border:1px solid #334155;background:#1e293b;color:#f8fafc;display:inline-flex;align-items:center;gap:4px;font-size:10px;font-weight:700;white-space:nowrap;"></button>
+          <div id="alu-ct-favbar" style="display:flex;align-items:center;gap:4px;overflow-x:auto;"></div>
+          <button id="alu-ct-clear" style="margin-left:auto;padding:5px 7px;border-radius:7px;border:1px solid #334155;background:#1e293b;color:#cbd5e1;font-size:10px;white-space:nowrap;">Clear</button>
+        </div>
+      </div>
+    `;
+
+    canvas = document.getElementById('alu-ct-canvas');
+    ctx = canvas.getContext('2d');
+    new ResizeObserver(resizeCanvas).observe(document.getElementById('alu-ct-wrap'));
+    window.addEventListener('resize', resizeCanvas);
+    window.addEventListener('orientationchange', () => setTimeout(resizeCanvas, 120));
+
+    // Pantau perpindahan tab untuk auto-hide disclaimer saat Chart-Z aktif
+    new MutationObserver(syncChartChromeState).observe(container, { attributes: true, attributeFilter: ['class', 'style'] });
+    document.addEventListener('click', () => setTimeout(syncChartChromeState, 30));
+
+    document.getElementById('alu-ct-picker').onclick = openSymbolModal;
+    document.getElementById('alu-ct-typebtn').onclick = e => toggleChartTypePopover(e.currentTarget);
+    document.getElementById('alu-ct-indbtn').onclick = toggleIndicatorsPopover;
+    document.getElementById('alu-ct-capbtn').onclick = captureChartImage;
+    document.getElementById('alu-ct-pencil-btn').onclick = openToolsDrawer;
+    document.getElementById('alu-ct-stylebtn').onclick = toggleDefaultStylePopover;
+    document.getElementById('alu-ct-fsbtn').onclick = () => {
+      document.body.classList.toggle('alu-chart-fullscreen');
+      resizeCanvas();
+    };
+    document.getElementById('alu-ct-reset').onclick = () => {
+      st.barWidth = 8.5;
+      st.rightOffset = 7;
+      st.priceScaleZoom = 1;
+      st.pricePanOffset = 0;
+      renderCanvas();
+    };
+    document.querySelectorAll('.alu-ct-tf').forEach(b => { b.onclick = () => selectTf(b.dataset.tf); });
+    document.getElementById('alu-ct-cursor-btn').onclick = () => {
+      st.tool = 'cursor';
+      updateToolButtons();
+      closeAllPopovers();
+    };
+
+    document.getElementById('alu-ct-editbtn').onclick = openEditToolModal;
+    document.getElementById('alu-ct-clonebtn').onclick = cloneSelectedTool;
+    document.getElementById('alu-ct-del').onclick = () => {
+      if (!st.selectedId) return;
+      st.drawingsBySymbol[st.symbol] = getDrawings().filter(x => x.id !== st.selectedId);
+      st.selectedId = null;
+      updateSelectionToolbar();
+      scheduleSaveDrawings();
+      renderCanvas();
+    };
+    document.getElementById('alu-ct-clear').onclick = () => {
+      if (!confirm(`Hapus semua coretan di ${st.symbol}?`)) return;
+      st.drawingsBySymbol[st.symbol] = [];
+      st.selectedId = null;
+      updateSelectionToolbar();
+      scheduleSaveDrawings();
+      renderCanvas();
+    };
+
+    setInterval(() => {
+      if (isChartTabActive() && st.bid > 0) renderCanvas();
+    }, 250);
+
+    bindCanvasEvents();
+    renderIndicatorLegend();
+    renderFavQuickBar();
+    updateStyleBadgeButton();
+    updateTfButtons();
+    updateToolButtons();
+    updatePriceHeader();
+    syncChartChromeState();
+    loadCandles();
+    loadDrawingsFromGitHub();
+    connectChartWs();
+  }
+
+  window.__aluChartTab = {
+    mount: mountChartTab,
+    // Dipakai chart-indicators-ai agar SMC / SnD / S&R / AI script bisa membaca candle chart aktif
+    getCandles: () => st.candles,
+    getSymbol: () => st.symbol,
+    onShow() {
+      mountChartTab();
+      syncChartChromeState();
+      setTimeout(resizeCanvas, 60);
+      if (!st.candles.length) loadCandles();
+    },
+    selectSymbol,
+    selectTf,
+    reloadDrawings: loadDrawingsFromGitHub,
+    capture: captureChartImage,
+  };
+
+  window.addEventListener('load', () => setTimeout(() => { mountChartTab(); syncChartChromeState(); }, 400));
+  setTimeout(() => { mountChartTab(); syncChartChromeState(); }, 900);
+})();
