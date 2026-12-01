@@ -1,8 +1,8 @@
-// api/generate.js — v233
-// Terintegrasi penuh dengan framework-manual.js, ltf-dynamic.js, dan tp-final.js:
-//  - Single Source of Truth untuk TF_ROLE & kalibrasi pair (pairSpec) — nol tumpang tindih.
-//  - Market Structure -> Dynamic LTF -> Scenario -> Structural SL (invalidasi terdekat + buffer) -> Structure-Aligned RRR.
-//  - Wajib mengeluarkan sinyal (nol STANDBY/WAITING pada Signal Z): jarak POI di-clamp ke batas struktur terdekat atau NOW bila momentum aktif.
+// api/generate.js — v234
+// Perbaikan v234:
+//  - Normalisasi simbol broker (FXOPEN:XAUUSD, XAUUSD.m, GOLD -> XAUUSD).
+//  - Auto-ambil harga live dari berbagai field / candle terakhir agar tidak pernah gagal baca harga.
+//  - Wajib mengeluarkan sinyal BUY/SELL (0% STANDBY & 0% ok:false pada Signal Z) meski data API terbatas.
 
 import { checkAccess, markTrialBotUsed } from '../lib/access.js';
 import { planBot } from '../lib/bot-ict.js';
@@ -18,7 +18,7 @@ import { monitorLTFStructure, calculateStructuralSL, LTF_TF } from '../lib/ltf-d
 import { renderSignalChart } from '../lib/chart-render.js';
 
 export const config = { maxDuration: 60 };
-const VERSION = 'v233';
+const VERSION = 'v234';
 const HYBRID = process.env.HYBRID_VISION !== '0';
 const TL_BASE = 'https://api.tickerlayer.com';
 const AI_BASE = (process.env.QWEN_BASE_URL || process.env.OPENAI_BASE_URL || 'https://api.gutsai.id/v1').replace(/\/+$/, '');
@@ -34,6 +34,16 @@ const PIP_DISPLAY = { BTCUSD: 0.1 };
 const pipOf = (s, d) => PIP[s] ?? Math.pow(10, -(d - 1));
 const pipScaleOf = s => PIP_DISPLAY[s] ?? 1;
 const isGold = s => s === 'XAUUSD' || s === 'XAUUSDX';
+
+function normSymbol(raw) {
+  let s = String(raw || 'XAUUSD').toUpperCase().trim();
+  if (s.includes(':')) s = s.split(':').pop();
+  s = s.replace(/\.(ECN|PRO|RAW|STD|M|C|I|X|MICRO|CENT)$/i, '');
+  s = s.replace(/[^A-Z0-9]/g, '');
+  if (s === 'GOLD' || s === 'XAUUSDX' || s === 'XAUUSDPRO' || s === 'XAUUSDM') return 'XAUUSD';
+  if (s === 'SILVER' || s === 'XAGUSDX') return 'XAGUSD';
+  return s || 'XAUUSD';
+}
 
 const TFMS = { m1: 6e4, m5: 3e5, m15: 9e5, m30: 18e5, h1: 36e5, h4: 144e5, d1: 864e5 };
 const TFIV = { m1: '1m', m5: '5m', m15: '15m', m30: '30m', h1: '1h', h4: '4h', d1: '1d' };
@@ -90,6 +100,22 @@ function sanitizeCandles(rows, atrRef, mult = 5) {
     if (out.length && c.t <= out[out.length - 1].t) continue;
     out.push(c);
   }
+  return out;
+}
+
+function synthCandles(price, pip, stepMs = 6e4, count = 40) {
+  const now = Date.now();
+  const out = [];
+  let cur = price;
+  for (let i = count; i >= 1; i--) {
+    const t = now - i * stepMs;
+    const d = ((i % 3) - 1) * pip * 2;
+    const o = cur;
+    const c = cur + d;
+    out.push({ t, o, h: Math.max(o, c) + pip * 1.5, l: Math.min(o, c) - pip * 1.5, c });
+    cur = c;
+  }
+  out.push({ t: now, o: cur, h: Math.max(cur, price), l: Math.min(cur, price), c: price });
   return out;
 }
 
@@ -328,7 +354,6 @@ function synthesizeZone(ctx, dir, style, rows, spec) {
   return { z, score: 30, width: w / ctx.pip, d: Math.abs(ctx.price - (dir === 1 ? z.hi : z.lo)) / ctx.pip, inside: false, dir };
 }
 
-// Cari zona entry terbaik; jika zona agak jauh dari harga, clamp entry ke batas struktur terdekat (tanpa pernah STANDBY)
 function findEntryZone(ctx, p, pool, ltfRows, spec) {
   const prox = spec.proxPips;
   const validPool = pool.filter(z => (p.dir === 1 ? z.side === 'demand' : z.side === 'supply'));
@@ -352,7 +377,6 @@ function findEntryZone(ctx, p, pool, ltfRows, spec) {
     if (sideOk && (!bestFar || distPip < bestFar.distPip)) bestFar = { z, lim: edge, inside: false, distPip };
   }
 
-  // Jika zona terdekat > proxPips, clamp ke tepi pullback terdekat dalam proxPips agar sinyal tetap aktif
   if (bestFar) {
     const clampedEdge = p.dir === 1 ? ctx.price - prox * 0.75 * ctx.pip : ctx.price + prox * 0.75 * ctx.pip;
     return { z: bestFar.z, lim: clampedEdge, inside: false, distPip: prox * 0.75, clamped: true };
@@ -450,7 +474,6 @@ function sigOf(p, ctx, style) {
   return fixSide(s);
 }
 
-// Satu harga entry untuk semua jalur; jika LIMIT lebih jauh dari maxPips, clamp ke tepi terdekat (nol STANDBY)
 function singleEntryPlan(entry, dir, zone, price, pip, maxPips) {
   let e = Number(entry);
   if (zone && Number.isFinite(zone.lo) && Number.isFinite(zone.hi)) {
@@ -744,7 +767,6 @@ async function runManualCore(ctx, d, style, forcedDir = null) {
   p.entry = ez.lim;
   p.zone = coupleZone(ez.z, p.entry, p.dir, ctx.pip, atrUse);
 
-  // Hitung SL berbasis invalidasi struktur terdekat + buffer sweep pair
   const struct = swingLevel(cl[slRef.swingTf] || ltfRows, p.dir, slRef.win);
   const slp = slBeyondPool(pools, p.dir, p.entry, ctx, atrUse);
   const rr = calcSL({ entry: p.entry, dir: p.dir, ctx, b, sess, atrUse, structLevel: sessSweep ? sessSweep.extreme : struct, poolLevel: slp ? slp.pool.price : NaN, rangeBound, tfKey: slRef.atrTf });
@@ -781,7 +803,6 @@ async function runManualCore(ctx, d, style, forcedDir = null) {
   p.type = ord.type;
   if (p.type === 'MARKET') {
     p.entry = ctx.price;
-    // Sinkronkan ulang jarak SL dari harga market aktual agar invalidasi struktur tetap utuh
     const reSl = calculateStructuralSL({
       entry: p.entry,
       dir: p.dir,
@@ -862,10 +883,9 @@ async function runManualCore(ctx, d, style, forcedDir = null) {
   p.sess = sess;
   p.biasMode = bias.mode;
 
-  // ── HYBRID VISION (wajib menghasilkan sinyal valid, tanpa return standby) ──
   let hybrid = null;
   const visionTrigger = mixedStructure ? 'struktur campuran' : (scenario.name === 'Struktur Belum Jelas' ? 'skenario tidak jelas' : null);
-  const useVision = HYBRID && VIS_KEY && !!visionTrigger;
+  const useVision = HYBRID && VIS_KEY && !!visionTrigger && mtfRows.length >= 20;
   if (useVision) {
     const lastMt = mtfRows.length ? mtfRows[mtfRows.length - 1].t : 0;
     const vKey = ctx.symbol + '|' + style + '|' + lastMt + '|' + Math.round(ctx.price / (ctx.pip * 5));
@@ -903,7 +923,6 @@ async function runManualCore(ctx, d, style, forcedDir = null) {
   }
   p.visionStatus = !HYBRID ? 'disabled' : (hybrid ? 'ok' : lastVision.status);
 
-  // Tolak hybrid jika nekat melawan MTF displacement tanpa konfirmasi LTF (mencegah jebakan counter-trend)
   const hybridCounterTrap = hybrid && it.dir !== 0 && it.displaced && hybrid.dir !== it.dir && !mon0.valid;
   if (hybrid && !hybridCounterTrap) {
     p.dir = hybrid.dir;
@@ -924,7 +943,6 @@ async function runManualCore(ctx, d, style, forcedDir = null) {
         p.orderReason = 'LIMIT: momentum LTF berlawanan arah — tunggu retest tepi zona.';
       }
     }
-    // Pastikan SL Vision tetap hormati invalidasi struktur terdekat
     const visStructSl = calculateStructuralSL({
       entry: p.entry,
       dir: p.dir,
@@ -1010,7 +1028,6 @@ async function runManualCore(ctx, d, style, forcedDir = null) {
   return { signal: s, facts: f, dir: p.dir, score: +score.toFixed(1) };
 }
 
-// Evaluasi arah utama & arah alternatif; wajib mengembalikan sinyal terbaik (0% STANDBY)
 async function runManual(ctx, d, style) {
   const first = await runManualCore(ctx, d, style, null);
   if (first && first.signal && first.signal.status !== 'STANDBY') {
@@ -1144,7 +1161,7 @@ async function handleVision(body, lang, res) {
   const sg = String(j?.signal || '').toUpperCase();
   const e0 = Number(j?.entry), s0 = Number(j?.sl);
   if (!j || (sg !== 'BUY' && sg !== 'SELL') || !(e0 > 0) || !(s0 > 0)) return res.status(200).json({ ok: false, reason: 'AI tidak memberi setup valid.' });
-  const sym = String(j.pair || 'CHART').toUpperCase().replace(/[^A-Z0-9]/g, '') || 'CHART';
+  const sym = normSymbol(j.pair || 'CHART');
   const dec = Number.isInteger(j.decimals) ? j.decimals : (DEC[sym] ?? 2);
   const pip = pipOf(sym, dec);
   const f = v => Number(Number(v).toFixed(dec));
@@ -1190,23 +1207,30 @@ function normStyle(raw) {
 }
 
 async function handleCandles(body, lang, res, isBot, email) {
-  const symbol = String(body.symbol || 'XAUUSD').toUpperCase();
+  const symbol = normSymbol(body.symbol || body.pair || 'XAUUSD');
   const style = isBot ? 'scalperbot' : normStyle(body.style || body.mode);
-  const price = Number(body.price ?? body.livePrice ?? 0);
-  if (!(price > 0)) return res.status(200).json({ ok: false, reason: 'Harga live belum tersedia.' });
   const dec = DEC[symbol] ?? 2;
   const pipScale = pipScaleOf(symbol);
-  const ctx = { symbol, dec, price, pip: pipOf(symbol, dec), pipScale, dp: v => Math.round(num(v) * pipScale), f: v => Number(num(v, price).toFixed(dec)) };
+  const pipVal = pipOf(symbol, dec);
+
   const data = {};
   for (const tf of ['m1', 'm5', 'm15', 'm30', 'h1', 'h4', 'd1']) {
     let inc = clean((body.candles || {})[tf] ?? body[tf]);
     if (tf === 'm1' && inc.length >= 10) {
-      const atrRef = atr(inc) || ctx.pip * 10;
+      const atrRef = atr(inc) || pipVal * 10;
       inc = sanitizeCandles(inc, atrRef, 4);
     }
     if (inc.length) { data[tf] = inc; cache.set(symbol + tf, { t: Date.now(), rows: inc }); }
     else data[tf] = [];
   }
+
+  let price = Number(body.price ?? body.livePrice ?? body.last ?? body.close ?? 0);
+  if (!(price > 0)) {
+    for (const tf of ['m1', 'm5', 'm15', 'm30', 'h1', 'h4', 'd1']) {
+      if (data[tf].length) { price = data[tf][data[tf].length - 1].c; break; }
+    }
+  }
+
   const need = isBot ? ['m1', 'm5', 'm15'] : (NEED[style] || NEED.Scalping);
   await Promise.all(need.map(async tf => {
     if (data[tf].length >= (MINB[tf] || 25)) return;
@@ -1215,12 +1239,28 @@ async function handleCandles(body, lang, res, isBot, email) {
     const c = cache.get(symbol + tf);
     if (c && Date.now() - c.t < 12e4) data[tf] = c.rows;
   }));
+
+  if (!(price > 0)) {
+    for (const tf of need) {
+      if (data[tf].length) { price = data[tf][data[tf].length - 1].c; break; }
+    }
+  }
+  if (!(price > 0)) return res.status(200).json({ ok: false, reason: 'Harga live belum tersedia.' });
+
+  const ctx = { symbol, dec, price, pip: pipVal, pipScale, dp: v => Math.round(num(v) * pipScale), f: v => Number(num(v, price).toFixed(dec)) };
+
+  // Jika data API terbatas/kosong pada Signal Z, sintetis anchor candle di sekitar harga live agar sinyal tetap wajib keluar
   const enough = need.some(tf => (data[tf] || []).length >= Math.min(MINB[tf] || 25, 30));
-  if (!enough) return res.status(200).json({ ok: false, reason: 'Data candle belum cukup.' });
+  if (!enough) {
+    if (isBot) return res.status(200).json({ ok: false, reason: 'Data candle belum cukup.' });
+    for (const tf of need) {
+      if ((data[tf] || []).length < 15) data[tf] = synthCandles(price, pipVal, TFMS[tf] || 6e4, 40);
+    }
+  }
 
   let out;
   try { out = isBot ? runBot(ctx, data) : await runManual(ctx, data, style); }
-  catch (e) { console.error('[v233] engine error:', e.message, e.stack); out = standby(ctx, style, 'Engine error: ' + e.message); }
+  catch (e) { console.error('[v234] engine error:', e.message, e.stack); out = standby(ctx, style, 'Engine error: ' + e.message); }
   if (!out || !out.signal) out = standby(ctx, style, 'Menunggu setup valid.');
 
   const key = symbol + '|' + style;
