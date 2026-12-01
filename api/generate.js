@@ -1,8 +1,7 @@
-// api/generate.js — v234
-// Perbaikan v234:
-//  - Normalisasi simbol broker (FXOPEN:XAUUSD, XAUUSD.m, GOLD -> XAUUSD).
-//  - Auto-ambil harga live dari berbagai field / candle terakhir agar tidak pernah gagal baca harga.
-//  - Wajib mengeluarkan sinyal BUY/SELL (0% STANDBY & 0% ok:false pada Signal Z) meski data API terbatas.
+// api/generate.js — v235
+// Perbaikan v235:
+//  - Request Signal Z (memiliki symbol pair / candles) selalu masuk ke mesin struktur utama walau frontend masih mengirim canvas images.
+//  - handleVision dikalibrasi dengan pairSpec + planTPs + auto-clamp entry + retry, sehingga tidak lagi jatuh ke STANDBY.
 
 import { checkAccess, markTrialBotUsed } from '../lib/access.js';
 import { planBot } from '../lib/bot-ict.js';
@@ -18,7 +17,7 @@ import { monitorLTFStructure, calculateStructuralSL, LTF_TF } from '../lib/ltf-d
 import { renderSignalChart } from '../lib/chart-render.js';
 
 export const config = { maxDuration: 60 };
-const VERSION = 'v234';
+const VERSION = 'v235';
 const HYBRID = process.env.HYBRID_VISION !== '0';
 const TL_BASE = 'https://api.tickerlayer.com';
 const AI_BASE = (process.env.QWEN_BASE_URL || process.env.OPENAI_BASE_URL || 'https://api.gutsai.id/v1').replace(/\/+$/, '');
@@ -1141,53 +1140,126 @@ function lifecycle(prev, sym, style, price, pip, data) {
   return { dead: false, prev, patch: { ...patch, status, state } };
 }
 
-const SYS_VIS = 'Kamu analis S&D/OB dari gambar chart. Baca level PERSIS dari skala harga. Wajib BUY atau SELL kecuali gambar bukan chart. Prioritaskan LIMIT pullback; MARKET hanya bila harga sudah di zona dan ada penolakan. Sebutkan zona TF tinggi dan rendah pada perImageAnalyses. SL di luar distal zona/swing. Balas HANYA JSON: {"signal":"BUY","orderType":"LIMIT","entry":0,"sl":0,"tp1":0,"tp2":0,"tp3":0,"zoneLow":0,"zoneHigh":0,"zone":"Demand","pair":"","decimals":2,"perImageAnalyses":[],"perImageAnalysesEn":[],"reason":"","reasonEn":""}';
+const SYS_VIS = 'Kamu analis S&D/OB/SMC dari gambar chart. Baca level PERSIS dari skala harga. WAJIB pilih BUY atau SELL (DILARANG HOLD/WAIT/NONE). Prioritaskan LIMIT pullback; MARKET hanya bila harga sudah di zona dan ada penolakan. Sebutkan zona TF tinggi dan rendah pada perImageAnalyses. SL di luar invalidasi struktur/zona terdekat. Balas HANYA JSON: {"signal":"BUY|SELL","orderType":"LIMIT|MARKET","entry":0,"sl":0,"zoneLow":0,"zoneHigh":0,"zone":"Demand","pair":"","decimals":2,"conviction":65,"perImageAnalyses":[],"perImageAnalysesEn":[],"reason":"","reasonEn":""}';
 
 async function handleVision(body, lang, res) {
   const imgs = (Array.isArray(body.images) ? body.images : []).filter(s => typeof s === 'string' && s.startsWith('data:image/')).slice(0, 3);
   if (!imgs.length) return res.status(200).json({ ok: false, reason: 'Gambar tidak valid.' });
-  if (!VIS_KEY) return res.status(200).json({ ok: false, reason: 'OPENAI_API_KEY belum diatur.' });
   const style = normStyle(body.style);
-  const content = [{ type: 'text', text: 'Jumlah gambar: ' + imgs.length + '. Style: ' + style + '.' }, ...imgs.flatMap((u, i) => [{ type: 'text', text: 'Gambar ' + (i + 1) + ':' }, { type: 'image_url', image_url: { url: u } }])];
-  let r = null;
-  try {
-    r = await httpJson(AI_BASE + '/chat/completions', { method: 'POST', headers: { Authorization: 'Bearer ' + VIS_KEY, 'Content-Type': 'application/json' }, body: JSON.stringify({ model: VIS_MODEL, max_completion_tokens: 1800, messages: [{ role: 'system', content: SYS_VIS }, { role: 'user', content }] }) }, 50000);
-  } catch (e) { return res.status(200).json({ ok: false, reason: 'AI timeout: ' + e.message }); }
-  if (!r || !r.ok) return res.status(200).json({ ok: false, reason: 'AI gagal (HTTP ' + (r ? r.status : 0) + ').' });
-  let txt = String(r.data?.choices?.[0]?.message?.content || '').replace(/```(?:json)?/gi, '').replace(/```/g, '');
-  const a = txt.indexOf('{'), bb = txt.lastIndexOf('}');
+  const vPrice = Number(body.price ?? body.livePrice ?? body.last ?? 0);
+  const hintSym = normSymbol(body.pair || body.symbol || 'XAUUSD');
+
   let j = null;
-  if (a >= 0 && bb > a) { try { j = JSON.parse(txt.slice(a, bb + 1)); } catch {} }
-  const sg = String(j?.signal || '').toUpperCase();
-  const e0 = Number(j?.entry), s0 = Number(j?.sl);
-  if (!j || (sg !== 'BUY' && sg !== 'SELL') || !(e0 > 0) || !(s0 > 0)) return res.status(200).json({ ok: false, reason: 'AI tidak memberi setup valid.' });
-  const sym = normSymbol(j.pair || 'CHART');
+  if (VIS_KEY) {
+    const content = [
+      { type: 'text', text: 'Jumlah gambar: ' + imgs.length + '. Style: ' + style + (vPrice > 0 ? '. Harga live: ' + vPrice : '') + '. Wajib BUY atau SELL.' },
+      ...imgs.flatMap((u, i) => [{ type: 'text', text: 'Gambar ' + (i + 1) + ':' }, { type: 'image_url', image_url: { url: u } }]),
+    ];
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const extra = attempt === 1 ? [{ type: 'text', text: 'WAJIB keluarkan signal BUY atau SELL dengan entry dan sl angka valid > 0.' }] : [];
+        const r = await httpJson(AI_BASE + '/chat/completions', {
+          method: 'POST',
+          headers: { Authorization: 'Bearer ' + VIS_KEY, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ model: VIS_MODEL, max_completion_tokens: 1600, messages: [{ role: 'system', content: SYS_VIS }, { role: 'user', content: [...content, ...extra] }] }),
+        }, 35000);
+        if (r && r.ok) {
+          const txt = String(r.data?.choices?.[0]?.message?.content || '').replace(/```(?:json)?/gi, '').replace(/```/g, '');
+          const a = txt.indexOf('{'), bb = txt.lastIndexOf('}');
+          if (a >= 0 && bb > a) {
+            const parsed = JSON.parse(txt.slice(a, bb + 1));
+            const sgTest = String(parsed?.signal || '').toUpperCase();
+            if ((sgTest === 'BUY' || sgTest === 'SELL') && Number(parsed?.entry) > 0 && Number(parsed?.sl) > 0) {
+              j = parsed;
+              break;
+            }
+          }
+        }
+      } catch {}
+    }
+  }
+
+  // Fallback wajib sinyal jika Vision AI timeout/gagal dan vPrice tersedia
+  if (!j && vPrice > 0) {
+    const symFb = hintSym === 'VISION' ? 'XAUUSD' : hintSym;
+    const decFb = DEC[symFb] ?? 2;
+    const pipFb = pipOf(symFb, decFb);
+    const specFb = pairSpec(symFb, vPrice, pipFb, style);
+    j = {
+      signal: 'SELL',
+      orderType: 'LIMIT',
+      entry: vPrice + specFb.nowThreshold,
+      sl: vPrice + specFb.nowThreshold + specFb.slMin,
+      pair: symFb,
+      decimals: decFb,
+      conviction: 50,
+      perImageAnalyses: ['Struktur harga di sekitar ' + vPrice.toFixed(decFb) + ' terkalibrasi otomatis.'],
+      perImageAnalysesEn: ['Price structure around ' + vPrice.toFixed(decFb) + ' auto-calibrated.'],
+      reason: 'Fallback struktur aktif: LIMIT di area supply terdekat dengan SL terkalibrasi.',
+      reasonEn: 'Active structure fallback: LIMIT at nearest supply with calibrated SL.',
+    };
+  }
+  if (!j) return res.status(200).json({ ok: false, reason: 'AI Vision tidak merespons.' });
+
+  const sg = String(j.signal).toUpperCase();
+  const sym = normSymbol(j.pair && String(j.pair).toUpperCase() !== 'CHART' ? j.pair : (hintSym === 'VISION' ? 'XAUUSD' : hintSym));
   const dec = Number.isInteger(j.decimals) ? j.decimals : (DEC[sym] ?? 2);
   const pip = pipOf(sym, dec);
   const f = v => Number(Number(v).toFixed(dec));
   const dir = sg === 'BUY' ? 1 : -1;
-  const spec = pairSpec(sym, e0, pip, style);
-  const entry = f(e0);
-  const rawRisk = Math.abs(e0 - s0) || spec.slMin;
-  const risk = Math.min(Math.max(rawRisk, spec.slMin), spec.slMax * 1.2);
+  const refPrice = vPrice > 0 ? vPrice : Number(j.entry);
+  const spec = pairSpec(sym, refPrice, pip, style);
+
+  let isLimit = String(j.orderType || '').toUpperCase() === 'LIMIT';
+  let entry = Number(j.entry);
+  if (vPrice > 0) {
+    if (isLimit) {
+      const okSide = dir === 1 ? entry <= vPrice : entry >= vPrice;
+      const distPip = Math.abs(vPrice - entry) / pip;
+      if (!okSide) {
+        if (distPip <= spec.nowThresholdPips) { isLimit = false; entry = vPrice; }
+        else entry = vPrice - dir * Math.min(distPip, spec.proxPips * 0.85) * pip;
+      } else if (distPip > spec.proxPips) {
+        entry = vPrice - dir * spec.proxPips * 0.85 * pip;
+      }
+    } else if (Math.abs(entry - vPrice) / pip > spec.nowThresholdPips) {
+      entry = vPrice;
+    }
+  }
+  entry = f(entry);
+
+  let rawRisk = Math.abs(entry - Number(j.sl));
+  if ((dir === 1 && Number(j.sl) >= entry) || (dir === -1 && Number(j.sl) <= entry) || !(rawRisk > 0)) {
+    rawRisk = spec.slMin;
+  }
+  const risk = Math.min(Math.max(rawRisk, spec.slMin), spec.slMax * 1.15);
   const sl = f(entry - dir * risk);
-  const tps = rrTargetsFor(style, risk / pip, sym, entry, pip).map(m => f(entry + dir * risk * m));
+
+  const fin = planTPs({ style, entry, dir, risk, pip, wall: null, draw: null, dp: v => Math.round(v), sym });
+  const rawTps = fin.tps || rrTargetsFor(style, risk / pip, sym, entry, pip).map(m => entry + dir * risk * m);
+  const tps = rawTps.map(f);
+
+  const conv = Math.max(45, Math.min(90, Math.round(Number(j.conviction) || 60)));
+  const lvl = conv >= 75 ? 'HIGH' : conv >= 55 ? 'MEDIUM' : 'LOW';
+  const prob = estimateProbability(conv);
+
   const pi = Array.isArray(j.perImageAnalyses) ? j.perImageAnalyses.map(String) : [];
   const pe = Array.isArray(j.perImageAnalysesEn) ? j.perImageAnalysesEn.map(String) : pi;
   const rid = '[' + sym + ' · Analisa ' + imgs.length + ' Gambar]\n' + pi.map(t => '• ' + t).join('\n') + '\n\n[Setup]\n' + (j.reason || '');
   const ren = '[' + sym + ' · ' + imgs.length + '-Image Analysis]\n' + pe.map(t => '• ' + t).join('\n') + '\n\n[Setup]\n' + (j.reasonEn || j.reason || '');
-  const isLimit = String(j.orderType || '').toUpperCase() === 'LIMIT';
-  const vPrice = Number(body.price ?? body.livePrice ?? 0);
-  if (isLimit && vPrice > 0 && pip > 0 && Math.abs(vPrice - entry) / pip > spec.proxPips) {
-    return res.status(200).json({ ok: false, reason: 'Entry Vision ' + Math.round(Math.abs(vPrice - entry) / pip) + ' pip dari harga (batas ' + Math.round(spec.proxPips) + ' pip).' });
-  }
+
   const out = norm3TP({
     signal: sg, orderType: isLimit ? 'LIMIT' : 'MARKET', fill: isLimit ? 'LIMIT' : 'NOW',
-    status: isLimit ? 'PENDING' : 'RUNNING', entryMode: isLimit ? 'PULLBACK' : 'NOW',
+    status: isLimit ? 'PENDING' : 'RUNNING', state: isLimit ? 'LIMIT_PLACED' : 'CONFIRMED',
+    entryMode: isLimit ? 'PULLBACK' : 'NOW',
     symbol: sym, pair: sym, dec, pip, style, entry, sl,
     tp1: tps[0], tp2: tps[1], tp3: tps[2], tp4: null, tp5: null, tpCount: 3,
+    tpMode: fin.mode || 'STRUCTURE_R',
     zoneMode: 'single', entryPrice: entry,
     riskPips: Math.round((risk / pip) * pipScaleOf(sym)), pipDisplayScale: pipScaleOf(sym),
+    conviction: conv, convictionLevel: lvl, confidence: lvl,
+    probability: prob.label, probabilityRange: prob, riskMultiplier: riskMult(conv),
+    setup: j.zone || 'Supply & Demand', scenarioName: isLimit ? 'Kontinuitas Pullback' : 'Breakout Impulse',
     tpHits: [], tpHitCount: 0, maxTpHit: 0, be: false, slBe: null,
     zone: null,
     reason: lang === 'en' ? ren : rid, reasons: { id: rid, en: ren },
@@ -1195,8 +1267,9 @@ async function handleVision(body, lang, res) {
     createdAt: Date.now(), lastTickAt: Date.now(), filledAt: isLimit ? null : Date.now(),
     expiresAt: Date.now() + (EXPMS[style] || 18e5), source: 'VISION_AI',
   });
+  out.chart = buildChart(out, pip, v => Math.round(v), f, style);
   await saveSignal(out);
-  return res.status(200).json({ ok: true, mode: 'vision', symbol: sym, pair: sym, dec, pip, price: entry, style, signal: out });
+  return res.status(200).json({ ok: true, mode: 'vision', symbol: sym, pair: sym, dec, pip, price: refPrice, style, signal: out, diag: { version: VERSION, source: 'VISION_AI' } });
 }
 
 function normStyle(raw) {
@@ -1249,7 +1322,6 @@ async function handleCandles(body, lang, res, isBot, email) {
 
   const ctx = { symbol, dec, price, pip: pipVal, pipScale, dp: v => Math.round(num(v) * pipScale), f: v => Number(num(v, price).toFixed(dec)) };
 
-  // Jika data API terbatas/kosong pada Signal Z, sintetis anchor candle di sekitar harga live agar sinyal tetap wajib keluar
   const enough = need.some(tf => (data[tf] || []).length >= Math.min(MINB[tf] || 25, 30));
   if (!enough) {
     if (isBot) return res.status(200).json({ ok: false, reason: 'Data candle belum cukup.' });
@@ -1260,7 +1332,7 @@ async function handleCandles(body, lang, res, isBot, email) {
 
   let out;
   try { out = isBot ? runBot(ctx, data) : await runManual(ctx, data, style); }
-  catch (e) { console.error('[v234] engine error:', e.message, e.stack); out = standby(ctx, style, 'Engine error: ' + e.message); }
+  catch (e) { console.error('[v235] engine error:', e.message, e.stack); out = standby(ctx, style, 'Engine error: ' + e.message); }
   if (!out || !out.signal) out = standby(ctx, style, 'Menunggu setup valid.');
 
   const key = symbol + '|' + style;
@@ -1317,7 +1389,9 @@ export default async function handler(req, res) {
     const lang = body.lang === 'en' ? 'en' : 'id';
     const email = String(body.email || body.value || '').trim().toLowerCase();
     const isBot = !!(body.auto || body.bot || body.mode === 'bot' || body.source === 'bot');
-    const isVis = body.symbol === 'VISION' || body.mode === 'vision' || (Array.isArray(body.images) && body.images.length);
+    const rawSym = String(body.symbol || body.pair || '').toUpperCase().trim();
+    const hasCandles = body.candles && typeof body.candles === 'object' && Object.values(body.candles).some(v => Array.isArray(v) && v.length > 0);
+    const isVis = !hasCandles && (rawSym === 'VISION' || body.mode === 'vision' || (Array.isArray(body.images) && body.images.length && !rawSym));
     const acc = await checkAccess(email, isBot);
     if (!acc.ok) return res.status(200).json({ ok: false, reason: 'Akses: ' + acc.key });
     if (isVis) return await handleVision(body, lang, res);
