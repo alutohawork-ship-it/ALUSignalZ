@@ -22,7 +22,7 @@ import { monitorLTFStructure, calculatePreciseSL, LTF_TF } from '../lib/ltf-dyna
 import { renderSignalChart } from '../lib/chart-render.js';
 
 export const config = { maxDuration: 60 };
-const VERSION = 'v222';
+const VERSION = 'v224';
 const HYBRID = process.env.HYBRID_VISION !== '0';
 const TL_BASE = 'https://api.tickerlayer.com';
 const AI_BASE = (process.env.QWEN_BASE_URL || process.env.OPENAI_BASE_URL || 'https://api.gutsai.id/v1').replace(/\/+$/, '');
@@ -428,8 +428,8 @@ function sigOf(p, ctx, style) {
     tp1: nf(tps[0]), tp2: nf(tps[1]), tp3: nf(tps[2]), tp4: null, tp5: null,
     tpCount: 3, tpMode: p.tpMode || 'RISK_R',
     invalidLevel: isNum(p.invalidLevel) ? f(p.invalidLevel) : null,
-    zone: p.zone ? (p.hybrid ? { min: f(p.zone.lo), max: f(p.zone.hi), label: p.zone.kind } : { min: f(p.entry), max: f(p.entry), label: p.zone.kind }) : null,
-    zoneMode: p.hybrid ? 'range' : 'single',
+    zone: p.zone ? { min: f(p.entry), max: f(p.entry), label: p.zone.kind } : null,
+    zoneMode: 'single',
     entryPrice: f(p.entry),
     zoneLabel: p.zone ? p.zone.kind : '',
     rr: 1, riskPips: p.riskPips ?? ctx.dp(risk / ctx.pip), pipDisplayScale: ctx.pipScale ?? 1,
@@ -458,6 +458,18 @@ function sigOf(p, ctx, style) {
   s.chart = buildChart(s, ctx.pip, ctx.dp, f, style);
   return s;
 }
+// Satu harga entry untuk semua jalur (manual rule, manual hybrid, Vision Z).
+// LIMIT: tepi zona yang paling dekat ke harga di sisi yang benar (buy: hi, sell: lo).
+function singleEntryPlan(entry, dir, zone, price, pip, maxPips) {
+  let e = Number(entry);
+  if (zone && Number.isFinite(zone.lo) && Number.isFinite(zone.hi)) {
+    const lo = Math.min(zone.lo, zone.hi), hi = Math.max(zone.lo, zone.hi);
+    e = dir === 1 ? hi : lo;
+  }
+  const distPips = pip > 0 && Number.isFinite(price) && price > 0 ? Math.abs(price - e) / pip : 0;
+  return { entry: e, zone: { lo: e, hi: e }, distPips, ok: distPips <= maxPips };
+}
+
 function standby(ctx, style, why, steps = []) {
   return {
     signal: { signal: 'NONE', status: 'STANDBY', state: 'STANDBY', orderType: 'NONE', symbol: ctx.symbol, style, entry: null, sl: null, tp1: null, tp2: null, tp3: null, tp4: null, tp5: null, tpCount: 0, checklist: steps.map(s => s.tf + ': ' + s.text), reason: '', reasons: { id: '', en: '' } },
@@ -873,6 +885,11 @@ async function runManual(ctx, d, style) {
     p.entry = hybrid.ot === 'MARKET' ? ctx.price : hybrid.entry;
     p.sl = hybrid.sl;
     p.type = hybrid.ot;
+    if (p.type !== 'MARKET') {
+      const sp = singleEntryPlan(p.entry, p.dir, p.zone, ctx.price, ctx.pip, PROX[style] || 50);
+      if (!sp.ok) return standby(ctx, style, 'Entry vision ' + sp.distPips.toFixed(0) + ' pip dari harga (batas ' + (PROX[style] || 50) + ' pip).');
+      p.entry = sp.entry;
+    }
     if (p.type === 'MARKET' && lt.dir !== 0 && lt.dir !== p.dir && p.zone) {
       const w = p.zone.hi - p.zone.lo;
       let edge = p.dir === 1 ? p.zone.lo + w * 0.25 : p.zone.hi - w * 0.25;
@@ -965,11 +982,25 @@ function runBot(ctx, d) {
     } catch {}
   }
   if (!r || !r.ok) return standby(ctx, 'Scalping', (r && r.reason) || 'Menunggu setup bot.');
-  const risk = Math.abs(Number(r.entry) - Number(r.sl)) || bounds(Number(r.entry), ctx, 'Scalping').min;
-  const p = { dir: r.dir, entry: num(r.entry, ctx.price), sl: num(r.sl, ctx.price), type: r.orderType || 'MARKET', tps: buildTPs(Number(r.entry), r.dir, risk), tpCount: 3, riskPips: ctx.dp(risk / ctx.pip), conviction: 60, setupType: { type: 'Supply & Demand', id: 'Bot ICT POI' }, scenario: SCENARIOS.RETEST_BOS, orderReason: 'LIMIT di POI M15.', cancelDistPips: 60, steps: [], zone: null };
+  // Skenario & LTF dinamis seperti manual (tanpa render chart).
+  const sessB = sessionOf(Date.now(), ctx.symbol);
+  const htB = internal(m15), itB = internal(m5), ltB = internal(m1);
+  const dirB = Number(r.dir);
+  const eB = Number(r.entry), slB = Number(r.sl);
+  const distB = Math.abs(ctx.price - eB) / ctx.pip;
+  const momB = !!(ltB.fresh && ltB.dir === dirB);
+  const monB = monitorLTFStructure(m1, dirB, { lo: eB, hi: eB }, 'scalperbot');
+  const scenB = detectScenario({ ht: htB, it: itB, lt: ltB, chosen: null, verdict: 'NONE', sweepSess: null, rg: null, biasMode: 'NORMAL', dir: dirB, inside: distB < 2, distPip: distB, momentum: momB, preNews: false, sess: sessB });
+  const ordB = decideOrderType(scenB, { inside: distB < 2, distPip: distB, reject: false, momentum: momB, preNews: false, sess: sessB, ltfConfidence: monB.confidence });
+  const typeB = ordB.type;
+  let entryUse = eB;
+  if (typeB === 'MARKET') entryUse = ctx.price;
+  else if (distB > 60) return standby(ctx, 'Scalping', 'Entry bot ' + Math.round(distB) + ' pip dari harga (batas 60 pip).');
+  const risk = Math.abs(entryUse - slB) || bounds(entryUse, ctx, 'Scalping').min;
+  const p = { dir: dirB, entry: num(entryUse, ctx.price), sl: num(slB, ctx.price), type: typeB, tps: buildTPs(entryUse, dirB, risk), tpCount: 3, riskPips: ctx.dp(risk / ctx.pip), conviction: 60, setupType: { type: scenB.name || 'Supply & Demand', id: 'Bot ICT POI' }, scenario: scenB, orderReason: ordB.reason, cancelDistPips: 60, steps: [], zone: null, ltfConfidence: monB.confidence };
   const s = sigOf(p, ctx, 'Scalping');
   s.style = 'scalperbot'; s.tier = r.tier || 'EA'; s.expiresAt = Date.now() + 9e5;
-  const f = { symbol: ctx.symbol, style: 'scalperbot', status: s.status, signal: s.signal, orderType: s.orderType, entry: s.entry, sl: s.sl, tp1: s.tp1, tp2: s.tp2, tp3: s.tp3, tp4: null, tp5: null, trigger: r.trigger || null, bias: r.bias || 'netral', dec: ctx.dec, price: ctx.f(ctx.price), conviction: 60, convictionLevel: 'MEDIUM', probability: '55%', riskMultiplier: 0.65, setup: 'Supply & Demand', scenarioName: 'Retest BOS', orderReason: 'LIMIT di POI M15.', cancelDistPips: 60, tfSummary: ['M15/M5/M1 searah POI'], visionStatus: 'bot' };
+  const f = { symbol: ctx.symbol, style: 'scalperbot', status: s.status, signal: s.signal, orderType: s.orderType, entry: s.entry, sl: s.sl, tp1: s.tp1, tp2: s.tp2, tp3: s.tp3, tp4: null, tp5: null, trigger: r.trigger || null, bias: r.bias || 'netral', dec: ctx.dec, price: ctx.f(ctx.price), conviction: 60, convictionLevel: 'MEDIUM', probability: '55%', riskMultiplier: 0.65, setup: p.setupType.type, scenarioName: p.scenario.name, scenarioWhy: p.scenario.why, ltfConfidence: p.ltfConfidence, orderReason: p.orderReason, cancelDistPips: 60, tfSummary: ['M15/M5/M1 searah POI'], visionStatus: 'bot' };
   return { signal: s, facts: f };
 }
 
@@ -1077,15 +1108,20 @@ async function handleVision(body, lang, res) {
   const rid = '[' + sym + ' · Analisa ' + imgs.length + ' Gambar]\n' + pi.map(t => '• ' + t).join('\n') + '\n\n[Setup]\n' + (j.reason || '');
   const ren = '[' + sym + ' · ' + imgs.length + '-Image Analysis]\n' + pe.map(t => '• ' + t).join('\n') + '\n\n[Setup]\n' + (j.reasonEn || j.reason || '');
   const isLimit = String(j.orderType || '').toUpperCase() === 'LIMIT';
+  const vPrice = Number(body.price ?? body.livePrice ?? 0);
+  const vMax = PROX[style] || 50;
+  if (isLimit && vPrice > 0 && pip > 0 && Math.abs(vPrice - entry) / pip > vMax) {
+    return res.status(200).json({ ok: false, reason: 'Entry Vision ' + Math.round(Math.abs(vPrice - entry) / pip) + ' pip dari harga (batas ' + vMax + ' pip).' });
+  }
   const out = norm3TP({
     signal: sg, orderType: isLimit ? 'LIMIT' : 'MARKET', fill: isLimit ? 'LIMIT' : 'NOW',
     status: isLimit ? 'PENDING' : 'RUNNING', entryMode: isLimit ? 'PULLBACK' : 'NOW',
     symbol: sym, pair: sym, dec, pip, style, entry, sl,
     tp1: tps[0], tp2: tps[1], tp3: tps[2], tp4: null, tp5: null, tpCount: 3,
-    zoneMode: 'range', entryPrice: entry,
+    zoneMode: 'single', entryPrice: entry,
     riskPips: Math.round((risk / pip) * pipScaleOf(sym)), pipDisplayScale: pipScaleOf(sym),
     tpHits: [], tpHitCount: 0, maxTpHit: 0, be: false, slBe: null,
-    zone: { min: zl, max: zh, label: (j.zone || 'Zona') + ' ' + zl + '–' + zh },
+    zone: { min: entry, max: entry, label: (j.zone || 'Entry') + ' ' + entry },
     reason: lang === 'en' ? ren : rid, reasons: { id: rid, en: ren },
     reasonSource: 'AI', aiReasoning: true,
     createdAt: Date.now(), lastTickAt: Date.now(), filledAt: isLimit ? null : Date.now(),
