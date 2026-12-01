@@ -1,7 +1,6 @@
-// middleware.js — v11: mode aman + Chart-Z (chart-markets-fix + chart-tab-fix).
-// Syarat: paket_candles_v13 (api/candles.js mode 'candles', 'symbols', 'drawings-*') sudah dideploy.
-// Tidak dimuat: ws-auth-sync-fix (menimpa window.candles/user), quota-access-fix (menghapus registry user),
-// chart-indicators-ai (butuh /api/qwen-strategy yang belum ada).
+// middleware.js — v12: mode aman + Chart-Z (chart-markets-fix, chart-tab-fix, chart-indicators-ai).
+// Syarat: paket_candles_v13 sudah dideploy. ws-auth-sync-fix & quota-access-fix tetap tidak dimuat.
+// chart-indicators-ai: tombol AI akan gagal sampai /api/qwen-strategy dibuat; overlay indikator tetap jalan.
 export const config = { matcher: ['/'] };
 
 export const ADDED_PAIRS = ['ETHUSD', 'GBPJPY', 'USDJPY', 'EURUSD', 'XAGUSD', 'GBPUSD'];
@@ -24,6 +23,7 @@ const SCRIPTS = [
   'markets-fix.js',
   'chart-markets-fix.js',
   'chart-tab-fix.js',
+  'chart-indicators-ai.js',
 ];
 
 export default async function middleware(request) {
