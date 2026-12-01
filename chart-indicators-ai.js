@@ -44,62 +44,6 @@
   };
 
   // =========================================================================
-  // 1. PASIF Y-AXIS TRACKER (MEMBACA SKALA HARGA ASLI DARI CANVAS CHART-Z)
-  // =========================================================================
-  const capturedAxisTicks = new Map();
-
-  (function hookNativeCanvasAxisReader() {
-    const origFillText = CanvasRenderingContext2D.prototype.fillText;
-    CanvasRenderingContext2D.prototype.fillText = function (text, x, y, ...rest) {
-      try {
-        const cvs = this.canvas;
-        if (cvs && cvs.id !== 'czBuiltInIndicatorsCanvas' && cvs.closest('#pane-chart')) {
-          const w = cvs.clientWidth || cvs.width;
-          if (x > w - 85) {
-            const num = Number(String(text || '').replace(/,/g, '').trim());
-            // Abaikan skala default kosong [0.17 - 0.89]
-            if (Number.isFinite(num) && num > 0 && !(num > 0.1 && num < 0.95)) {
-              let tickMap = capturedAxisTicks.get(cvs);
-              if (!tickMap) {
-                tickMap = new Map();
-                capturedAxisTicks.set(cvs, tickMap);
-              }
-              if (tickMap.size > 24) tickMap.clear();
-              tickMap.set(Math.round(y), num);
-            }
-          }
-        }
-      } catch (e) {}
-      return origFillText.call(this, text, x, y, ...rest);
-    };
-  })();
-
-  function hasValidNativePriceAxis(nativeCanvas) {
-    if (!nativeCanvas) return false;
-    const tickMap = capturedAxisTicks.get(nativeCanvas);
-    return Boolean(tickMap && tickMap.size >= 2);
-  }
-
-  function getNativeYMapper(nativeCanvas, fallbackTopP, fallbackBotP, h) {
-    const fallbackMapper = (price) => 34 + ((fallbackTopP - price) / Math.max(0.000001, fallbackTopP - fallbackBotP)) * (h - 54);
-    if (!hasValidNativePriceAxis(nativeCanvas)) return fallbackMapper;
-
-    const tickMap = capturedAxisTicks.get(nativeCanvas);
-    const pts = Array.from(tickMap.entries())
-      .map(([y, price]) => ({ y, price }))
-      .sort((a, b) => a.y - b.y);
-
-    const first = pts[0];
-    const last = pts[pts.length - 1];
-    if (Math.abs(last.y - first.y) < 30 || Math.abs(first.price - last.price) < 0.000001) {
-      return fallbackMapper;
-    }
-
-    const slope = (last.y - first.y) / (last.price - first.price);
-    return (price) => first.y + (price - first.price) * slope;
-  }
-
-  // =========================================================================
   // 2. STORAGE & HELPERS
   // =========================================================================
   function loadJson(key, fallback) {
@@ -472,17 +416,336 @@
   }
 
   // =========================================================================
-  // 5. RENDERER CANDLESTICK FXOPEN (JIKA CANVAS BAWAAN BELUM RENDER) + OVERLAY INDIKATOR
+  // 5. OVERLAY INDIKATOR (SATU SISTEM KOORDINAT DENGAN CANDLE CHART-Z)
   // =========================================================================
+  // Indikator tidak lagi digambar di canvas terpisah. chart-tab-fix memanggil
+  // drawIndicatorOverlay() di setiap frame render dengan viewport yang sama
+  // (pan, zoom, skala harga) seperti candle, sehingga kotak dan garis menempel.
+  const OVERLAY_LOOKBACK = 240;
+  let overlayCache = { key: '', data: null };
+  let overlayRegistered = false;
+
+  function getNativeChartState() {
+    const tab = window.__aluChartTab;
+    if (!tab || typeof tab.getCandles !== 'function') return null;
+    return {
+      candles: tab.getCandles() || [],
+      symbol: String(tab.getSymbol() || '').toUpperCase(),
+    };
+  }
+
+  // Hasil analisis dinyatakan dalam indeks candle chart (bukan indeks lokal),
+  // jadi bisa langsung dipetakan ke koordinat x oleh chart-tab-fix.
+  function computeOverlayData(chartState) {
+    const smcCfg = getSmcCfg();
+    const sndCfg = getSndCfg();
+    const srCfg = getSrCfg();
+    const activeAiScripts = getSavedAiScripts().filter((s) => s.active);
+    const { candles, symbol } = chartState;
+    const total = candles.length;
+    const last = total ? candles[total - 1] : null;
+
+    const key = [
+      symbol, total, last ? last.t : 0, last ? last.c : 0,
+      JSON.stringify([smcCfg, sndCfg, srCfg]),
+      activeAiScripts.map((s) => s.id + ':' + JSON.stringify(s.spec)).join('|'),
+    ].join('#');
+    if (overlayCache.key === key) return overlayCache.data;
+
+    const data = { smc: null, snd: [], sr: [], srTf: '', ai: [] };
+    const anyActive = smcCfg.enabled || sndCfg.enabled || srCfg.enabled || activeAiScripts.length > 0;
+    if (!symbol || total < 8 || !anyActive) {
+      overlayCache = { key, data };
+      return data;
+    }
+
+    const start = Math.max(0, total - OVERLAY_LOOKBACK);
+    const bars = [];
+    const nativeIdx = [];
+    for (let i = start; i < total; i++) {
+      const b = normalizeCandleObj(candles[i]);
+      if (b) { bars.push(b); nativeIdx.push(i); }
+    }
+    if (bars.length < 8) {
+      overlayCache = { key, data };
+      return data;
+    }
+    const toNative = (i) => nativeIdx[Math.max(0, Math.min(nativeIdx.length - 1, i))];
+    const closes = bars.map((b) => b.close);
+
+    if (smcCfg.enabled) {
+      const smc = computeSmcAnalysis(bars, smcCfg);
+      data.smc = {
+        dealing: smcCfg.premiumDiscount && smc.dealingRange ? {
+          startI: toNative(smc.dealingRange.startIdx),
+          high: smc.dealingRange.high,
+          low: smc.dealingRange.low,
+          eq: smc.dealingRange.eq,
+        } : null,
+        fvgs: smc.fvgs
+          .filter((f) => (f.dir === 'BULL' ? smcCfg.fvgBull : smcCfg.fvgBear))
+          .slice(-8)
+          .map((f) => ({ i: toNative(f.idx), dir: f.dir, top: f.top, bot: f.bot })),
+        obs: smc.obs
+          .filter((o) => (o.dir === 'BULL' ? smcCfg.obBull : smcCfg.obBear))
+          .slice(-6)
+          .map((o) => ({ i: toNative(o.idx), dir: o.dir, top: o.top, bot: o.bot })),
+        structures: smc.structures
+          .filter((s) => (s.kind === 'BOS' ? smcCfg.bos : smcCfg.choch))
+          .slice(-8)
+          .map((s) => ({ kind: s.kind, dir: s.dir, price: s.price, from: toNative(s.fromIdx), to: toNative(s.toIdx) })),
+        eqs: smc.eqLevels
+          .filter((e) => (e.kind === 'EQH' ? smcCfg.eqh : smcCfg.eql))
+          .slice(-6)
+          .map((e) => ({ kind: e.kind, price: e.price, from: toNative(e.fromIdx), to: toNative(e.toIdx) })),
+        idms: smcCfg.inducement
+          ? smc.inducements.map((m) => ({ i: toNative(m.idx), price: m.price, dir: m.dir }))
+          : [],
+      };
+    }
+
+    if (sndCfg.enabled) {
+      data.snd = computeSupplyDemandZones(bars, sndCfg)
+        .map((z) => ({ i: toNative(z.idx), side: z.side, top: z.top, bot: z.bot, pattern: z.pattern }));
+    }
+
+    if (srCfg.enabled) {
+      const { tfMin } = getActiveChartPairAndTf();
+      const sr = computeAutoSupportResistance(symbol, tfMin, srCfg);
+      data.sr = sr.levels || [];
+      data.srTf = sr.tfLabel || '';
+    }
+
+    activeAiScripts.forEach((script) => {
+      const spec = script.spec || {};
+      const lines = (spec.lines || []).map((lineCfg) => {
+        const series = lineCfg.type === 'SMA' ? calcSMA(closes, lineCfg.period) : calcEMA(closes, lineCfg.period);
+        return {
+          color: lineCfg.color || '#38bdf8',
+          points: series.map((v, i) => ({ i: toNative(i), v })),
+        };
+      });
+      const signals = [];
+      if (spec.useSignals !== false && lines.length >= 2) {
+        const fast = lines[0].points.map((p) => p.v);
+        const slow = lines[1].points.map((p) => p.v);
+        for (let i = 2; i < bars.length; i++) {
+          if (fast[i - 1] <= slow[i - 1] && fast[i] > slow[i]) {
+            signals.push({ i: toNative(i), type: 'BUY', price: bars[i].low });
+          } else if (fast[i - 1] >= slow[i - 1] && fast[i] < slow[i]) {
+            signals.push({ i: toNative(i), type: 'SELL', price: bars[i].high });
+          }
+        }
+      }
+      data.ai.push({ lines, signals });
+    });
+
+    overlayCache = { key, data };
+    return data;
+  }
+
+  // Dipanggil oleh chart-tab-fix di dalam renderCanvas (api.x = indeks -> px, api.y = harga -> px)
+  function drawIndicatorOverlay(ctx, api) {
+    const chartState = getNativeChartState();
+    if (!chartState) return;
+    const data = computeOverlayData(chartState);
+    const { w, x, y } = api;
+    const hasAny = data.smc || data.snd.length || data.sr.length || data.ai.length;
+    if (!hasAny) return;
+
+    // ---- SMC ----
+    if (data.smc) {
+      const smc = data.smc;
+
+      if (smc.dealing) {
+        const dr = smc.dealing;
+        const xs = x(dr.startI);
+        const yHigh = y(dr.high);
+        const yEq = y(dr.eq);
+        const yLow = y(dr.low);
+        ctx.fillStyle = 'rgba(239, 68, 68, 0.06)';
+        ctx.fillRect(xs, yHigh, w - xs, Math.max(2, yEq - yHigh));
+        ctx.fillStyle = 'rgba(16, 185, 129, 0.06)';
+        ctx.fillRect(xs, yEq, w - xs, Math.max(2, yLow - yEq));
+
+        ctx.save();
+        ctx.strokeStyle = 'rgba(251, 191, 36, 0.65)';
+        ctx.setLineDash([5, 4]);
+        ctx.beginPath();
+        ctx.moveTo(xs, yEq);
+        ctx.lineTo(w, yEq);
+        ctx.stroke();
+        ctx.restore();
+
+        ctx.font = 'bold 8px monospace';
+        ctx.fillStyle = '#fbbf24';
+        ctx.fillText('EQ 50%', xs + 4, yEq - 3);
+      }
+
+      smc.fvgs.forEach((f) => {
+        const bull = f.dir === 'BULL';
+        const x1 = x(f.i);
+        const x2 = x(f.i + 8); // kotak FVG sepanjang 8 candle dari titik terbentuk
+        const y1 = y(f.top);
+        const boxH = Math.max(4, y(f.bot) - y1);
+        ctx.fillStyle = bull ? 'rgba(56, 189, 248, 0.16)' : 'rgba(244, 63, 94, 0.16)';
+        ctx.strokeStyle = bull ? 'rgba(56, 189, 248, 0.5)' : 'rgba(244, 63, 94, 0.5)';
+        ctx.fillRect(x1, y1, x2 - x1, boxH);
+        ctx.strokeRect(x1, y1, x2 - x1, boxH);
+        ctx.fillStyle = bull ? '#7dd3fc' : '#fda4af';
+        ctx.font = 'bold 7.5px monospace';
+        ctx.fillText(bull ? 'FVG+' : 'FVG-', x1 + 3, y1 + 8);
+      });
+
+      smc.obs.forEach((ob) => {
+        const bull = ob.dir === 'BULL';
+        const x1 = x(ob.i);
+        const y1 = y(ob.top);
+        const boxH = Math.max(7, y(ob.bot) - y1);
+        ctx.fillStyle = bull ? 'rgba(16, 185, 129, 0.17)' : 'rgba(239, 68, 68, 0.17)';
+        ctx.strokeStyle = bull ? 'rgba(52, 211, 153, 0.65)' : 'rgba(248, 113, 113, 0.65)';
+        ctx.fillRect(x1, y1, w - x1, boxH);
+        ctx.strokeRect(x1, y1, w - x1, boxH);
+        ctx.fillStyle = bull ? '#6ee7b7' : '#fca5a5';
+        ctx.font = 'bold 8px monospace';
+        ctx.fillText(bull ? 'OB+' : 'OB-', x1 + 4, y1 + 9);
+      });
+
+      smc.structures.forEach((s) => {
+        const bull = s.dir === 'BULL';
+        const x1 = x(s.from);
+        const x2 = x(s.to);
+        const py = y(s.price);
+        ctx.save();
+        ctx.strokeStyle = bull ? '#34d399' : '#f87171';
+        if (s.kind === 'BOS') ctx.setLineDash([4, 3]);
+        ctx.beginPath();
+        ctx.moveTo(x1, py);
+        ctx.lineTo(x2, py);
+        ctx.stroke();
+        ctx.restore();
+        ctx.fillStyle = bull ? '#34d399' : '#f87171';
+        ctx.font = 'bold 8px monospace';
+        ctx.fillText(s.kind, (x1 + x2) / 2 - 10, bull ? py - 3 : py + 9);
+      });
+
+      smc.eqs.forEach((e) => {
+        const x1 = x(e.from);
+        const x2 = x(e.to);
+        const py = y(e.price);
+        ctx.save();
+        ctx.strokeStyle = '#fbbf24';
+        ctx.setLineDash([2, 2]);
+        ctx.beginPath();
+        ctx.moveTo(x1, py);
+        ctx.lineTo(x2, py);
+        ctx.stroke();
+        ctx.restore();
+        ctx.fillStyle = '#fde047';
+        ctx.font = 'bold 8px monospace';
+        ctx.fillText(`${e.kind} $$$`, (x1 + x2) / 2 - 14, e.kind === 'EQH' ? py - 3 : py + 9);
+      });
+
+      smc.idms.forEach((m) => {
+        const x1 = x(m.i);
+        const x2 = x(m.i + 6);
+        const py = y(m.price);
+        ctx.save();
+        ctx.strokeStyle = '#c084fc';
+        ctx.setLineDash([3, 3]);
+        ctx.beginPath();
+        ctx.moveTo(x1, py);
+        ctx.lineTo(x2, py);
+        ctx.stroke();
+        ctx.restore();
+        ctx.fillStyle = '#d8b4fe';
+        ctx.font = 'bold 8px monospace';
+        ctx.fillText('IDM', x1 + 2, m.dir === 'BEAR' ? py - 3 : py + 9);
+      });
+    }
+
+    // ---- Supply & Demand ----
+    data.snd.forEach((z) => {
+      const isSupply = z.side === 'SUPPLY';
+      const x1 = x(z.i);
+      const y1 = y(z.top);
+      const boxH = Math.max(8, y(z.bot) - y1);
+      ctx.fillStyle = isSupply ? 'rgba(239, 68, 68, 0.22)' : 'rgba(16, 185, 129, 0.22)';
+      ctx.strokeStyle = isSupply ? '#ef4444' : '#10b981';
+      ctx.lineWidth = 1.2;
+      ctx.fillRect(x1, y1, w - x1, boxH);
+      ctx.strokeRect(x1, y1, w - x1, boxH);
+      ctx.fillStyle = isSupply ? '#ef4444' : '#10b981';
+      ctx.fillRect(w - 86, y1, 86, 12);
+      ctx.fillStyle = '#ffffff';
+      ctx.font = 'bold 7.5px monospace';
+      ctx.fillText(`${isSupply ? 'SUPPLY' : 'DEMAND'} • ${z.pattern}`, w - 83, y1 + 9);
+    });
+
+    // ---- Auto Support & Resistance (horizontal, mengikuti harga) ----
+    data.sr.forEach((lv) => {
+      const py = y(lv.price);
+      const col = lv.role === 'RES' ? '#f97316' : '#06b6d4';
+      ctx.save();
+      ctx.strokeStyle = col;
+      ctx.lineWidth = 1.3;
+      ctx.setLineDash([6, 4]);
+      ctx.beginPath();
+      ctx.moveTo(0, py);
+      ctx.lineTo(w, py);
+      ctx.stroke();
+      ctx.restore();
+      const label = `${lv.role} (${data.srTf}) ${formatPriceByPair(chartState.symbol, lv.price)}`;
+      ctx.font = 'bold 7.5px monospace';
+      const tw = ctx.measureText(label).width;
+      ctx.fillStyle = col;
+      ctx.fillRect(4, py - 11, tw + 10, 11);
+      ctx.fillStyle = '#05070a';
+      ctx.fillText(label, 8, py - 3);
+    });
+
+    // ---- Custom AI Script ----
+    data.ai.forEach((script) => {
+      script.lines.forEach((ln) => {
+        ctx.beginPath();
+        ctx.strokeStyle = ln.color;
+        ctx.lineWidth = 1.6;
+        ln.points.forEach((p, idx) => {
+          if (idx === 0) ctx.moveTo(x(p.i), y(p.v));
+          else ctx.lineTo(x(p.i), y(p.v));
+        });
+        ctx.stroke();
+      });
+      script.signals.forEach((sg) => {
+        ctx.font = 'bold 8px monospace';
+        if (sg.type === 'BUY') {
+          ctx.fillStyle = '#10b981';
+          ctx.fillText('▲ BUY', x(sg.i) - 10, y(sg.price) + 12);
+        } else {
+          ctx.fillStyle = '#ef4444';
+          ctx.fillText('▼ SELL', x(sg.i) - 12, y(sg.price) - 6);
+        }
+      });
+    });
+  }
+
+  function registerOverlayWithChart() {
+    const tab = window.__aluChartTab;
+    if (!tab || typeof tab.registerOverlay !== 'function') return false;
+    tab.registerOverlay(drawIndicatorOverlay);
+    return true;
+  }
+
+  // Tidak lagi menggambar sendiri: cukup minta chart-tab-fix me-render ulang (overlay ikut digambar)
   function redrawAllIndicators() {
     const paneChart = document.getElementById('pane-chart');
     if (!paneChart) return;
 
-    // Bersihkan toolbar terpisah lama jika ada
-    const oldTopBar = document.getElementById('czBuiltInIndicatorToolbar');
-    if (oldTopBar) oldTopBar.remove();
-    const oldBotBar = document.getElementById('szBuildStrategyBottomBar');
-    if (oldBotBar) oldBotBar.remove();
+    // Bersihkan sisa canvas overlay dan toolbar dari versi sebelumnya
+    ['czBuiltInIndicatorsCanvas', 'czBuiltInIndicatorToolbar', 'szBuildStrategyBottomBar'].forEach((id) => {
+      const el = document.getElementById(id);
+      if (el) el.remove();
+    });
 
     // Rapikan header bar Chart-Z agar tombol dapat digeser horizontal di layar HP
     const fxBtn = Array.from(paneChart.querySelectorAll('button')).find((b) => /\+\s*fx/i.test((b.textContent || '').trim()));
@@ -492,359 +755,8 @@
       fxBtn.parentElement.style.scrollbarWidth = 'none';
     }
 
-    const nativeCanvases = Array.from(paneChart.querySelectorAll('canvas')).filter(
-      (c) => c.id !== 'czBuiltInIndicatorsCanvas' && c.offsetParent !== null
-    );
-    const nativeCanvas = nativeCanvases[0] || null;
-    const host = nativeCanvas ? nativeCanvas.parentElement : paneChart;
-    if (!host) return;
-    if (getComputedStyle(host).position === 'static') host.style.position = 'relative';
-
-    let overlay = document.getElementById('czBuiltInIndicatorsCanvas');
-    if (!overlay) {
-      overlay = document.createElement('canvas');
-      overlay.id = 'czBuiltInIndicatorsCanvas';
-      overlay.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:12;';
-      host.appendChild(overlay);
-    }
-
-    const rect = host.getBoundingClientRect();
-    const w = Math.max(280, Math.floor(rect.width || host.clientWidth || 360));
-    const h = Math.max(260, Math.floor(rect.height || host.clientHeight || 380));
-    const dpr = window.devicePixelRatio || 1;
-    overlay.width = w * dpr;
-    overlay.height = h * dpr;
-
-    const ctx = overlay.getContext('2d');
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.clearRect(0, 0, w, h);
-
-    const { pair, tfMin } = getActiveChartPairAndTf();
-    const bars = getRealCandlesForPair(pair, tfMin, 75);
-    if (!bars || bars.length === 0) return;
-
-    const smcCfg = getSmcCfg();
-    const sndCfg = getSndCfg();
-    const srCfg = getSrCfg();
-    const activeAiScripts = getSavedAiScripts().filter((s) => s.active);
-
-    const highs = bars.map((b) => b.high);
-    const lows = bars.map((b) => b.low);
-    const closes = bars.map((b) => b.close);
-
-    const maxP = Math.max(...highs);
-    const minP = Math.min(...lows);
-    const padP = (maxP - minP) * 0.1 || (maxP * 0.002) || 1;
-    const topP = maxP + padP;
-    const botP = minP - padP;
-
-    const padLeft = 10;
-    const padRight = 62;
-    const plotW = Math.max(80, w - padLeft - padRight);
-    const stepX = plotW / Math.max(1, bars.length - 1);
-
-    const nativeRendered = hasValidNativePriceAxis(nativeCanvas);
-    const xOf = (idx) => padLeft + Math.max(0, Math.min(bars.length - 1, idx)) * stepX;
-    const yOf = getNativeYMapper(nativeCanvas, topP, botP, h);
-
-    // Jika canvas Chart-Z bawaan masih menampilkan sumbu kosong (0.17 - 0.83),
-    // gambar candlestick asli lokal (FXOpen) dan skala harga kanannya di sini
-    if (!nativeRendered) {
-      ctx.fillStyle = '#070a10';
-      ctx.fillRect(0, 0, w, h);
-
-      ctx.strokeStyle = 'rgba(148, 163, 184, 0.14)';
-      ctx.lineWidth = 1;
-      ctx.beginPath();
-      ctx.moveTo(w - padRight, 0);
-      ctx.lineTo(w - padRight, h);
-      ctx.stroke();
-
-      for (let g = 0; g <= 5; g++) {
-        const py = 34 + (g / 5) * (h - 54);
-        const pVal = topP - (g / 5) * (topP - botP);
-        ctx.strokeStyle = 'rgba(255, 255, 255, 0.05)';
-        ctx.beginPath();
-        ctx.moveTo(padLeft, py);
-        ctx.lineTo(w - padRight, py);
-        ctx.stroke();
-
-        ctx.fillStyle = '#94a3b8';
-        ctx.font = '10px monospace';
-        ctx.fillText(formatPriceByPair(pair, pVal), w - padRight + 5, py + 3);
-      }
-
-      const candleW = Math.max(3, Math.min(8, stepX * 0.65));
-      bars.forEach((b, idx) => {
-        const cx = xOf(idx);
-        const yO = yOf(b.open);
-        const yC = yOf(b.close);
-        const yH = yOf(b.high);
-        const yL = yOf(b.low);
-        const isBull = b.close >= b.open;
-        const col = isBull ? '#10b981' : '#ef4444';
-
-        ctx.strokeStyle = col;
-        ctx.lineWidth = 1;
-        ctx.beginPath();
-        ctx.moveTo(cx, yH);
-        ctx.lineTo(cx, yL);
-        ctx.stroke();
-
-        ctx.fillStyle = col;
-        ctx.fillRect(cx - candleW / 2, Math.min(yO, yC), candleW, Math.max(1.5, Math.abs(yC - yO)));
-      });
-
-      const lastBar = bars[bars.length - 1];
-      const liveY = yOf(lastBar.close);
-      const liveCol = lastBar.close >= lastBar.open ? '#10b981' : '#ef4444';
-      ctx.save();
-      ctx.strokeStyle = liveCol;
-      ctx.setLineDash([3, 3]);
-      ctx.beginPath();
-      ctx.moveTo(padLeft, liveY);
-      ctx.lineTo(w - padRight, liveY);
-      ctx.stroke();
-      ctx.restore();
-
-      ctx.fillStyle = liveCol;
-      ctx.fillRect(w - padRight + 1, liveY - 8, padRight - 2, 16);
-      ctx.fillStyle = '#ffffff';
-      ctx.font = 'bold 9.5px monospace';
-      ctx.fillText(formatPriceByPair(pair, lastBar.close), w - padRight + 4, liveY + 3);
-    }
-
-    if (!smcCfg.enabled && !sndCfg.enabled && !srCfg.enabled && activeAiScripts.length === 0) {
-      return;
-    }
-
-    ctx.save();
-    ctx.beginPath();
-    ctx.rect(0, 0, w - padRight, h);
-    ctx.clip();
-
-    // -----------------------------------------------------------------------
-    // LAYER 1: SMART MONEY CONCEPT (SMC)
-    // -----------------------------------------------------------------------
-    if (smcCfg.enabled) {
-      const smc = computeSmcAnalysis(bars, smcCfg);
-
-      if (smcCfg.premiumDiscount && smc.dealingRange) {
-        const dr = smc.dealingRange;
-        const xStart = xOf(dr.startIdx);
-        const xEnd = w - padRight;
-        const yHigh = yOf(dr.high);
-        const yEq = yOf(dr.eq);
-        const yLow = yOf(dr.low);
-
-        ctx.fillStyle = 'rgba(239, 68, 68, 0.06)';
-        ctx.fillRect(xStart, yHigh, xEnd - xStart, Math.max(2, yEq - yHigh));
-        ctx.fillStyle = 'rgba(16, 185, 129, 0.06)';
-        ctx.fillRect(xStart, yEq, xEnd - xStart, Math.max(2, yLow - yEq));
-
-        ctx.save();
-        ctx.strokeStyle = 'rgba(251, 191, 36, 0.65)';
-        ctx.setLineDash([5, 4]);
-        ctx.beginPath();
-        ctx.moveTo(xStart, yEq);
-        ctx.lineTo(xEnd, yEq);
-        ctx.stroke();
-        ctx.restore();
-
-        ctx.font = 'bold 8px monospace';
-        ctx.fillStyle = '#fbbf24';
-        ctx.fillText('EQ 50%', xStart + 4, yEq - 3);
-      }
-
-      smc.fvgs.slice(-8).forEach((fvg) => {
-        if (fvg.dir === 'BULL' && !smcCfg.fvgBull) return;
-        if (fvg.dir === 'BEAR' && !smcCfg.fvgBear) return;
-        const x1 = xOf(fvg.idx);
-        const x2 = Math.min(w - padRight, x1 + 85);
-        const y1 = yOf(fvg.top);
-        const y2 = yOf(fvg.bot);
-        const boxH = Math.max(4, y2 - y1);
-
-        ctx.fillStyle = fvg.dir === 'BULL' ? 'rgba(56, 189, 248, 0.16)' : 'rgba(244, 63, 94, 0.16)';
-        ctx.strokeStyle = fvg.dir === 'BULL' ? 'rgba(56, 189, 248, 0.5)' : 'rgba(244, 63, 94, 0.5)';
-        ctx.fillRect(x1, y1, x2 - x1, boxH);
-        ctx.strokeRect(x1, y1, x2 - x1, boxH);
-        ctx.fillStyle = fvg.dir === 'BULL' ? '#7dd3fc' : '#fda4af';
-        ctx.font = 'bold 7.5px monospace';
-        ctx.fillText(fvg.dir === 'BULL' ? 'FVG+' : 'FVG-', x1 + 3, y1 + 8);
-      });
-
-      smc.obs.slice(-6).forEach((ob) => {
-        if (ob.dir === 'BULL' && !smcCfg.obBull) return;
-        if (ob.dir === 'BEAR' && !smcCfg.obBear) return;
-        const x1 = xOf(ob.idx);
-        const x2 = w - padRight;
-        const y1 = yOf(ob.top);
-        const y2 = yOf(ob.bot);
-        const boxH = Math.max(7, y2 - y1);
-
-        ctx.fillStyle = ob.dir === 'BULL' ? 'rgba(16, 185, 129, 0.17)' : 'rgba(239, 68, 68, 0.17)';
-        ctx.strokeStyle = ob.dir === 'BULL' ? 'rgba(52, 211, 153, 0.65)' : 'rgba(248, 113, 113, 0.65)';
-        ctx.fillRect(x1, y1, x2 - x1, boxH);
-        ctx.strokeRect(x1, y1, x2 - x1, boxH);
-        ctx.fillStyle = ob.dir === 'BULL' ? '#6ee7b7' : '#fca5a5';
-        ctx.font = 'bold 8px monospace';
-        ctx.fillText(ob.dir === 'BULL' ? 'OB+' : 'OB-', x1 + 4, y1 + 9);
-      });
-
-      smc.structures.slice(-8).forEach((st) => {
-        if (st.kind === 'BOS' && !smcCfg.bos) return;
-        if (st.kind === 'CHoCH' && !smcCfg.choch) return;
-        const x1 = xOf(st.fromIdx);
-        const x2 = xOf(st.toIdx);
-        const y = yOf(st.price);
-        const isBull = st.dir === 'BULL';
-
-        ctx.save();
-        ctx.strokeStyle = isBull ? '#34d399' : '#f87171';
-        if (st.kind === 'BOS') ctx.setLineDash([4, 3]);
-        ctx.beginPath();
-        ctx.moveTo(x1, y);
-        ctx.lineTo(x2, y);
-        ctx.stroke();
-        ctx.restore();
-
-        ctx.fillStyle = isBull ? '#34d399' : '#f87171';
-        ctx.font = 'bold 8px monospace';
-        ctx.fillText(st.kind, (x1 + x2) / 2 - 10, isBull ? y - 3 : y + 9);
-      });
-
-      smc.eqLevels.slice(-6).forEach((eq) => {
-        if (eq.kind === 'EQH' && !smcCfg.eqh) return;
-        if (eq.kind === 'EQL' && !smcCfg.eql) return;
-        const x1 = xOf(eq.fromIdx);
-        const x2 = xOf(eq.toIdx);
-        const y = yOf(eq.price);
-        ctx.save();
-        ctx.strokeStyle = '#fbbf24';
-        ctx.setLineDash([2, 2]);
-        ctx.beginPath();
-        ctx.moveTo(x1, y);
-        ctx.lineTo(x2, y);
-        ctx.stroke();
-        ctx.restore();
-        ctx.fillStyle = '#fde047';
-        ctx.font = 'bold 8px monospace';
-        ctx.fillText(`${eq.kind} $$$`, (x1 + x2) / 2 - 14, eq.kind === 'EQH' ? y - 3 : y + 9);
-      });
-
-      if (smcCfg.inducement) {
-        smc.inducements.forEach((idm) => {
-          const x1 = xOf(idm.idx);
-          const x2 = Math.min(w - padRight, x1 + 42);
-          const y = yOf(idm.price);
-          ctx.save();
-          ctx.strokeStyle = '#c084fc';
-          ctx.setLineDash([3, 3]);
-          ctx.beginPath();
-          ctx.moveTo(x1, y);
-          ctx.lineTo(x2, y);
-          ctx.stroke();
-          ctx.restore();
-          ctx.fillStyle = '#d8b4fe';
-          ctx.font = 'bold 8px monospace';
-          ctx.fillText('IDM', x1 + 2, idm.dir === 'BEAR' ? y - 3 : y + 9);
-        });
-      }
-    }
-
-    // -----------------------------------------------------------------------
-    // LAYER 2: SUPPLY (MERAH) & DEMAND (HIJAU)
-    // -----------------------------------------------------------------------
-    if (sndCfg.enabled) {
-      computeSupplyDemandZones(bars, sndCfg).forEach((z) => {
-        const isSupply = z.side === 'SUPPLY';
-        const x1 = xOf(z.idx);
-        const x2 = w - padRight;
-        const y1 = yOf(z.top);
-        const y2 = yOf(z.bot);
-        const boxH = Math.max(8, y2 - y1);
-
-        ctx.fillStyle = isSupply ? 'rgba(239, 68, 68, 0.22)' : 'rgba(16, 185, 129, 0.22)';
-        ctx.strokeStyle = isSupply ? '#ef4444' : '#10b981';
-        ctx.lineWidth = 1.2;
-        ctx.fillRect(x1, y1, x2 - x1, boxH);
-        ctx.strokeRect(x1, y1, x2 - x1, boxH);
-
-        const badgeText = `${isSupply ? 'SUPPLY' : 'DEMAND'} • ${z.pattern}`;
-        ctx.fillStyle = isSupply ? '#ef4444' : '#10b981';
-        ctx.fillRect(x2 - 86, y1, 86, 12);
-        ctx.fillStyle = '#ffffff';
-        ctx.font = 'bold 7.5px monospace';
-        ctx.fillText(badgeText, x2 - 83, y1 + 9);
-      });
-    }
-
-    // -----------------------------------------------------------------------
-    // LAYER 3: AUTO SUPPORT & RESISTANCE (MULTI-TIMEFRAME)
-    // -----------------------------------------------------------------------
-    if (srCfg.enabled) {
-      const autoSrData = computeAutoSupportResistance(pair, tfMin, srCfg);
-      autoSrData.levels.forEach((lv) => {
-        const y = yOf(lv.price);
-        if (y < 12 || y > h - 12) return;
-        const lineCol = lv.role === 'RES' ? '#f97316' : '#06b6d4';
-        ctx.save();
-        ctx.strokeStyle = lineCol;
-        ctx.lineWidth = 1.3;
-        ctx.setLineDash([6, 4]);
-        ctx.beginPath();
-        ctx.moveTo(padLeft, y);
-        ctx.lineTo(w - padRight, y);
-        ctx.stroke();
-        ctx.restore();
-
-        const labelStr = `${lv.role} (${autoSrData.tfLabel}) ${formatPriceByPair(pair, lv.price)}`;
-        ctx.fillStyle = lineCol;
-        ctx.fillRect(padLeft + 2, y - 11, ctx.measureText(labelStr).width + 10, 11);
-        ctx.fillStyle = '#05070a';
-        ctx.font = 'bold 7.5px monospace';
-        ctx.fillText(labelStr, padLeft + 6, y - 3);
-      });
-    }
-
-    // -----------------------------------------------------------------------
-    // LAYER 4: CUSTOM AI SCRIPTS AKTIF
-    // -----------------------------------------------------------------------
-    activeAiScripts.forEach((script) => {
-      const spec = script.spec || {};
-      const computedLines = [];
-      (spec.lines || []).forEach((lineCfg) => {
-        const series = lineCfg.type === 'SMA' ? calcSMA(closes, lineCfg.period) : calcEMA(closes, lineCfg.period);
-        computedLines.push(series);
-        ctx.beginPath();
-        ctx.strokeStyle = lineCfg.color || '#38bdf8';
-        ctx.lineWidth = 1.6;
-        series.forEach((val, idx) => {
-          if (idx === 0) ctx.moveTo(xOf(idx), yOf(val));
-          else ctx.lineTo(xOf(idx), yOf(val));
-        });
-        ctx.stroke();
-      });
-
-      if (spec.useSignals !== false && computedLines.length >= 2) {
-        const fast = computedLines[0];
-        const slow = computedLines[1];
-        for (let i = 2; i < bars.length; i++) {
-          if (fast[i - 1] <= slow[i - 1] && fast[i] > slow[i]) {
-            ctx.fillStyle = '#10b981';
-            ctx.font = 'bold 8px monospace';
-            ctx.fillText('▲ BUY', xOf(i) - 10, yOf(lows[i]) + 12);
-          } else if (fast[i - 1] >= slow[i - 1] && fast[i] < slow[i]) {
-            ctx.fillStyle = '#ef4444';
-            ctx.font = 'bold 8px monospace';
-            ctx.fillText('▼ SELL', xOf(i) - 12, yOf(highs[i]) - 6);
-          }
-        }
-      }
-    });
-
-    ctx.restore();
+    const tab = window.__aluChartTab;
+    if (tab && typeof tab.redraw === 'function') tab.redraw();
   }
 
   window.__czIndicatorsRedraw = redrawAllIndicators;
@@ -1681,6 +1593,7 @@
   }
 
   function mountAll() {
+    if (!overlayRegistered) overlayRegistered = registerOverlayWithChart();
     injectIntoNativeIndicatorPopup();
     syncTopIndicatorBadgeCount();
     redrawAllIndicators();
