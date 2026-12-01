@@ -1309,6 +1309,10 @@
   }
 
   // ---- Main Canvas Render ----
+  // Overlay eksternal (SMC / SnD / S&R / AI script) yang digambar di dalam render chart
+  const overlayPainters = [];
+  let overlayErrorShown = false;
+
   function renderCanvas() {
     if (!canvas || !ctx || width <= 0 || height <= 0) return;
     const { w, totalH, mainH, subH, subs } = getLayoutMetrics();
@@ -1466,6 +1470,22 @@
           const vwap = calcVWAP(dispBars);
           drawLineSeries(vwap, vr, ind.color || '#c084fc', 1.8);
         }
+      });
+    }
+
+    // Overlay eksternal digambar di sistem koordinat yang sama dengan candle (pan, zoom, skala harga)
+    if (overlayPainters.length) {
+      const overlayApi = {
+        w, mainH, vr,
+        x: (i) => indexToX(i, vr),
+        y: (p) => priceToY(p, vr),
+      };
+      overlayPainters.forEach((fn) => {
+        ctx.save();
+        try { fn(ctx, overlayApi); } catch (e) {
+          if (!overlayErrorShown) { overlayErrorShown = true; console.warn('[Chart-Z overlay]', e); }
+        }
+        ctx.restore();
       });
     }
 
@@ -3576,6 +3596,10 @@
     // Dipakai chart-indicators-ai agar SMC / SnD / S&R / AI script bisa membaca candle chart aktif
     getCandles: () => st.candles,
     getSymbol: () => st.symbol,
+    registerOverlay: (fn) => {
+      if (typeof fn === 'function' && !overlayPainters.includes(fn)) overlayPainters.push(fn);
+    },
+    redraw: () => renderCanvas(),
     onShow() {
       mountChartTab();
       syncChartChromeState();
