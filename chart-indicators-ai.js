@@ -1698,4 +1698,3 @@
     setInterval(mountAll, 800);
   }
 })();
-d
