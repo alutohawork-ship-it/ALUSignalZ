@@ -1,10 +1,10 @@
-// middleware.js — Modular Architecture + Early Auth/WS Sync + Chart Indicators & Qwen 4 Max
+// middleware.js — Unified Indicator Hub + Early Auth/WS Sync + Qwen 4 Max API
 export const config = { matcher: ['/', '/api/qwen-strategy'] };
 
 export const ADDED_PAIRS = ['ETHUSD', 'GBPJPY', 'USDJPY', 'EURUSD', 'XAGUSD', 'GBPUSD'];
 export const SUPPORTED_PAIRS = ['XAUUSD', 'BTCUSD', ...ADDED_PAIRS];
 
-const ASSET_VERSION = '20261201_chart_ws_active_v5';
+const ASSET_VERSION = '20261201_unified_indicators_chart_v6';
 const DASHSCOPE_URL = 'https://dashscope-intl.aliyuncs.com/compatible-mode/v1/chat/completions';
 
 export function normalizePairSymbol(rawPair = 'XAUUSD') {
@@ -115,8 +115,9 @@ async function handleQwenApiRequest(request) {
 
   try {
     const body = await request.json();
-    const apiKey = (typeof process !== 'undefined' && process.env && process.env.QWEN_API_KEY) || '';
-    const model = (typeof process !== 'undefined' && process.env && process.env.QWEN_MODEL) || 'qwen-max';
+    const env = (typeof process !== 'undefined' && process.env) ? process.env : {};
+    const apiKey = env.QWEN_API_KEY || env.DASHSCOPE_API_KEY || '';
+    const model = env.QWEN_MODEL || 'qwen4-max';
 
     if (!apiKey) {
       return new Response(
