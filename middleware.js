@@ -1,10 +1,10 @@
-// middleware.js — Unified Indicator Hub + Early Auth/WS Sync + Qwen 4 Max API
+// middleware.js — Clean FXOpen Feed + Unified Indicator Hub + Qwen 4 Max API
 export const config = { matcher: ['/', '/api/qwen-strategy'] };
 
 export const ADDED_PAIRS = ['ETHUSD', 'GBPJPY', 'USDJPY', 'EURUSD', 'XAGUSD', 'GBPUSD'];
 export const SUPPORTED_PAIRS = ['XAUUSD', 'BTCUSD', ...ADDED_PAIRS];
 
-const ASSET_VERSION = '20261201_unified_indicators_chart_v6';
+const ASSET_VERSION = '20261201_clean_feed_unified_v7';
 const DASHSCOPE_URL = 'https://dashscope-intl.aliyuncs.com/compatible-mode/v1/chat/completions';
 
 export function normalizePairSymbol(rawPair = 'XAUUSD') {
