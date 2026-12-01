@@ -1,10 +1,11 @@
-// middleware.js — Modular Architecture + Registration, Multi-Language (ID/EN), Payment & Active Session
-export const config = { matcher: ['/'] };
+// middleware.js — Modular Architecture + Early Auth/WS Sync + Chart Indicators & Qwen 4 Max
+export const config = { matcher: ['/', '/api/qwen-strategy'] };
 
 export const ADDED_PAIRS = ['ETHUSD', 'GBPJPY', 'USDJPY', 'EURUSD', 'XAGUSD', 'GBPUSD'];
 export const SUPPORTED_PAIRS = ['XAUUSD', 'BTCUSD', ...ADDED_PAIRS];
 
-const ASSET_VERSION = '20261130_auth_pay_i18n_v2';
+const ASSET_VERSION = '20261201_chart_ws_active_v5';
+const DASHSCOPE_URL = 'https://dashscope-intl.aliyuncs.com/compatible-mode/v1/chat/completions';
 
 export function normalizePairSymbol(rawPair = 'XAUUSD') {
   const cleaned = String(rawPair || 'XAUUSD')
@@ -23,6 +24,7 @@ const SCRIPTS = [
   'view-fix.js',
   'analisa-fix.js',
   'state-fix.js',
+  'ws-auth-sync-fix.js',
   'live-fx-fix.js',
   'ui-luxury-fix.js',
   'live-i18n.js',
@@ -33,6 +35,7 @@ const SCRIPTS = [
   'charting-fix.js',
   'chart-markets-fix.js',
   'chart-tab-fix.js',
+  'chart-indicators-ai.js',
   'live-news-fix.js',
   'live-calendar-fix.js',
   'markets-fix.js',
@@ -48,8 +51,151 @@ function parseCookies(cookieHeader) {
   return cookies;
 }
 
+function buildQwenSystemPrompt(mode) {
+  if (mode === 'compile') {
+    return `Kamu adalah compiler indikator & strategi trading untuk Charting Z.
+Berdasarkan skema strategi yang sudah disetujui user, hasilkan JSON valid TANPA markdown dengan format persis seperti ini:
+{
+  "name": "NAMA STRATEGI",
+  "summary": "Ringkasan indikator aktif",
+  "pineCode": "//@version=6\\nindicator(\\"Nama\\", overlay=true)\\n...",
+  "spec": {
+    "lines": [
+      { "type": "EMA", "period": 20, "color": "#38bdf8" },
+      { "type": "EMA", "period": 50, "color": "#fbbf24" }
+    ],
+    "useBB": false,
+    "useOB": true,
+    "useFVG": true,
+    "useSweep": false,
+    "useRsi": false,
+    "useSignals": true
+  }
+}`;
+  }
+
+  return `Kamu adalah arsitek indikator & strategi trading profesional untuk Charting Z.
+Susun SKEMA STRATEGI berdasarkan permintaan user (dan catatan perbaikan jika ada) dalam Bahasa Indonesia yang jelas.
+Wajib balas HANYA dengan JSON valid TANPA markdown dengan struktur:
+{
+  "name": "NAMA STRATEGI SINGKAT",
+  "indicators": "Daftar indikator & parameter spesifik",
+  "buyCondition": "Aturan lengkap konfirmasi entry BUY",
+  "sellCondition": "Aturan lengkap konfirmasi entry SELL",
+  "riskManagement": "Aturan Stop Loss, TP1, TP2 & Risk-to-Reward",
+  "spec": {
+    "lines": [
+      { "type": "EMA", "period": 20, "color": "#38bdf8" }
+    ],
+    "useBB": false,
+    "useOB": false,
+    "useFVG": false,
+    "useSweep": false,
+    "useRsi": false,
+    "useSignals": true
+  }
+}`;
+}
+
+async function handleQwenApiRequest(request) {
+  const corsHeaders = {
+    'Content-Type': 'application/json',
+    'Access-Control-Allow-Origin': '*',
+    'Access-Control-Allow-Methods': 'POST, OPTIONS',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+  };
+
+  if (request.method === 'OPTIONS') {
+    return new Response(null, { status: 200, headers: corsHeaders });
+  }
+
+  if (request.method !== 'POST') {
+    return new Response(JSON.stringify({ error: 'Method Not Allowed' }), { status: 405, headers: corsHeaders });
+  }
+
+  try {
+    const body = await request.json();
+    const apiKey = (typeof process !== 'undefined' && process.env && process.env.QWEN_API_KEY) || '';
+    const model = (typeof process !== 'undefined' && process.env && process.env.QWEN_MODEL) || 'qwen-max';
+
+    if (!apiKey) {
+      return new Response(
+        JSON.stringify({ ok: false, fallback: true, error: 'QWEN_API_KEY belum diatur di environment.' }),
+        { status: 200, headers: corsHeaders }
+      );
+    }
+
+    const mode = body?.mode === 'compile' ? 'compile' : 'schema';
+    const prompt = String(body?.prompt || '').trim();
+    const revision = String(body?.revision || '').trim();
+    const approvedSchema = body?.approvedSchema || null;
+
+    let userMessage = '';
+    if (mode === 'compile') {
+      userMessage = `Kompilasi skema strategi yang disetujui ini menjadi kode Pine Script v6 dan spec JSON:\nPermintaan: ${prompt}\nSkema: ${JSON.stringify(approvedSchema)}`;
+    } else if (revision) {
+      userMessage = `Permintaan awal: ${prompt}\nPerbaikan dari user: ${revision}\nSusun ulang skema strateginya.`;
+    } else {
+      userMessage = `Buatkan skema strategi trading untuk: ${prompt}`;
+    }
+
+    const aiRes = await fetch(DASHSCOPE_URL, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${apiKey}`,
+      },
+      body: JSON.stringify({
+        model,
+        temperature: mode === 'compile' ? 0.2 : 0.35,
+        messages: [
+          { role: 'system', content: buildQwenSystemPrompt(mode) },
+          { role: 'user', content: userMessage },
+        ],
+      }),
+    });
+
+    if (!aiRes.ok) {
+      return new Response(
+        JSON.stringify({ ok: false, fallback: true, error: `Qwen HTTP ${aiRes.status}` }),
+        { status: 200, headers: corsHeaders }
+      );
+    }
+
+    const rawJson = await aiRes.json();
+    const content = rawJson?.choices?.[0]?.message?.content || '';
+    const match = content.match(/\{[\s\S]*\}/);
+    if (!match) {
+      return new Response(
+        JSON.stringify({ ok: false, fallback: true, error: 'Format JSON AI tidak terbaca' }),
+        { status: 200, headers: corsHeaders }
+      );
+    }
+
+    return new Response(
+      JSON.stringify({
+        ok: true,
+        engine: 'QWEN-4-MAX',
+        mode,
+        data: JSON.parse(match[0]),
+      }),
+      { status: 200, headers: corsHeaders }
+    );
+  } catch (err) {
+    return new Response(
+      JSON.stringify({ ok: false, fallback: true, error: err?.message || 'Middleware error' }),
+      { status: 200, headers: corsHeaders }
+    );
+  }
+}
+
 export default async function middleware(request) {
   const url = new URL(request.url);
+
+  if (url.pathname === '/api/qwen-strategy') {
+    return handleQwenApiRequest(request);
+  }
+
   const cookies = parseCookies(request.headers.get('cookie'));
   const DAY_MS = 24 * 60 * 60 * 1000;
   const COOKIE_OPT = 'Path=/; Max-Age=2592000; SameSite=Lax';
@@ -66,7 +212,7 @@ export default async function middleware(request) {
       TRIAL:    { sig: 2,      vis: 2,      bot: 2,      days: 7 },
       WEEKLY:   { sig: 15,     vis: 15,     bot: 15,     days: 7 },
       MONTHLY:  { sig: 30,     vis: 30,     bot: 30,     days: 30 },
-      LIFETIME: { sig: 999999, vis: 999999, bot: 999999, days: 36500 }
+      LIFETIME: { sig: 999999, vis: 999999, bot: 999999, days: 36500 },
     };
     const spec = defaults[plan] || defaults.TRIAL;
 
