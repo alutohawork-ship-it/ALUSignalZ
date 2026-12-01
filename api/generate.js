@@ -15,14 +15,14 @@ import { sessionOf, asianRange, asianSweep, sessionScore, volatilityRegime } fro
 import { findPools, sweepVsBreak, doubleSweep, nearestDraw, slBeyondPool } from '../lib/liquidity.js';
 import { resolveBias, counterGuard, adjustConviction, counterExpiry, nearestWall } from '../lib/framework-manual.js';
 import { atrSanity, calcSL } from '../lib/risk-atr.js';
-import { TP_PLAN, planTPs, repairTPs, coupleZone, buildChart } from '../lib/tp-final.js';
+import { TP_PLAN, planTPs, repairTPs, coupleZone, buildChart, rrTargetsFor } from '../lib/tp-final.js';
 import { SCENARIOS, detectScenario, decideOrderType, cancelTolerance } from '../lib/scenarios.js';
 import { buildReason } from '../lib/reason.js';
 import { monitorLTFStructure, calculatePreciseSL, LTF_TF } from '../lib/ltf-dynamic.js';
 import { renderSignalChart } from '../lib/chart-render.js';
 
 export const config = { maxDuration: 60 };
-const VERSION = 'v227';
+const VERSION = 'v232';
 const HYBRID = process.env.HYBRID_VISION !== '0';
 const TL_BASE = 'https://api.tickerlayer.com';
 const AI_BASE = (process.env.QWEN_BASE_URL || process.env.OPENAI_BASE_URL || 'https://api.gutsai.id/v1').replace(/\/+$/, '');
@@ -428,7 +428,7 @@ function sigOf(p, ctx, style) {
     tp1: nf(tps[0]), tp2: nf(tps[1]), tp3: nf(tps[2]), tp4: null, tp5: null,
     tpCount: 3, tpMode: p.tpMode || 'RISK_R',
     invalidLevel: isNum(p.invalidLevel) ? f(p.invalidLevel) : null,
-    zone: p.zone ? { min: f(p.entry), max: f(p.entry), label: p.zone.kind } : null,
+    zone: null,
     zoneMode: 'single',
     entryPrice: f(p.entry),
     zoneLabel: p.zone ? p.zone.kind : '',
@@ -639,7 +639,7 @@ async function reasonBot(f) {
   return { id, en, ai: false };
 }
 
-async function runManual(ctx, d, style) {
+async function runManualCore(ctx, d, style, forcedDir = null) {
   const role = TF_ROLE[style] || TF_ROLE.Scalping;
   const slRef = SL_REF[style] || SL_REF.Scalping;
   const plan = TP_PLAN[style] || TP_PLAN.Scalping;
@@ -696,8 +696,8 @@ async function runManual(ctx, d, style) {
   const aRange = asianRange(ltfRows, ctx.symbol);
   const sessSweep = (sess.key === 'LONDON_KZ' || sess.key === 'NY_AM_KZ') ? asianSweep(ltfRows, aRange, ctx) : null;
 
-  let dir = bias.dir;
-  if (sessSweep) dir = sessSweep.dir;
+  let dir = forcedDir != null ? forcedDir : bias.dir;
+  if (sessSweep && forcedDir == null) dir = sessSweep.dir;
   else if (verdict.verdict === 'SWEEP' || verdict.verdict === 'BREAK') dir = verdict.dir;
 
   const pd = getPDZone(mtfRows, 60);
@@ -766,6 +766,8 @@ async function runManual(ctx, d, style) {
   const preNews = vol.regime === 'SPIKE';
   let scenario = detectScenario({ ht, it, lt, chosen, verdict: verdict.verdict, sweepSess: sessSweep, rg, biasMode: bias.mode, dir: p.dir, inside: ez.inside, distPip: ez.distPip, momentum, preNews, sess });
   const ord = decideOrderType(scenario, { inside: ez.inside, distPip: ez.distPip, reject, momentum, preNews, sess, ltfConfidence: mon0.confidence });
+  const proxFar = PROX[style] || 50;
+  const farLimit = ord.type === 'LIMIT' && !ez.inside && ez.distPip > proxFar;
   p.type = ord.type;
   if (p.type === 'MARKET') p.entry = ctx.price;
   p.orderReason = ord.reason;
@@ -773,7 +775,7 @@ async function runManual(ctx, d, style) {
   p.cancelDistPips = cancelTolerance(p.riskPips, prox);
 
   const draw = nearestDraw(pools, p.dir, ctx);
-  let fin = planTPs({ style, entry: p.entry, dir: p.dir, risk: rr.need, pip: ctx.pip, wall: bias.wall, draw, dp: ctx.dp });
+  let fin = planTPs({ style, entry: p.entry, dir: p.dir, risk: rr.need, pip: ctx.pip, wall: bias.wall, draw, dp: ctx.dp, sym: ctx.symbol });
   let rrPenalty = 0;
   const runwayTooTight = Number.isFinite(fin.runwayPip) && fin.runwayPip < rr.riskPips;
   if (!fin.tps || runwayTooTight) {
@@ -789,7 +791,7 @@ async function runManual(ctx, d, style) {
   const riskNow0 = Math.abs(p.entry - p.sl);
   const tp1d0 = p.tps && p.tps[0] != null ? Math.abs(p.tps[0] - p.entry) : 0;
   if (riskNow0 > 0 && tp1d0 / riskNow0 < 0.8) {
-    const dd = plan.mode === 'PIP' ? plan.targets.map(t => t * ctx.pip) : plan.targets.map(m => m * riskNow0);
+    const dd = rrTargetsFor(style, riskNow0 / ctx.pip, ctx.symbol, p.entry, ctx.pip).map(m => m * riskNow0);
     p.tps = dd.map(x => p.entry + p.dir * x);
     p.tpMode = 'RISK_R'; p.tpCapped = false;
     rrPenalty += 6;
@@ -909,14 +911,14 @@ async function runManual(ctx, d, style) {
     slReason = 'level invalidasi vision di balik struktur';
     const wall = nearestWall(ctx, p.dir, allZones, role.htf, role.mtf);
     const draw2 = nearestDraw(pools, p.dir, ctx);
-    let fin2 = planTPs({ style, entry: p.entry, dir: p.dir, risk: Math.abs(p.entry - p.sl), pip: ctx.pip, wall, draw: draw2, dp: ctx.dp });
+    let fin2 = planTPs({ style, entry: p.entry, dir: p.dir, risk: Math.abs(p.entry - p.sl), pip: ctx.pip, wall, draw: draw2, dp: ctx.dp, sym: ctx.symbol });
     if (!fin2.tps) fin2 = { tps: buildTPs(p.entry, p.dir, Math.abs(p.entry - p.sl)), count: 3, mode: 'RISK_R', pips: [], rr1: 1, poorRR: false, runwayPip: null };
     p.tps = fin2.tps; p.tpCount = 3; p.tpMode = fin2.mode;
     p.tpCapped = fin2.mode !== 'RISK_R' && fin2.mode !== 'FIXED_PIP';
     const rk = Math.abs(p.entry - p.sl);
     const t1 = p.tps && p.tps[0] != null ? Math.abs(p.tps[0] - p.entry) : 0;
     if (rk > 0 && t1 / rk < 0.8) {
-      const dd = plan.mode === 'PIP' ? plan.targets.map(t => t * ctx.pip) : plan.targets.map(m => m * rk);
+      const dd = rrTargetsFor(style, rk / ctx.pip, ctx.symbol, p.entry, ctx.pip).map(m => m * rk);
       p.tps = dd.map(x => p.entry + p.dir * x);
       p.tpMode = 'RISK_R'; p.tpCapped = false;
     }
@@ -946,10 +948,20 @@ async function runManual(ctx, d, style) {
     p.expiry.id += ' Atau harga menjauh >' + p.cancelDistPips + ' pip dari entry.';
   }
 
+  // Ringkasan per TF: peran + arti singkat untuk keputusan (bukan hanya data mentah)
   const tfSummary = (p.hybrid && p.perPanel && p.perPanel.length) ? p.perPanel : [
-    H + ' ' + dw(ht.dir) + ' ' + (ht.ev || '-') + (ht.fresh ? ' fresh' : ' stale') + (ht.displaced ? ' +displacement' : ' TANPA displacement'),
-    M + ' ' + dw(it.dir) + ' ' + (it.ev || '-') + (it.fresh && it.displaced ? ' valid' : ''),
-    L + ' ' + dw(lt.dir) + ' ' + (lt.ev || '-') + (lt.fresh ? ' fresh' : ''),
+    H + ' (HTF) ' + dw(ht.dir) + ': ' + (ht.dir === 0
+        ? 'belum ada arah utama'
+        : (ht.displaced ? 'arah utama terkonfirmasi (displacement)' : 'arah ada tapi belum terkonfirmasi displacement')) +
+      (ht.ev ? ' — ' + ht.ev : ''),
+    M + ' (MTF) ' + dw(it.dir) + ': ' + (it.dir === 0
+        ? 'belum ada konfirmasi'
+        : (it.dir === p.dir ? 'searah sinyal, harga pullback ke zona' : 'berlawanan sinyal, dianggap koreksi/counter')) +
+      (it.ev ? ' — ' + it.ev : ''),
+    L + ' (LTF) ' + dw(lt.dir) + ': ' + (lt.dir === 0
+        ? 'belum ada pemicu'
+        : (lt.dir === p.dir ? 'pemicu searah' + (lt.fresh ? ', fresh' : '') : 'pemicu berlawanan')) +
+      (lt.ev ? ' — ' + lt.ev : ''),
   ];
   steps.push({ tf: 'Entry', text: p.orderReason, textEn: p.orderReason });
   steps.push({ tf: 'SL', text: ctx.f(p.sl) + ' (' + p.riskPips + ' pip) — ' + slReason, textEn: slReason });
@@ -973,7 +985,25 @@ async function runManual(ctx, d, style) {
     visionStatus: p.visionStatus,
     chart: s.chart, expiry: p.expiry, dec: ctx.dec, price: ctx.f(ctx.price),
   };
-  return { signal: s, facts: f };
+  if (farLimit) {
+    const why = 'Limit ' + Math.round(ez.distPip) + ' pip dari harga (batas ' + proxFar + ' pip).';
+    return { ...standby(ctx, style, why), far: true, dir: p.dir, score: -999 };
+  }
+  const score = (p.conviction || 0) + (scenario.id !== 'SC-08' ? 10 : 0) + (mon0.confidence || 0) * 0.3 - (ez.distPip / proxFar) * 10;
+  return { signal: s, facts: f, dir: p.dir, score: +score.toFixed(1) };
+}
+
+// Wrapper: jika limit arah utama terlalu jauh, nilai arah berlawanan dan pilih skor tertinggi.
+async function runManual(ctx, d, style) {
+  const first = await runManualCore(ctx, d, style, null);
+  if (!first || !first.far) return first && first.signal ? { signal: first.signal, facts: first.facts } : first;
+  const alt = await runManualCore(ctx, d, style, -first.dir);
+  const cands = [first, alt].filter(x => x && !x.far && x.signal && x.signal.status !== 'STANDBY');
+  if (!cands.length) return { signal: first.signal, facts: first.facts };
+  cands.sort((a, b) => b.score - a.score);
+  const best = cands[0];
+  best.facts.dirChoice = { chosen: best.dir, primary: first.dir, scores: [first.score, alt.score] };
+  return { signal: best.signal, facts: best.facts };
 }
 
 function runBot(ctx, d) {
@@ -1105,7 +1135,7 @@ async function handleVision(body, lang, res) {
   const entry = f(e0);
   const risk = Math.abs(e0 - s0) || pip * 10;
   const sl = f(entry - dir * risk);
-  const tps = buildTPs(entry, dir, risk).map(f);
+  const tps = rrTargetsFor(style, risk / pip, sym, entry, pip).map(m => f(entry + dir * risk * m));
   const zl = f(Number(j.zoneLow) || Math.min(entry, entry - dir * risk * 0.5));
   const zh = f(Number(j.zoneHigh) || Math.max(entry, entry - dir * risk * 0.5));
   const pi = Array.isArray(j.perImageAnalyses) ? j.perImageAnalyses.map(String) : [];
@@ -1126,7 +1156,7 @@ async function handleVision(body, lang, res) {
     zoneMode: 'single', entryPrice: entry,
     riskPips: Math.round((risk / pip) * pipScaleOf(sym)), pipDisplayScale: pipScaleOf(sym),
     tpHits: [], tpHitCount: 0, maxTpHit: 0, be: false, slBe: null,
-    zone: { min: entry, max: entry, label: (j.zone || 'Entry') + ' ' + entry },
+    zone: null,
     reason: lang === 'en' ? ren : rid, reasons: { id: rid, en: ren },
     reasonSource: 'AI', aiReasoning: true,
     createdAt: Date.now(), lastTickAt: Date.now(), filledAt: isLimit ? null : Date.now(),
