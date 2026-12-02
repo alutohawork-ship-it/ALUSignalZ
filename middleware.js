@@ -1,4 +1,4 @@
-// middleware.js — v16: Bitquote Keyless (live-fx-fix OFF) + Unified market-middleware.js v22
+// middleware.js — v16: Menggantikan live-fx-fix.js dengan bitquote-feed-fix.js (Bitquote Keyless)
 export const config = { matcher: ['/'] };
 
 export const ADDED_PAIRS = [
@@ -17,7 +17,6 @@ const SCRIPTS = [
   'botz-fix.js',
   'visionz-fix.js',
   'live-i18n.js',
-  // 'live-fx-fix.js', // DIMATIKAN: diganti sepenuhnya oleh market-middleware.js (Bitquote Keyless, FXOpen OFF)
   'live-news-fix.js',
   'live-calendar-fix.js',
   'markets-fix.js',
@@ -26,7 +25,7 @@ const SCRIPTS = [
   'chart-indicators-ai.js',
   'live-map-smc-fix.js',
   'signalz-engine-fix.js',
-  'market-middleware.js?v=22', // WAJIB PALING AKHIR agar mengunci Bitquote, Pair Listing, & Anti-Gap Resume
+  'bitquote-feed-fix.js',
 ];
 
 const HTML_PATCHES = [
@@ -96,25 +95,15 @@ export default async function middleware(request) {
   let html = await res.text();
   const patched = applyHtmlPatches(html);
   html = patched.html;
-
-  // Bersihkan tag script lama jika sempat menempel di index.html agar tidak dimuat ganda
-  html = html
-    .replace(/<script[^>]+src=["']\/?(fxopen-middleware|ws-auth-sync-fix|market-middleware|live-fx-fix)\.js[^"']*["'][^>]*><\/script>\s*/gi, '');
-
-  const add = SCRIPTS
-    .filter(f => !html.includes(f.split('?')[0]))
-    .map(f => '<script src="/' + f + '"></script>')
-    .join('\n');
-
+  const add = SCRIPTS.filter(f => !html.includes(f)).map(f => '<script src="/' + f + '"></script>').join('\n');
   if (add) html = html.replace('</body>', add + '\n</body>');
-
   return new Response(html, {
     status: res.status,
     headers: {
       'content-type': 'text/html; charset=utf-8',
       'cache-control': 'no-store',
       'x-supported-pairs': SUPPORTED_PAIRS.join(','),
-      'x-middleware': 'v16-bitquote',
+      'x-middleware': 'v16',
       'x-html-patches': patched.applied.join(',') || 'none',
     },
   });
