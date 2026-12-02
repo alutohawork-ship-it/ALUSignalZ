@@ -1,7 +1,7 @@
-// public/market-middleware.js — Bitquote Keyless v21 (Stable Resume, Anti-Gap & Persistent Candle Vault)
+// public/market-middleware.js — Bitquote Keyless v22 (Compatible with middleware.js v16, Anti-Gap & Vault Cache)
 (function () {
   if (window.__ALU_FEED_LOCK__) return;
-  window.__ALU_FEED_LOCK__ = 'bitquote-v21';
+  window.__ALU_FEED_LOCK__ = 'bitquote-v22';
   window.__MARKET_MW_INIT__ = true;
   window.__WS_SYNC_INIT__ = true;
 
@@ -19,9 +19,6 @@
     }
   } catch {}
 
-  // =========================================================================
-  // 1. KONFIGURASI BITQUOTE (KEYLESS, FXOPEN OFF, STABLE RESUME)
-  // =========================================================================
   const FEED_CONFIG = {
     disableFxOpen: true,
     activeProvider: 'bitquote',
@@ -29,10 +26,8 @@
     allowKeylessPublic: true,
     providerLabel: 'BITQUOTE LIVE',
     pollIntervalMs: 1800,
-    vaultStorageKey: 'alu_candle_vault_v21',
+    vaultStorageKey: 'alu_candle_vault_v22',
     maxVaultBars: 250,
-    customCandleFetcher: null,
-    customQuoteFetcher: null,
   };
 
   const TF_SECONDS = {
@@ -50,7 +45,6 @@
     return TF_SECONDS[iv] || TF_SECONDS[String(iv || '').toUpperCase()] || 60;
   }
 
-  // Normalisasi timestamp ketat ke Unix Seconds + snap ke kelipatan timeframe
   function toUnixSec(rawT) {
     const n = Number(rawT);
     if (!Number.isFinite(n) || n <= 0) return 0;
@@ -64,7 +58,7 @@
   }
 
   // =========================================================================
-  // 2. MASTER PAIR LISTING
+  // 1. MASTER PAIR LISTING (MERGE NON-DESTRUKTIF DENGAN markets-fix.js)
   // =========================================================================
   const DEFAULT_PAIR_LISTING = [
     { symbol: 'XAUUSD', providerSymbol: 'XAUUSD', label: 'Gold / USD', category: 'Metals', aliases: ['XAUUSD', 'GOLD', 'XAU'], min: 100, max: 50000, pip: 0.1, tv: 'OANDA:XAUUSD', h24: false },
@@ -84,7 +78,7 @@
     { symbol: 'NAS100', providerSymbol: 'NAS100', label: 'Nasdaq 100', category: 'Indices', aliases: ['NAS100', 'USTEC', 'NDX'], min: 1000, max: 100000, pip: 0.5, tv: 'NASDAQ:NDX', h24: false },
   ];
 
-  const STORAGE_WATCHLIST_KEY = 'alu_active_pair_listing_v21';
+  const STORAGE_WATCHLIST_KEY = 'alu_active_pair_listing_v22';
   let pairCatalog = DEFAULT_PAIR_LISTING.slice();
 
   function loadActiveSymbols() {
@@ -115,17 +109,18 @@
     const sym = String(item.symbol || '').toUpperCase().trim();
     if (!sym) return;
     if (typeof MARKETS === 'object' && MARKETS) {
-      MARKETS[sym] = {
-        aliases: item.aliases || [sym],
-        min: item.min ?? 0.0001,
-        max: item.max ?? 5000000,
-        pip: item.pip ?? 0.01,
-        tv: item.tv || sym,
-        h24: Boolean(item.h24),
-        category: item.category || 'Other',
-        label: item.label || sym,
+      const prev = MARKETS[sym] || {};
+      MARKETS[sym] = Object.assign({}, prev, {
+        aliases: Array.from(new Set([...(prev.aliases || []), ...(item.aliases || [sym])])),
+        min: item.min ?? prev.min ?? 0.0001,
+        max: Math.max(Number(item.max || 0), Number(prev.max || 0)) || 5000000,
+        pip: item.pip ?? prev.pip ?? 0.01,
+        tv: item.tv || prev.tv || sym,
+        h24: Boolean(item.h24 ?? prev.h24),
+        category: item.category || prev.category || 'Other',
+        label: item.label || prev.label || sym,
         providerSymbol: item.providerSymbol || sym,
-      };
+      });
     }
     if (Array.isArray(KEYS) && !KEYS.includes(sym)) KEYS.push(sym);
     if (typeof ALIAS_MAP !== 'undefined' && typeof norm === 'function') {
@@ -143,7 +138,7 @@
   syncAllPairsToRegistry();
 
   // =========================================================================
-  // 3. PERSISTENT CANDLE VAULT & ATOMIC MERGE (STABIL SAAT RELOAD / BACKGROUND)
+  // 2. VAULT CACHE & ANTI-GAP STITCHING (STABIL KELUAR-MASUK BROWSER)
   // =========================================================================
   function readVault() {
     try {
@@ -157,7 +152,6 @@
     try {
       localStorage.setItem(FEED_CONFIG.vaultStorageKey, JSON.stringify(vault));
     } catch {
-      // Jika storage penuh, bersihkan cache lama lalu simpan ulang
       try {
         localStorage.removeItem(FEED_CONFIG.vaultStorageKey);
         localStorage.setItem(FEED_CONFIG.vaultStorageKey, JSON.stringify(vault));
@@ -168,18 +162,14 @@
   function saveSeriesToVault(sym, iv, rows) {
     if (!Array.isArray(rows) || rows.length < 5) return;
     const vault = readVault();
-    vault[`${sym}:${iv}`] = {
-      savedAt: Date.now(),
-      rows: rows.slice(-FEED_CONFIG.maxVaultBars),
-    };
+    vault[`${sym}:${iv}`] = { savedAt: Date.now(), rows: rows.slice(-FEED_CONFIG.maxVaultBars) };
     writeVault(vault);
   }
 
   function loadSeriesFromVault(sym, iv) {
     const vault = readVault();
     const entry = vault[`${sym}:${iv}`];
-    if (!entry || !Array.isArray(entry.rows) || entry.rows.length < 5) return null;
-    return entry;
+    return entry && Array.isArray(entry.rows) && entry.rows.length >= 5 ? entry : null;
   }
 
   function normalizeRow(r, iv) {
@@ -190,40 +180,28 @@
     const l = Number(r.low ?? r.l ?? r[3]);
     const c = Number(r.close ?? r.c ?? r[4]);
     const v = Number(r.volume ?? r.v ?? r[5] ?? 0);
-    if (!t || !Number.isFinite(o) || !Number.isFinite(h) || !Number.isFinite(l) || !Number.isFinite(c)) {
-      return null;
-    }
+    if (!t || !Number.isFinite(o) || !Number.isFinite(h) || !Number.isFinite(l) || !Number.isFinite(c)) return null;
     return {
-      time: t,
-      t,
-      open: o,
-      o,
-      high: Math.max(o, h, l, c),
-      h: Math.max(o, h, l, c),
-      low: Math.min(o, h, l, c),
-      l: Math.min(o, h, l, c),
-      close: c,
-      c,
-      volume: Number.isFinite(v) ? v : 0,
-      v: Number.isFinite(v) ? v : 0,
+      time: t, t,
+      open: o, o,
+      high: Math.max(o, h, l, c), h: Math.max(o, h, l, c),
+      low: Math.min(o, h, l, c), l: Math.min(o, h, l, c),
+      close: c, c,
+      volume: Number.isFinite(v) ? v : 0, v: Number.isFinite(v) ? v : 0,
     };
   }
 
-  // Gabungkan candle lama + baru, urutkan, dan tambal celah kecil agar tidak ada bar melayang
   function mergeAndStitchCandles(existingRows, incomingRows, iv) {
     const step = getTfSec(iv);
     const map = new Map();
-
     (existingRows || []).forEach(r => {
       const nr = normalizeRow(r, iv);
       if (nr) map.set(nr.time, nr);
     });
-
     (incomingRows || []).forEach(r => {
       const nr = normalizeRow(r, iv);
       if (!nr) return;
       const prev = map.get(nr.time);
-      // Pertahankan ekor high/low yang sudah tercatat pada bar aktif
       if (prev && nr.time === Math.max(...map.keys())) {
         nr.high = nr.h = Math.max(nr.high, prev.high);
         nr.low = nr.l = Math.min(nr.low, prev.low);
@@ -234,7 +212,6 @@
     const sorted = Array.from(map.values()).sort((a, b) => a.time - b.time);
     if (sorted.length < 2) return sorted;
 
-    // Tambal celah maksimal 12 bar berurutan agar grafik tetap rapat & tidak melayang
     const stitched = [sorted[0]];
     for (let i = 1; i < sorted.length; i++) {
       const prev = stitched[stitched.length - 1];
@@ -244,25 +221,11 @@
         for (let b = 1; b < diffBars; b++) {
           const fillT = prev.time + b * step;
           const px = prev.close;
-          stitched.push({
-            time: fillT,
-            t: fillT,
-            open: px,
-            o: px,
-            high: px,
-            h: px,
-            low: px,
-            l: px,
-            close: px,
-            c: px,
-            volume: 0,
-            v: 0,
-          });
+          stitched.push({ time: fillT, t: fillT, open: px, o: px, high: px, h: px, low: px, l: px, close: px, c: px, volume: 0, v: 0 });
         }
       }
       stitched.push(curr);
     }
-
     return stitched.slice(-600);
   }
 
@@ -274,18 +237,16 @@
     } catch {}
   }
 
-  // Hydrate cache candle ke memori begitu halaman dibuka agar tidak pernah blank
   function hydrateAllCachedSeries() {
     if (typeof ser !== 'function') return;
-    const tfs = ['1m', '5m', '15m', '30m', '1h', '4h'];
-    activeSymbols.forEach(sym => {
-      tfs.forEach(iv => {
-        const cached = loadSeriesFromVault(sym, iv);
+    ['1m', '5m', '15m', '30m', '1h', '4h'].forEach(sym => {
+      activeSymbols.forEach(sKey => {
+        const cached = loadSeriesFromVault(sKey, sym);
         if (cached && cached.rows.length >= 10) {
-          const s = ser(sym, iv);
+          const s = ser(sKey, sym);
           if (!s.rows || s.rows.length < 10) {
             s.rows = cached.rows;
-            s.at = 0; // Tetap minta refresh dari server di background
+            s.at = 0;
             s.ver = (s.ver || 0) + 1;
             s.srcName = 'Bitquote (Cache)';
           }
@@ -295,7 +256,7 @@
   }
 
   // =========================================================================
-  // 4. API HELPER & ANTI-FLICKER BADGE
+  // 3. API CALLER & ANTI-FLICKER BADGE
   // =========================================================================
   let lastBadgeKey = '';
   function setStableBadge(text, color) {
@@ -311,8 +272,8 @@
 
   async function callCandlesApi(payload) {
     const email = getEmail();
-    const isPublicMarketMode = ['live', 'candles', 'symbols', 'news', 'calendar'].includes(payload.mode);
-    if (!email && !(FEED_CONFIG.allowKeylessPublic && isPublicMarketMode)) {
+    const isPublic = ['live', 'candles', 'symbols', 'news', 'calendar'].includes(payload.mode);
+    if (!email && !(FEED_CONFIG.allowKeylessPublic && isPublic)) {
       return { ok: false, status: 401, data: { error: 'Belum login' } };
     }
 
@@ -323,7 +284,7 @@
         provider: FEED_CONFIG.activeProvider,
         requiresApiKey: false,
         keyless: true,
-        excludeProviders: FEED_CONFIG.disableFxOpen ? ['fxopen'] : [],
+        excludeProviders: ['fxopen'],
       },
       payload
     );
@@ -343,9 +304,12 @@
   }
 
   // =========================================================================
-  // 5. GAP GUARD PADA onQuote (CEGAH CANDLE MELAYANG SETELAH KELUAR BROWSER)
+  // 4. GAP GUARD & LIVE POLLER BITQUOTE KEYLESS
   // =========================================================================
   let isResumingBackfill = false;
+  let livePollTimer = null;
+  let livePollInflight = false;
+  let hiddenAt = 0;
   const backfillCooldown = new Map();
 
   function getActiveTf() {
@@ -359,23 +323,18 @@
     const lastBar = s.rows[s.rows.length - 1];
     const lastSec = toUnixSec(lastBar.time ?? lastBar.t);
     const nowBucket = snapBucketSec(Date.now(), iv);
-    const step = getTfSec(iv);
-    // Jika selisih lebih dari 1 bar timeframe, artinya ada candle yang terlewat saat browser di-minimize
-    return nowBucket - lastSec > step;
+    return nowBucket - lastSec > getTfSec(iv);
   }
 
   function triggerSafeBackfill(sym, iv) {
     const key = `${sym}:${iv}`;
-    const lastTry = backfillCooldown.get(key) || 0;
-    if (Date.now() - lastTry < 4000) return;
+    if (Date.now() - (backfillCooldown.get(key) || 0) < 4000) return;
     backfillCooldown.set(key, Date.now());
-    window.fetchSeries(sym, iv, true).then(() => {
-      triggerChartRedraw();
-    });
+    bitquoteFetchSeries(sym, iv, true).then(() => triggerChartRedraw());
   }
 
   function wrapQuoteHandler() {
-    if (typeof window.onQuote === 'function' && !window.onQuote.__v21Wrapped) {
+    if (typeof window.onQuote === 'function' && !window.onQuote.__v22Wrapped) {
       const origOnQuote = window.onQuote;
       const wrapped = function (q) {
         if (!q || !q.symbol) return;
@@ -383,10 +342,8 @@
         const curMarket = typeof market !== 'undefined' ? market : 'XAUUSD';
         const curIv = getActiveTf();
 
-        // Jika masih sinkronisasi resume atau ada celah bar kosong, JANGAN bentuk bar baru dulu
         if (sym === curMarket && (isResumingBackfill || hasUnfilledGap(sym, curIv))) {
           triggerSafeBackfill(sym, curIv);
-          // Tetap perbarui harga terakhir di memori tanpa menambah bar baru
           if (typeof lastPx === 'object' && lastPx) {
             const px = Number(q.price ?? q.bid ?? q.ask);
             if (Number.isFinite(px) && px > 0) lastPx[sym] = px;
@@ -395,8 +352,6 @@
         }
 
         const res = origOnQuote.call(this, Object.assign({}, q, { symbol: sym }));
-
-        // Simpan bar terbaru ke vault setelah update live tick
         if (typeof ser === 'function' && sym === curMarket) {
           const s = ser(sym, curIv);
           if (s && Array.isArray(s.rows) && s.rows.length >= 10) {
@@ -405,17 +360,10 @@
         }
         return res;
       };
-      wrapped.__v21Wrapped = true;
+      wrapped.__v22Wrapped = true;
       window.onQuote = wrapped;
     }
   }
-
-  // =========================================================================
-  // 6. LIVE FEED POLLER & RESUME LIFECYCLE
-  // =========================================================================
-  let livePollTimer = null;
-  let livePollInflight = false;
-  let hiddenAt = 0;
 
   function stopLiveEngine() {
     if (livePollTimer) {
@@ -431,21 +379,6 @@
     wrapQuoteHandler();
     livePollInflight = true;
     try {
-      if (typeof FEED_CONFIG.customQuoteFetcher === 'function') {
-        const customQuotes = await FEED_CONFIG.customQuoteFetcher(activeSymbols);
-        if (Array.isArray(customQuotes) && customQuotes.length) {
-          customQuotes.forEach(q => {
-            const sym = normalizeIncomingSymbol(q.symbol);
-            const px = Number(q.price ?? q.bid ?? q.ask ?? q.last);
-            if (sym && Number.isFinite(px) && px > 0 && typeof window.onQuote === 'function') {
-              window.onQuote({ symbol: sym, bid: q.bid ?? px, ask: q.ask ?? px, price: px });
-            }
-          });
-          setStableBadge(FEED_CONFIG.providerLabel, 'green');
-          return;
-        }
-      }
-
       const r = await callCandlesApi({
         mode: 'live',
         symbols: activeSymbols,
@@ -454,7 +387,7 @@
 
       if (r.ok && r.data && r.data.ok && Array.isArray(r.data.quotes)) {
         r.data.quotes.forEach(q => {
-          if (FEED_CONFIG.disableFxOpen && String(q.source || '').toLowerCase().includes('fxopen')) return;
+          if (String(q.source || '').toLowerCase().includes('fxopen')) return;
           const sym = normalizeIncomingSymbol(q.symbol);
           const px = Number(q.price ?? q.bid ?? q.ask ?? q.last);
           if (sym && Number.isFinite(px) && px > 0 && typeof window.onQuote === 'function') {
@@ -479,11 +412,9 @@
     }, FEED_CONFIG.pollIntervalMs);
   }
 
-  // Dipanggil otomatis setiap kali user kembali masuk ke browser / membuka kunci layar HP
   async function handleBrowserResume() {
     const awayMs = hiddenAt ? Date.now() - hiddenAt : 10000;
     hiddenAt = 0;
-
     const curMarket = typeof market !== 'undefined' ? market : 'XAUUSD';
     const curIv = getActiveTf();
 
@@ -491,7 +422,7 @@
       isResumingBackfill = true;
       setStableBadge('SYNC CANDLE...', 'yellow');
       try {
-        await window.fetchSeries(curMarket, curIv, true);
+        await bitquoteFetchSeries(curMarket, curIv, true);
         triggerChartRedraw();
       } finally {
         isResumingBackfill = false;
@@ -502,31 +433,6 @@
     else pollBitquoteLive();
   }
 
-  window.connect = async function () {
-    stopLiveEngine();
-    wrapQuoteHandler();
-    hydrateAllCachedSeries();
-    if (!getEmail() && !FEED_CONFIG.allowKeylessPublic) {
-      setStableBadge('LOGIN DULU', 'gray');
-      return;
-    }
-    setStableBadge('BITQUOTE...', 'yellow');
-    await handleBrowserResume();
-  };
-
-  window.openSocket = function () {
-    window.connect();
-  };
-
-  window.watchdog = function () {
-    if (!livePollTimer && (getEmail() || FEED_CONFIG.allowKeylessPublic)) {
-      startLivePoller();
-    }
-  };
-
-  // =========================================================================
-  // 7. CANDLE ENGINE DENGAN ATOMIC MERGE & STITCH
-  // =========================================================================
   const SOURCE_LABELS = {
     bitquote: 'Bitquote',
     biquote: 'Bitquote',
@@ -538,15 +444,12 @@
     cache: 'Bitquote (Cache)',
   };
 
-  window.fetchSeries = function (k, iv, force) {
+  function bitquoteFetchSeries(k, iv, force) {
     if (k === 'VISION' || typeof ser !== 'function') return Promise.resolve();
     const s = ser(k, iv);
     if (s.p) return s.p;
 
-    // Jika ada gap waktu karena baru keluar-masuk browser, paksa force = true
-    const gapDetected = hasUnfilledGap(k, iv);
-    const effectiveForce = Boolean(force || gapDetected);
-
+    const effectiveForce = Boolean(force || hasUnfilledGap(k, iv));
     const now = Date.now();
     const ttl = (typeof CANDLE_TTL !== 'undefined' ? CANDLE_TTL[iv] : 60000) * (k === market ? 1 : 3);
     if (!effectiveForce && s.at && now - s.at < ttl) return Promise.resolve();
@@ -558,35 +461,16 @@
         ? (typeof CANDLE_LIMIT_1M !== 'undefined' ? CANDLE_LIMIT_1M : 1000)
         : (typeof CANDLE_LIMIT !== 'undefined' ? CANDLE_LIMIT : 300);
 
-      let incoming = [];
-      let sourceUsed = 'Bitquote';
+      const r = await callCandlesApi({
+        mode: 'candles',
+        allowAnySymbol: true,
+        symbol: k,
+        providerSymbol: getProviderSymbol(k),
+        interval: iv,
+        limit,
+      });
 
-      if (typeof FEED_CONFIG.customCandleFetcher === 'function') {
-        const customRows = await FEED_CONFIG.customCandleFetcher({
-          symbol: k,
-          providerSymbol: getProviderSymbol(k),
-          interval: iv,
-          limit,
-        });
-        if (Array.isArray(customRows) && customRows.length >= 10) {
-          incoming = customRows;
-        }
-      }
-
-      if (!incoming.length) {
-        const r = await callCandlesApi({
-          mode: 'candles',
-          allowAnySymbol: true,
-          symbol: k,
-          providerSymbol: getProviderSymbol(k),
-          interval: iv,
-          limit,
-        });
-        incoming = typeof parseCandles === 'function' ? parseCandles(r) : [];
-        const rawSrc = String(r.data?.source || '').toLowerCase();
-        sourceUsed = rawSrc.includes('fxopen') ? 'Bitquote' : (SOURCE_LABELS[rawSrc] || r.data?.source || 'Bitquote');
-      }
-
+      const incoming = typeof parseCandles === 'function' ? parseCandles(r) : [];
       if (incoming.length >= 10) {
         const merged = mergeAndStitchCandles(s.rows, incoming, iv);
         s.rows = merged;
@@ -595,7 +479,8 @@
         s.err = '';
         s.errLog = '';
         s.retryAt = 0;
-        s.srcName = sourceUsed;
+        const rawSrc = String(r.data?.source || '').toLowerCase();
+        s.srcName = rawSrc.includes('fxopen') ? 'Bitquote' : (SOURCE_LABELS[rawSrc] || r.data?.source || 'Bitquote');
         saveSeriesToVault(k, iv, merged);
       } else {
         s.retryAt = Date.now() + 15000;
@@ -606,19 +491,43 @@
     });
 
     return s.p;
-  };
+  }
 
-  window.srcOf = function (k, iv) {
+  function bitquoteSrcOf(k, iv) {
     if (k === 'VISION') return 'Vision AI';
     if (typeof ser !== 'function') return 'Bitquote';
     const s = ser(k, iv);
     if (s.rows && s.rows.length >= 10) return s.srcName || 'Bitquote';
     if (s.ext && s.ext.length) return 'Public ' + (s.extSym || '');
     return 'Bitquote';
+  }
+
+  const bitquoteConnect = async function () {
+    stopLiveEngine();
+    syncAllPairsToRegistry();
+    wrapQuoteHandler();
+    hydrateAllCachedSeries();
+    if (!getEmail() && !FEED_CONFIG.allowKeylessPublic) {
+      setStableBadge('LOGIN DULU', 'gray');
+      return;
+    }
+    setStableBadge('BITQUOTE...', 'yellow');
+    await handleBrowserResume();
   };
 
+  function enforceFeedOwnership() {
+    window.connect = bitquoteConnect;
+    window.openSocket = bitquoteConnect;
+    window.watchdog = function () {
+      if (!livePollTimer && (getEmail() || FEED_CONFIG.allowKeylessPublic)) startLivePoller();
+    };
+    window.fetchSeries = bitquoteFetchSeries;
+    window.srcOf = bitquoteSrcOf;
+  }
+  enforceFeedOwnership();
+
   // =========================================================================
-  // 8. PUBLIC API UNTUK UI, PAIR LISTING, & CHART-Z
+  // 5. PUBLIC API UNTUK UI, PAIR LISTING, & CHART-Z
   // =========================================================================
   window.AluMiddleware = {
     getConfig: () => Object.assign({}, FEED_CONFIG),
@@ -675,34 +584,24 @@
     getCalendar: (opts = {}) => callCandlesApi(Object.assign({ mode: 'calendar' }, opts)),
   };
 
-  // Event lifecycle browser mobile (keluar-masuk app / kunci layar / koneksi balik)
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'hidden') {
-      hiddenAt = Date.now();
-    } else if (document.visibilityState === 'visible') {
-      handleBrowserResume();
-    }
+    if (document.visibilityState === 'hidden') hiddenAt = Date.now();
+    else if (document.visibilityState === 'visible') handleBrowserResume();
   });
 
   window.addEventListener('pageshow', ev => {
     if (ev.persisted) handleBrowserResume();
   });
 
-  window.addEventListener('online', () => {
-    handleBrowserResume();
-  });
+  window.addEventListener('online', () => handleBrowserResume());
 
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', () => {
-      syncAllPairsToRegistry();
-      wrapQuoteHandler();
-      hydrateAllCachedSeries();
-      window.connect();
+      enforceFeedOwnership();
+      bitquoteConnect();
     });
   } else {
-    syncAllPairsToRegistry();
-    wrapQuoteHandler();
-    hydrateAllCachedSeries();
-    window.connect();
+    enforceFeedOwnership();
+    bitquoteConnect();
   }
 })();
