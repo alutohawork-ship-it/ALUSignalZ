@@ -1,10 +1,7 @@
-// middleware.js — v16: Menggantikan live-fx-fix.js dengan bitquote-feed-fix.js (Bitquote Keyless)
+// middleware.js — v17: Sinkronisasi 8 Pair Utama + bitquote-feed-fix.js (Bitquote Keyless)
 export const config = { matcher: ['/'] };
 
-export const ADDED_PAIRS = [
-  'ETHUSD', 'GBPJPY', 'USDJPY', 'EURUSD', 'XAGUSD', 'GBPUSD',
-  'SOLUSD', 'AUDUSD', 'USDCAD', 'USDCHF', 'EURJPY', 'US30', 'NAS100',
-];
+export const ADDED_PAIRS = ['ETHUSD', 'GBPJPY', 'USDJPY', 'EURUSD', 'XAGUSD', 'GBPUSD'];
 export const SUPPORTED_PAIRS = ['XAUUSD', 'BTCUSD', ...ADDED_PAIRS];
 
 export function normalizePairSymbol(rawPair = 'XAUUSD') {
@@ -103,7 +100,7 @@ export default async function middleware(request) {
       'content-type': 'text/html; charset=utf-8',
       'cache-control': 'no-store',
       'x-supported-pairs': SUPPORTED_PAIRS.join(','),
-      'x-middleware': 'v16',
+      'x-middleware': 'v17',
       'x-html-patches': patched.applied.join(',') || 'none',
     },
   });
