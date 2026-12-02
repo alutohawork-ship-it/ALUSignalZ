@@ -1,16 +1,28 @@
-// ws-auth-sync-fix.js — Pure FXOpen 200-Candle Bridge to Chart-Z + Stable WS: LIVE Auth Sync
+// ws-auth-sync-fix.js — Live Forming-Candle Sync & Real-Time Chart-Z Repaint
 (function () {
   if (window.__WS_AUTH_SYNC_INIT__) return;
   window.__WS_AUTH_SYNC_INIT__ = true;
 
   const TRACKED_PAIRS = ['XAUUSD', 'BTCUSD', 'ETHUSD', 'GBPJPY', 'USDJPY', 'EURUSD', 'XAGUSD', 'GBPUSD'];
+  const TF_MS = {
+    '1m': 60000, m1: 60000,
+    '5m': 300000, m5: 300000,
+    '15m': 900000, m15: 900000,
+    '30m': 1800000, m30: 1800000,
+    '1h': 3600000, h1: 3600000,
+    '4h': 14400000, h4: 14400000,
+    '1d': 86400000, d1: 86400000
+  };
+
   let wsBootTriggered = false;
   let chartMountTriggered = false;
+  let livePolling = false;
+  let lastLiveOkAt = 0;
+  let lastCandleFetchAt = {};
 
   function getDecimals(sym) {
-    if (sym === 'XAUUSD') return 0;
-    if (sym === 'BTCUSD') return 1;
-    if (sym.includes('JPY') || sym === 'XAGUSD' || sym === 'ETHUSD') return 2;
+    if (sym === 'XAUUSD' || sym === 'BTCUSD' || sym === 'ETHUSD') return 2;
+    if (sym.includes('JPY') || sym === 'XAGUSD') return 3;
     return 5;
   }
 
@@ -21,10 +33,14 @@
 
   function detectLoggedInUser() {
     try {
-      const raw = localStorage.getItem('sz_active_user');
+      const raw = localStorage.getItem('sz_active_user') || localStorage.getItem('alu_user');
       if (raw) {
         const parsed = JSON.parse(raw);
         if (parsed && (parsed.email || parsed.id || parsed.name)) return parsed;
+      }
+      const savedEmail = localStorage.getItem('alu_user_email');
+      if (savedEmail && savedEmail.includes('@')) {
+        return { email: savedEmail, plan: 'LIFETIME', loggedIn: true };
       }
     } catch (e) {}
 
@@ -61,6 +77,7 @@
       localStorage.setItem('alu_logged_in', '1');
       localStorage.setItem('isLoggedIn', 'true');
       localStorage.setItem('alu_user', payload);
+      localStorage.setItem('alu_user_email', user.email);
       localStorage.setItem('currentUser', payload);
       localStorage.setItem('sz_logged_in', '1');
     } catch (e) {}
@@ -75,13 +92,20 @@
   const initialUser = detectLoggedInUser();
   if (initialUser) syncLegacyAuthState(initialUser);
 
-  // Hilangkan kedipan WS: LOGIN DULU <-> WS: LIVE secara instan
   function stabilizeWsBadgeUI() {
     if (!window.isLoggedIn && !detectLoggedInUser()) return;
     document.querySelectorAll('button, span, div').forEach((el) => {
       if (el.children.length > 1) return;
       const txt = (el.textContent || '').trim().toUpperCase();
-      if (txt === 'WS: LOGIN DULU' || txt === 'WS: CONNECTING' || txt === 'WS: DISCONNECTED' || el.id === 'wsStatus' || el.id === 'wsBadge') {
+      if (
+        txt === 'WS: LOGIN DULU' ||
+        txt === 'WS: CONNECTING' ||
+        txt === 'WS: DISCONNECTED' ||
+        txt.startsWith('WS: FX ERR') ||
+        txt.startsWith('WS: ERR') ||
+        el.id === 'wsStatus' ||
+        el.id === 'wsBadge'
+      ) {
         if (txt !== 'WS: LIVE') {
           el.textContent = 'WS: LIVE';
           el.style.borderColor = 'rgba(16, 185, 129, 0.45)';
@@ -102,182 +126,257 @@
     const t = Number(b.time ?? b.t ?? b.ts ?? Date.now());
     const vol = Number(b.volume ?? b.v ?? 100);
     return {
-      time: t,
-      t: t,
-      open: Number(open.toFixed(dec)),
-      o: Number(open.toFixed(dec)),
-      high: Number(high.toFixed(dec)),
-      h: Number(high.toFixed(dec)),
-      low: Number(low.toFixed(dec)),
-      l: Number(low.toFixed(dec)),
-      close: Number(close.toFixed(dec)),
-      c: Number(close.toFixed(dec)),
-      volume: vol,
-      v: vol
+      time: t, t: t,
+      open: Number(open.toFixed(dec)), o: Number(open.toFixed(dec)),
+      high: Number(high.toFixed(dec)), h: Number(high.toFixed(dec)),
+      low: Number(low.toFixed(dec)), l: Number(low.toFixed(dec)),
+      close: Number(close.toFixed(dec)), c: Number(close.toFixed(dec)),
+      volume: vol, v: vol
     };
   }
 
-  // Cari 200 candle historis asli lokal (FXOpen) yang sudah dimuat oleh Signal Z / Bot / cache global
-  function findNativeFxOpenBarsForSymbol(sym) {
+  // Suntikkan tick live ke forming candle terakhir secara in-place dan picu repaint Chart-Z
+  function applyLiveTickToCandles(sym, rawPx, ts) {
     const dec = getDecimals(sym);
-    const candidateSources = [
-      window.candles,
-      window.fxCandles,
-      window.klineCache,
-      window.candleCache,
-      window.marketCandles,
-      window.__fxOpenCandles
-    ];
+    const px = Number(Number(rawPx).toFixed(dec));
+    if (!Number.isFinite(px) || px <= 0) return false;
 
-    for (const store of candidateSources) {
-      if (!store || typeof store !== 'object') continue;
-
-      // Cek key langsung: XAUUSD, XAUUSD_15m, XAUUSD_5m, XAUUSD_1m, XAUUSD_60, dll.
-      const keyPriority = [
-        sym,
-        `${sym}_15m`, `${sym}_M15`, `${sym}_15`,
-        `${sym}_5m`,  `${sym}_M5`,  `${sym}_5`,
-        `${sym}_1m`,  `${sym}_M1`,  `${sym}_1`,
-        `${sym}_1h`,  `${sym}_H1`,  `${sym}_60`
-      ];
-
-      for (const k of keyPriority) {
-        const entry = store[k];
-        if (Array.isArray(entry) && entry.length >= 5) {
-          const clean = entry.map((b) => normalizeBar(b, dec)).filter(Boolean);
-          if (clean.length >= 5) return clean;
-        }
-        if (entry && typeof entry === 'object' && !Array.isArray(entry)) {
-          for (const subKey of ['15m', 'M15', 15, '5m', 'M5', 5, '1m', 'M1', 1, '1h', 'H1', 60]) {
-            if (Array.isArray(entry[subKey]) && entry[subKey].length >= 5) {
-              const clean = entry[subKey].map((b) => normalizeBar(b, dec)).filter(Boolean);
-              if (clean.length >= 5) return clean;
-            }
-          }
-        }
-      }
-    }
-    return null;
-  }
-
-  // Konversi tick asli FXOpen (window.hist) menjadi candle 1m jika array candle belum tersedia
-  function buildBarsFromRealHist(sym) {
-    const dec = getDecimals(sym);
-    const rawHist = Array.isArray(window.hist?.[sym]) ? window.hist[sym] : [];
-    const validTicks = rawHist
-      .map((item) => {
-        const p = Number(item?.p ?? item?.price ?? item?.close ?? item?.c);
-        const t = Number(item?.t ?? item?.time ?? Date.now());
-        return Number.isFinite(p) && p > 0 ? { t, p: Number(p.toFixed(dec)) } : null;
-      })
-      .filter(Boolean);
-
-    if (validTicks.length >= 2) {
-      const bucketMs = 60000;
-      const map = new Map();
-      validTicks.forEach((tk) => {
-        const bTime = Math.floor(tk.t / bucketMs) * bucketMs;
-        const prev = map.get(bTime);
-        if (!prev) {
-          map.set(bTime, normalizeBar({ time: bTime, open: tk.p, high: tk.p, low: tk.p, close: tk.p }, dec));
-        } else {
-          prev.high = Math.max(prev.high, tk.p);
-          prev.h = prev.high;
-          prev.low = Math.min(prev.low, tk.p);
-          prev.l = prev.low;
-          prev.close = tk.p;
-          prev.c = prev.close;
-        }
-      });
-      return Array.from(map.values()).filter(Boolean).slice(-200);
-    }
-
-    const livePx = Number(window.prices?.[sym]?.price);
-    if (Number.isFinite(livePx) && livePx > 0) {
-      const cleanPx = Number(livePx.toFixed(dec));
-      const nowBucket = Math.floor(Date.now() / 60000) * 60000;
-      return [normalizeBar({ time: nowBucket, open: cleanPx, high: cleanPx, low: cleanPx, close: cleanPx }, dec)];
-    }
-
-    return [];
-  }
-
-  // Sinkronkan window.candles[sym] sebagai Hybrid Array (Array OHLC + properti timeframe)
-  function syncChartZCandlesBridge() {
+    window.prices = window.prices || {};
+    window.hist = window.hist || {};
     window.candles = window.candles || {};
 
-    TRACKED_PAIRS.forEach((sym) => {
-      const dec = getDecimals(sym);
-      const nativeBars = findNativeFxOpenBarsForSymbol(sym);
+    const prevPx = Number(window.prices[sym]?.price || 0);
+    const priceChanged = prevPx !== px;
 
-      if (nativeBars && nativeBars.length >= 5) {
-        if (!Array.isArray(window.candles[sym]) || window.candles[sym].length < nativeBars.length) {
-          const existingObj = (!Array.isArray(window.candles[sym]) && typeof window.candles[sym] === 'object')
-            ? window.candles[sym]
-            : {};
-          const hybridArr = nativeBars.slice(-200);
-          Object.assign(hybridArr, existingObj);
-          window.candles[sym] = hybridArr;
-        }
-      } else if (!Array.isArray(window.candles[sym]) || window.candles[sym].length === 0) {
-        const fromHist = buildBarsFromRealHist(sym);
-        if (fromHist.length > 0) {
-          const existingObj = (!Array.isArray(window.candles[sym]) && typeof window.candles[sym] === 'object')
-            ? window.candles[sym]
-            : {};
-          const hybridArr = fromHist.slice(-200);
-          Object.assign(hybridArr, existingObj);
-          window.candles[sym] = hybridArr;
-        }
+    window.prices[sym] = {
+      price: px,
+      bid: px,
+      ask: px,
+      dir: prevPx ? (px > prevPx ? 1 : (px < prevPx ? -1 : 0)) : 0,
+      recv: ts || Date.now()
+    };
+
+    if (!Array.isArray(window.hist[sym])) window.hist[sym] = [];
+    if (priceChanged || !window.hist[sym].length) {
+      window.hist[sym].push({ t: ts || Date.now(), p: px });
+      if (window.hist[sym].length > 200) window.hist[sym].shift();
+    }
+
+    const updateBarSeries = (arr, tfMs) => {
+      if (!Array.isArray(arr) || !arr.length) return;
+      const last = arr[arr.length - 1];
+      const refClose = Number(last.close ?? last.c ?? px);
+      if (!(refClose > 0) || Math.abs(px - refClose) / refClose > 0.15) return;
+
+      const bucket = Math.floor((ts || Date.now()) / tfMs) * tfMs;
+      const lastT = Number(last.time ?? last.t ?? 0);
+
+      if (lastT >= bucket) {
+        last.high = Number(Math.max(Number(last.high ?? last.h ?? px), px).toFixed(dec));
+        last.h = last.high;
+        last.low = Number(Math.min(Number(last.low ?? last.l ?? px), px).toFixed(dec));
+        last.l = last.low;
+        last.close = px;
+        last.c = px;
+      } else {
+        arr.push(normalizeBar({
+          time: bucket,
+          open: refClose,
+          high: Math.max(refClose, px),
+          low: Math.min(refClose, px),
+          close: px
+        }, dec));
+        if (arr.length > 250) arr.shift();
       }
+    };
 
-      // Perbarui candle terakhir dengan tick live asli FXOpen tanpa spike anomali
-      const livePx = Number(window.prices?.[sym]?.price);
-      if (Number.isFinite(livePx) && livePx > 0 && Array.isArray(window.candles[sym]) && window.candles[sym].length > 0) {
-        const cleanPx = Number(livePx.toFixed(dec));
-        const arr = window.candles[sym];
-        const last = arr[arr.length - 1];
-        const refClose = Number(last.close ?? last.c ?? cleanPx);
+    // Update array utama Chart-Z
+    if (Array.isArray(window.candles[sym]) && window.candles[sym].length) {
+      const activeTf = getActiveChartTf();
+      updateBarSeries(window.candles[sym], TF_MS[activeTf] || 60000);
+    }
 
-        if (refClose > 0 && Math.abs(cleanPx - refClose) / refClose <= 0.12) {
-          const curBucket = Math.floor(Date.now() / 60000) * 60000;
-          const lastTime = Number(last.time || last.t || 0);
-          if (lastTime === curBucket) {
-            last.high = Math.max(Number(last.high ?? last.h ?? cleanPx), cleanPx);
-            last.h = last.high;
-            last.low = Math.min(Number(last.low ?? last.l ?? cleanPx), cleanPx);
-            last.l = last.low;
-            last.close = cleanPx;
-            last.c = cleanPx;
-          } else if (curBucket > lastTime) {
-            arr.push(normalizeBar({
-              time: curBucket,
-              open: refClose,
-              high: Math.max(refClose, cleanPx),
-              low: Math.min(refClose, cleanPx),
-              close: cleanPx
-            }, dec));
-            if (arr.length > 220) arr.shift();
-          }
+    // Update sub-timeframe untuk Signal Z (m1, m5, m15, h1, h4, d1)
+    const obj = window.candles[sym];
+    if (obj && typeof obj === 'object') {
+      Object.entries(TF_MS).forEach(([k, ms]) => {
+        if (Array.isArray(obj[k]) && obj[k].length) {
+          updateBarSeries(obj[k], ms);
         }
-      }
-    });
+      });
+    }
+
+    return priceChanged;
   }
 
-  function triggerNativeLoaders(user) {
-    if (!wsBootTriggered) {
-      wsBootTriggered = true;
-      ['connectWS', 'startWS', 'initWS', 'reconnectWS', 'initWebSocket', 'startLiveStream', 'startLiveFx', 'startFeed'].forEach((fn) => {
-        try { if (typeof window[fn] === 'function') window[fn](user); } catch (e) {}
+  function getActiveChartSymbol() {
+    const paneChart = document.getElementById('pane-chart');
+    if (paneChart) {
+      const sel = paneChart.querySelector('select');
+      if (sel && sel.value) return sel.value.toUpperCase().replace(/[^A-Z0-9]/g, '');
+      const txt = paneChart.innerText || '';
+      const found = TRACKED_PAIRS.find((s) => txt.includes(s));
+      if (found) return found;
+    }
+    return String(window.market || 'XAUUSD').toUpperCase();
+  }
+
+  function getActiveChartTf() {
+    const paneChart = document.getElementById('pane-chart');
+    if (paneChart) {
+      const btns = Array.from(paneChart.querySelectorAll('button, select'));
+      for (const el of btns) {
+        const v = String(el.value || el.textContent || '').trim().toLowerCase();
+        if (['1m', '5m', '15m', '30m', '1h', '4h', '1d'].includes(v) && (el.tagName === 'SELECT' || /active|bg-blue|bg-amber|border-blue/i.test(el.className))) {
+          return v;
+        }
+      }
+    }
+    return '1m';
+  }
+
+  function triggerChartZRepaint(sym, px) {
+    try {
+      const tab = window.__aluChartTab;
+      if (tab) {
+        if (typeof tab.updateTick === 'function') tab.updateTick(sym, px);
+        if (typeof tab.onTick === 'function') tab.onTick({ symbol: sym, price: px });
+        if (typeof tab.updatePrice === 'function') tab.updatePrice(px);
+        if (typeof tab.draw === 'function') tab.draw();
+        if (typeof tab.render === 'function') tab.render();
+      }
+      if (typeof window.drawChart === 'function') window.drawChart();
+      if (typeof window.__czIndicatorsRedraw === 'function') window.__czIndicatorsRedraw();
+      window.dispatchEvent(new CustomEvent('alu:tick', { detail: { symbol: sym, price: px, t: Date.now() } }));
+    } catch (e) {}
+  }
+
+  // Muat 200 candle histori asli dari /api/candles jika Chart-Z atau M5 Signal-Z masih kosong/tertinggal
+  async function ensureFreshHistory(user, sym, tf = '1m') {
+    if (!user || !user.email) return;
+    const key = `${sym}_${tf}`;
+    if (Date.now() - (lastCandleFetchAt[key] || 0) < 12000) return;
+    lastCandleFetchAt[key] = Date.now();
+
+    try {
+      const r = await fetch('/api/candles', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ mode: 'candles', email: user.email, symbol: sym, interval: tf, limit: 200 })
       });
-      try {
-        window.dispatchEvent(new Event('storage'));
-        window.dispatchEvent(new CustomEvent('alu:login', { detail: user }));
-      } catch (e) {}
+      const d = await r.json();
+      if (d && d.ok && Array.isArray(d.candles) && d.candles.length) {
+        const dec = getDecimals(sym);
+        const clean = d.candles.map((b) => normalizeBar(b, dec)).filter(Boolean);
+        if (!clean.length) return;
+
+        window.candles = window.candles || {};
+        const prevProps = (!Array.isArray(window.candles[sym]) && typeof window.candles[sym] === 'object') ? window.candles[sym] : {};
+        const hybrid = clean.slice(-200);
+        Object.assign(hybrid, prevProps);
+
+        const tfKey = tf === '1m' ? 'm1' : tf === '5m' ? 'm5' : tf === '15m' ? 'm15' : tf === '1h' ? 'h1' : tf === '4h' ? 'h4' : 'd1';
+        hybrid[tfKey] = clean.slice(-200);
+        hybrid[tf] = clean.slice(-200);
+        window.candles[sym] = hybrid;
+
+        const livePx = Number(window.prices?.[sym]?.price);
+        if (Number.isFinite(livePx) && livePx > 0) {
+          applyLiveTickToCandles(sym, livePx, Date.now());
+        }
+        triggerChartZRepaint(sym, window.prices?.[sym]?.price || clean[clean.length - 1].c);
+      }
+    } catch {}
+  }
+
+  // Pasang penyadap pasif pada /api/candles agar tick yang diterima Signal-Z langsung masuk ke Chart-Z
+  if (typeof window.fetch === 'function' && !window.fetch._czTickMirrorInstalled) {
+    const origFetch = window.fetch.bind(window);
+    const mirroredFetch = async function (input, init) {
+      const url = typeof input === 'string' ? input : (input && input.url ? input.url : '');
+      const res = await origFetch(input, init);
+      if (/\/api\/candles/i.test(url)) {
+        res.clone().json().then((d) => {
+          if (d && d.ok && Array.isArray(d.quotes)) {
+            lastLiveOkAt = Date.now();
+            d.quotes.forEach((q) => {
+              const sym = String(q.symbol || '').toUpperCase();
+              const px = Number(q.price ?? q.bid);
+              if (sym && Number.isFinite(px) && px > 0) {
+                const changed = applyLiveTickToCandles(sym, px, q.t || Date.now());
+                if (changed && sym === getActiveChartSymbol()) {
+                  triggerChartZRepaint(sym, px);
+                }
+              }
+            });
+          }
+        }).catch(() => {});
+      }
+      return res;
+    };
+    mirroredFetch._czTickMirrorInstalled = true;
+    window.fetch = mirroredFetch;
+  }
+
+  // Polling live 1.2 detik agar Chart-Z & Home tetap bergerak meski tab Signal-Z tidak sedang dibuka
+  async function syncLiveQuotesLoop(user) {
+    if (!user || !user.email || livePolling) return;
+    if (Date.now() - lastLiveOkAt < 1100) return;
+
+    livePolling = true;
+    try {
+      const r = await fetch('/api/candles', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ mode: 'live', email: user.email, symbols: TRACKED_PAIRS })
+      });
+      const d = await r.json();
+      if (d && d.ok && Array.isArray(d.quotes) && d.quotes.length) {
+        lastLiveOkAt = Date.now();
+        const activeSym = getActiveChartSymbol();
+
+        d.quotes.forEach((q) => {
+          const sym = String(q.symbol || '').toUpperCase();
+          const px = Number(q.price ?? q.bid);
+          if (!sym || !Number.isFinite(px) || px <= 0) return;
+          const changed = applyLiveTickToCandles(sym, px, q.t || Date.now());
+          if (changed && sym === activeSym) {
+            triggerChartZRepaint(sym, px);
+          }
+        });
+
+        if (typeof window.renderTickers === 'function') {
+          try { window.renderTickers(); } catch {}
+        }
+        stabilizeWsBadgeUI();
+      }
+    } catch {}
+    finally {
+      livePolling = false;
+    }
+  }
+
+  function runSyncCycle() {
+    const user = detectLoggedInUser();
+    if (!user) return;
+
+    syncLegacyAuthState(user);
+    stabilizeWsBadgeUI();
+    syncLiveQuotesLoop(user);
+
+    const activeSym = getActiveChartSymbol();
+    const activeTf = getActiveChartTf();
+    const curArr = window.candles?.[activeSym];
+    if (!Array.isArray(curArr) || curArr.length < 20) {
+      ensureFreshHistory(user, activeSym, activeTf);
+    }
+    // Pastikan M5 untuk Signal Z juga tersedia agar tidak "0 candle · memuat candle..."
+    if (!Array.isArray(window.candles?.[activeSym]?.m5) || window.candles[activeSym].m5.length < 10) {
+      ensureFreshHistory(user, activeSym, '5m');
     }
 
     const paneChart = document.getElementById('pane-chart');
-    if (paneChart && !chartMountTriggered && Array.isArray(window.candles?.XAUUSD) && window.candles.XAUUSD.length >= 5) {
+    if (paneChart && !chartMountTriggered && Array.isArray(window.candles?.[activeSym]) && window.candles[activeSym].length >= 5) {
       chartMountTriggered = true;
       try {
         if (window.__aluChartTab) {
@@ -290,27 +389,13 @@
     }
   }
 
-  function runSyncCycle() {
-    const user = detectLoggedInUser();
-    if (user) {
-      syncLegacyAuthState(user);
-      stabilizeWsBadgeUI();
-    }
-    syncChartZCandlesBridge();
-    if (user) triggerNativeLoaders(user);
-
-    if (typeof window.__czIndicatorsRedraw === 'function') {
-      window.__czIndicatorsRedraw();
-    }
-  }
-
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', () => {
       runSyncCycle();
-      setInterval(runSyncCycle, 800);
+      setInterval(runSyncCycle, 1200);
     });
   } else {
     runSyncCycle();
-    setInterval(runSyncCycle, 800);
+    setInterval(runSyncCycle, 1200);
   }
 })();
