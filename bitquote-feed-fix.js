@@ -1,11 +1,11 @@
-// bitquote-feed-fix.js — v4: Real-Time Tick-to-Candle (Zero Delay Chart-Z & Signal Z) + Live Status
+// bitquote-feed-fix.js — v5: Instant Live Bar Bridge (M1/M5/M15/H1/H4 Chart-Z), Wick Preservation & Clean SMC Header
 (function () {
-  if (window.__BITQUOTE_FEED_V4__) return;
-  window.__BITQUOTE_FEED_V4__ = true;
+  if (window.__BITQUOTE_FEED_V5__) return;
+  window.__BITQUOTE_FEED_V5__ = true;
   window.__BITQUOTE_FEED_FIX_INIT__ = true;
 
-  // Bersihkan cache lama versi sebelumnya
-  ['alu_candle_vault_bq_v1', 'alu_candle_vault_bq_v2', 'alu_candle_vault_bq_v3'].forEach(k => {
+  // Hapus cache lama versi sebelumnya
+  ['alu_candle_vault_bq_v1', 'alu_candle_vault_bq_v2', 'alu_candle_vault_bq_v3', 'alu_candle_vault_bq_v4'].forEach(k => {
     try { localStorage.removeItem(k); } catch {}
   });
 
@@ -29,9 +29,9 @@
     requiresApiKey: false,
     allowKeylessPublic: true,
     providerLabel: 'BITQUOTE LIVE',
-    pollIntervalMs: 1200, // Polling cepat 1.2 detik agar candle Chart-Z & Signal Z tanpa delay
-    vaultStorageKey: 'alu_candle_vault_bq_v4',
-    maxVaultBars: 220,
+    pollIntervalMs: 1200,
+    vaultStorageKey: 'alu_candle_vault_bq_v5',
+    maxVaultBars: 240,
     maxVaultAgeMs: 10 * 60 * 1000,
   };
 
@@ -94,7 +94,14 @@
   const VALID_SYMBOLS = new Set(PAIR_LISTING.map(p => p.symbol));
   const activeSymbols = PAIR_LISTING.map(p => p.symbol);
   const lastLiveTickAt = {};
+  const liveQuotesMap = {};
   let activeSmcTf = '5m';
+
+  function getLatestLivePrice(sym) {
+    if (liveQuotesMap[sym] > 0) return liveQuotesMap[sym];
+    if (typeof lastPx === 'object' && lastPx && Number(lastPx[sym]) > 0) return Number(lastPx[sym]);
+    return 0;
+  }
 
   function getProviderSymbol(sym) {
     const upper = String(sym || '').toUpperCase().trim();
@@ -150,7 +157,22 @@
   syncAllPairsToRegistry();
 
   // =========================================================================
-  // 2. VAULT CACHE & SANITIZER
+  // 2. ALIASING ser() AGAR 'M1'/'M5'/'M15'/'H1' & '1m'/'5m'/'15m'/'1h' SAMA
+  // =========================================================================
+  function wrapSeriesAccessor() {
+    if (typeof window.ser === 'function' && !window.ser.__bqAliased) {
+      const origSer = window.ser;
+      const wrappedSer = function (k, iv) {
+        return origSer.call(this, k, normalizeTf(iv));
+      };
+      wrappedSer.__bqAliased = true;
+      window.ser = wrappedSer;
+    }
+  }
+  wrapSeriesAccessor();
+
+  // =========================================================================
+  // 3. VAULT CACHE, SANITIZER & JEMBATAN BAR AKTIF (ANTI-FREEZE M5/M15/H1)
   // =========================================================================
   function readVault() {
     try {
@@ -174,13 +196,13 @@
   function saveSeriesToVault(sym, iv, rows) {
     if (!Array.isArray(rows) || rows.length < 10) return;
     const vault = readVault();
-    vault[`${sym}:${iv}`] = { savedAt: Date.now(), rows: rows.slice(-FEED_CONFIG.maxVaultBars) };
+    vault[`${sym}:${normalizeTf(iv)}`] = { savedAt: Date.now(), rows: rows.slice(-FEED_CONFIG.maxVaultBars) };
     writeVault(vault);
   }
 
   function loadSeriesFromVault(sym, iv) {
     const vault = readVault();
-    const entry = vault[`${sym}:${iv}`];
+    const entry = vault[`${sym}:${normalizeTf(iv)}`];
     if (!entry || !Array.isArray(entry.rows) || entry.rows.length < 10) return null;
     if (Date.now() - Number(entry.savedAt || 0) > FEED_CONFIG.maxVaultAgeMs) return null;
     return entry;
@@ -206,10 +228,61 @@
     };
   }
 
-  function sanitizeServerCandles(incomingRows, iv) {
+  // Pastikan bar waktu berjalan (nowBucket) selalu ada dan mempertahankan wick/close live
+  function ensureActiveLiveBar(rows, sym, iv, existingRows) {
+    const normIv = normalizeTf(iv);
+    if (!Array.isArray(rows) || !rows.length) return rows;
+
+    const step = getTfSec(normIv);
+    const nowBucket = snapBucketSec(Date.now(), normIv);
+    const livePx = getLatestLivePrice(sym);
+
+    // Ambil bar aktif yang sudah terbentuk di memori sebelumnya agar wick tidak terhapus
+    const prevActive = Array.isArray(existingRows)
+      ? existingRows.find(b => Number(b.time ?? b.t) === nowBucket)
+      : null;
+
+    let last = rows[rows.length - 1];
+
+    // Jika candle server tertinggal 1-2 bar dari jam sekarang (misal M5 masih 21:25 saat jam 21:33),
+    // langsung buka candle berjalan (21:30) agar Chart-Z M5 tidak membeku
+    if (last && nowBucket > last.time && nowBucket - last.time <= step * 2) {
+      const openPx = prevActive ? Number(prevActive.open) : Number(last.close);
+      const curClose = livePx > 0 ? livePx : (prevActive ? Number(prevActive.close) : openPx);
+      const hi = Math.max(openPx, curClose, prevActive ? Number(prevActive.high) : curClose);
+      const lo = Math.min(openPx, curClose, prevActive ? Number(prevActive.low) : curClose);
+      const liveBar = {
+        time: nowBucket, t: nowBucket,
+        open: openPx, o: openPx,
+        high: hi, h: hi,
+        low: lo, l: lo,
+        close: curClose, c: curClose,
+        volume: prevActive ? Number(prevActive.volume || 1) : 1,
+        v: prevActive ? Number(prevActive.v || 1) : 1,
+      };
+      rows.push(liveBar);
+      last = liveBar;
+    } else if (last && last.time === nowBucket) {
+      // Gabungkan high/low wick live yang sudah tercatat sebelumnya + tick terbaru
+      if (prevActive) {
+        last.high = last.h = Math.max(last.high, Number(prevActive.high));
+        last.low = last.l = Math.min(last.low, Number(prevActive.low));
+      }
+      if (livePx > 0) {
+        last.close = last.c = livePx;
+        if (livePx > last.high) last.high = last.h = livePx;
+        if (livePx < last.low) last.low = last.l = livePx;
+      }
+    }
+
+    return rows;
+  }
+
+  function sanitizeServerCandles(incomingRows, iv, sym, existingRows) {
+    const normIv = normalizeTf(iv);
     const map = new Map();
     (incomingRows || []).forEach(r => {
-      const nr = normalizeRow(r, iv);
+      const nr = normalizeRow(r, normIv);
       if (nr) map.set(nr.time, nr);
     });
 
@@ -222,7 +295,7 @@
     const filtered = sorted.filter(b => Math.abs(b.close - median) <= maxDev);
     const clean = (filtered.length >= 10 ? filtered : sorted).slice(-350);
 
-    const step = getTfSec(iv);
+    const step = getTfSec(normIv);
     for (let i = 1; i < clean.length; i++) {
       const prev = clean[i - 1];
       const curr = clean[i];
@@ -232,11 +305,12 @@
         curr.low = curr.l = Math.min(curr.open, curr.close, curr.low);
       }
     }
-    return clean;
+
+    return sym ? ensureActiveLiveBar(clean, sym, normIv, existingRows) : clean;
   }
 
   // =========================================================================
-  // 3. REAL-TIME TICK-TO-CANDLE ENGINE (CHART-Z, SIGNAL Z, LIVE MAP, SMC)
+  // 4. REAL-TIME TICK-TO-CANDLE ENGINE (SEMUA TIMEFRAME: 1m, 5m, 15m, 1h, 4h)
   // =========================================================================
   function applyLiveTickToAllTimeframes(sym, px, tsMs) {
     if (typeof ser !== 'function' || !Number.isFinite(px) || px <= 0) return;
@@ -252,71 +326,56 @@
       if (!last || !bucket) return;
 
       if (bucket === last.time) {
-        // Update bar aktif secara instan setiap tick
         last.close = last.c = px;
         if (px > last.high) last.high = last.h = px;
         if (px < last.low) last.low = last.l = px;
         s.ver = (s.ver || 0) + 1;
         s.srcName = 'Bitquote Live';
       } else if (bucket > last.time && bucket - last.time <= step * 2) {
-        // Pergantian candle baru: langsung buka candle baru tanpa menunggu TTL
         const openPx = Number(last.close) || px;
         s.rows.push({
-          time: bucket,
-          t: bucket,
-          open: openPx,
-          o: openPx,
-          high: Math.max(openPx, px),
-          h: Math.max(openPx, px),
-          low: Math.min(openPx, px),
-          l: Math.min(openPx, px),
-          close: px,
-          c: px,
-          volume: 1,
-          v: 1,
+          time: bucket, t: bucket,
+          open: openPx, o: openPx,
+          high: Math.max(openPx, px), h: Math.max(openPx, px),
+          low: Math.min(openPx, px), l: Math.min(openPx, px),
+          close: px, c: px,
+          volume: 1, v: 1,
         });
         if (s.rows.length > 350) s.rows.shift();
         s.ver = (s.ver || 0) + 1;
         s.srcName = 'Bitquote Live';
 
-        // Sinkronkan OHLC resmi candle baru dari server di latar belakang
         if (sym === curMarket) {
-          bitquoteFetchSeries(sym, iv, true);
+          bitquoteFetchSeries(sym, iv, false);
         }
       }
     });
   }
 
   // =========================================================================
-  // 4. PERBAIKAN OVERLAP TEKS CANVAS ('BiLIVEt 3,647.39') & REDRAW ALL CHARTS
+  // 5. PERBAIKAN TEKS CANVAS SMC ('BiLIVEt' & TIMEFRAME '1m' -> '15m')
   // =========================================================================
   function patchCanvasTextOverlap() {
-    if (CanvasRenderingContext2D.prototype.__bqTextPatchedV4) return;
+    if (CanvasRenderingContext2D.prototype.__bqTextPatchedV5) return;
     const origFillText = CanvasRenderingContext2D.prototype.fillText;
     CanvasRenderingContext2D.prototype.fillText = function (text, x, y, maxWidth) {
       let str = String(text ?? '');
 
-      // Selaraskan label timeframe di header canvas SMC dengan tombol timeframe yang dipilih
-      if (/^SMC\s*[·•]/i.test(str) && activeSmcTf) {
-        str = str.replace(/([·•]\s*)(1m|5m|15m|30m|1h|4h|1H|4H)(\s*[·•])/i, `$1${activeSmcTf}$3`);
+      // Hilangkan teks duplikat 'LIVE · 3,647.06' di header SMC karena badge harga kanan sudah aktif
+      if (/^LIVE\s*[·•]\s*[\d.,]+/i.test(str) && y < 48) {
+        return;
       }
 
-      // Pindahkan badge 'LIVE · 3,647.39' ke pojok kanan atas logical canvas agar tidak menabrak 'Bitquote'
-      if (/^LIVE\s*[·•]\s*[\d.,]+/i.test(str) && y < 44 && this.canvas) {
-        const dpr = window.devicePixelRatio || 1;
-        const logicalW = this.canvas.width / dpr;
-        this.save();
-        this.textAlign = 'right';
-        origFillText.call(this, str, Math.max(220, logicalW - 10), y);
-        this.restore();
-        return;
+      // Sinkronkan label timeframe di header canvas SMC dengan tombol timeframe aktif
+      if (/^SMC\s*[·•]/i.test(str) && activeSmcTf) {
+        str = str.replace(/([·•]\s*)(1m|5m|15m|30m|1h|4h|1H|4H)(\s*[·•])/i, `$1${activeSmcTf}$3`);
       }
 
       return maxWidth !== undefined
         ? origFillText.call(this, str, x, y, maxWidth)
         : origFillText.call(this, str, x, y);
     };
-    CanvasRenderingContext2D.prototype.__bqTextPatchedV4 = true;
+    CanvasRenderingContext2D.prototype.__bqTextPatchedV5 = true;
   }
   patchCanvasTextOverlap();
 
@@ -333,17 +392,14 @@
         if (typeof drawSmc === 'function') drawSmc();
         if (typeof renderSmc === 'function') renderSmc();
         if (typeof renderChart === 'function') renderChart();
-        if (typeof window.chartZRedraw === 'function') window.chartZRedraw();
-        if (typeof window.updateChartZ === 'function') window.updateChartZ();
-        if (typeof window.refreshChartZ === 'function') window.refreshChartZ();
         if (typeof window.luxRefreshChart === 'function') window.luxRefreshChart();
       } catch {}
     });
   }
 
   function bindTimeframeSyncButtons() {
-    if (document.__bqTfSyncBoundV4) return;
-    document.__bqTfSyncBoundV4 = true;
+    if (document.__bqTfSyncBoundV5) return;
+    document.__bqTfSyncBoundV5 = true;
 
     document.addEventListener('click', ev => {
       const btn = ev.target.closest('button');
@@ -352,7 +408,7 @@
       if (!/^(1m|5m|15m|30m|1H|4H|1h|4h|M1|M5|M15|M30|H1|H4)$/.test(label)) return;
 
       const normIv = normalizeTf(label);
-      activeSmcTf = normIv;
+      if (!label.startsWith('M')) activeSmcTf = normIv;
       const curMarket = typeof market !== 'undefined' ? market : 'XAUUSD';
 
       try {
@@ -362,7 +418,15 @@
         if (typeof window.liveTf !== 'undefined') window.liveTf = normIv;
       } catch {}
 
-      bitquoteFetchSeries(curMarket, normIv, true).then(() => {
+      // Jangan paksa timpa jika candle sudah fresh; pastikan bar berjalan tetap aktif
+      if (typeof ser === 'function') {
+        const s = ser(curMarket, normIv);
+        if (s && Array.isArray(s.rows) && s.rows.length) {
+          ensureActiveLiveBar(s.rows, curMarket, normIv, s.rows);
+          triggerAllChartsRedraw();
+        }
+      }
+      bitquoteFetchSeries(curMarket, normIv, false).then(() => {
         triggerAllChartsRedraw();
       });
     }, true);
@@ -377,7 +441,7 @@
         if (cached && cached.rows.length >= 10) {
           const s = ser(sKey, iv);
           if (!s.rows || s.rows.length < 10) {
-            s.rows = cached.rows;
+            s.rows = ensureActiveLiveBar(cached.rows, sKey, iv, cached.rows);
             s.at = 0;
             s.ver = (s.ver || 0) + 1;
             s.srcName = 'Bitquote Live';
@@ -388,7 +452,7 @@
   }
 
   // =========================================================================
-  // 5. API CALLER & ANTI-FLICKER BADGE
+  // 6. API CALLER & INTERCEPTOR CANDLES UNTUK CHART-Z (M1/M5/M15/H1/H4)
   // =========================================================================
   let lastBadgeKey = '';
   function setStableBadge(text, color) {
@@ -402,6 +466,23 @@
 
   function getEmail() {
     return (localStorage.getItem(typeof K !== 'undefined' ? K.email : 'alu_user_email') || '').trim().toLowerCase();
+  }
+
+  function enrichCandlesResponse(payload, res) {
+    if (!payload || payload.mode !== 'candles' || !res || !res.ok || !res.data) return res;
+    const sym = normalizeIncomingSymbol(payload.symbol) || String(payload.symbol || '').toUpperCase();
+    const normIv = normalizeTf(payload.interval || '1m');
+    const rawList = Array.isArray(res.data.candles)
+      ? res.data.candles
+      : (Array.isArray(res.data.rows) ? res.data.rows : null);
+
+    if (sym && rawList && rawList.length >= 5) {
+      const existing = typeof ser === 'function' ? (ser(sym, normIv).rows || []) : [];
+      const bridged = sanitizeServerCandles(rawList, normIv, sym, existing);
+      if (Array.isArray(res.data.candles)) res.data.candles = bridged;
+      if (Array.isArray(res.data.rows)) res.data.rows = bridged;
+    }
+    return res;
   }
 
   async function callCandlesApi(payload) {
@@ -423,7 +504,10 @@
       payload
     );
 
-    if (typeof post === 'function') return post('/api/candles', body);
+    if (typeof post === 'function') {
+      const r = await post('/api/candles', body);
+      return enrichCandlesResponse(body, r);
+    }
     try {
       const res = await fetch('/api/candles', {
         method: 'POST',
@@ -431,14 +515,14 @@
         body: JSON.stringify(body),
       });
       const data = await res.json().catch(() => ({}));
-      return { ok: res.ok, status: res.status, data };
+      return enrichCandlesResponse(body, { ok: res.ok, status: res.status, data });
     } catch {
       return { ok: false, status: 0, network: true, data: { error: 'Koneksi terputus' } };
     }
   }
 
   // =========================================================================
-  // 6. LIVE QUOTE GUARD & INSTANT CHART-Z / SIGNAL-Z UPDATE
+  // 7. LIVE QUOTE GUARD & INSTANT CHART-Z / SIGNAL-Z UPDATE
   // =========================================================================
   let isResumingBackfill = false;
   let livePollTimer = null;
@@ -453,7 +537,7 @@
 
   function hasUnfilledGap(sym, iv) {
     if (typeof ser !== 'function') return false;
-    const s = ser(sym, iv);
+    const s = ser(sym, normalizeTf(iv));
     if (!s || !Array.isArray(s.rows) || !s.rows.length) return true;
     const lastBar = s.rows[s.rows.length - 1];
     const lastSec = toUnixSec(lastBar.time ?? lastBar.t);
@@ -462,14 +546,15 @@
   }
 
   function triggerSafeBackfill(sym, iv) {
-    const key = `${sym}:${iv}`;
+    const normIv = normalizeTf(iv);
+    const key = `${sym}:${normIv}`;
     if (Date.now() - (backfillCooldown.get(key) || 0) < 3000) return;
     backfillCooldown.set(key, Date.now());
-    bitquoteFetchSeries(sym, iv, true).then(() => triggerAllChartsRedraw());
+    bitquoteFetchSeries(sym, normIv, true).then(() => triggerAllChartsRedraw());
   }
 
   function wrapQuoteHandler() {
-    if (typeof window.onQuote === 'function' && !window.onQuote.__bqV4Wrapped) {
+    if (typeof window.onQuote === 'function' && !window.onQuote.__bqV5Wrapped) {
       const origOnQuote = window.onQuote;
       const wrapped = function (q) {
         try {
@@ -483,11 +568,11 @@
 
           const nowMs = Date.now();
           lastLiveTickAt[sym] = nowMs;
+          liveQuotesMap[sym] = px;
 
           const curMarket = typeof market !== 'undefined' ? market : 'XAUUSD';
           const curIv = getActiveTf();
 
-          // Tolak lonjakan outlier > 2% dari bar terakhir & tarik ulang candle segar
           if (typeof ser === 'function') {
             const s = ser(sym, curIv);
             if (s && Array.isArray(s.rows) && s.rows.length) {
@@ -505,7 +590,7 @@
             return;
           }
 
-          // Update bar aktif di semua timeframe (1m..4h) secara real-time
+          // Update bar aktif di semua timeframe (1m, 5m, 15m, 30m, 1h, 4h) secara serentak
           applyLiveTickToAllTimeframes(sym, px, nowMs);
 
           const res = origOnQuote.call(this, Object.assign({}, q, { symbol: sym, price: px }));
@@ -516,11 +601,9 @@
               s.srcName = 'Bitquote Live';
               saveSeriesToVault(sym, curIv, s.rows);
             }
-            // Gambar ulang Chart-Z, Signal Z, Live Map, & SMC pada setiap tick
             triggerAllChartsRedraw();
           }
 
-          // Broadcast event agar modul Chart-Z eksternal langsung sinkron
           try {
             window.dispatchEvent(new CustomEvent('alu:quote', {
               detail: { symbol: sym, price: px, bid: q.bid ?? px, ask: q.ask ?? px, ts: nowMs },
@@ -532,7 +615,7 @@
           console.warn('[Bitquote] Quote skipped:', err);
         }
       };
-      wrapped.__bqV4Wrapped = true;
+      wrapped.__bqV5Wrapped = true;
       window.onQuote = wrapped;
     }
   }
@@ -548,6 +631,7 @@
     if (livePollInflight || isResumingBackfill) return;
     if (!getEmail() && !FEED_CONFIG.allowKeylessPublic) return;
 
+    wrapSeriesAccessor();
     syncAllPairsToRegistry();
     wrapQuoteHandler();
     livePollInflight = true;
@@ -628,6 +712,7 @@
   };
 
   function bitquoteFetchSeries(k, iv, force) {
+    wrapSeriesAccessor();
     const normIv = normalizeTf(iv);
     if (!k || k === 'VISION' || !VALID_SYMBOLS.has(k) || typeof ser !== 'function') return Promise.resolve();
     const s = ser(k, normIv);
@@ -636,9 +721,8 @@
     const curMarket = typeof market !== 'undefined' ? market : 'XAUUSD';
     const effectiveForce = Boolean(force || hasUnfilledGap(k, normIv));
     const now = Date.now();
-    // TTL singkat (8s untuk M1, 15s untuk M5, 30s untuk TF besar) agar candle tidak delay
     const shortTtl = k === curMarket
-      ? (normIv === '1m' ? 8000 : normIv === '5m' ? 15000 : 30000)
+      ? (normIv === '1m' ? 12000 : normIv === '5m' ? 20000 : 35000)
       : 45000;
 
     if (!effectiveForce && s.at && now - s.at < shortTtl) return Promise.resolve();
@@ -660,19 +744,8 @@
 
         const incoming = typeof parseCandles === 'function' ? parseCandles(r) : [];
         if (incoming.length >= 10) {
-          const clean = sanitizeServerCandles(incoming, normIv);
-          // Gabungkan dengan harga live terbaru jika tick terakhir lebih baru
-          const livePx = typeof lastPx === 'object' && lastPx ? Number(lastPx[k]) : 0;
-          if (livePx > 0 && clean.length) {
-            const topBar = clean[clean.length - 1];
-            const nowBucket = snapBucketSec(Date.now(), normIv);
-            if (topBar.time === nowBucket) {
-              topBar.close = topBar.c = livePx;
-              if (livePx > topBar.high) topBar.high = topBar.h = livePx;
-              if (livePx < topBar.low) topBar.low = topBar.l = livePx;
-            }
-          }
-
+          // Pertahankan bar aktif & wick live yang sudah berjalan di memori
+          const clean = sanitizeServerCandles(incoming, normIv, k, s.rows);
           s.rows = clean;
           s.at = Date.now();
           s.ver = (s.ver || 0) + 1;
@@ -714,6 +787,7 @@
 
   const bitquoteConnect = async function () {
     stopLiveEngine();
+    wrapSeriesAccessor();
     syncAllPairsToRegistry();
     wrapQuoteHandler();
     hydrateAllCachedSeries();
@@ -726,6 +800,7 @@
   };
 
   function enforceFeedOwnership() {
+    wrapSeriesAccessor();
     window.connect = bitquoteConnect;
     window.openSocket = bitquoteConnect;
     window.watchdog = function () {
@@ -737,7 +812,7 @@
   enforceFeedOwnership();
 
   // =========================================================================
-  // 7. PUBLIC API UNTUK UI, PAIR LISTING, & CHART-Z
+  // 8. PUBLIC API UNTUK UI, PAIR LISTING, & CHART-Z
   // =========================================================================
   window.AluMiddleware = {
     getConfig: () => Object.assign({}, FEED_CONFIG),
