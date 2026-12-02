@@ -2,15 +2,6 @@
 // Tetap 1 serverless function (aman untuk limit 12 file Vercel Hobby).
 import { checkAccess } from '../lib/access.js';
 import { CHART_SYMBOLS } from '../lib/chart_symbols.js';
-import {
-  getBidCandles,
-  getBidSnapshot,
-  getAllSymbols,
-  signWsAuth,
-  resolveSymbol,
-  SYMBOL_MAP as FX_SYMBOL,
-  TF_MAP,
-} from '../lib/fxopen.js';
 import { getNews } from '../lib/news.js';
 import { getCalendar } from '../lib/calendar.js';
 
@@ -28,6 +19,18 @@ const SYMBOL_ALIAS = {
   XAGUSD: 'XAGUSD', SILVER: 'XAGUSD',
   GBPUSD: 'GBPUSD',
 };
+
+// FXOpen dihapus dari jalur data (v20). Helper di bawah menggantikan yang sebelumnya diimpor dari lib/fxopen.js.
+const TF_MAP = { m1: 'M1', m5: 'M5', m15: 'M15', m30: 'M30', h1: 'H1', h4: 'H4', d1: 'D1' };
+const FX_SYMBOL = Object.fromEntries(Object.values(SYMBOL_ALIAS).map(v => [v, v]));
+function resolveSymbol(raw) {
+  const cleaned = String(raw || '').trim().replace(/^[A-Z]+:/i, '').toUpperCase().replace(/[^A-Z0-9._-]/g, '');
+  return SYMBOL_ALIAS[cleaned] || cleaned;
+}
+const getBidCandles = async () => { throw new Error('FXOpen dihapus (v20)'); };
+const getBidSnapshot = async () => { throw new Error('FXOpen dihapus (v20)'); };
+const getAllSymbols = async () => { throw new Error('FXOpen dihapus (v20)'); };
+const signWsAuth = () => { throw new Error('FXOpen dihapus (v20)'); };
 
 const INTERVAL_TF = {
   '1m': 'm1', m1: 'm1',
@@ -270,7 +273,7 @@ async function fetchYahooCandles(sym, tfKey, need) {
 }
 
 // Saklar FXOpen: FXOPEN_ENABLED=0 mematikan FXOpen (pakai cadangan). Default: aktif.
-const FXOPEN_ON = process.env.FXOPEN_ENABLED !== '0';
+const FXOPEN_ON = false; // FXOpen dihapus dari jalur data
 const IS_CRYPTO = sym => ['BTCUSD', 'ETHUSD', 'SOLUSD', 'XRPUSD', 'BNBUSD'].includes(sym);
 
 // ---- biquote.io: sumber utama (candle OHLC, harga live, daftar simbol). BIQUOTE_ENABLED=0 mematikan.
@@ -389,7 +392,7 @@ async function fetchFallbackLiveSnapshot(syms) {
 const LIVE_TTL_MS = 1500;
 const LIVE_SYMS = ['XAUUSD', 'BTCUSD', ...ADDED_PAIRS];
 const LIVE_ALIAS = { ...SYMBOL_ALIAS };
-let liveSnap = { exp: 0, rows: [], at: 0, source: 'fxopen' };
+let liveSnap = { exp: 0, rows: [], at: 0, source: 'fallback-live' };
 let liveInflight = null;
 const extraLiveCache = new Map();
 
@@ -444,7 +447,7 @@ async function handleLive(body, res) {
   try {
     const quotes = [];
     let latestAt = Date.now();
-    let src = 'fxopen';
+    let src = 'fallback-live';
 
     if (signalKeys.size) {
       const s = await liveFresh();
@@ -762,7 +765,7 @@ export default async function handler(req, res) {
 
   const canonInterval = TF_CANON[tfKey] || '15m';
   const lim = Math.min(Math.max(parseInt(limit, 10) || 200, 10), 1000);
-  const cacheKey = `candles_fx_v14_${canon}_${canonInterval}`;
+  const cacheKey = `candles_v20_${canon}_${canonInterval}`;
   const minOk = Math.min(lim, 60);
 
   const hit = await cacheGet(cacheKey);
