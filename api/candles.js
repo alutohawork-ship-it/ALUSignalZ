@@ -1,6 +1,7 @@
 // api/candles.js — v14 (FXOpen TickTrader REST + Multi-Source Auto-Fallback + WS Auth + GitHub Drawings Sync)
 // Tetap 1 serverless function (aman untuk limit 12 file Vercel Hobby).
 import { checkAccess } from '../lib/access.js';
+import { CHART_SYMBOLS } from '../lib/chart_symbols.js';
 import {
   getBidCandles,
   getBidSnapshot,
@@ -162,7 +163,23 @@ async function fetchJsonSafe(url, headers = {}, ms = 4500) {
   }
 }
 
+// TickerLayer hanya melayani 1|5|15 menit, 1|4 jam, 1 hari. M30 dibangun dari dua bar M15.
+function aggregateToM30(m15) {
+  const groups = new Map();
+  for (const c of m15) {
+    const t0 = Math.floor(c.t / 1800000) * 1800000;
+    const g = groups.get(t0);
+    if (!g) groups.set(t0, { t: t0, o: c.o, h: c.h, l: c.l, c: c.c });
+    else { g.h = Math.max(g.h, c.h); g.l = Math.min(g.l, c.l); g.c = c.c; }
+  }
+  return [...groups.values()].sort((a, b) => a.t - b.t);
+}
+
 async function fetchTickerLayerCandles(sym, tfKey, need) {
+  if (tfKey === 'm30') {
+    const base = await fetchTickerLayerCandles(sym, 'm15', need * 2 + 8);
+    return aggregateToM30(base).slice(-need);
+  }
   const sp = TL_SPAN[tfKey];
   if (!sp || !TL_KEYS.length) return [];
   const group = (sym === 'XAUUSD' || sym === 'XAGUSD') ? 'commodities'
@@ -252,7 +269,70 @@ async function fetchYahooCandles(sym, tfKey, need) {
   return [];
 }
 
+// Saklar FXOpen: FXOPEN_ENABLED=0 mematikan FXOpen (pakai cadangan). Default: aktif.
+const FXOPEN_ON = process.env.FXOPEN_ENABLED !== '0';
+const IS_CRYPTO = sym => ['BTCUSD', 'ETHUSD', 'SOLUSD', 'XRPUSD', 'BNBUSD'].includes(sym);
+
+// ---- biquote.io: sumber utama (candle OHLC, harga live, daftar simbol). BIQUOTE_ENABLED=0 mematikan.
+const BQ_BASE = 'https://biquote.io/api';
+const BQ_ON = process.env.BIQUOTE_ENABLED !== '0';
+const BQ_IV = { m1: '1m', m5: '5m', m15: '15m', m30: '30m', h1: '1h', h4: '4h', d1: '1d' };
+const BQ_TYPES = (process.env.BIQUOTE_TYPES || 'Forex,Crypto,Commodity,Index').split(',').map(x => x.trim()).filter(Boolean);
+const bqHeaders = () => (process.env.BIQUOTE_API_KEY ? { 'x-api-key': process.env.BIQUOTE_API_KEY } : {});
+
+async function fetchBiquoteCandles(sym, tfKey, need) {
+  if (!BQ_ON || !BQ_IV[tfKey]) return [];
+  const url = `${BQ_BASE}/${encodeURIComponent(sym)}/ohlc?interval=${BQ_IV[tfKey]}&limit=${Math.min(need + 5, 1000)}`;
+  const d = await fetchJsonSafe(url, bqHeaders(), 5000);
+  const bars = d && Array.isArray(d.bars) ? d.bars : [];
+  const rows = bars
+    .map(b => ({ t: Date.parse(b.openTime), o: Number(b.open), h: Number(b.high), l: Number(b.low), c: Number(b.close) }))
+    .filter(c => Number.isFinite(c.t))
+    .sort((a, b) => a.t - b.t);
+  return sanitize(rows).slice(-need);
+}
+
+// /api/latest?symbols=A&symbols=B -> objek berkunci simbol; satu simbol bisa juga objek tunggal.
+async function fetchBiquoteLive(syms) {
+  const map = new Map();
+  if (!BQ_ON || !syms.length) return map;
+  const qs = syms.map(x => 'symbols=' + encodeURIComponent(x)).join('&');
+  const d = await fetchJsonSafe(`${BQ_BASE}/latest?${qs}`, bqHeaders(), 4000);
+  const entries = Array.isArray(d) ? d : (d && d.symbol ? [d] : Object.values(d || {}));
+  for (const e of entries) {
+    if (!e || !e.symbol || e.stale === true) continue;
+    const bid = Number(e.bid), ask = Number(e.ask);
+    if (!(bid > 0)) continue;
+    map.set(e.symbol, { symbol: e.symbol, bid, ask: ask > 0 ? ask : bid, t: Date.parse(e.timestamp) || Date.now() });
+  }
+  return map;
+}
+
+// Daftar simbol aktif dan ada datanya (hasData). Stock tidak ikut kecuali ditambahkan di BIQUOTE_TYPES.
+async function fetchBiquoteSymbols() {
+  const out = [];
+  for (const t of BQ_TYPES) {
+    const d = await fetchJsonSafe(`${BQ_BASE}/symbols?type=${encodeURIComponent(t)}`, bqHeaders(), 8000);
+    const arr = Array.isArray(d) ? d : (d && Array.isArray(d.data) ? d.data : []);
+    for (const r of arr) {
+      if (!r || !r.name || r.isActive === false || r.hasData === false) continue;
+      const cat = t === 'Forex' ? 'FOREX' : t === 'Crypto' ? 'CRYPTO'
+        : (t === 'Commodity' && /^X(AU|AG|PT|PD)/.test(r.name) ? 'METALS' : undefined);
+      out.push({ symbol: r.name, desc: r.description || r.name, category: cat, digits: r.digits, exchange: r.exchange });
+    }
+  }
+  const seen = new Set();
+  return out.filter(x => (seen.has(x.symbol) ? false : (seen.add(x.symbol), true)));
+}
+
 async function fetchFallbackCandles(sym, tfKey, need) {
+  const bqRows = await fetchBiquoteCandles(sym, tfKey, need).catch(() => []);
+  if (bqRows.length >= 10) return { rows: bqRows, source: 'biquote-fallback' };
+  // Kripto: Binance dulu. Forex/emas/perak: TickerLayer dulu (Binance tidak punya simbolnya).
+  if (!IS_CRYPTO(sym)) {
+    const tlFirst = await fetchTickerLayerCandles(sym, tfKey, need);
+    if (tlFirst.length >= 10) return { rows: tlFirst, source: 'tickerlayer-fallback' };
+  }
   const bRows = await fetchBinanceCandles(sym, tfKey, need);
   if (bRows.length >= 10) return { rows: bRows, source: 'binance-fallback' };
 
@@ -269,7 +349,10 @@ async function fetchFallbackLiveSnapshot(syms) {
   const now = Date.now();
   const out = [];
 
-  await Promise.all(syms.map(async sym => {
+  const bqMap = await fetchBiquoteLive(syms).catch(() => new Map());
+  for (const row of bqMap.values()) out.push(row);
+  const rest = syms.filter(x => !bqMap.has(x));
+  await Promise.all(rest.map(async sym => {
     let mid = null;
 
     if (BINANCE_SYM[sym]) {
@@ -315,6 +398,7 @@ async function liveFresh() {
   if (!liveInflight) {
     liveInflight = (async () => {
       try {
+        if (!FXOPEN_ON) throw new Error('skip');
         const rows = await getBidSnapshot(LIVE_SYMS);
         if (Array.isArray(rows) && rows.length) {
           liveSnap = { exp: Date.now() + LIVE_TTL_MS, rows, at: Date.now(), source: 'fxopen' };
@@ -434,24 +518,76 @@ function handleWsAuth(res) {
 
 // ---- mode 'symbols': daftar 685 pair aktif FXOpen (tanpa akhiran _L), cache 6 jam
 let symbolsMem = { exp: 0, list: [] };
-async function handleSymbols(res) {
-  if (Date.now() < symbolsMem.exp && symbolsMem.list.length) {
-    return res.status(200).json({ ok: true, symbols: symbolsMem.list, source: 'mem-cache' });
-  }
-  const kvCached = await cacheGet('fxopen_all_symbols_v1');
-  if (Array.isArray(kvCached) && kvCached.length) {
-    symbolsMem = { exp: Date.now() + 6 * 3600 * 1000, list: kvCached };
-    return res.status(200).json({ ok: true, symbols: kvCached, source: 'kv-cache' });
-  }
-  try {
-    const list = await getAllSymbols();
-    if (list.length) {
-      symbolsMem = { exp: Date.now() + 6 * 3600 * 1000, list };
-      await cacheSet('fxopen_all_symbols_v1', list, 6 * 3600);
-      return res.status(200).json({ ok: true, symbols: list, source: 'fxopen' });
+// Kandidat pair untuk daftar Chart-Z dari TickerLayer. Hanya yang benar-benar menjawab (cek candle) masuk daftar.
+const TL_CANDIDATES = ['XAUUSD', 'XAGUSD', 'BTCUSD', 'ETHUSD', 'SOLUSD', 'XRPUSD', 'BNBUSD',
+  'GBPJPY', 'USDJPY', 'EURUSD', 'GBPUSD', 'AUDUSD', 'USDCHF', 'USDCAD', 'NZDUSD', 'EURJPY', 'EURGBP', 'AUDJPY', 'CHFJPY'];
+
+// Frontend membaca item.symbol, jadi daftar string harus diubah menjadi objek.
+const toItems = arr => (Array.isArray(arr) ? arr : [])
+  .map(x => (typeof x === 'string' ? { symbol: x } : x))
+  .filter(x => x && x.symbol);
+
+// Katalog resmi: GET /symbols/catalog?asset_class=forex|crypto|commodities (cakupan semua kunci).
+// Commodities dibatasi ke XAUUSD dan XAGUSD (satu-satunya yang dibaca paket Free).
+async function fetchTickerLayerCatalog() {
+  const key = TL_KEYS[0];
+  if (!key) return [];
+  const out = [];
+  for (const ac of ['forex', 'crypto', 'commodities']) {
+    let offset = 0;
+    for (let page = 0; page < 5; page++) {
+      const url = `${TL_BASE}/symbols/catalog?asset_class=${ac}&limit=1000&offset=${offset}`;
+      const d = await fetchJsonSafe(url, { 'x-api-key': key }, 6000);
+      const rows = d && Array.isArray(d.results) ? d.results : [];
+      for (const r of rows) {
+        if (!r || !r.symbol) continue;
+        if (ac === 'commodities' && !['XAUUSD', 'XAGUSD'].includes(r.symbol)) continue;
+        out.push({ symbol: r.symbol, desc: r.name || r.symbol, category: ac === 'forex' ? 'FOREX' : (ac === 'crypto' ? 'CRYPTO' : 'METALS') });
+      }
+      if (!d || d.next_offset == null) break;
+      offset = d.next_offset;
     }
-  } catch {}
-  return res.status(200).json({ ok: true, symbols: symbolsMem.list.length ? symbolsMem.list : LIVE_SYMS, source: 'fallback-list' });
+  }
+  const seen = new Set();
+  return out.filter(x => (seen.has(x.symbol) ? false : (seen.add(x.symbol), true)));
+}
+
+async function probeTickerLayerSymbols() {
+  const ok = [];
+  for (let i = 0; i < TL_CANDIDATES.length; i += 6) {
+    const batch = TL_CANDIDATES.slice(i, i + 6);
+    const res2 = await Promise.all(batch.map(async sym => {
+      try {
+        const r = await Promise.race([
+          fetchTickerLayerCandles(sym, 'h1', 5),
+          new Promise(resolve => setTimeout(() => resolve([]), 4000)),
+        ]);
+        return Array.isArray(r) && r.length >= 3 ? sym : null;
+      } catch { return null; }
+    }));
+    ok.push(...res2.filter(Boolean));
+  }
+  return ok;
+}
+
+// Daftar Chart-Z: seluruh CHART_SYMBOLS (aktif & punya data) + tambahan dari Biquote yang belum ada.
+async function chartSymbolList() {
+  const cached = await cacheGet('chart_list_v19');
+  if (Array.isArray(cached) && cached.length >= CHART_SYMBOLS.length) return cached;
+  const base = CHART_SYMBOLS.map(x => ({ ...x }));
+  const seen = new Set(base.map(x => x.symbol));
+  let extra = [];
+  if (BQ_ON) {
+    extra = (await fetchBiquoteSymbols().catch(() => [])).filter(x => x && x.symbol && !seen.has(x.symbol));
+  }
+  const list = [...base, ...extra];
+  await cacheSet('chart_list_v19', list, 6 * 3600);
+  return list;
+}
+
+async function handleSymbols(res) {
+  const list = await chartSymbolList();
+  return res.status(200).json({ ok: true, symbols: toItems(list), count: list.length, source: 'chart-list-v19' });
 }
 
 // ---- mode 'drawings-get' & 'drawings-save': simpan corat-coret chart ke GitHub drawings.json
@@ -639,8 +775,9 @@ export default async function handler(req, res) {
     return res.status(200).json({ ok: true, candles: [], source: 'empty', stale: true, err: 'cooldown 15 detik setelah gagal' });
   }
 
-  let fxErr = null;
+  let fxErr = FXOPEN_ON ? null : 'FXOpen dimatikan (FXOPEN_ENABLED=0)';
   try {
+    if (!FXOPEN_ON) throw new Error('skip');
     const raw = await getBidCandles(canon, tfKey, -Math.min(lim + 5, 1000), Date.now());
     const rows = sanitize(raw);
     if (rows.length) {
@@ -649,8 +786,10 @@ export default async function handler(req, res) {
     }
     fxErr = 'FXOpen kosong (' + (raw ? raw.length : 0) + ' bar mentah)';
   } catch (err) {
-    fxErr = 'FXOpen: ' + String((err && err.message) || err).slice(0, 200);
-    console.error('[candles] fxopen gagal', canon, tfKey, fxErr);
+    if (FXOPEN_ON) {
+      fxErr = 'FXOpen: ' + String((err && err.message) || err).slice(0, 200);
+      console.error('[candles] fxopen gagal', canon, tfKey, fxErr);
+    }
   }
 
   // Fallback otomatis saat FXOpen kosong atau 503
