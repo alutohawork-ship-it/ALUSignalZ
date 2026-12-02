@@ -634,6 +634,12 @@ export default async function handler(req, res) {
     return res.status(200).json({ ok: true, candles: hit.slice(-lim), source: 'cache', stale: false });
   }
 
+  const negKey = 'neg_' + cacheKey;
+  if (await cacheGet(negKey)) {
+    return res.status(200).json({ ok: true, candles: [], source: 'empty', stale: true, err: 'cooldown 15 detik setelah gagal' });
+  }
+
+  let fxErr = null;
   try {
     const raw = await getBidCandles(canon, tfKey, -Math.min(lim + 5, 1000), Date.now());
     const rows = sanitize(raw);
@@ -641,10 +647,14 @@ export default async function handler(req, res) {
       await cacheSet(cacheKey, rows, TTL[canonInterval] || 60);
       return res.status(200).json({ ok: true, candles: rows.slice(-lim), source: 'fxopen', stale: false });
     }
-  } catch {}
+    fxErr = 'FXOpen kosong (' + (raw ? raw.length : 0) + ' bar mentah)';
+  } catch (err) {
+    fxErr = 'FXOpen: ' + String((err && err.message) || err).slice(0, 200);
+    console.error('[candles] fxopen gagal', canon, tfKey, fxErr);
+  }
 
   // Fallback otomatis saat FXOpen kosong atau 503
-  const fb = await fetchFallbackCandles(canon, tfKey, lim);
+  const fb = await fetchFallbackCandles(canon, tfKey, lim).catch(e => { console.error('[candles] fallback gagal', canon, tfKey, e && e.message); return { rows: [] }; });
   if (fb.rows.length) {
     await cacheSet(cacheKey, fb.rows, TTL[canonInterval] || 60);
     return res.status(200).json({ ok: true, candles: fb.rows.slice(-lim), source: fb.source, stale: false });
@@ -652,5 +662,7 @@ export default async function handler(req, res) {
 
   const st = stale(cacheKey, lim, 'Menampilkan data terakhir yang valid.', 15);
   if (st) return res.status(200).json(st);
-  return res.status(200).json({ ok: true, candles: [], source: 'empty', stale: true });
+  await cacheSet(negKey, 1, 15);
+  console.error('[candles] kosong', canon, tfKey, fxErr);
+  return res.status(200).json({ ok: true, candles: [], source: 'empty', stale: true, err: fxErr || 'tidak ada data' });
 }
