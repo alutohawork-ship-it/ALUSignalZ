@@ -1,9 +1,15 @@
-// bitquote-feed-fix.js — v2: Bitquote Keyless (FXOpen OFF) + 8-Pair Safe Guard + Anti-Gap Resume
+// bitquote-feed-fix.js — v3: Clean Bitquote Keyless, Anti-Squish Candles, SMC Sync & No Text Overlap
 (function () {
-  if (window.__BITQUOTE_FEED_FIX_INIT__) return;
+  if (window.__BITQUOTE_FEED_V3__) return;
+  window.__BITQUOTE_FEED_V3__ = true;
   window.__BITQUOTE_FEED_FIX_INIT__ = true;
 
-  // Tutup paksa socket FXOpen lama jika sempat terbuka
+  // 1. Hapus cache lama yang tercampur beda sesi harga (3624 vs 3664)
+  ['alu_candle_vault_bq_v1', 'alu_candle_vault_bq_v2', 'alu_candle_vault_v21', 'alu_candle_vault_v22'].forEach(k => {
+    try { localStorage.removeItem(k); } catch {}
+  });
+
+  // 2. Tutup paksa socket FXOpen lama jika sempat terbuka
   try {
     if (window.ws && typeof window.ws.close === 'function') {
       window.ws.onclose = null;
@@ -24,8 +30,9 @@
     allowKeylessPublic: true,
     providerLabel: 'BITQUOTE LIVE',
     pollIntervalMs: 1800,
-    vaultStorageKey: 'alu_candle_vault_bq_v2',
-    maxVaultBars: 250,
+    vaultStorageKey: 'alu_candle_vault_bq_v3',
+    maxVaultBars: 220,
+    maxVaultAgeMs: 15 * 60 * 1000, // Cache maksimal 15 menit agar tidak mencampur sesi lama
   };
 
   const TF_SECONDS = {
@@ -39,8 +46,22 @@
     '1d': 86400, D1: 86400,
   };
 
+  function normalizeTf(rawTf) {
+    const s = String(rawTf || '').trim();
+    const u = s.toUpperCase();
+    if (u === 'M1' || s === '1m') return '1m';
+    if (u === 'M5' || s === '5m') return '5m';
+    if (u === 'M15' || s === '15m') return '15m';
+    if (u === 'M30' || s === '30m') return '30m';
+    if (u === 'H1' || s === '1h' || s === '1H') return '1h';
+    if (u === 'H4' || s === '4h' || s === '4H') return '4h';
+    if (u === 'D1' || s === '1d' || s === '1D') return '1d';
+    return s || '1m';
+  }
+
   function getTfSec(iv) {
-    return TF_SECONDS[iv] || TF_SECONDS[String(iv || '').toUpperCase()] || 60;
+    const norm = normalizeTf(iv);
+    return TF_SECONDS[norm] || TF_SECONDS[String(iv || '').toUpperCase()] || 60;
   }
 
   function toUnixSec(rawT) {
@@ -56,7 +77,7 @@
   }
 
   // =========================================================================
-  // 1. 8 PAIR RESMI (SELARAS DENGAN markets-fix.js & chart-markets-fix.js)
+  // 3. 8 PAIR RESMI (SELARAS DENGAN markets-fix.js & chart-markets-fix.js)
   // =========================================================================
   const PAIR_LISTING = [
     { symbol: 'XAUUSD', providerSymbol: 'XAUUSD', label: 'Gold / USD', category: 'Metals', aliases: ['XAUUSD', 'GOLD', 'XAU'], min: 100, max: 50000, pip: 0.1, tv: 'OANDA:XAUUSD', h24: false },
@@ -113,13 +134,10 @@
 
   function syncAllPairsToRegistry() {
     PAIR_LISTING.forEach(ensurePairMetadata);
-    // Bersihkan KEYS dari simbol liar yang tidak punya definisi di MARKETS agar tidak melempar error .aliases
     if (Array.isArray(KEYS) && typeof MARKETS === 'object' && MARKETS) {
       for (let i = KEYS.length - 1; i >= 0; i--) {
         const k = KEYS[i];
-        if (!MARKETS[k] || !Array.isArray(MARKETS[k].aliases)) {
-          KEYS.splice(i, 1);
-        }
+        if (!MARKETS[k] || !Array.isArray(MARKETS[k].aliases)) KEYS.splice(i, 1);
       }
       PAIR_LISTING.forEach(p => {
         if (!KEYS.includes(p.symbol) && MARKETS[p.symbol]) KEYS.push(p.symbol);
@@ -129,7 +147,7 @@
   syncAllPairsToRegistry();
 
   // =========================================================================
-  // 2. VAULT CACHE & ANTI-GAP STITCHING (STABIL KELUAR-MASUK BROWSER)
+  // 4. CLEAN CANDLE SANITIZER (TANPA TITIK DATAR & TANPA OUTLIER PENGEPENG Y-AXIS)
   // =========================================================================
   function readVault() {
     try {
@@ -151,7 +169,7 @@
   }
 
   function saveSeriesToVault(sym, iv, rows) {
-    if (!Array.isArray(rows) || rows.length < 5) return;
+    if (!Array.isArray(rows) || rows.length < 10) return;
     const vault = readVault();
     vault[`${sym}:${iv}`] = { savedAt: Date.now(), rows: rows.slice(-FEED_CONFIG.maxVaultBars) };
     writeVault(vault);
@@ -160,7 +178,9 @@
   function loadSeriesFromVault(sym, iv) {
     const vault = readVault();
     const entry = vault[`${sym}:${iv}`];
-    return entry && Array.isArray(entry.rows) && entry.rows.length >= 5 ? entry : null;
+    if (!entry || !Array.isArray(entry.rows) || entry.rows.length < 10) return null;
+    if (Date.now() - Number(entry.savedAt || 0) > FEED_CONFIG.maxVaultAgeMs) return null;
+    return entry;
   }
 
   function normalizeRow(r, iv) {
@@ -172,6 +192,7 @@
     const c = Number(r.close ?? r.c ?? r[4]);
     const v = Number(r.volume ?? r.v ?? r[5] ?? 0);
     if (!t || !Number.isFinite(o) || !Number.isFinite(h) || !Number.isFinite(l) || !Number.isFinite(c)) return null;
+    if (o <= 0 || h <= 0 || l <= 0 || c <= 0) return null;
     return {
       time: t, t,
       open: o, o,
@@ -182,51 +203,103 @@
     };
   }
 
-  function mergeAndStitchCandles(existingRows, incomingRows, iv) {
-    const step = getTfSec(iv);
+  // Bersihkan & urutkan data candle tanpa menyisipkan bar datar palsu (O=H=L=C)
+  function sanitizeServerCandles(incomingRows, iv) {
     const map = new Map();
-    (existingRows || []).forEach(r => {
+    (incomingRows || []).forEach(r => {
       const nr = normalizeRow(r, iv);
       if (nr) map.set(nr.time, nr);
     });
-    (incomingRows || []).forEach(r => {
-      const nr = normalizeRow(r, iv);
-      if (!nr) return;
-      const prev = map.get(nr.time);
-      if (prev && nr.time === Math.max(...map.keys())) {
-        nr.high = nr.h = Math.max(nr.high, prev.high);
-        nr.low = nr.l = Math.min(nr.low, prev.low);
-      }
-      map.set(nr.time, nr);
-    });
 
     const sorted = Array.from(map.values()).sort((a, b) => a.time - b.time);
-    if (sorted.length < 2) return sorted;
+    if (sorted.length < 5) return sorted;
 
-    const stitched = [sorted[0]];
-    for (let i = 1; i < sorted.length; i++) {
-      const prev = stitched[stitched.length - 1];
-      const curr = sorted[i];
-      const diffBars = Math.round((curr.time - prev.time) / step);
-      if (diffBars > 1 && diffBars <= 12) {
-        for (let b = 1; b < diffBars; b++) {
-          const fillT = prev.time + b * step;
-          const px = prev.close;
-          stitched.push({ time: fillT, t: fillT, open: px, o: px, high: px, h: px, low: px, l: px, close: px, c: px, volume: 0, v: 0 });
-        }
+    // Hitung median close dari 40 bar terakhir untuk membuang bar nyasar beda sesi (misal 3624 vs 3664)
+    const sample = sorted.slice(-40).map(b => b.close).sort((a, b) => a - b);
+    const median = sample[Math.floor(sample.length / 2)];
+    const maxDev = median * 0.025; // Toleransi maksimal 2.5% dari harga terkini
+
+    const filtered = sorted.filter(b => Math.abs(b.close - median) <= maxDev);
+    const clean = (filtered.length >= 10 ? filtered : sorted).slice(-350);
+
+    // Rapikan sambungan open antar candle yang berurutan agar body rapi
+    const step = getTfSec(iv);
+    for (let i = 1; i < clean.length; i++) {
+      const prev = clean[i - 1];
+      const curr = clean[i];
+      if (curr.time - prev.time === step && curr.open === curr.close && curr.high === curr.low) {
+        curr.open = curr.o = prev.close;
+        curr.high = curr.h = Math.max(curr.open, curr.close, curr.high);
+        curr.low = curr.l = Math.min(curr.open, curr.close, curr.low);
       }
-      stitched.push(curr);
     }
-    return stitched.slice(-600);
+    return clean;
   }
 
-  function triggerChartRedraw() {
+  // =========================================================================
+  // 5. PERBAIKAN OVERLAP TEKS CANVAS ('BiLIVE3,664.20') & REDRAW ALL CHARTS
+  // =========================================================================
+  function patchCanvasTextOverlap() {
+    if (CanvasRenderingContext2D.prototype.__bqTextPatched) return;
+    const origFillText = CanvasRenderingContext2D.prototype.fillText;
+    CanvasRenderingContext2D.prototype.fillText = function (text, x, y, maxWidth) {
+      const str = String(text ?? '');
+      // Cegah badge 'LIVE · 3,664.20' menimpa tulisan 'SMC · XAUUSD ... Bitquote' di kiri atas canvas
+      if (/^LIVE\s*[·•]\s*[\d.,]+/i.test(str) && y < 28 && x > 40 && x < 280 && this.canvas) {
+        this.save();
+        this.textAlign = 'right';
+        origFillText.call(this, str, this.canvas.width - 10, y);
+        this.restore();
+        return;
+      }
+      return maxWidth !== undefined
+        ? origFillText.call(this, text, x, y, maxWidth)
+        : origFillText.call(this, text, x, y);
+    };
+    CanvasRenderingContext2D.prototype.__bqTextPatched = true;
+  }
+  patchCanvasTextOverlap();
+
+  function triggerAllChartsRedraw() {
     try {
       if (typeof draw === 'function') draw();
+      if (typeof drawLiveMap === 'function') drawLiveMap();
+      if (typeof renderLiveMap === 'function') renderLiveMap();
+      if (typeof drawSmc === 'function') drawSmc();
+      if (typeof renderSmc === 'function') renderSmc();
       if (typeof renderChart === 'function') renderChart();
       if (typeof window.luxRefreshChart === 'function') window.luxRefreshChart();
     } catch {}
   }
+
+  // Sinkronisasi klik tombol timeframe pada Live Map & SMC Card (1m, 5m, 15m, 1H, 4H)
+  function bindTimeframeSyncButtons() {
+    if (document.__bqTfSyncBound) return;
+    document.__bqTfSyncBound = true;
+
+    document.addEventListener('click', ev => {
+      const btn = ev.target.closest('button');
+      if (!btn) return;
+      const label = btn.textContent.trim();
+      if (!/^(1m|5m|15m|30m|1H|4H|1h|4h|M1|M5|M15|M30|H1|H4)$/.test(label)) return;
+
+      const normIv = normalizeTf(label);
+      const curMarket = typeof market !== 'undefined' ? market : 'XAUUSD';
+
+      // Sinkronkan semua variabel timeframe global yang dipakai live-map-smc-fix.js
+      try {
+        if (typeof window.smcTf !== 'undefined') window.smcTf = normIv;
+        if (typeof window.smcInterval !== 'undefined') window.smcInterval = normIv;
+        if (typeof window.liveMapTf !== 'undefined') window.liveMapTf = normIv;
+        if (typeof window.liveTf !== 'undefined') window.liveTf = normIv;
+      } catch {}
+
+      bitquoteFetchSeries(curMarket, normIv, false).then(() => {
+        triggerAllChartsRedraw();
+      });
+    }, true);
+  }
+  bindTimeframeSyncButtons();
 
   function hydrateAllCachedSeries() {
     if (typeof ser !== 'function') return;
@@ -247,7 +320,7 @@
   }
 
   // =========================================================================
-  // 3. API CALLER & ANTI-FLICKER BADGE
+  // 6. API CALLER & ANTI-FLICKER BADGE
   // =========================================================================
   let lastBadgeKey = '';
   function setStableBadge(text, color) {
@@ -297,7 +370,7 @@
   }
 
   // =========================================================================
-  // 4. GAP GUARD & LIVE POLLER BITQUOTE KEYLESS
+  // 7. LIVE QUOTE GUARD (CEGAH LONJAKAN OUTLIER & GAP CANDLE)
   // =========================================================================
   let isResumingBackfill = false;
   let livePollTimer = null;
@@ -306,7 +379,8 @@
   const backfillCooldown = new Map();
 
   function getActiveTf() {
-    return (typeof tf !== 'undefined' && tf) || (typeof interval !== 'undefined' && interval) || '1m';
+    const raw = (typeof tf !== 'undefined' && tf) || (typeof interval !== 'undefined' && interval) || '1m';
+    return normalizeTf(raw);
   }
 
   function hasUnfilledGap(sym, iv) {
@@ -323,11 +397,11 @@
     const key = `${sym}:${iv}`;
     if (Date.now() - (backfillCooldown.get(key) || 0) < 4000) return;
     backfillCooldown.set(key, Date.now());
-    bitquoteFetchSeries(sym, iv, true).then(() => triggerChartRedraw());
+    bitquoteFetchSeries(sym, iv, true).then(() => triggerAllChartsRedraw());
   }
 
   function wrapQuoteHandler() {
-    if (typeof window.onQuote === 'function' && !window.onQuote.__bqWrapped) {
+    if (typeof window.onQuote === 'function' && !window.onQuote.__bqV3Wrapped) {
       const origOnQuote = window.onQuote;
       const wrapped = function (q) {
         try {
@@ -336,19 +410,32 @@
           if (!sym || !VALID_SYMBOLS.has(sym)) return;
           if (typeof MARKETS === 'object' && MARKETS && !MARKETS[sym]) return;
 
+          const px = Number(q.price ?? q.bid ?? q.ask);
+          if (!Number.isFinite(px) || px <= 0) return;
+
           const curMarket = typeof market !== 'undefined' ? market : 'XAUUSD';
           const curIv = getActiveTf();
 
+          // Tolak tick nyasar jika berbeda > 2% dari close candle terakhir & paksa refresh candle
+          if (typeof ser === 'function') {
+            const s = ser(sym, curIv);
+            if (s && Array.isArray(s.rows) && s.rows.length) {
+              const lastClose = Number(s.rows[s.rows.length - 1].close);
+              if (lastClose > 0 && Math.abs(px - lastClose) / lastClose > 0.02) {
+                if (sym === curMarket) triggerSafeBackfill(sym, curIv);
+                return;
+              }
+            }
+          }
+
           if (sym === curMarket && (isResumingBackfill || hasUnfilledGap(sym, curIv))) {
             triggerSafeBackfill(sym, curIv);
-            if (typeof lastPx === 'object' && lastPx) {
-              const px = Number(q.price ?? q.bid ?? q.ask);
-              if (Number.isFinite(px) && px > 0) lastPx[sym] = px;
-            }
+            if (typeof lastPx === 'object' && lastPx) lastPx[sym] = px;
             return;
           }
 
-          const res = origOnQuote.call(this, Object.assign({}, q, { symbol: sym }));
+          const res = origOnQuote.call(this, Object.assign({}, q, { symbol: sym, price: px }));
+
           if (typeof ser === 'function' && sym === curMarket) {
             const s = ser(sym, curIv);
             if (s && Array.isArray(s.rows) && s.rows.length >= 10) {
@@ -360,7 +447,7 @@
           console.warn('[Bitquote] Quote skipped:', err);
         }
       };
-      wrapped.__bqWrapped = true;
+      wrapped.__bqV3Wrapped = true;
       window.onQuote = wrapped;
     }
   }
@@ -421,13 +508,17 @@
     hiddenAt = 0;
     const curMarket = typeof market !== 'undefined' ? market : 'XAUUSD';
     const curIv = getActiveTf();
+    const smcTfVal = normalizeTf(window.smcTf || window.smcInterval || '5m');
 
     if (awayMs >= 2000 || hasUnfilledGap(curMarket, curIv)) {
       isResumingBackfill = true;
       setStableBadge('SYNC CANDLE...', 'yellow');
       try {
         await bitquoteFetchSeries(curMarket, curIv, true);
-        triggerChartRedraw();
+        if (smcTfVal !== curIv) {
+          await bitquoteFetchSeries(curMarket, smcTfVal, true);
+        }
+        triggerAllChartsRedraw();
       } finally {
         isResumingBackfill = false;
       }
@@ -441,6 +532,7 @@
     bitquote: 'Bitquote',
     biquote: 'Bitquote',
     'bitquote-public': 'Bitquote Public',
+    'biquote-fallback': 'Bitquote',
     binance: 'Binance Public',
     'binance-fallback': 'Binance Public',
     'tickerlayer-fallback': 'TickerLayer',
@@ -449,47 +541,46 @@
   };
 
   function bitquoteFetchSeries(k, iv, force) {
+    const normIv = normalizeTf(iv);
     if (!k || k === 'VISION' || !VALID_SYMBOLS.has(k) || typeof ser !== 'function') return Promise.resolve();
-    const s = ser(k, iv);
+    const s = ser(k, normIv);
     if (s.p) return s.p;
 
-    const effectiveForce = Boolean(force || hasUnfilledGap(k, iv));
+    const effectiveForce = Boolean(force || hasUnfilledGap(k, normIv));
     const now = Date.now();
-    const ttl = (typeof CANDLE_TTL !== 'undefined' ? CANDLE_TTL[iv] : 60000) * (k === market ? 1 : 3);
+    const ttl = (typeof CANDLE_TTL !== 'undefined' ? CANDLE_TTL[normIv] : 60000) * (k === market ? 1 : 3);
     if (!effectiveForce && s.at && now - s.at < ttl) return Promise.resolve();
     if (!effectiveForce && now < s.retryAt) return Promise.resolve();
     if (!getEmail() && !FEED_CONFIG.allowKeylessPublic) return Promise.resolve();
 
     s.p = (async () => {
       try {
-        const limit = iv === '1m'
-          ? (typeof CANDLE_LIMIT_1M !== 'undefined' ? CANDLE_LIMIT_1M : 1000)
-          : (typeof CANDLE_LIMIT !== 'undefined' ? CANDLE_LIMIT : 300);
-
+        const limit = normIv === '1m' ? 300 : 250;
         const r = await callCandlesApi({
           mode: 'candles',
           allowAnySymbol: true,
           symbol: k,
           providerSymbol: getProviderSymbol(k),
-          interval: iv,
+          interval: normIv,
           limit,
         });
 
         const incoming = typeof parseCandles === 'function' ? parseCandles(r) : [];
         if (incoming.length >= 10) {
-          const merged = mergeAndStitchCandles(s.rows, incoming, iv);
-          s.rows = merged;
+          // Ganti array secara bersih (JANGAN gabung dengan cache lama yang beda level harga)
+          const clean = sanitizeServerCandles(incoming, normIv);
+          s.rows = clean;
           s.at = Date.now();
           s.ver = (s.ver || 0) + 1;
           s.err = '';
           s.errLog = '';
           s.retryAt = 0;
           const rawSrc = String(r.data?.source || '').toLowerCase();
-          s.srcName = rawSrc.includes('fxopen') ? 'Bitquote' : (SOURCE_LABELS[rawSrc] || r.data?.source || 'Bitquote');
-          saveSeriesToVault(k, iv, merged);
+          s.srcName = rawSrc.includes('fxopen') ? 'Bitquote' : (SOURCE_LABELS[rawSrc] || 'Bitquote');
+          saveSeriesToVault(k, normIv, clean);
         } else {
           s.retryAt = Date.now() + 15000;
-          if (typeof fetchExt === 'function') await fetchExt(k, iv);
+          if (typeof fetchExt === 'function') await fetchExt(k, normIv);
         }
       } catch (err) {
         console.warn('[Bitquote] Fetch series error:', err);
@@ -505,7 +596,7 @@
   function bitquoteSrcOf(k, iv) {
     if (k === 'VISION') return 'Vision AI';
     if (typeof ser !== 'function') return 'Bitquote';
-    const s = ser(k, iv);
+    const s = ser(k, normalizeTf(iv));
     if (s.rows && s.rows.length >= 10) return s.srcName || 'Bitquote';
     if (s.ext && s.ext.length) return 'Public ' + (s.extSym || '');
     return 'Bitquote';
@@ -536,7 +627,7 @@
   enforceFeedOwnership();
 
   // =========================================================================
-  // 5. PUBLIC API UNTUK UI, PAIR LISTING, & CHART-Z
+  // 8. PUBLIC API UNTUK UI, PAIR LISTING, & CHART-Z
   // =========================================================================
   window.AluMiddleware = {
     getConfig: () => Object.assign({}, FEED_CONFIG),
@@ -555,13 +646,13 @@
     getTrackedPairs: () => activeSymbols.slice(),
     getLiveQuotes: (symbols = activeSymbols) =>
       callCandlesApi({ mode: 'live', symbols, providerSymbols: symbols.map(getProviderSymbol) }),
-    getCandles: (symbol, interval = '15m', limit = 300) =>
+    getCandles: (symbol, interval = '15m', limit = 250) =>
       callCandlesApi({
         mode: 'candles',
         allowAnySymbol: true,
         symbol,
         providerSymbol: getProviderSymbol(symbol),
-        interval,
+        interval: normalizeTf(interval),
         limit,
       }),
     getSymbols: () => callCandlesApi({ mode: 'symbols' }),
