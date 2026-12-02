@@ -1,4 +1,4 @@
-// api/candles.js — v13 (FXOpen TickTrader REST + WS Auth + 685 Symbols + GitHub Drawings Sync)
+// api/candles.js — v14 (FXOpen TickTrader REST + Multi-Source Auto-Fallback + WS Auth + GitHub Drawings Sync)
 // Tetap 1 serverless function (aman untuk limit 12 file Vercel Hobby).
 import { checkAccess } from '../lib/access.js';
 import {
@@ -48,8 +48,13 @@ const KV_URL = (process.env.KV_REST_API_URL || process.env.UPSTASH_REDIS_REST_UR
 const KV_TOKEN = process.env.KV_REST_API_TOKEN || process.env.UPSTASH_REDIS_REST_TOKEN || '';
 const kvOn = !!(KV_URL && KV_TOKEN);
 
+const TL_BASE = 'https://api.tickerlayer.com';
+const TL_KEYS = ['TICKERLAYER_API_KEY', ...Array.from({ length: 19 }, (_, i) => 'TICKERLAYER_API_KEY_' + (i + 1))]
+  .map(n => process.env[n] || '')
+  .filter(Boolean);
+
 const GH_TOKEN = process.env.GITHUB_TOKEN || '';
-const GH_REPO = (process.env.GITHUB_REPO || '').trim(); // format: username/repo
+const GH_REPO = (process.env.GITHUB_REPO || '').trim();
 const GH_BRANCH = (process.env.GITHUB_BRANCH || 'main').trim();
 const GH_DRAWINGS_PATH = (process.env.GITHUB_DRAWINGS_PATH || 'drawings.json').replace(/^\/+/, '');
 
@@ -129,23 +134,200 @@ const ACCESS_MSG = {
   trialLimit: { status: 403, msg: 'Batas trial habis.' },
 };
 
+// ---- FALLBACK DATA ENGINE (TickerLayer + Binance + Yahoo Finance) ----
+const TL_SPAN = {
+  m1: [1, 'minute', 1], m5: [5, 'minute', 5], m15: [15, 'minute', 15],
+  m30: [30, 'minute', 30], h1: [1, 'hour', 60], h4: [4, 'hour', 240], d1: [1, 'day', 1440],
+};
+const YAHOO_SYM = {
+  XAUUSD: ['XAUUSD=X', 'GC=F'],
+  XAGUSD: ['XAGUSD=X', 'SI=F'],
+  BTCUSD: ['BTC-USD'],
+  ETHUSD: ['ETH-USD'],
+  EURUSD: ['EURUSD=X'],
+  GBPUSD: ['GBPUSD=X'],
+  USDJPY: ['USDJPY=X'],
+  GBPJPY: ['GBPJPY=X'],
+};
+const BINANCE_SYM = { BTCUSD: 'BTCUSDT', ETHUSD: 'ETHUSDT', SOLUSD: 'SOLUSDT', XRPUSD: 'XRPUSDT', BNBUSD: 'BNBUSDT' };
+const SPREAD_HALF = { XAUUSD: 0.15, XAGUSD: 0.015, BTCUSD: 12, ETHUSD: 1.2, GBPJPY: 0.015, USDJPY: 0.01, EURUSD: 0.00008, GBPUSD: 0.0001 };
+
+async function fetchJsonSafe(url, headers = {}, ms = 4500) {
+  try {
+    const r = await fetch(url, { headers, signal: AbortSignal.timeout(ms) });
+    if (!r.ok) return null;
+    return await r.json();
+  } catch {
+    return null;
+  }
+}
+
+async function fetchTickerLayerCandles(sym, tfKey, need) {
+  const sp = TL_SPAN[tfKey];
+  if (!sp || !TL_KEYS.length) return [];
+  const group = (sym === 'XAUUSD' || sym === 'XAGUSD') ? 'commodities'
+    : (['BTCUSD', 'ETHUSD', 'SOLUSD', 'XRPUSD', 'BNBUSD'].includes(sym) ? 'crypto' : 'forex');
+  const now = Date.now();
+  const win = Math.max(need * 1.4 * sp[2] * 6e4, 6048e5) + 864e5;
+  const from = new Date(now - win).toISOString().slice(0, 10);
+  const to = new Date(now + 864e5).toISOString().slice(0, 10);
+  const url = `${TL_BASE}/${group}/agg/${sym}/${sp[0]}/${sp[1]}/${from}/${to}?sort=desc&limit=${Math.min(1000, need + 10)}`;
+
+  for (const k of TL_KEYS.slice(0, 3)) {
+    const d = await fetchJsonSafe(url, { 'x-api-key': k }, 5000);
+    const arr = Array.isArray(d) ? d : (d && d.results) || [];
+    if (arr.length) {
+      return sanitize(
+        arr.map(c => ({
+          t: Number(c.t ?? c.time),
+          o: Number(c.o ?? c.open),
+          h: Number(c.h ?? c.high),
+          l: Number(c.l ?? c.low),
+          c: Number(c.c ?? c.close),
+        })).sort((a, b) => a.t - b.t)
+      ).slice(-need);
+    }
+  }
+  return [];
+}
+
+async function fetchBinanceCandles(sym, tfKey, need) {
+  const bSym = BINANCE_SYM[sym];
+  if (!bSym) return [];
+  const ivMap = { m1: '1m', m5: '5m', m15: '15m', m30: '30m', h1: '1h', h4: '4h', d1: '1d' };
+  const iv = ivMap[tfKey];
+  if (!iv) return [];
+  const rows = await fetchJsonSafe(`https://api.binance.com/api/v3/klines?symbol=${bSym}&interval=${iv}&limit=${Math.min(500, need)}`, {}, 4500);
+  if (!Array.isArray(rows) || !rows.length) return [];
+  return sanitize(rows.map(k => ({
+    t: Number(k[0]),
+    o: Number(k[1]),
+    h: Number(k[2]),
+    l: Number(k[3]),
+    c: Number(k[4]),
+  }))).slice(-need);
+}
+
+async function fetchYahooCandles(sym, tfKey, need) {
+  const candidates = YAHOO_SYM[sym] || [`${sym}=X`];
+  const is4h = tfKey === 'h4';
+  const yIv = is4h ? '1h' : ({ m1: '1m', m5: '5m', m15: '15m', m30: '30m', h1: '1h', d1: '1d' }[tfKey] || '15m');
+  const yRange = tfKey === 'm1' ? '2d' : (['m5', 'm15', 'm30'].includes(tfKey) ? '7d' : (tfKey === 'd1' ? '1y' : '1mo'));
+
+  for (const ySym of candidates) {
+    const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(ySym)}?interval=${yIv}&range=${yRange}`;
+    const d = await fetchJsonSafe(url, { 'User-Agent': 'Mozilla/5.0' }, 5000);
+    const res0 = d && d.chart && d.chart.result && d.chart.result[0];
+    const ts = res0 && res0.timestamp;
+    const q = res0 && res0.indicators && res0.indicators.quote && res0.indicators.quote[0];
+    if (!Array.isArray(ts) || !q || !Array.isArray(q.close)) continue;
+
+    let bars = [];
+    for (let i = 0; i < ts.length; i++) {
+      const o = Number(q.open[i]), h = Number(q.high[i]), l = Number(q.low[i]), c = Number(q.close[i]);
+      if ([o, h, l, c].every(v => Number.isFinite(v) && v > 0)) {
+        bars.push({ t: Number(ts[i]) * 1000, o, h, l, c });
+      }
+    }
+    bars = sanitize(bars);
+    if (!bars.length) continue;
+
+    if (is4h) {
+      const bucketMs = 4 * 3600 * 1000;
+      const agg = new Map();
+      for (const b of bars) {
+        const bt = Math.floor(b.t / bucketMs) * bucketMs;
+        const prev = agg.get(bt);
+        if (!prev) agg.set(bt, { t: bt, o: b.o, h: b.h, l: b.l, c: b.c });
+        else {
+          prev.h = Math.max(prev.h, b.h);
+          prev.l = Math.min(prev.l, b.l);
+          prev.c = b.c;
+        }
+      }
+      bars = Array.from(agg.values());
+    }
+    if (bars.length) return bars.slice(-need);
+  }
+  return [];
+}
+
+async function fetchFallbackCandles(sym, tfKey, need) {
+  const bRows = await fetchBinanceCandles(sym, tfKey, need);
+  if (bRows.length >= 10) return { rows: bRows, source: 'binance-fallback' };
+
+  const tlRows = await fetchTickerLayerCandles(sym, tfKey, need);
+  if (tlRows.length >= 10) return { rows: tlRows, source: 'tickerlayer-fallback' };
+
+  const yRows = await fetchYahooCandles(sym, tfKey, need);
+  if (yRows.length) return { rows: yRows, source: 'yahoo-fallback' };
+
+  return { rows: bRows.length ? bRows : tlRows, source: 'fallback-partial' };
+}
+
+async function fetchFallbackLiveSnapshot(syms) {
+  const now = Date.now();
+  const out = [];
+
+  await Promise.all(syms.map(async sym => {
+    let mid = null;
+
+    if (BINANCE_SYM[sym]) {
+      const bt = await fetchJsonSafe(`https://api.binance.com/api/v3/ticker/bookTicker?symbol=${BINANCE_SYM[sym]}`, {}, 3500);
+      const bid = Number(bt && bt.bidPrice), ask = Number(bt && bt.askPrice);
+      if (Number.isFinite(bid) && bid > 0) {
+        out.push({ symbol: sym, bid, ask: Number.isFinite(ask) && ask > 0 ? ask : bid, t: now });
+        return;
+      }
+    }
+
+    const tl = await fetchTickerLayerCandles(sym, 'm1', 2);
+    if (tl.length && tl[tl.length - 1].c > 0) {
+      mid = tl[tl.length - 1].c;
+    } else {
+      const candidates = YAHOO_SYM[sym] || [`${sym}=X`];
+      for (const ySym of candidates) {
+        const yd = await fetchJsonSafe(`https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(ySym)}?interval=1m&range=1d`, { 'User-Agent': 'Mozilla/5.0' }, 4000);
+        const metaPx = Number(yd?.chart?.result?.[0]?.meta?.regularMarketPrice);
+        if (Number.isFinite(metaPx) && metaPx > 0) { mid = metaPx; break; }
+      }
+    }
+
+    if (Number.isFinite(mid) && mid > 0) {
+      const half = SPREAD_HALF[sym] ?? mid * 0.0001;
+      out.push({ symbol: sym, bid: Number((mid - half).toFixed(5)), ask: Number((mid + half).toFixed(5)), t: now });
+    }
+  }));
+
+  return out;
+}
+
 // ---- mode 'live': snapshot bid untuk Signal (8 pair) + fallback Chart (685 pair)
-const LIVE_TTL_MS = 1000;
+const LIVE_TTL_MS = 1500;
 const LIVE_SYMS = ['XAUUSD', 'BTCUSD', ...ADDED_PAIRS];
 const LIVE_ALIAS = { ...SYMBOL_ALIAS };
-let liveSnap = { exp: 0, rows: [], at: 0 };
+let liveSnap = { exp: 0, rows: [], at: 0, source: 'fxopen' };
 let liveInflight = null;
-const extraLiveCache = new Map(); // sym -> { exp, row, at }
+const extraLiveCache = new Map();
 
 async function liveFresh() {
-  if (Date.now() < liveSnap.exp) return liveSnap;
+  if (Date.now() < liveSnap.exp && liveSnap.rows.length) return liveSnap;
   if (!liveInflight) {
-    liveInflight = getBidSnapshot(LIVE_SYMS)
-      .then(rows => {
-        if (rows.length) liveSnap = { exp: Date.now() + LIVE_TTL_MS, rows, at: Date.now() };
-        return liveSnap;
-      })
-      .finally(() => { liveInflight = null; });
+    liveInflight = (async () => {
+      try {
+        const rows = await getBidSnapshot(LIVE_SYMS);
+        if (Array.isArray(rows) && rows.length) {
+          liveSnap = { exp: Date.now() + LIVE_TTL_MS, rows, at: Date.now(), source: 'fxopen' };
+          return liveSnap;
+        }
+      } catch {}
+
+      const fbRows = await fetchFallbackLiveSnapshot(LIVE_SYMS);
+      if (fbRows.length) {
+        liveSnap = { exp: Date.now() + 2500, rows: fbRows, at: Date.now(), source: 'fallback-live' };
+      }
+      return liveSnap;
+    })().finally(() => { liveInflight = null; });
   }
   return liveInflight;
 }
@@ -178,11 +360,13 @@ async function handleLive(body, res) {
   try {
     const quotes = [];
     let latestAt = Date.now();
+    let src = 'fxopen';
 
     if (signalKeys.size) {
       const s = await liveFresh();
       quotes.push(...liveQuotes(s.rows, signalKeys));
       latestAt = s.at || latestAt;
+      src = s.source || src;
     }
 
     if (extraSyms.length) {
@@ -193,35 +377,48 @@ async function handleLive(body, res) {
         else toFetch.push(sym);
       }
       if (toFetch.length) {
-        const rows = await getBidSnapshot(toFetch);
+        let rows = [];
+        try { rows = await getBidSnapshot(toFetch); } catch {}
+        if (!rows.length) rows = await fetchFallbackLiveSnapshot(toFetch);
         for (const r of rows) {
           const item = { symbol: r.symbol, bid: r.bid, ask: r.ask, price: r.bid, t: r.t };
-          extraLiveCache.set(r.symbol, { exp: Date.now() + 1000, row: item, at: Date.now() });
+          extraLiveCache.set(r.symbol, { exp: Date.now() + 1500, row: item, at: Date.now() });
           quotes.push(item);
         }
       }
     }
 
-    return res.status(200).json({
-      ok: true,
-      quotes,
-      at: latestAt,
-      stale: Date.now() - latestAt > 5000,
-    });
-  } catch (err) {
-    const rate = /HTTP 429/.test(String(err.message || ''));
+    if (quotes.length) {
+      return res.status(200).json({
+        ok: true,
+        quotes,
+        source: src,
+        at: latestAt,
+        stale: Date.now() - latestAt > 10000,
+      });
+    }
+
     if (liveSnap.rows.length && signalKeys.size) {
       return res.status(200).json({
         ok: true,
         stale: true,
-        retryInSec: rate ? 5 : 2,
+        source: 'stale-live',
         quotes: liveQuotes(liveSnap.rows, signalKeys),
         at: liveSnap.at,
       });
     }
-    return res.status(rate ? 429 : 503).json({
-      error: rate ? 'Batas request FXOpen tercapai' : 'Upstream FXOpen tidak tersedia',
-    });
+
+    return res.status(503).json({ error: 'Upstream harga sementara tidak tersedia' });
+  } catch (err) {
+    if (liveSnap.rows.length && signalKeys.size) {
+      return res.status(200).json({
+        ok: true,
+        stale: true,
+        quotes: liveQuotes(liveSnap.rows, signalKeys),
+        at: liveSnap.at,
+      });
+    }
+    return res.status(503).json({ error: 'Upstream harga sementara tidak tersedia' });
   }
 }
 
@@ -231,7 +428,7 @@ function handleWsAuth(res) {
     const auth = signWsAuth();
     return res.status(200).json({ ok: true, ...auth });
   } catch (err) {
-    return res.status(503).json({ ok: false, error: String(err.message || err) });
+    return res.status(200).json({ ok: false, fallbackPoll: true, error: String(err.message || err) });
   }
 }
 
@@ -251,14 +448,10 @@ async function handleSymbols(res) {
     if (list.length) {
       symbolsMem = { exp: Date.now() + 6 * 3600 * 1000, list };
       await cacheSet('fxopen_all_symbols_v1', list, 6 * 3600);
+      return res.status(200).json({ ok: true, symbols: list, source: 'fxopen' });
     }
-    return res.status(200).json({ ok: true, symbols: list, source: 'fxopen' });
-  } catch (err) {
-    if (symbolsMem.list.length) {
-      return res.status(200).json({ ok: true, symbols: symbolsMem.list, source: 'stale' });
-    }
-    return res.status(503).json({ ok: false, error: String(err.message || err) });
-  }
+  } catch {}
+  return res.status(200).json({ ok: true, symbols: symbolsMem.list.length ? symbolsMem.list : LIVE_SYMS, source: 'fallback-list' });
 }
 
 // ---- mode 'drawings-get' & 'drawings-save': simpan corat-coret chart ke GitHub drawings.json
@@ -433,7 +626,7 @@ export default async function handler(req, res) {
 
   const canonInterval = TF_CANON[tfKey] || '15m';
   const lim = Math.min(Math.max(parseInt(limit, 10) || 200, 10), 1000);
-  const cacheKey = `candles_fx_v13_${canon}_${canonInterval}`;
+  const cacheKey = `candles_fx_v14_${canon}_${canonInterval}`;
   const minOk = Math.min(lim, 60);
 
   const hit = await cacheGet(cacheKey);
@@ -444,25 +637,20 @@ export default async function handler(req, res) {
   try {
     const raw = await getBidCandles(canon, tfKey, -Math.min(lim + 5, 1000), Date.now());
     const rows = sanitize(raw);
-    if (!rows.length) {
-      const st = stale(cacheKey, lim, 'FXOpen mengembalikan data kosong. Menampilkan data terakhir yang valid.', 20);
-      if (st) return res.status(200).json(st);
-      return res.status(200).json({ ok: true, candles: [], source: 'fxopen-empty', stale: true });
+    if (rows.length) {
+      await cacheSet(cacheKey, rows, TTL[canonInterval] || 60);
+      return res.status(200).json({ ok: true, candles: rows.slice(-lim), source: 'fxopen', stale: false });
     }
-    await cacheSet(cacheKey, rows, TTL[canonInterval] || 60);
-    return res.status(200).json({ ok: true, candles: rows.slice(-lim), source: 'fxopen', stale: false });
-  } catch (err) {
-    const msg = String(err.message || '');
-    const isRate = /HTTP 429/.test(msg);
-    const reason = isRate
-      ? 'Batas request FXOpen tercapai (429). Menampilkan data terakhir yang valid.'
-      : 'Upstream FXOpen bermasalah. Menampilkan data terakhir yang valid.';
-    const st = stale(cacheKey, lim, reason, isRate ? 10 : 20);
-    if (st) return res.status(200).json(st);
-    const status = isRate ? 429 : 503;
-    return res.status(status).json({
-      error: isRate ? 'Batas request FXOpen tercapai' : 'Upstream FXOpen tidak tersedia',
-      detail: msg,
-    });
+  } catch {}
+
+  // Fallback otomatis saat FXOpen kosong atau 503
+  const fb = await fetchFallbackCandles(canon, tfKey, lim);
+  if (fb.rows.length) {
+    await cacheSet(cacheKey, fb.rows, TTL[canonInterval] || 60);
+    return res.status(200).json({ ok: true, candles: fb.rows.slice(-lim), source: fb.source, stale: false });
   }
+
+  const st = stale(cacheKey, lim, 'Menampilkan data terakhir yang valid.', 15);
+  if (st) return res.status(200).json(st);
+  return res.status(200).json({ ok: true, candles: [], source: 'empty', stale: true });
 }
