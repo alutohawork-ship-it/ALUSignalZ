@@ -1,4 +1,4 @@
-// functions/api/generate.js — v238 (Cloudflare Pages Functions — Vision: claude-opus-5.5)
+// functions/api/generate.js — v238 (Cloudflare Pages Functions — AI & Vision: claude-opus-5.5)
 import { checkAccess, markTrialBotUsed } from '../../lib/access.js';
 import { planBot } from '../../lib/bot-ict.js';
 import { runBotSma as runBotFlex } from '../../lib/bot_3candle.js';
@@ -14,7 +14,7 @@ import { renderSignalChart } from '../../lib/chart-render.js';
 
 const VERSION = 'v238-cf';
 const TL_BASE = 'https://api.tickerlayer.com';
-const DEFAULT_VISION_MODEL = 'claude-opus-5.5';
+const DEFAULT_MODEL = 'claude-opus-5.5';
 
 // Pembaca Environment Dinamis untuk Cloudflare context.env
 function getEnv(name, fallback = '') {
@@ -26,20 +26,22 @@ function getEnv(name, fallback = '') {
 
 function getRuntimeCfg() {
   const hybrid = getEnv('HYBRID_VISION', '1') !== '0';
-  const aiBase = (getEnv('QWEN_BASE_URL') || getEnv('OPENAI_BASE_URL') || 'https://api.gutsai.id/v1').replace(/\/+$/, '');
+  const aiBase = (getEnv('QWEN_BASE_URL') || getEnv('VISION_BASE_URL') || getEnv('OPENAI_BASE_URL') || 'https://api.gutsai.id/v1').replace(/\/+$/, '');
   const aiKeys = [
     getEnv('QWEN_MANUAL_API_KEY'),
     getEnv('QWEN_API_KEY'),
     getEnv('QWEN_API_KEY_2'),
+    getEnv('VISION_API_KEY'),
     getEnv('OPENAI_API_KEY'),
-  ].filter(Boolean);
+  ].filter((v, i, a) => v && a.indexOf(v) === i);
   const aiModels = [
-    getEnv('QWEN_MANUAL_MODEL', 'qwen-4-max'),
+    getEnv('QWEN_MANUAL_MODEL', DEFAULT_MODEL),
+    DEFAULT_MODEL,
     getEnv('QWEN_MODEL', 'deepseek-v4-flash'),
-  ];
+  ].filter((v, i, a) => v && a.indexOf(v) === i);
 
   const visBase = (getEnv('VISION_BASE_URL') || aiBase).replace(/\/+$/, '');
-  const visModels = [getEnv('AI_VISION_MODEL', DEFAULT_VISION_MODEL), DEFAULT_VISION_MODEL].filter((v, i, a) => v && a.indexOf(v) === i);
+  const visModels = [getEnv('AI_VISION_MODEL', DEFAULT_MODEL), DEFAULT_MODEL].filter((v, i, a) => v && a.indexOf(v) === i);
   const visKeys = [getEnv('VISION_API_KEY'), getEnv('OPENAI_API_KEY'), ...aiKeys].filter((v, i, a) => v && a.indexOf(v) === i);
 
   const tlKeys = ['TICKERLAYER_API_KEY', ...Array.from({ length: 19 }, (_, i) => 'TICKERLAYER_API_KEY_' + (i + 1))]
@@ -105,7 +107,7 @@ const cache = new Map();
 const outcomes = new Map();
 const stories = new Map();
 const visionCache = new Map();
-let lastVision = { status: 'idle', err: '', model: DEFAULT_VISION_MODEL };
+let lastVision = { status: 'idle', err: '', model: DEFAULT_MODEL };
 const isNum = v => v !== null && v !== undefined && v !== '' && Number.isFinite(Number(v));
 const num = (v, f = 0) => (isNum(v) ? Number(v) : f);
 const tsMs = t => (t < 1e12 ? t * 1000 : t);
@@ -593,7 +595,7 @@ async function aiJson(sys, obj, ms) {
   if (!aiKeys.length) return null;
   const end = Date.now() + ms;
   for (const m of aiModels) {
-    for (const k of aiKeys.slice(0, 2)) {
+    for (const k of aiKeys.slice(0, 3)) {
       const left = end - Date.now();
       if (left < 2500) return null;
       try {
@@ -615,7 +617,7 @@ async function aiJson(sys, obj, ms) {
 
 async function aiVisionImg(sys, text, dataUrl, ms) {
   const { visBase, visModels, visKeys } = getRuntimeCfg();
-  if (!visKeys.length) { lastVision = { status: 'no-key', err: 'VIS_KEY kosong', model: visModels[0] || DEFAULT_VISION_MODEL }; return null; }
+  if (!visKeys.length) { lastVision = { status: 'no-key', err: 'VIS_KEY kosong', model: visModels[0] || DEFAULT_MODEL }; return null; }
   const msgs = [
     { role: 'system', content: sys },
     { role: 'user', content: [{ type: 'text', text }, { type: 'image_url', image_url: { url: dataUrl } }] },
@@ -730,7 +732,7 @@ function guardVision(v, ctx, style, b, live, sess) {
   lastVision = { status: 'ok', err: '', model: v._model || lastVision.model };
   return {
     dir, entry, sl, ot, conv,
-    model: v._model || visModels[0] || DEFAULT_VISION_MODEL,
+    model: v._model || visModels[0] || DEFAULT_MODEL,
     setup: String(v.setup || ''),
     zoneLow: zone ? zone.lo : (isNum(v.zoneLow) ? Number(v.zoneLow) : null),
     zoneHigh: zone ? zone.hi : (isNum(v.zoneHigh) ? Number(v.zoneHigh) : null),
@@ -754,7 +756,7 @@ async function reasonManual(f) {
       L.push('• Entry: ' + f.signal + ' ' + (f.orderType === 'MARKET' ? 'NOW' : 'LIMIT') + ' @ ' + f.entry + ' — ' + (f.orderReason || ''));
       L.push('• SL: ' + f.sl + ' (' + f.riskPips + ' pip) · TP: ' + tpList);
       L.push('• Conviction: ' + f.conviction + '/100 ' + f.convictionLevel + ' · Risk ' + f.riskMultiplier + 'x · Prob ' + f.probability);
-      L.push('• ' + (en ? 'Vision AI (' + (f.visionModel || DEFAULT_VISION_MODEL) + '): ' : 'Analisa Vision (' + (f.visionModel || DEFAULT_VISION_MODEL) + '): ') + (en ? (f.vReasonEn || f.vReason) : f.vReason));
+      L.push('• ' + (en ? 'Vision AI (' + (f.visionModel || DEFAULT_MODEL) + '): ' : 'Analisa Vision (' + (f.visionModel || DEFAULT_MODEL) + '): ') + (en ? (f.vReasonEn || f.vReason) : f.vReason));
       return L.join('\n');
     };
     return { id: mk(false), en: mk(true), ai: true };
@@ -1015,7 +1017,7 @@ async function runManualCore(ctx, d, style, forcedDir = null, forceFresh = false
       }
     }
   } else if (HYBRID && !VIS_KEYS.length) {
-    lastVision = { status: 'no-key', err: 'VIS_KEY kosong', model: VIS_MODELS[0] || DEFAULT_VISION_MODEL };
+    lastVision = { status: 'no-key', err: 'VIS_KEY kosong', model: VIS_MODELS[0] || DEFAULT_MODEL };
   }
   p.visionStatus = !HYBRID ? 'disabled' : (hybrid ? 'ok' : lastVision.status);
   p.visionModel = hybrid ? hybrid.model : lastVision.model;
@@ -1092,7 +1094,7 @@ async function runManualCore(ctx, d, style, forcedDir = null, forceFresh = false
     L + ' (LTF) ' + dw(lt.dir) + ': ' + (lt.dir === 0
       ? 'belum ada pemicu'
       : (lt.dir === p.dir ? 'pemicu searah' + (lt.fresh ? ', fresh' : '') : 'pemicu berlawanan')) +
-      (lt.ev ? ' — ' + it.ev : ''),
+      (lt.ev ? ' — ' + lt.ev : ''),
   ];
   steps.push({ tf: 'Entry', text: p.orderReason, textEn: p.orderReason });
   steps.push({ tf: 'SL', text: ctx.f(p.sl) + ' (' + p.riskPips + ' pip) — ' + slReason, textEn: slReason });
@@ -1280,7 +1282,7 @@ async function handleVision(body, lang, res) {
       pair: symFb,
       decimals: decFb,
       conviction: 50,
-      _model: VIS_MODELS[0] || DEFAULT_VISION_MODEL,
+      _model: VIS_MODELS[0] || DEFAULT_MODEL,
       perImageAnalyses: ['Struktur harga di sekitar ' + vPrice.toFixed(decFb) + ' terkalibrasi otomatis.'],
       perImageAnalysesEn: ['Price structure around ' + vPrice.toFixed(decFb) + ' auto-calibrated.'],
       reason: 'Kalibrasi struktur aktif: LIMIT di area supply terdekat dengan SL terukur.',
@@ -1323,8 +1325,8 @@ async function handleVision(body, lang, res) {
   const tps = rrTargetsFor(style, risk / pip, sym, entry, pip).map(m => f(entry + dir * risk * m));
   const pi = Array.isArray(j.perImageAnalyses) ? j.perImageAnalyses.map(String) : [];
   const pe = Array.isArray(j.perImageAnalysesEn) ? j.perImageAnalysesEn.map(String) : pi;
-  const rid = '[' + sym + ' · Analisa ' + imgs.length + ' Gambar (' + (j._model || DEFAULT_VISION_MODEL) + ')]\n' + pi.map(t => '• ' + t).join('\n') + '\n\n[Setup]\n' + (j.reason || '');
-  const ren = '[' + sym + ' · ' + imgs.length + '-Image Analysis (' + (j._model || DEFAULT_VISION_MODEL) + ')]\n' + pe.map(t => '• ' + t).join('\n') + '\n\n[Setup]\n' + (j.reasonEn || j.reason || '');
+  const rid = '[' + sym + ' · Analisa ' + imgs.length + ' Gambar (' + (j._model || DEFAULT_MODEL) + ')]\n' + pi.map(t => '• ' + t).join('\n') + '\n\n[Setup]\n' + (j.reason || '');
+  const ren = '[' + sym + ' · ' + imgs.length + '-Image Analysis (' + (j._model || DEFAULT_MODEL) + ')]\n' + pe.map(t => '• ' + t).join('\n') + '\n\n[Setup]\n' + (j.reasonEn || j.reason || '');
 
   const conv = Math.max(45, Math.min(90, Math.round(Number(j.conviction) || 60)));
   const lvl = conv >= 75 ? 'HIGH' : conv >= 55 ? 'MEDIUM' : 'LOW';
@@ -1344,7 +1346,7 @@ async function handleVision(body, lang, res) {
     tpHits: [], tpHitCount: 0, maxTpHit: 0, be: false, slBe: null,
     zone: null,
     reason: lang === 'en' ? ren : rid, reasons: { id: rid, en: ren },
-    reasonSource: 'VISION_AI', aiReasoning: true, visionModel: j._model || DEFAULT_VISION_MODEL,
+    reasonSource: 'VISION_AI', aiReasoning: true, visionModel: j._model || DEFAULT_MODEL,
     createdAt: Date.now(), lastTickAt: Date.now(), filledAt: isLimit ? null : Date.now(),
     expiresAt: Date.now() + (EXPMS[style] || 18e5), source: 'VISION_AI',
   });
@@ -1459,17 +1461,17 @@ async function handleCandles(body, lang, res, isBot, email) {
 }
 
 async function handler(req, res) {
-  const { hybrid: HYBRID, visBase: VIS_BASE, visModels: VIS_MODELS, kvOn } = getRuntimeCfg();
+  const { hybrid: HYBRID, aiModels: AI_MODELS, visBase: VIS_BASE, visModels: VIS_MODELS, kvOn } = getRuntimeCfg();
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type, x-user-email');
   if (req.method === 'OPTIONS') return res.status(204).end();
-  if (req.method === 'GET') return res.status(200).json({ ok: true, version: VERSION, store: kvOn ? 'KV' : 'MEM', hybrid: HYBRID, visionBase: VIS_BASE, visionModels: VIS_MODELS });
+  if (req.method === 'GET') return res.status(200).json({ ok: true, version: VERSION, store: kvOn ? 'KV' : 'MEM', hybrid: HYBRID, aiModels: AI_MODELS, visionBase: VIS_BASE, visionModels: VIS_MODELS });
   if (req.method !== 'POST') return res.status(200).json({ ok: false, reason: 'Method not allowed' });
   try {
     let body = req.body || {};
     if (typeof body === 'string') body = JSON.parse(body);
-    if (body.probe) return res.status(200).json({ ok: true, version: VERSION, store: kvOn ? 'KV' : 'MEM', hybrid: HYBRID, visionBase: VIS_BASE, visionModels: VIS_MODELS });
+    if (body.probe) return res.status(200).json({ ok: true, version: VERSION, store: kvOn ? 'KV' : 'MEM', hybrid: HYBRID, aiModels: AI_MODELS, visionBase: VIS_BASE, visionModels: VIS_MODELS });
     const lang = body.lang === 'en' ? 'en' : 'id';
     const email = String(body.email || body.value || '').trim().toLowerCase();
     const isBot = !!(body.auto || body.bot || body.mode === 'bot' || body.source === 'bot');
@@ -1567,4 +1569,4 @@ export async function onRequest(context) {
   ]);
 
   return responsePromise;
-}
+    }
