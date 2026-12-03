@@ -1,4 +1,4 @@
-// bitquote-feed-fix.js — v5: Instant Live Bar Bridge (M1/M5/M15/H1/H4 Chart-Z), Wick Preservation & Clean SMC Header
+// bitquote-feed-fix.js — v5.1 (hemat invocation Vercel): Instant Live Bar Bridge (M1/M5/M15/H1/H4 Chart-Z), Wick Preservation & Clean SMC Header
 (function () {
   if (window.__BITQUOTE_FEED_V5__) return;
   window.__BITQUOTE_FEED_V5__ = true;
@@ -29,7 +29,7 @@
     requiresApiKey: false,
     allowKeylessPublic: true,
     providerLabel: 'BITQUOTE LIVE',
-    pollIntervalMs: 1200,
+    pollIntervalMs: 3000, // v5.1: dari 1200 ms; memangkas invocation /api/candles ~60%
     vaultStorageKey: 'alu_candle_vault_bq_v5',
     maxVaultBars: 240,
     maxVaultAgeMs: 10 * 60 * 1000,
@@ -548,7 +548,7 @@
   function triggerSafeBackfill(sym, iv) {
     const normIv = normalizeTf(iv);
     const key = `${sym}:${normIv}`;
-    if (Date.now() - (backfillCooldown.get(key) || 0) < 3000) return;
+    if (Date.now() - (backfillCooldown.get(key) || 0) < 15000) return; // v5.1: 3000 -> 15000 (cegah loop backfill saat pasar sepi/tutup)
     backfillCooldown.set(key, Date.now());
     bitquoteFetchSeries(sym, normIv, true).then(() => triggerAllChartsRedraw());
   }
@@ -719,12 +719,14 @@
     if (s.p) return s.p;
 
     const curMarket = typeof market !== 'undefined' ? market : 'XAUUSD';
-    const effectiveForce = Boolean(force || hasUnfilledGap(k, normIv));
+    const gapForce = !force && hasUnfilledGap(k, normIv);
+    const effectiveForce = Boolean(force || gapForce);
     const now = Date.now();
     const shortTtl = k === curMarket
       ? (normIv === '1m' ? 12000 : normIv === '5m' ? 20000 : 35000)
       : 45000;
 
+    if (gapForce && s.at && now - s.at < 15000) return Promise.resolve(); // v5.1: gap tak boleh memaksa fetch lebih sering dari 15 dtk
     if (!effectiveForce && s.at && now - s.at < shortTtl) return Promise.resolve();
     if (!effectiveForce && now < s.retryAt) return Promise.resolve();
     if (!getEmail() && !FEED_CONFIG.allowKeylessPublic) return Promise.resolve();
