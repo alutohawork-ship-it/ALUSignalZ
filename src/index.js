@@ -1,8 +1,10 @@
 // Adapter: menjalankan handler gaya Vercel (req, res) di Cloudflare Workers.
 import candlesHandler from '../api/candles.js';
+import loginHandler from '../api/login.js';
 
 const ROUTES = {
   '/api/candles': candlesHandler,
+  '/api/login': loginHandler,
 };
 
 async function toReq(request, url) {
@@ -33,18 +35,14 @@ function makeRes(out) {
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
-
-    // CORS: frontend (Cloudflare Pages) memanggil API dari domain lain.
     const cors = {
       'access-control-allow-origin': '*',
       'access-control-allow-methods': 'GET,POST,OPTIONS',
       'access-control-allow-headers': 'content-type,authorization,x-api-key',
     };
     if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: cors });
-
     const handler = ROUTES[url.pathname];
     if (!handler) return new Response(JSON.stringify({ ok: false, error: 'not found' }), { status: 404, headers: { ...cors, 'content-type': 'application/json' } });
-
     const out = { status: 200, headers: { ...cors }, payload: '' };
     const req = await toReq(request, url);
     try {
