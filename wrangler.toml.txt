@@ -3,13 +3,15 @@ main = "src/index.js"
 compatibility_date = "2025-04-01"
 compatibility_flags = ["nodejs_compat", "nodejs_compat_populate_process_env"]
 
-# Variabel non-rahasia (nilai boleh disimpan di sini)
 [vars]
 BIQUOTE_ENABLED = "1"
 FXOPEN_ENABLED = "0"
 
-# Rahasia: jangan tulis nilainya di file ini.
-# Isi lewat: npx wrangler secret put NAMA_VARIABEL
-# Yang dipakai API candles:
+# Rahasia (isi via dashboard Workers -> Settings -> Variables and Secrets,
+# atau: npx wrangler secret put NAMA):
+#   DATABASE_URL            (wajib; Neon/Vercel Postgres/Supabase)
+#   ADMIN_CODE              (wajib untuk login admin; pencocokan case-sensitive)
 #   KV_REST_API_URL, KV_REST_API_TOKEN
-#   TICKERLAYER_API_KEY, TICKERLAYER_API_KEY_1 ... _19 (opsional)
+#   TICKERLAYER_API_KEY     (+ _1.._19 opsional)
+#   SUPABASE_SERVICE_ROLE_KEY (hanya jika DATABASE_URL Supabase)
+#   GITHUB_TOKEN, GITHUB_REPO, BIQUOTE_API_KEY (opsional)
