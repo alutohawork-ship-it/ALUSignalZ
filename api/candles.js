@@ -1,4 +1,4 @@
-// api/candles.js — v20 (FXOpen dihapus, Multi-Source Auto-Fallback + GitHub Drawings Sync)
+// api/candles.js — v20 (FXOpen dihapus; Multi-Source Auto-Fallback + GitHub Drawings Sync)
 import { checkAccess } from '../lib/access.js';
 import { CHART_SYMBOLS as RAW_CHART_SYMBOLS } from '../lib/chart_symbols.js';
 import { getNews } from '../lib/news.js';
