@@ -1,37 +1,17 @@
-function json(obj, status) {
-  return new Response(JSON.stringify(obj), {
-    status,
-    headers: { 'content-type': 'application/json; charset=utf-8' },
-  });
-}
-
-export async function onRequest({ request, env }) {
-  const base = (env.WORKER_API_URL || '').trim().replace(/\/+$/, '');
-  if (!base || !/^https?:\/\//i.test(base)) {
-    return json({ ok: false, msg: 'WORKER_API_URL belum diisi / tidak valid: ' + (env.WORKER_API_URL || '(kosong)') }, 500);
+// Pages Function: meneruskan semua /api/* ke Worker, sehingga frontend (relative '/api/...') tidak perlu diubah.
+// Isi WORKER_ORIGIN di Pages > Settings > Environment variables (contoh: https://alusignalz.<akun>.workers.dev)
+export async function onRequest(context) {
+  const { request, env } = context;
+  const origin = (env.WORKER_ORIGIN || '').replace(/\/+$/, '');
+  if (!origin) {
+    return new Response(JSON.stringify({ ok: false, error: 'WORKER_ORIGIN belum diisi' }), {
+      status: 500, headers: { 'content-type': 'application/json' },
+    });
   }
   const url = new URL(request.url);
-  const target = base + url.pathname + url.search;
   const headers = new Headers(request.headers);
   headers.delete('host');
-  headers.delete('content-length');
-  try {
-    const upstream = await fetch(target, {
-      method: request.method,
-      headers,
-      body: ['GET', 'HEAD'].includes(request.method) ? undefined : request.body,
-      redirect: 'manual',
-    });
-    const out = new Headers(upstream.headers);
-    out.delete('content-encoding');
-    out.delete('content-length');
-    out.delete('transfer-encoding');
-    return new Response(upstream.body, {
-      status: upstream.status,
-      statusText: upstream.statusText,
-      headers: out,
-    });
-  } catch (e) {
-    return json({ ok: false, msg: 'Proxy gagal menghubungi Worker: ' + (e && e.message || e) + ' | target=' + target }, 502);
-  }
+  const init = { method: request.method, headers, redirect: 'manual' };
+  if (request.method !== 'GET' && request.method !== 'HEAD') init.body = await request.arrayBuffer();
+  return fetch(origin + url.pathname + url.search, init);
 }
