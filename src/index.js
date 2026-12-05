@@ -1,10 +1,18 @@
-// Adapter: menjalankan handler gaya Vercel (req, res) di Cloudflare Workers.
+// Adapter: handler gaya Vercel (req, res) -> Cloudflare Worker.
 import candlesHandler from '../api/candles.js';
 import loginHandler from '../api/login.js';
+import userInfoHandler from '../api/user-info.js';
 
 const ROUTES = {
   '/api/candles': candlesHandler,
   '/api/login': loginHandler,
+  '/api/user-info': userInfoHandler,
+};
+
+const CORS = {
+  'access-control-allow-origin': '*',
+  'access-control-allow-methods': 'GET,POST,OPTIONS',
+  'access-control-allow-headers': 'content-type,authorization,x-api-key',
 };
 
 async function toReq(request, url) {
@@ -33,23 +41,22 @@ function makeRes(out) {
 }
 
 export default {
-  async fetch(request, env, ctx) {
+  async fetch(request) {
     const url = new URL(request.url);
-    const cors = {
-      'access-control-allow-origin': '*',
-      'access-control-allow-methods': 'GET,POST,OPTIONS',
-      'access-control-allow-headers': 'content-type,authorization,x-api-key',
-    };
-    if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: cors });
+    if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: CORS });
+
     const handler = ROUTES[url.pathname];
-    if (!handler) return new Response(JSON.stringify({ ok: false, error: 'not found' }), { status: 404, headers: { ...cors, 'content-type': 'application/json' } });
-    const out = { status: 200, headers: { ...cors }, payload: '' };
-    const req = await toReq(request, url);
+    if (!handler) {
+      return new Response(JSON.stringify({ ok: false, error: 'endpoint belum tersedia di worker: ' + url.pathname }), {
+        status: 404, headers: { ...CORS, 'content-type': 'application/json' },
+      });
+    }
+    const out = { status: 200, headers: { ...CORS }, payload: '' };
     try {
-      await handler(req, makeRes(out));
+      await handler(await toReq(request, url), makeRes(out));
     } catch (e) {
       out.status = 500;
-      out.payload = JSON.stringify({ ok: false, error: String(e && e.message || e).slice(0, 200) });
+      out.payload = JSON.stringify({ ok: false, error: String((e && e.message) || e).slice(0, 200) });
       out.headers['content-type'] = 'application/json; charset=utf-8';
     }
     return new Response(out.payload, { status: out.status, headers: out.headers });
