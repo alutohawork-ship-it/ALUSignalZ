@@ -6,7 +6,7 @@
    - Badge WS: teks XBTFX diganti jadi status API. */
 (function () {
   window.SIG_PAIRS = ['XAUUSD', 'BTCUSD', 'USDJPY', 'GBPUSD', 'EURUSD', 'ETHUSD', 'GBPJPY'];
-  var API_BASE = 'https://alusignalz.netlify.app'; // ganti jika memakai domain sendiri (tanpa / di akhir)
+  var API_BASE = 'https://alusignalz.alutoha-work.workers.dev'; // ganti jika memakai domain sendiri (tanpa / di akhir)
   var LASTSRC = {};
   var apiOk = null; // null = belum tahu, true = poll berhasil, false = gagal
   var LABEL_OF = {
