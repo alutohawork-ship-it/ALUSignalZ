@@ -5,7 +5,8 @@
 //  3. isVis kembali menangkap semua request bergambar (hasImages) tanpa terblokir rawSym.
 //  4. Validasi prevSignal di KV: sinyal cacat (entry === sl) otomatis dibuang dan diganti analisa baru.
 
-import { checkAccess, markTrialBotUsed } from '../lib/access.js';
+import { checkAccess, markTrialBotUsed, getClient } from '../lib/access.js';
+import { quotaCheck, quotaConsume } from '../lib/quota.js';
 import { planBot } from '../lib/bot-ict.js';
 import { runBotSma as runBotFlex } from '../lib/bot_3candle.js';
 import { sessionOf, asianRange, asianSweep, sessionScore, volatilityRegime } from '../lib/session.js';
@@ -28,7 +29,7 @@ const AI_KEYS = [process.env.QWEN_MANUAL_API_KEY, process.env.QWEN_API_KEY, proc
 const AI_MODELS = [process.env.QWEN_MANUAL_MODEL || 'qwen-4-max', process.env.QWEN_MODEL || 'deepseek-v4-flash'];
 
 const VIS_BASE = (process.env.VISION_BASE_URL || AI_BASE).replace(/\/+$/, '');
-const VIS_MODELS = [process.env.AI_VISION_MODEL, 'claude-opus-5.5', ].filter((v, i, a) => v && a.indexOf(v) === i);
+const VIS_MODELS = [process.env.AI_VISION_MODEL || 'claude-opus-5.5'].filter((v, i, a) => v && a.indexOf(v) === i);  // model vision: hanya dari env (default claude-opus-5.5)
 const VIS_KEYS = [process.env.VISION_API_KEY, process.env.OPENAI_API_KEY, ...AI_KEYS].filter((v, i, a) => v && a.indexOf(v) === i);
 
 const TL_KEYS = ['TICKERLAYER_API_KEY', ...Array.from({ length: 19 }, (_, i) => 'TICKERLAYER_API_KEY_' + (i + 1))].map(n => process.env[n] || '').filter(Boolean);
@@ -1448,6 +1449,21 @@ export default async function handler(req, res) {
     const isVis = hasImages || rawSym === 'VISION' || body.mode === 'vision';
     const acc = await checkAccess(email, isBot);
     if (!acc.ok) return res.status(200).json({ ok: false, reason: 'Akses: ' + acc.key });
+    {
+      const qCl = await getClient(email);
+      const qk = await quotaCheck(qCl, email, body.lang === 'en' ? 'en' : 'id');
+      if (!qk.ok) return res.status(200).json({ ok: false, reason: qk.reason, quota: { used: qk.used, limit: qk.limit } });
+    }
+    const __rawJson = res.json.bind(res);
+    res.json = (payload) => {
+      try {
+        const sg = payload && payload.signal;
+        if (payload && payload.ok && sg && !sg.sticky && sg.status !== 'STANDBY' && (sg.signal === 'BUY' || sg.signal === 'SELL') && sg.entry != null) {
+          quotaConsume(email).catch(() => {});
+        }
+      } catch (e) {}
+      return __rawJson(payload);
+    };
     if (isVis) return await handleVision(body, lang, res);
     return await handleCandles(body, lang, res, isBot, email);
   } catch (err) {
