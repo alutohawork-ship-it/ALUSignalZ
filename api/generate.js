@@ -1,6 +1,6 @@
 // api/generate.js — v238
 // Audit Fix:
-//  1. VIS_BASE kembali memprioritaskan QWEN_BASE_URL / AI_BASE (GutsAI) agar gpt-6-luna tidak nyasar ke OpenAI.
+//  1. VIS_BASE kembali memprioritaskan QWEN_BASE_URL / AI_BASE (GutsAI) agar claude-opus-5.5 tidak nyasar ke OpenAI.
 //  2. Anti dir=0: arah wajib 1 (BUY) atau -1 (SELL), mencegah SL === Entry & TP === Entry.
 //  3. isVis kembali menangkap semua request bergambar (hasImages) tanpa terblokir rawSym.
 //  4. Validasi prevSignal di KV: sinyal cacat (entry === sl) otomatis dibuang dan diganti analisa baru.
@@ -28,7 +28,7 @@ const AI_KEYS = [process.env.QWEN_MANUAL_API_KEY, process.env.QWEN_API_KEY, proc
 const AI_MODELS = [process.env.QWEN_MANUAL_MODEL || 'qwen-4-max', process.env.QWEN_MODEL || 'deepseek-v4-flash'];
 
 const VIS_BASE = (process.env.VISION_BASE_URL || AI_BASE).replace(/\/+$/, '');
-const VIS_MODELS = [process.env.AI_VISION_MODEL, 'gpt-6-luna', 'gpt-luna'].filter((v, i, a) => v && a.indexOf(v) === i);
+const VIS_MODELS = [process.env.AI_VISION_MODEL || 'claude-opus-5.5'].filter((v, i, a) => v && a.indexOf(v) === i);  // model vision: hanya dari env (default claude-opus-5.5)
 const VIS_KEYS = [process.env.VISION_API_KEY, process.env.OPENAI_API_KEY, ...AI_KEYS].filter((v, i, a) => v && a.indexOf(v) === i);
 
 const TL_KEYS = ['TICKERLAYER_API_KEY', ...Array.from({ length: 19 }, (_, i) => 'TICKERLAYER_API_KEY_' + (i + 1))].map(n => process.env[n] || '').filter(Boolean);
@@ -85,7 +85,7 @@ const cache = new Map();
 const outcomes = new Map();
 const stories = new Map();
 const visionCache = new Map();
-let lastVision = { status: 'idle', err: '', model: VIS_MODELS[0] || 'gpt-6-luna' };
+let lastVision = { status: 'idle', err: '', model: VIS_MODELS[0] || 'claude-opus-5.5' };
 const isNum = v => v !== null && v !== undefined && v !== '' && Number.isFinite(Number(v));
 const num = (v, f = 0) => (isNum(v) ? Number(v) : f);
 const tsMs = t => (t < 1e12 ? t * 1000 : t);
@@ -589,7 +589,7 @@ async function aiJson(sys, obj, ms) {
 }
 
 async function aiVisionImg(sys, text, dataUrl, ms) {
-  if (!VIS_KEYS.length) { lastVision = { status: 'no-key', err: 'VIS_KEY kosong', model: VIS_MODELS[0] || 'gpt-6-luna' }; return null; }
+  if (!VIS_KEYS.length) { lastVision = { status: 'no-key', err: 'VIS_KEY kosong', model: VIS_MODELS[0] || 'claude-opus-5.5' }; return null; }
   const msgs = [
     { role: 'system', content: sys },
     { role: 'user', content: [{ type: 'text', text }, { type: 'image_url', image_url: { url: dataUrl } }] },
@@ -703,7 +703,7 @@ function guardVision(v, ctx, style, b, live, sess) {
   lastVision = { status: 'ok', err: '', model: v._model || lastVision.model };
   return {
     dir, entry, sl, ot, conv,
-    model: v._model || VIS_MODELS[0] || 'gpt-6-luna',
+    model: v._model || VIS_MODELS[0] || 'claude-opus-5.5',
     setup: String(v.setup || ''),
     zoneLow: zone ? zone.lo : (isNum(v.zoneLow) ? Number(v.zoneLow) : null),
     zoneHigh: zone ? zone.hi : (isNum(v.zoneHigh) ? Number(v.zoneHigh) : null),
@@ -727,7 +727,7 @@ async function reasonManual(f) {
       L.push('• Entry: ' + f.signal + ' ' + (f.orderType === 'MARKET' ? 'NOW' : 'LIMIT') + ' @ ' + f.entry + ' — ' + (f.orderReason || ''));
       L.push('• SL: ' + f.sl + ' (' + f.riskPips + ' pip) · TP: ' + tpList);
       L.push('• Conviction: ' + f.conviction + '/100 ' + f.convictionLevel + ' · Risk ' + f.riskMultiplier + 'x · Prob ' + f.probability);
-      L.push('• ' + (en ? 'Vision AI (' + (f.visionModel || 'gpt-6-luna') + '): ' : 'Analisa Vision (' + (f.visionModel || 'gpt-6-luna') + '): ') + (en ? (f.vReasonEn || f.vReason) : f.vReason));
+      L.push('• ' + (en ? 'Vision AI (' + (f.visionModel || 'claude-opus-5.5') + '): ' : 'Analisa Vision (' + (f.visionModel || 'claude-opus-5.5') + '): ') + (en ? (f.vReasonEn || f.vReason) : f.vReason));
       return L.join('\n');
     };
     return { id: mk(false), en: mk(true), ai: true };
@@ -947,7 +947,7 @@ async function runManualCore(ctx, d, style, forcedDir = null, forceFresh = false
   p.sess = sess;
   p.biasMode = bias.mode;
 
-  // ── VISION AI (gpt-6-luna) SELALU AKTIF DI SIGNAL Z ──
+  // ── VISION AI (claude-opus-5.5) SELALU AKTIF DI SIGNAL Z ──
   let hybrid = null;
   const useVision = HYBRID && VIS_KEYS.length > 0 && mtfRows.length >= 10;
   if (useVision) {
@@ -988,7 +988,7 @@ async function runManualCore(ctx, d, style, forcedDir = null, forceFresh = false
       }
     }
   } else if (HYBRID && !VIS_KEYS.length) {
-    lastVision = { status: 'no-key', err: 'VIS_KEY kosong', model: VIS_MODELS[0] || 'gpt-6-luna' };
+    lastVision = { status: 'no-key', err: 'VIS_KEY kosong', model: VIS_MODELS[0] || 'claude-opus-5.5' };
   }
   p.visionStatus = !HYBRID ? 'disabled' : (hybrid ? 'ok' : lastVision.status);
   p.visionModel = hybrid ? hybrid.model : lastVision.model;
@@ -1252,7 +1252,7 @@ async function handleVision(body, lang, res) {
       pair: symFb,
       decimals: decFb,
       conviction: 50,
-      _model: VIS_MODELS[0] || 'gpt-6-luna',
+      _model: VIS_MODELS[0] || 'claude-opus-5.5',
       perImageAnalyses: ['Struktur harga di sekitar ' + vPrice.toFixed(decFb) + ' terkalibrasi otomatis.'],
       perImageAnalysesEn: ['Price structure around ' + vPrice.toFixed(decFb) + ' auto-calibrated.'],
       reason: 'Kalibrasi struktur aktif: LIMIT di area supply terdekat dengan SL terukur.',
@@ -1295,8 +1295,8 @@ async function handleVision(body, lang, res) {
   const tps = rrTargetsFor(style, risk / pip, sym, entry, pip).map(m => f(entry + dir * risk * m));
   const pi = Array.isArray(j.perImageAnalyses) ? j.perImageAnalyses.map(String) : [];
   const pe = Array.isArray(j.perImageAnalysesEn) ? j.perImageAnalysesEn.map(String) : pi;
-  const rid = '[' + sym + ' · Analisa ' + imgs.length + ' Gambar (' + (j._model || 'gpt-6-luna') + ')]\n' + pi.map(t => '• ' + t).join('\n') + '\n\n[Setup]\n' + (j.reason || '');
-  const ren = '[' + sym + ' · ' + imgs.length + '-Image Analysis (' + (j._model || 'gpt-6-luna') + ')]\n' + pe.map(t => '• ' + t).join('\n') + '\n\n[Setup]\n' + (j.reasonEn || j.reason || '');
+  const rid = '[' + sym + ' · Analisa ' + imgs.length + ' Gambar (' + (j._model || 'claude-opus-5.5') + ')]\n' + pi.map(t => '• ' + t).join('\n') + '\n\n[Setup]\n' + (j.reason || '');
+  const ren = '[' + sym + ' · ' + imgs.length + '-Image Analysis (' + (j._model || 'claude-opus-5.5') + ')]\n' + pe.map(t => '• ' + t).join('\n') + '\n\n[Setup]\n' + (j.reasonEn || j.reason || '');
 
   const conv = Math.max(45, Math.min(90, Math.round(Number(j.conviction) || 60)));
   const lvl = conv >= 75 ? 'HIGH' : conv >= 55 ? 'MEDIUM' : 'LOW';
@@ -1316,7 +1316,7 @@ async function handleVision(body, lang, res) {
     tpHits: [], tpHitCount: 0, maxTpHit: 0, be: false, slBe: null,
     zone: null,
     reason: lang === 'en' ? ren : rid, reasons: { id: rid, en: ren },
-    reasonSource: 'VISION_AI', aiReasoning: true, visionModel: j._model || 'gpt-6-luna',
+    reasonSource: 'VISION_AI', aiReasoning: true, visionModel: j._model || 'claude-opus-5.5',
     createdAt: Date.now(), lastTickAt: Date.now(), filledAt: isLimit ? null : Date.now(),
     expiresAt: Date.now() + (EXPMS[style] || 18e5), source: 'VISION_AI',
   });
