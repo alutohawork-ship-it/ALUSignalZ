@@ -1,10 +1,12 @@
 // Netlify Function: satu entry point untuk semua /api/*.
 // Handler asli tetap di api/ dan lib/ (repo Anda), hanya dibungkus di sini.
 import candlesHandler from '../../api/candles.js';
+import generateHandler from '../../api/generate.js';
 import loginHandler from '../../api/login.js';
 import userInfoHandler from '../../api/user-info.js';
 
 const ROUTES = {
+  generate: generateHandler,
   candles: candlesHandler,
   login: loginHandler,
   'user-info': userInfoHandler,
