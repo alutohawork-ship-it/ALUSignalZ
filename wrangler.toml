@@ -1,12 +1,9 @@
-name = "alusignalz"
+name = "alusignal-api"
 main = "src/index.js"
 compatibility_date = "2025-04-01"
 compatibility_flags = ["nodejs_compat", "nodejs_compat_populate_process_env"]
 
 # generate butuh waktu CPU lebih dari paket gratis. Paket Workers Paid diperlukan.
-[limits]
-cpu_ms = 60000
-
 [vars]
 BIQUOTE_ENABLED = "1"
 FXOPEN_ENABLED = "0"
