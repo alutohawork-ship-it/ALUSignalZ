@@ -1,17 +1,7 @@
 <!DOCTYPE html>
 <html lang="id" class="dark">
 <head>
-<script>
-/* ALAMAT API (Netlify). Ganti URL di bawah dengan alamat site Netlify Anda, tanpa / di akhir. */
-(function(){
-  var API_BASE = 'https://alusignalz.netlify.app';
-  var f = window.fetch;
-  window.fetch = function(u, o){
-    if (typeof u === 'string' && u.indexOf('/api/') === 0) u = API_BASE + u;
-    return f.call(this, u, o);
-  };
-})();
-</script>
+<script src="./api-bridge.js"></script>
 
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
