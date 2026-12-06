@@ -108,11 +108,20 @@
     window.wsBadge(apiOk === null ? 'API MENCARI...' : apiOk ? 'API LIVE' : 'API OFF', apiOk ? 'green' : apiOk === false ? 'red' : 'yellow');
   }
 
+  // Gambar ulang ringan: 500 ms, dan berhenti saat jari menyentuh SMC atau halaman tidak terlihat
+  var touching = false;
+  ['pointerdown', 'touchstart'].forEach(function (ev) {
+    document.addEventListener(ev, function (e) { if (e.target && e.target.id === 'smcCanvas') touching = true; }, true);
+  });
+  ['pointerup', 'pointercancel', 'touchend', 'touchcancel'].forEach(function (ev) {
+    document.addEventListener(ev, function () { touching = false; }, true);
+  });
   setInterval(function () {
+    if (document.hidden || touching) return;
     if (typeof window.market === 'string' && window.market === 'VISION') return;
     if (typeof window.drawChart === 'function') window.drawChart();
     if (typeof window.drawSMC === 'function') window.drawSMC();
-  }, 250);
+  }, 500);
 
   window.addEventListener('load', function () {
     // Badge: teks XBTFX dari halaman diganti status API
