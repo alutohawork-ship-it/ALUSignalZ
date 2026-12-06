@@ -1,13 +1,6 @@
 {
-  "name": "alu-signal-z",
-  "version": "1.0.0",
+  "name": "alusignalz-api",
+  "private": true,
   "type": "module",
-  "scripts": {
-    "start": "node server.js"
-  },
-  "dependencies": {
-    "express": "^4.21.0",
-    "pg": "^8.13.0",
-    "web-push": "^3.6.7"
-  }
+  "scripts": { "start": "node server.js" }
 }
