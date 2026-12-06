@@ -1,22 +1,28 @@
-# alu-signal-api (Cloudflare Workers)
+# Alu Signal Z - paket repo (Netlify)
 
-Menjalankan handler `api/candles.js` (v20) di Cloudflare Workers lewat adapter `src/index.js`.
+Paket ini berisi bagian yang sudah dibuat. Bagian dari repo Anda (api/candles.js, api/login.js, lib/) tidak ikut, karena versi terbarunya ada di repo Anda.
 
-## Langkah deploy
-1. Install: `npm i -g wrangler` lalu `wrangler login`
-2. Isi rahasia (satu per satu, nilai diminta di terminal):
-   `npx wrangler secret put KV_REST_API_URL`
-   `npx wrangler secret put KV_REST_API_TOKEN`
-   `npx wrangler secret put TICKERLAYER_API_KEY` (dan _1.._19 bila ada)
-3. Uji lokal: `npx wrangler dev`
-4. Deploy: `npx wrangler deploy`
+## Isi paket
+- netlify.toml                 redirect /api/* -> function
+- netlify/functions/api.js     router semua /api/*
+- api/user-info.js             endpoint status klien (Postgres)
+- public/index.html            hasil middleware (patch & script sudah disisipkan)
+- public/*.js                  script frontend
 
-## Uji cepat
-- `curl -X POST https://<nama>.workers.dev/api/candles -H "content-type: application/json" -d '{"mode":"symbols"}'`
-  → harus `count` 389 atau lebih.
-- `curl -X POST .../api/candles -d '{"mode":"candles","symbol":"EURUSD","interval":"1h","limit":5}'`
-  → `source` harus biquote-fallback, tickerlayer-fallback, atau binance-fallback.
+## Yang harus Anda tambahkan ke repo
+- api/candles.js, api/login.js  dari repo (versi terbaru)
+- lib/access.js, lib/db.js, lib/calendar.js, lib/news.js, lib/chart_symbols.js  dari repo
 
-## Belum termasuk
-- Frontend (Cloudflare Pages), middleware HTML.
-- `generate`, `bot`, `push`, `cron`: perlu adapter yang sama, dan `generate` mungkin perlu paket berbayar karena batas CPU.
+## Script yang BELUM ada (perlu diunggah ke public/)
+Ini dirujuk oleh public/index.html, jadi halaman akan memanggilnya dan dapat 404 sampai ditambahkan:
+- live-i18n.js
+- live-news-fix.js
+- live-calendar-fix.js
+- live-map-smc-fix.js
+- signalz-engine-fix.js
+
+Tambahkan ke public/ dengan nama persis seperti di atas.
+
+## Hapus dari repo (tidak dipakai di Netlify)
+- src/, wrangler.toml, functions/, pages/  (Cloudflare)
+- vercel.json, middleware.js  (Vercel)
