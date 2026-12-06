@@ -28,7 +28,7 @@ const AI_KEYS = [process.env.QWEN_MANUAL_API_KEY, process.env.QWEN_API_KEY, proc
 const AI_MODELS = [process.env.QWEN_MANUAL_MODEL || 'qwen-4-max', process.env.QWEN_MODEL || 'deepseek-v4-flash'];
 
 const VIS_BASE = (process.env.VISION_BASE_URL || AI_BASE).replace(/\/+$/, '');
-const VIS_MODELS = [process.env.AI_VISION_MODEL || 'claude-opus-5.5'].filter((v, i, a) => v && a.indexOf(v) === i);  // model vision: hanya dari env (default claude-opus-5.5)
+const VIS_MODELS = [process.env.AI_VISION_MODEL, 'claude-opus-5.5', ].filter((v, i, a) => v && a.indexOf(v) === i);
 const VIS_KEYS = [process.env.VISION_API_KEY, process.env.OPENAI_API_KEY, ...AI_KEYS].filter((v, i, a) => v && a.indexOf(v) === i);
 
 const TL_KEYS = ['TICKERLAYER_API_KEY', ...Array.from({ length: 19 }, (_, i) => 'TICKERLAYER_API_KEY_' + (i + 1))].map(n => process.env[n] || '').filter(Boolean);
