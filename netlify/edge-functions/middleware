@@ -1,13 +1,11 @@
-// middleware.js — v17: Sinkronisasi 8 Pair Utama + bitquote-feed-fix.js (Bitquote Keyless)
-export const config = { matcher: ['/'] };
+// netlify/edge-functions/middleware.js — v19
+// Menyisipkan script UI + patch HTML ke halaman utama.
+// Format Netlify Edge Function (bukan Vercel/Next.js), dijalankan untuk path "/" saja.
+
+export const config = { path: '/' };
 
 export const ADDED_PAIRS = ['ETHUSD', 'GBPJPY', 'USDJPY', 'EURUSD', 'XAGUSD', 'GBPUSD'];
 export const SUPPORTED_PAIRS = ['XAUUSD', 'BTCUSD', ...ADDED_PAIRS];
-
-export function normalizePairSymbol(rawPair = 'XAUUSD') {
-  const cleaned = String(rawPair || 'XAUUSD').toUpperCase().replace(/[^A-Z0-9]/g, '').trim();
-  return cleaned || 'XAUUSD';
-}
 
 const SCRIPTS = [
   'ui-luxury-fix.js',
@@ -85,22 +83,28 @@ function applyHtmlPatches(html) {
   return { html, applied };
 }
 
-export default async function middleware(request) {
+export default async function middleware(request, context) {
   const res = await fetch(new URL('/index.html', request.url));
   const type = res.headers.get('content-type') || '';
   if (!type.includes('text/html')) return res;
+
   let html = await res.text();
   const patched = applyHtmlPatches(html);
   html = patched.html;
-  const add = SCRIPTS.filter(f => !html.includes(f)).map(f => '<script src="/' + f + '"></script>').join('\n');
+
+  const add = SCRIPTS
+    .filter((f) => !html.includes(f))
+    .map((f) => `<script src="/${f}"></script>`)
+    .join('\n');
   if (add) html = html.replace('</body>', add + '\n</body>');
+
   return new Response(html, {
     status: res.status,
     headers: {
       'content-type': 'text/html; charset=utf-8',
       'cache-control': 'no-store',
       'x-supported-pairs': SUPPORTED_PAIRS.join(','),
-      'x-middleware': 'v17',
+      'x-middleware': 'v19',
       'x-html-patches': patched.applied.join(',') || 'none',
     },
   });
