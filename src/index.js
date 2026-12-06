@@ -3,16 +3,18 @@ import candlesHandler from '../api/candles.js';
 import loginHandler from '../api/login.js';
 import userInfoHandler from '../api/user-info.js';
 import generateHandler from '../api/generate.js';
+import clientsHandler from '../api/clients.js';
 
 const ROUTES = {
   '/api/candles': candlesHandler,
   '/api/login': loginHandler,
   '/api/user-info': userInfoHandler,
   '/api/generate': generateHandler,
+  '/api/clients': clientsHandler,
 };
 const CORS = {
   'access-control-allow-origin': '*',
-  'access-control-allow-methods': 'GET,POST,OPTIONS',
+  'access-control-allow-methods': 'GET,POST,DELETE,OPTIONS',
   'access-control-allow-headers': 'content-type,authorization,x-api-key,x-admin-code',
 };
 
