@@ -5,6 +5,7 @@
    - Harga live: poll /api/candles mode live, masuk ke onQuote() halaman.
    - Badge WS: teks XBTFX diganti jadi status API. */
 (function () {
+  window.SIG_PAIRS = ['XAUUSD', 'BTCUSD', 'USDJPY', 'GBPUSD', 'EURUSD', 'ETHUSD', 'GBPJPY'];
   var API_BASE = 'https://alusignalz.netlify.app'; // ganti jika memakai domain sendiri (tanpa / di akhir)
   var LASTSRC = {};
   var apiOk = null; // null = belum tahu, true = poll berhasil, false = gagal
@@ -28,6 +29,12 @@
     if (isApi && u.indexOf('/api/stream-token') === 0) {
       return Promise.resolve(new Response(JSON.stringify({ ok: false, msg: 'Stream XBTFX dinonaktifkan' }),
         { status: 404, headers: { 'content-type': 'application/json' } }));
+    }
+    if (isApi && u.indexOf('/api/candles') === 0 && o && typeof o.body === 'string') {
+      try {
+        var bq = JSON.parse(o.body);
+        if (bq.mode === undefined && bq.symbol && !bq.allowAnySymbol) { bq.allowAnySymbol = true; o = Object.assign({}, o, { body: JSON.stringify(bq) }); }
+      } catch (e) {}
     }
     var url = isApi ? API_BASE + u : u;
     var p = _fetch.call(this, url, o);
@@ -74,14 +81,17 @@
   window.WebSocket.CLOSING = 2; window.WebSocket.CLOSED = 3;
 
   // Harga live dari server
-  var LIVE_SYMS = ['XAUUSD', 'BTCUSD'];
+  function liveSyms() {
+    var m = (typeof window.market === 'string' && window.market && window.market !== 'VISION') ? window.market : null;
+    return ['XAUUSD', 'BTCUSD', m].filter(function (x, i, a) { return x && a.indexOf(x) === i; });
+  }
   function poll() {
     var email = localStorage.getItem('alu_user_email');
     if (!email || typeof window.onQuote !== 'function') return;
     _fetch.call(window, API_BASE + '/api/candles', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ mode: 'live', email: email, value: email, symbols: LIVE_SYMS })
+      body: JSON.stringify({ mode: 'live', email: email, value: email, symbols: liveSyms() })
     })
       .then(function (r) { return r.json(); })
       .then(function (j) {
@@ -98,6 +108,12 @@
     window.wsBadge(apiOk === null ? 'API MENCARI...' : apiOk ? 'API LIVE' : 'API OFF', apiOk ? 'green' : apiOk === false ? 'red' : 'yellow');
   }
 
+  setInterval(function () {
+    if (typeof window.market === 'string' && window.market === 'VISION') return;
+    if (typeof window.drawChart === 'function') window.drawChart();
+    if (typeof window.drawSMC === 'function') window.drawSMC();
+  }, 250);
+
   window.addEventListener('load', function () {
     // Badge: teks XBTFX dari halaman diganti status API
     if (typeof window.wsBadge === 'function') {
@@ -109,7 +125,7 @@
     }
     setBadge();
     poll();
-    setInterval(poll, 2000);
+    setInterval(poll, 1500);
 
     // Label sumber candle
     if (typeof window.srcOf === 'function') {
@@ -142,4 +158,50 @@
     if (typeof window.toggleLang === 'function' && typeof window.lang !== 'undefined' && window.lang !== l) window.toggleLang();
   });
   window.addEventListener('load', function () { setTimeout(function () { syncFromHeader(headerLang()); }, 400); });
+})();
+
+
+/* ── Signal Z mengikuti simbol Chart-Z ── */
+(function () {
+  var LAST = null;
+  function chartZSym() {
+    try { var st = JSON.parse(localStorage.getItem('alu_chart_z_state_v5') || '{}'); return st.symbol ? String(st.symbol).toUpperCase() : null; }
+    catch (e) { return null; }
+  }
+  function ensureMarket(k) {
+    if (typeof MARKETS === 'undefined' || MARKETS[k]) return;
+    MARKETS[k] = { aliases: [k], min: 0, max: 1e12, pip: k.indexOf('JPY') > -1 ? 0.001 : 0.0001, tv: '', h24: true };
+    if (typeof ALIAS_MAP !== 'undefined') ALIAS_MAP.set(k.replace(/[^A-Z0-9]/g, ''), k);
+  }
+  setInterval(function () {
+    var sel = document.getElementById('marketSelect');
+    if (!sel) return;
+    var s = chartZSym();
+    if (!s || s === LAST || window.SIG_PAIRS.indexOf(s) < 0) return;  // hanya pair Signal Z
+    LAST = s;
+    if (sel.value === 'AUTOBOT' || sel.value === 'CHATBOT' || sel.value === 'VISION') return;
+    ensureMarket(s);
+    if (!Array.from(sel.options).some(function (o) { return o.value === s; })) sel.add(new Option(s, s));
+    sel.value = s;
+    if (typeof syncMarket === 'function') syncMarket();
+  }, 1500);
+})();
+
+/* ── Pair Signal Z: 7 pair tetap, candle & harga live sama seperti Chart-Z ── */
+(function () {
+  var pairs = window.SIG_PAIRS || [];
+  pairs.forEach(function (k) {
+    if (typeof MARKETS === 'undefined' || MARKETS[k]) return;
+    MARKETS[k] = { aliases: [k], min: 0, max: 1e12, pip: k.indexOf('JPY') > -1 ? 0.001 : (k === 'ETHUSD' ? 0.1 : 0.0001), tv: '', h24: true };
+    if (typeof ALIAS_MAP !== 'undefined') ALIAS_MAP.set(k.replace(/[^A-Z0-9]/g, ''), k);
+  });
+  var sel = document.getElementById('marketSelect');
+  function addOpts() {
+    var sel = document.getElementById('marketSelect');
+    if (!sel) return;
+    var have = new Set(Array.from(sel.options).map(function (o) { return o.value; }));
+    pairs.forEach(function (k) { if (!have.has(k)) sel.add(new Option(k, k)); });
+  }
+  window.addEventListener('load', addOpts);
+  addOpts();
 })();
