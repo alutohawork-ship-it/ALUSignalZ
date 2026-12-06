@@ -1,0 +1,12 @@
+{
+  "DATABASE_URL": "",
+  "ADMIN_CODE": "",
+  "KV_REST_API_URL": "",
+  "KV_REST_API_TOKEN": "",
+  "OPENAI_API_KEY": "",
+  "OPENAI_BASE_URL": "https://api.gutsai.id/v1",
+  "AI_VISION_MODEL": "claude-opus-5.5",
+  "VISION_API_KEY": "",
+  "VISION_BASE_URL": "https://api.gutsai.id/v1",
+  "TICKERLAYER_API_KEY": ""
+}
