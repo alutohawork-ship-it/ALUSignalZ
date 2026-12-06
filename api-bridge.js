@@ -15,6 +15,12 @@
     'fallback-partial': 'server (parsial)', 'empty': 'server (kosong)'
   };
 
+  // ── Salinan lokal drawing Chart-Z (garis, fib, dll) per email di browser ──
+  var DKEY = 'alu_chart_z_drawings_v1';
+  function hasKeys(o) { return !!o && typeof o === 'object' && Object.keys(o).some(function (k) { return Array.isArray(o[k]) && o[k].length; }); }
+  function localDrawings(em) { try { return (JSON.parse(localStorage.getItem(DKEY) || '{}')[em]) || null; } catch (e) { return null; } }
+  function saveLocalDrawings(em, by) { try { var all = JSON.parse(localStorage.getItem(DKEY) || '{}'); all[em] = by || {}; localStorage.setItem(DKEY, JSON.stringify(all)); } catch (e) {} }
+
   // Pengalih fetch
   var _fetch = window.fetch;
   window.fetch = function (u, o) {
@@ -33,6 +39,23 @@
           p.then(function (r) { return r.clone().json(); })
             .then(function (j) { if (j && j.source) LASTSRC[key] = j.source; })
             .catch(function () {});
+        }
+      } catch (e) {}
+    }
+    if (isApi && u.indexOf('/api/candles') === 0 && o && typeof o.body === 'string') {
+      try {
+        var bd = JSON.parse(o.body);
+        var em = bd.email || bd.value;
+        if (bd.mode === 'drawings-save' && em) saveLocalDrawings(em, bd.bySymbol);
+        if (bd.mode === 'drawings-get' && em) {
+          p = p.then(function (r) {
+            return r.clone().json().then(function (j) {
+              if (j && j.ok && hasKeys(j.bySymbol)) { saveLocalDrawings(em, j.bySymbol); return j; }
+              var loc = localDrawings(em);
+              if (hasKeys(loc)) { j = j || { ok: true }; j.bySymbol = loc; j.source = 'local'; }
+              return new Response(JSON.stringify(j), { status: r.status, headers: { 'content-type': 'application/json' } });
+            }).catch(function () { return r; });
+          });
         }
       } catch (e) {}
     }
@@ -99,4 +122,24 @@
       };
     }
   });
+  // ── Sinkron bahasa: header (ID/EN) <-> kalender & berita (AluI18n) ──
+  function syncFromHeader(l) {
+    if (l !== 'id' && l !== 'en') return;
+    if (window.AluI18n) window.AluI18n.setLang(l);
+    var sel = document.querySelector('select[data-k="lang"]');
+    if (sel && sel.value !== l) { sel.value = l; sel.dispatchEvent(new Event('change', { bubbles: true })); }
+    else if (window.__aluNews && typeof window.__aluNews.rerender === 'function') window.__aluNews.rerender();
+  }
+  function headerLang() { return document.documentElement.lang === 'en' ? 'en' : 'id'; }
+  // Tombol ID/EN di header: halaman mengganti bahasanya dulu, lalu kita ikuti
+  document.addEventListener('click', function (e) {
+    if (e.target.closest && e.target.closest('#langBtn')) setTimeout(function () { syncFromHeader(headerLang()); }, 0);
+  });
+  // Pilihan bahasa di kalender: ubah juga bahasa header
+  document.addEventListener('change', function (e) {
+    if (!e.target || !e.target.matches || !e.target.matches('select[data-k="lang"]')) return;
+    var l = e.target.value;
+    if (typeof window.toggleLang === 'function' && typeof window.lang !== 'undefined' && window.lang !== l) window.toggleLang();
+  });
+  window.addEventListener('load', function () { setTimeout(function () { syncFromHeader(headerLang()); }, 400); });
 })();
