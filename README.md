@@ -1,11 +1,8 @@
-# alusignal-api (Cloudflare) — 4 langkah
+# Worker alusignalz — paket lengkap
 
-1. Salin `api/candles.js` dari repo Anda ke folder `api/` ini (satu-satunya file yang perlu disalin).
-2. Isi `secrets.template.json`, lalu simpan sebagai `secrets.json`.
-3. Jalankan:
-   npx wrangler login
-   npx wrangler secret bulk secrets.json
-   npx wrangler deploy
-4. Hapus `secrets.json` setelah deploy (jangan diunggah ke GitHub).
-
-Setelah deploy, salin URL Worker yang muncul ke `API_BASE` di `api-bridge.js` (frontend).
+1. Salin `api/candles.js` dari repo Anda ke folder `api/` ini (wajib, satu-satunya file yang tidak disertakan).
+2. Ganti seluruh isi folder `worker` di repo GitHub dengan isi paket ini.
+3. Pastikan secret di Worker sudah terisi: DATABASE_URL, ADMIN_CODE, KV_REST_API_URL, KV_REST_API_TOKEN, dan kunci AI.
+4. Deploy. Setelah itu tes:
+   - POST /api/clients (header x-admin-code) -> daftar klien
+   - POST /api/settings (header x-admin-code) -> simpan harga
