@@ -1,4 +1,4 @@
-// bitquote-feed-fix.js — v5.1 (hemat invocation Vercel): Instant Live Bar Bridge (M1/M5/M15/H1/H4 Chart-Z), Wick Preservation & Clean SMC Header
+// bitquote-feed-fix.js — v5.2 (BTC/ETH USD untuk sinyal; USDT chart-only). Hemat invocation Vercel: Instant Live Bar Bridge (M1/M5/M15/H1/H4 Chart-Z), Wick Preservation & Clean SMC Header
 (function () {
   if (window.__BITQUOTE_FEED_V5__) return;
   window.__BITQUOTE_FEED_V5__ = true;
@@ -82,14 +82,19 @@
   // =========================================================================
   const PAIR_LISTING = [
     { symbol: 'XAUUSD', providerSymbol: 'XAUUSD', label: 'Gold / USD', category: 'Metals', aliases: ['XAUUSD', 'GOLD', 'XAU'], min: 100, max: 50000, pip: 0.1, tv: 'OANDA:XAUUSD', h24: false },
-    { symbol: 'BTCUSD', providerSymbol: 'BTCUSDT', label: 'Bitcoin / USD', category: 'Crypto', aliases: ['BTCUSD', 'BTCUSDT', 'BTC'], min: 1000, max: 2000000, pip: 1, tv: 'BITSTAMP:BTCUSD', h24: true, binance: 'BTCUSDT' },
-    { symbol: 'ETHUSD', providerSymbol: 'ETHUSDT', label: 'Ethereum / USD', category: 'Crypto', aliases: ['ETHUSD', 'ETHUSDT', 'ETH'], min: 50, max: 100000, pip: 0.1, tv: 'BITSTAMP:ETHUSD', h24: true, binance: 'ETHUSDT' },
+    { symbol: 'BTCUSD', providerSymbol: 'BTCUSD', label: 'Bitcoin / USD', category: 'Crypto', aliases: ['BTCUSD', 'BTC'], min: 1000, max: 2000000, pip: 1, tv: 'BITSTAMP:BTCUSD', h24: true, binance: 'BTCUSDT' },
+    { symbol: 'ETHUSD', providerSymbol: 'ETHUSD', label: 'Ethereum / USD', category: 'Crypto', aliases: ['ETHUSD', 'ETH'], min: 50, max: 100000, pip: 0.1, tv: 'BITSTAMP:ETHUSD', h24: true, binance: 'ETHUSDT' },
     { symbol: 'GBPJPY', providerSymbol: 'GBPJPY', label: 'British Pound / JPY', category: 'Forex', aliases: ['GBPJPY'], min: 50, max: 500, pip: 0.01, tv: 'OANDA:GBPJPY', h24: false },
     { symbol: 'USDJPY', providerSymbol: 'USDJPY', label: 'USD / Japanese Yen', category: 'Forex', aliases: ['USDJPY'], min: 50, max: 500, pip: 0.01, tv: 'OANDA:USDJPY', h24: false },
     { symbol: 'EURUSD', providerSymbol: 'EURUSD', label: 'Euro / USD', category: 'Forex', aliases: ['EURUSD'], min: 0.3, max: 5, pip: 0.0001, tv: 'OANDA:EURUSD', h24: false },
     { symbol: 'XAGUSD', providerSymbol: 'XAGUSD', label: 'Silver / USD', category: 'Metals', aliases: ['XAGUSD', 'SILVER', 'XAG'], min: 5, max: 500, pip: 0.01, tv: 'OANDA:XAGUSD', h24: false },
     { symbol: 'GBPUSD', providerSymbol: 'GBPUSD', label: 'British Pound / USD', category: 'Forex', aliases: ['GBPUSD'], min: 0.3, max: 5, pip: 0.0001, tv: 'OANDA:GBPUSD', h24: false },
+    // Chart-only (USDT): hanya untuk Chart-Z, TIDAK masuk sinyal, ticker, atau daftar market utama.
+    // Tetap di akhir array agar pemetaan ALIAS_MAP untuk alias USDT menunjuk ke dirinya sendiri.
+    { symbol: 'BTCUSDT', providerSymbol: 'BTCUSDT', label: 'Bitcoin / USDT', category: 'Crypto', aliases: ['BTCUSDT'], min: 1000, max: 2000000, pip: 1, tv: 'BINANCE:BTCUSDT', h24: true, chartOnly: true },
+    { symbol: 'ETHUSDT', providerSymbol: 'ETHUSDT', label: 'Ethereum / USDT', category: 'Crypto', aliases: ['ETHUSDT'], min: 50, max: 100000, pip: 0.1, tv: 'BINANCE:ETHUSDT', h24: true, chartOnly: true },
   ];
+  const CHART_ONLY_ALIASES = new Set(PAIR_LISTING.filter(p => p.chartOnly).flatMap(p => p.aliases));
 
   const VALID_SYMBOLS = new Set(PAIR_LISTING.map(p => p.symbol));
   const activeSymbols = PAIR_LISTING.map(p => p.symbol);
@@ -122,7 +127,7 @@
     if (typeof MARKETS === 'object' && MARKETS) {
       const prev = MARKETS[sym] || {};
       MARKETS[sym] = Object.assign({}, prev, {
-        aliases: Array.from(new Set([...(Array.isArray(prev.aliases) ? prev.aliases : []), ...(item.aliases || [sym])])),
+        aliases: Array.from(new Set([...(Array.isArray(prev.aliases) ? prev.aliases : []).filter(a => item.chartOnly || !CHART_ONLY_ALIASES.has(a)), ...(item.aliases || [sym])])),
         min: item.min ?? prev.min ?? 0.0001,
         max: Math.max(Number(item.max || 0), Number(prev.max || 0)) || 5000000,
         pip: item.pip ?? prev.pip ?? 0.01,
@@ -137,7 +142,7 @@
       (item.aliases || [sym]).forEach(a => ALIAS_MAP.set(norm(a), sym));
       if (item.providerSymbol) ALIAS_MAP.set(norm(item.providerSymbol), sym);
     }
-    if (typeof BIN_SYM === 'object' && BIN_SYM && item.binance) {
+    if (typeof BIN_SYM === 'object' && BIN_SYM && item.binance && !item.chartOnly) {
       BIN_SYM[sym] = item.binance;
     }
   }
@@ -150,6 +155,7 @@
         if (!MARKETS[k] || !Array.isArray(MARKETS[k].aliases)) KEYS.splice(i, 1);
       }
       PAIR_LISTING.forEach(p => {
+        if (p.chartOnly) return; // chart-only tidak masuk ticker/market utama
         if (!KEYS.includes(p.symbol) && MARKETS[p.symbol]) KEYS.push(p.symbol);
       });
     }
