@@ -1,4 +1,4 @@
-// api/candles.js — v20 (FXOpen dihapus; Multi-Source Auto-Fallback + GitHub Drawings Sync)
+// api/candles.js — v21 (BTC/ETH USD utama; USDT chart-only; FXOpen dihapus; Multi-Source Auto-Fallback + GitHub Drawings Sync)
 import { checkAccess } from '../lib/access.js';
 import { CHART_SYMBOLS as RAW_CHART_SYMBOLS } from '../lib/chart_symbols.js';
 import { getNews } from '../lib/news.js';
@@ -11,8 +11,9 @@ const CHART_SYMBOLS = RAW_CHART_SYMBOLS.map(o =>
 export const ADDED_PAIRS = ['ETHUSD', 'GBPJPY', 'USDJPY', 'EURUSD', 'XAGUSD', 'GBPUSD'];
 const SYMBOL_ALIAS = {
   XAUUSD: 'XAUUSD', GOLD: 'XAUUSD',
-  BTCUSD: 'BTCUSD', BTCUSDT: 'BTCUSD', BTC: 'BTCUSD',
-  ETHUSD: 'ETHUSD', ETHUSDT: 'ETHUSD', ETH: 'ETHUSD',
+  BTCUSD: 'BTCUSD', BTC: 'BTCUSD',
+  ETHUSD: 'ETHUSD', ETH: 'ETHUSD',
+  BTCUSDT: 'BTCUSDT', ETHUSDT: 'ETHUSDT', // chart-only, bukan untuk sinyal
   GBPJPY: 'GBPJPY',
   USDJPY: 'USDJPY',
   EURUSD: 'EURUSD',
@@ -134,7 +135,7 @@ const YAHOO_SYM = {
   USDJPY: ['USDJPY=X'],
   GBPJPY: ['GBPJPY=X'],
 };
-const BINANCE_SYM = { BTCUSD: 'BTCUSDT', ETHUSD: 'ETHUSDT', SOLUSD: 'SOLUSDT', XRPUSD: 'XRPUSDT', BNBUSD: 'BNBUSDT' };
+const BINANCE_SYM = { BTCUSD: 'BTCUSDT', ETHUSD: 'ETHUSDT', BTCUSDT: 'BTCUSDT', ETHUSDT: 'ETHUSDT', SOLUSD: 'SOLUSDT', XRPUSD: 'XRPUSDT', BNBUSD: 'BNBUSDT' };
 const SPREAD_HALF = { XAUUSD: 0.15, XAGUSD: 0.015, BTCUSD: 12, ETHUSD: 1.2, GBPJPY: 0.015, USDJPY: 0.01, EURUSD: 0.00008, GBPUSD: 0.0001 };
 async function fetchJsonSafe(url, headers = {}, ms = 4500) {
   try {
@@ -243,7 +244,7 @@ async function fetchYahooCandles(sym, tfKey, need) {
   return [];
 }
 const FXOPEN_ON = false;
-const IS_CRYPTO = sym => ['BTCUSD', 'ETHUSD', 'SOLUSD', 'XRPUSD', 'BNBUSD'].includes(sym);
+const IS_CRYPTO = sym => ['BTCUSD', 'ETHUSD', 'BTCUSDT', 'ETHUSDT', 'SOLUSD', 'XRPUSD', 'BNBUSD'].includes(sym);
 const BQ_BASE = 'https://biquote.io/api';
 const BQ_ON = process.env.BIQUOTE_ENABLED !== '0';
 const BQ_IV = { m1: '1m', m5: '5m', m15: '15m', m30: '30m', h1: '1h', h4: '4h', d1: '1d' };
@@ -339,7 +340,7 @@ async function fetchFallbackLiveSnapshot(syms) {
   return out;
 }
 const LIVE_TTL_MS = 1500;
-const LIVE_SYMS = ['XAUUSD', 'BTCUSD', ...ADDED_PAIRS];
+const LIVE_SYMS = ['XAUUSD', 'BTCUSD', ...ADDED_PAIRS, 'BTCUSDT', 'ETHUSDT'];
 const LIVE_ALIAS = { ...SYMBOL_ALIAS };
 let liveSnap = { exp: 0, rows: [], at: 0, source: 'fallback-live' };
 let liveInflight = null;
