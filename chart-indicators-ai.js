@@ -44,6 +44,62 @@
   };
 
   // =========================================================================
+  // 1. PASIF Y-AXIS TRACKER (MEMBACA SKALA HARGA ASLI DARI CANVAS CHART-Z)
+  // =========================================================================
+  const capturedAxisTicks = new Map();
+
+  (function hookNativeCanvasAxisReader() {
+    const origFillText = CanvasRenderingContext2D.prototype.fillText;
+    CanvasRenderingContext2D.prototype.fillText = function (text, x, y, ...rest) {
+      try {
+        const cvs = this.canvas;
+        if (cvs && cvs.id !== 'czBuiltInIndicatorsCanvas' && cvs.closest('#pane-chart')) {
+          const w = cvs.clientWidth || cvs.width;
+          if (x > w - 85) {
+            const num = Number(String(text || '').replace(/,/g, '').trim());
+            // Abaikan skala default kosong [0.17 - 0.89]
+            if (Number.isFinite(num) && num > 0 && !(num > 0.1 && num < 0.95)) {
+              let tickMap = capturedAxisTicks.get(cvs);
+              if (!tickMap) {
+                tickMap = new Map();
+                capturedAxisTicks.set(cvs, tickMap);
+              }
+              if (tickMap.size > 24) tickMap.clear();
+              tickMap.set(Math.round(y), num);
+            }
+          }
+        }
+      } catch (e) {}
+      return origFillText.call(this, text, x, y, ...rest);
+    };
+  })();
+
+  function hasValidNativePriceAxis(nativeCanvas) {
+    if (!nativeCanvas) return false;
+    const tickMap = capturedAxisTicks.get(nativeCanvas);
+    return Boolean(tickMap && tickMap.size >= 2);
+  }
+
+  function getNativeYMapper(nativeCanvas, fallbackTopP, fallbackBotP, h) {
+    const fallbackMapper = (price) => 34 + ((fallbackTopP - price) / Math.max(0.000001, fallbackTopP - fallbackBotP)) * (h - 54);
+    if (!hasValidNativePriceAxis(nativeCanvas)) return fallbackMapper;
+
+    const tickMap = capturedAxisTicks.get(nativeCanvas);
+    const pts = Array.from(tickMap.entries())
+      .map(([y, price]) => ({ y, price }))
+      .sort((a, b) => a.y - b.y);
+
+    const first = pts[0];
+    const last = pts[pts.length - 1];
+    if (Math.abs(last.y - first.y) < 30 || Math.abs(first.price - last.price) < 0.000001) {
+      return fallbackMapper;
+    }
+
+    const slope = (last.y - first.y) / (last.price - first.price);
+    return (price) => first.y + (price - first.price) * slope;
+  }
+
+  // =========================================================================
   // 2. STORAGE & HELPERS
   // =========================================================================
   function loadJson(key, fallback) {
@@ -174,23 +230,8 @@
 
   function getRealCandlesForPair(pair, targetTfMin = 15, limit = 80) {
     const cleanPair = String(pair || 'XAUUSD').toUpperCase().replace(/[^A-Z0-9]/g, '');
-
-    // Sumber utama: candle yang sedang tampil di Chart-Z (chart-tab-fix).
-    // Sebelumnya file ini membaca window.candles yang tidak pernah diisi,
-    // sehingga SMC / SnD / S&R / AI script terpasang tapi tidak pernah tergambar.
-    let source = [];
-    const tab = window.__aluChartTab;
-    if (tab && typeof tab.getCandles === 'function' && typeof tab.getSymbol === 'function') {
-      if (String(tab.getSymbol() || '').toUpperCase() === cleanPair) {
-        source = tab.getCandles() || [];
-      }
-    }
-    // Cadangan jika ada modul lain yang mengisi window.candles
-    if (!source.length && window.candles && Array.isArray(window.candles[cleanPair])) {
-      source = window.candles[cleanPair];
-    }
-
-    const raw = Array.isArray(source) ? source.map(normalizeCandleObj).filter(Boolean) : [];
+    const store = window.candles || {};
+    const raw = Array.isArray(store[cleanPair]) ? store[cleanPair].map(normalizeCandleObj).filter(Boolean) : [];
     if (raw.length === 0) return [];
     const resampled = targetTfMin > 1 ? resampleBars(raw, targetTfMin) : raw;
     return resampled.slice(-limit);
@@ -416,554 +457,379 @@
   }
 
   // =========================================================================
-  // 5. OVERLAY INDIKATOR (SATU SISTEM KOORDINAT DENGAN CANDLE CHART-Z)
+  // 5. RENDERER CANDLESTICK FXOPEN (JIKA CANVAS BAWAAN BELUM RENDER) + OVERLAY INDIKATOR
   // =========================================================================
-  // chart-tab-fix memanggil drawIndicatorOverlay() setiap frame render dengan viewport yang
-  // sama dengan candle. Untuk setiap script aktif hanya SINYAL TERBARU yang ditampilkan
-  // (sinyal lama hilang), lengkap dengan ENTRY, SL, dan TP.
-  const OVERLAY_LOOKBACK = 240;
-  let overlayCache = { key: '', data: null };
-  let overlayRegistered = false;
-
-  function getNativeChartState() {
-    const tab = window.__aluChartTab;
-    if (!tab || typeof tab.getCandles !== 'function') return null;
-    return { candles: tab.getCandles() || [], symbol: String(tab.getSymbol() || '').toUpperCase() };
-  }
-
-  function clampNum(v, lo, hi, d) {
-    const n = Number(v);
-    return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : d;
-  }
-
-  // Normalisasi spec v2 (atau skema lama { lines, useSignals }) menjadi bentuk yang pasti.
-  function normalizeSpec(raw) {
-    if (!raw || typeof raw !== 'object') return null;
-    const lines = (Array.isArray(raw.lines) ? raw.lines : []).slice(0, 4).map((l) => {
-      const o = l || {};
-      return {
-        type: String(o.type || 'EMA').toUpperCase() === 'SMA' ? 'SMA' : 'EMA',
-        period: clampNum(o.period, 2, 500, 20),
-        source: ['close', 'open', 'high', 'low', 'hl2', 'hlc3'].includes(o.source) ? o.source : 'close',
-        color: /^#[0-9a-fA-F]{6}$/.test(o.color || '') ? o.color : '#38bdf8',
-      };
-    });
-    const ov = raw.overlays && typeof raw.overlays === 'object' ? raw.overlays : {};
-    const sm = ov.smc || {}, sd = ov.snd || {}, sr = ov.sr || {};
-    const overlays = {
-      smc: {
-        enabled: !!sm.enabled,
-        fvg: sm.fvg !== false, ob: sm.ob !== false,
-        bos: sm.bos !== false, choch: sm.choch !== false,
-        eqh: !!sm.eqh, eql: !!sm.eql, inducement: !!sm.inducement, premiumDiscount: !!sm.premiumDiscount,
-        swingLen: clampNum(sm.swingLen, 2, 15, 5),
-      },
-      snd: { enabled: !!sd.enabled },
-      sr: { enabled: !!sr.enabled, timeframe: String(sr.timeframe || 'AUTO').toUpperCase(), maxLevels: clampNum(sr.maxLevels, 1, 6, 4), pivotLen: clampNum(sr.pivotLen, 2, 10, 4) },
-    };
-    const validLine = (i) => Number.isInteger(i) && i >= 0 && i < lines.length;
-    let signals = [];
-    if (Array.isArray(raw.signals)) {
-      signals = raw.signals.filter((s) => s && typeof s === 'object').map((s) => {
-        if (s.kind === 'cross') {
-          const fast = Number(s.fast), slow = Number(s.slow);
-          if (!validLine(fast) || !validLine(slow) || fast === slow) return null;
-          const fl = s.filterLine == null ? NaN : Number(s.filterLine);
-          return {
-            kind: 'cross', fast, slow,
-            direction: s.direction === 'buy' || s.direction === 'sell' ? s.direction : 'both',
-            filterLine: validLine(fl) ? fl : null,
-          };
-        }
-        if (s.kind === 'smc_entry') {
-          const zone = String(s.zone || 'ANY').toUpperCase();
-          const structure = String(s.structure || 'ANY').toUpperCase();
-          return {
-            kind: 'smc_entry',
-            zone: ['OB', 'FVG', 'ANY'].includes(zone) ? zone : 'ANY',
-            structure: ['BOS', 'CHOCH', 'ANY'].includes(structure) ? structure : 'ANY',
-            direction: s.direction === 'buy' || s.direction === 'sell' ? s.direction : 'both',
-            confirm: s.confirm === 'none' ? 'none' : 'candle',
-            maxBars: clampNum(s.maxBars, 3, 80, 25),
-          };
-        }
-        return null;
-      }).filter(Boolean).slice(0, 4);
-    } else if (raw.useSignals !== false && lines.length >= 2) {
-      signals = [{ kind: 'cross', fast: 0, slow: 1, direction: 'both', filterLine: null }];
-    }
-    const rk = raw.risk && typeof raw.risk === 'object' ? raw.risk : {};
-    let tps = (Array.isArray(rk.tps) ? rk.tps : []).map(Number).filter((v) => v >= 0.5 && v <= 6).slice(0, 3);
-    if (!tps.length) tps = [1, 2];
-    return {
-      lines, overlays, signals,
-      risk: { sl: rk.sl === 'zone' ? 'zone' : 'atr', atrMult: clampNum(rk.atrMult, 0.5, 3, 1.5), tps },
-    };
-  }
-
-  function sourceSeries(bars, src) {
-    switch (src) {
-      case 'open': return bars.map((b) => b.open);
-      case 'high': return bars.map((b) => b.high);
-      case 'low': return bars.map((b) => b.low);
-      case 'hl2': return bars.map((b) => (b.high + b.low) / 2);
-      case 'hlc3': return bars.map((b) => (b.high + b.low + b.close) / 3);
-      default: return bars.map((b) => b.close);
-    }
-  }
-
-  function calcAtrValue(bars, n = 14) {
-    if (!bars || bars.length < 2) return 0;
-    const start = Math.max(1, bars.length - n);
-    let sum = 0, cnt = 0;
-    for (let i = start; i < bars.length; i++) {
-      const b = bars[i], pc = bars[i - 1].close;
-      sum += Math.max(b.high - b.low, Math.abs(b.high - pc), Math.abs(b.low - pc));
-      cnt++;
-    }
-    return cnt ? sum / cnt : 0;
-  }
-
-  // Hasil SMC dipetakan ke indeks candle chart. raw = indeks lokal (dipakai untuk memindai sinyal).
-  function mapSmc(bars, nativeIdx, cfg) {
-    const toNative = (i) => nativeIdx[Math.max(0, Math.min(nativeIdx.length - 1, i))];
-    const smc = computeSmcAnalysis(bars, cfg);
-    return {
-      raw: smc,
-      dealing: smc.dealingRange ? { startI: toNative(smc.dealingRange.startIdx), high: smc.dealingRange.high, low: smc.dealingRange.low, eq: smc.dealingRange.eq } : null,
-      fvgs: smc.fvgs.map((f) => ({ i: toNative(f.idx), dir: f.dir, top: f.top, bot: f.bot })),
-      obs: smc.obs.map((o) => ({ i: toNative(o.idx), dir: o.dir, top: o.top, bot: o.bot })),
-      structures: smc.structures.map((s) => ({ kind: s.kind, dir: s.dir, price: s.price, from: toNative(s.fromIdx), to: toNative(s.toIdx) })),
-      eqs: smc.eqLevels.map((e) => ({ kind: e.kind, price: e.price, from: toNative(e.fromIdx), to: toNative(e.toIdx) })),
-      idms: (smc.inducements || []).map((m) => ({ i: toNative(m.idx), price: m.price, dir: m.dir })),
-    };
-  }
-
-  function flagsFromBuiltin(c) {
-    return {
-      fvgBull: c.fvgBull !== false, fvgBear: c.fvgBear !== false,
-      obBull: c.obBull !== false, obBear: c.obBear !== false,
-      bos: c.bos !== false, choch: c.choch !== false,
-      eqh: !!c.eqh, eql: !!c.eql, inducement: !!c.inducement, pd: !!c.premiumDiscount,
-    };
-  }
-
-  function flagsFromScript(sm) {
-    return {
-      fvgBull: sm.fvg, fvgBear: sm.fvg, obBull: sm.ob, obBear: sm.ob,
-      bos: sm.bos, choch: sm.choch, eqh: sm.eqh, eql: sm.eql,
-      inducement: sm.inducement, pd: sm.premiumDiscount,
-    };
-  }
-
-  function toSndNative(bars, cfg, toNative) {
-    return computeSupplyDemandZones(bars, cfg).map((z) => ({ i: toNative(z.idx), side: z.side, top: z.top, bot: z.bot, pattern: z.pattern }));
-  }
-
-  // Kandidat sinyal SMC: zona OB/FVG searah, disentuh harga, dengan BOS/CHoCH searah dalam maxBars.
-  function smcEntryCandidates(rule, bars, raw) {
-    const out = [];
-    const zones = [];
-    if (rule.zone !== 'FVG') raw.obs.forEach((o) => zones.push({ kind: 'OB', dir: o.dir === 'BULL' ? 1 : -1, top: o.top, bot: o.bot, created: o.idx }));
-    if (rule.zone !== 'OB') raw.fvgs.forEach((f) => zones.push({ kind: 'FVG', dir: f.dir === 'BULL' ? 1 : -1, top: f.top, bot: f.bot, created: f.idx }));
-    const wantDir = rule.direction === 'buy' ? 1 : rule.direction === 'sell' ? -1 : 0;
-    for (const z of zones) {
-      if (wantDir && z.dir !== wantDir) continue;
-      for (let i = z.created + 1; i < bars.length; i++) {
-        const b = bars[i];
-        if (!(b.low <= z.top && b.high >= z.bot)) continue;
-        const wantStruct = z.dir === 1 ? 'BULL' : 'BEAR';
-        const st = raw.structures.some((s) =>
-          s.dir === wantStruct &&
-          (rule.structure === 'ANY' || s.kind.toUpperCase() === rule.structure) &&
-          s.toIdx >= z.created && s.toIdx <= i && i - s.toIdx <= rule.maxBars);
-        if (!st) continue;
-        if (rule.confirm === 'candle' && (z.dir === 1 ? b.close <= b.open : b.close >= b.open)) continue;
-        out.push({
-          kind: 'smc_entry', i, dir: z.dir,
-          entry: z.dir === 1 ? z.top : z.bot,
-          zoneTop: z.top, zoneBot: z.bot, zoneKind: z.kind, zoneCreated: z.created,
-        });
-        break; // satu sinyal per zona: sentuhan pertama yang valid
-      }
-    }
-    return out;
-  }
-
-  function buildTrade(c, risk, atrVal) {
-    let sl;
-    if (c.kind === 'smc_entry' && risk.sl === 'zone') {
-      const buf = 0.1 * atrVal;
-      sl = c.dir === 1 ? c.zoneBot - buf : c.zoneTop + buf;
-    } else {
-      sl = c.entry - c.dir * risk.atrMult * atrVal;
-    }
-    const R = Math.abs(c.entry - sl);
-    if (!(R > 0) || !Number.isFinite(R)) return null;
-    return { ...c, sl, tps: risk.tps.map((rr) => c.entry + c.dir * R * rr), R };
-  }
-
-  // Pemindaian ke depan: SL dicek dulu pada candle yang sama (konservatif), lalu TP bertahap.
-  function scanOutcome(tr, bars) {
-    let tpHit = 0, end = bars.length - 1, outcome = 'BERJALAN', closed = false;
-    for (let k = tr.i + 1; k < bars.length; k++) {
-      const b = bars[k];
-      const slHit = tr.dir === 1 ? b.low <= tr.sl : b.high >= tr.sl;
-      if (slHit && tpHit === 0) { end = k; outcome = 'SL'; closed = true; break; }
-      for (let n = tpHit; n < tr.tps.length; n++) {
-        const tp = tr.tps[n];
-        const hit = tr.dir === 1 ? b.high >= tp : b.low <= tp;
-        if (!hit) break;
-        tpHit = n + 1;
-      }
-      if (slHit) { end = k; outcome = 'TP' + tpHit + ' lalu SL'; closed = true; break; }
-      if (tpHit === tr.tps.length) { end = k; outcome = 'TP' + tpHit; closed = true; break; }
-    }
-    if (!closed && tpHit > 0) outcome = 'TP' + tpHit + ' (berjalan)';
-    return { end, outcome, tpHit, closed };
-  }
-
-  function computeScriptOverlay(script, bars, nativeIdx, toNative, symbol, tfMin) {
-    const sv = normalizeSpec(script.spec);
-    const res = { id: script.id, lines: [], smc: null, smcFlags: null, snd: [], sr: [], srTf: '', trade: null };
-    if (!sv) return res;
-
-    const vals = sv.lines.map((l) => {
-      const src = sourceSeries(bars, l.source);
-      return l.type === 'SMA' ? calcSMA(src, l.period) : calcEMA(src, l.period);
-    });
-    res.lines = sv.lines.map((l, k) => ({ color: l.color, points: vals[k].map((v, i) => ({ i: toNative(i), v })) }));
-
-    const hasSmcEntry = sv.signals.some((s) => s.kind === 'smc_entry');
-    if (sv.overlays.smc.enabled || hasSmcEntry) {
-      res.smc = mapSmc(bars, nativeIdx, { ...DEFAULT_SMC_CFG, swingLen: sv.overlays.smc.swingLen });
-      res.smcFlags = sv.overlays.smc.enabled ? flagsFromScript(sv.overlays.smc) : null;
-    }
-    if (sv.overlays.snd.enabled) res.snd = toSndNative(bars, { ...DEFAULT_SND_CFG, enabled: true }, toNative);
-    if (sv.overlays.sr.enabled) {
-      const sr = computeAutoSupportResistance(symbol, tfMin, {
-        ...DEFAULT_SR_CFG, enabled: true,
-        timeframe: sv.overlays.sr.timeframe, maxLevels: sv.overlays.sr.maxLevels, pivotLen: sv.overlays.sr.pivotLen,
-      });
-      res.sr = sr.levels || [];
-      res.srTf = sr.tfLabel || '';
-    }
-
-    // Kumpulkan kandidat sinyal, lalu ambil yang TERBARU saja.
-    const atrVal = calcAtrValue(bars, 14);
-    const cands = [];
-    sv.signals.forEach((s) => {
-      if (s.kind === 'cross') {
-        const f = vals[s.fast], l = vals[s.slow];
-        for (let i = 2; i < bars.length; i++) {
-          const up = f[i - 1] <= l[i - 1] && f[i] > l[i];
-          const dn = f[i - 1] >= l[i - 1] && f[i] < l[i];
-          if (!up && !dn) continue;
-          const dir = up ? 1 : -1;
-          if ((dir === 1 && s.direction === 'sell') || (dir === -1 && s.direction === 'buy')) continue;
-          if (s.filterLine != null) {
-            const fv = vals[s.filterLine][i];
-            if ((dir === 1 && bars[i].close <= fv) || (dir === -1 && bars[i].close >= fv)) continue;
-          }
-          cands.push({ kind: 'cross', i, dir, entry: bars[i].close, zoneTop: null, zoneBot: null, zoneCreated: null });
-        }
-      } else if (s.kind === 'smc_entry' && res.smc) {
-        cands.push(...smcEntryCandidates(s, bars, res.smc.raw));
-      }
-    });
-    cands.sort((a, b) => b.i - a.i);
-    for (const c of cands) {
-      const tr = buildTrade(c, sv.risk, atrVal);
-      if (!tr) continue;
-      const o = scanOutcome(tr, bars);
-      res.trade = {
-        ...tr,
-        nI: toNative(tr.i),
-        nEnd: toNative(o.end),
-        nZone: tr.zoneCreated != null ? toNative(tr.zoneCreated) : null,
-        outcome: o.outcome, closed: o.closed,
-        markPrice: tr.dir === 1 ? bars[tr.i].low : bars[tr.i].high,
-      };
-      break;
-    }
-    return res;
-  }
-
-  function computeOverlayData(chartState) {
-    const smcCfg = getSmcCfg(), sndCfg = getSndCfg(), srCfg = getSrCfg();
-    const scripts = getSavedAiScripts().filter((s) => s.active);
-    const { candles, symbol } = chartState;
-    const total = candles.length;
-    const last = total ? candles[total - 1] : null;
-
-    const key = [
-      symbol, total, last ? last.t : 0, last ? last.c : 0,
-      JSON.stringify([smcCfg, sndCfg, srCfg]),
-      scripts.map((s) => s.id + JSON.stringify(s.spec)).join('|'),
-    ].join('#');
-    if (overlayCache.key === key) return overlayCache.data;
-
-    const data = { smc: null, smcFlags: null, snd: [], sr: [], srTf: '', scripts: [] };
-    const nothing = !smcCfg.enabled && !sndCfg.enabled && !srCfg.enabled && scripts.length === 0;
-    if (!symbol || total < 8 || nothing) { overlayCache = { key, data }; return data; }
-
-    const start = Math.max(0, total - OVERLAY_LOOKBACK);
-    const bars = [], nativeIdx = [];
-    for (let i = start; i < total; i++) {
-      const b = normalizeCandleObj(candles[i]);
-      if (b) { bars.push(b); nativeIdx.push(i); }
-    }
-    if (bars.length < 8) { overlayCache = { key, data }; return data; }
-    const toNative = (i) => nativeIdx[Math.max(0, Math.min(nativeIdx.length - 1, i))];
-    const { tfMin } = getActiveChartPairAndTf();
-
-    if (smcCfg.enabled) {
-      data.smc = mapSmc(bars, nativeIdx, { ...DEFAULT_SMC_CFG, ...smcCfg });
-      data.smcFlags = flagsFromBuiltin(smcCfg);
-    }
-    if (sndCfg.enabled) data.snd = toSndNative(bars, { ...DEFAULT_SND_CFG, ...sndCfg, enabled: true }, toNative);
-    if (srCfg.enabled) {
-      const sr = computeAutoSupportResistance(symbol, tfMin, { ...DEFAULT_SR_CFG, ...srCfg, enabled: true });
-      data.sr = sr.levels || [];
-      data.srTf = sr.tfLabel || '';
-    }
-    data.scripts = scripts.map((sc) => computeScriptOverlay(sc, bars, nativeIdx, toNative, symbol, tfMin));
-
-    overlayCache = { key, data };
-    return data;
-  }
-
-  // ---------- gambar ----------
-  function drawSmcLayers(ctx, api, m, f) {
-    if (!m || !f) return;
-    const { w, x, y } = api;
-
-    if (f.pd && m.dealing) {
-      const dr = m.dealing;
-      const xs = x(dr.startI), yHigh = y(dr.high), yEq = y(dr.eq), yLow = y(dr.low);
-      ctx.fillStyle = 'rgba(239, 68, 68, 0.06)';
-      ctx.fillRect(xs, yHigh, w - xs, Math.max(2, yEq - yHigh));
-      ctx.fillStyle = 'rgba(16, 185, 129, 0.06)';
-      ctx.fillRect(xs, yEq, w - xs, Math.max(2, yLow - yEq));
-      ctx.save();
-      ctx.strokeStyle = 'rgba(251, 191, 36, 0.65)';
-      ctx.setLineDash([5, 4]);
-      ctx.beginPath(); ctx.moveTo(xs, yEq); ctx.lineTo(w, yEq); ctx.stroke();
-      ctx.restore();
-      ctx.font = 'bold 8px monospace';
-      ctx.fillStyle = '#fbbf24';
-      ctx.fillText('EQ 50%', xs + 4, yEq - 3);
-    }
-
-    m.fvgs.filter((z) => (z.dir === 'BULL' ? f.fvgBull : f.fvgBear)).slice(-8).forEach((z) => {
-      const bull = z.dir === 'BULL';
-      const x1 = x(z.i);
-      const x2 = x(z.i + 8); // kotak FVG sepanjang 8 candle dari titik terbentuk
-      const y1 = y(z.top);
-      const boxH = Math.max(4, y(z.bot) - y1);
-      ctx.fillStyle = bull ? 'rgba(56, 189, 248, 0.16)' : 'rgba(244, 63, 94, 0.16)';
-      ctx.strokeStyle = bull ? 'rgba(56, 189, 248, 0.5)' : 'rgba(244, 63, 94, 0.5)';
-      ctx.fillRect(x1, y1, x2 - x1, boxH);
-      ctx.strokeRect(x1, y1, x2 - x1, boxH);
-      ctx.fillStyle = bull ? '#7dd3fc' : '#fda4af';
-      ctx.font = 'bold 7.5px monospace';
-      ctx.fillText(bull ? 'FVG+' : 'FVG-', x1 + 3, y1 + 8);
-    });
-
-    m.obs.filter((o) => (o.dir === 'BULL' ? f.obBull : f.obBear)).slice(-6).forEach((ob) => {
-      const bull = ob.dir === 'BULL';
-      const x1 = x(ob.i);
-      const y1 = y(ob.top);
-      const boxH = Math.max(7, y(ob.bot) - y1);
-      ctx.fillStyle = bull ? 'rgba(16, 185, 129, 0.17)' : 'rgba(239, 68, 68, 0.17)';
-      ctx.strokeStyle = bull ? 'rgba(52, 211, 153, 0.65)' : 'rgba(248, 113, 113, 0.65)';
-      ctx.fillRect(x1, y1, w - x1, boxH);
-      ctx.strokeRect(x1, y1, w - x1, boxH);
-      ctx.fillStyle = bull ? '#6ee7b7' : '#fca5a5';
-      ctx.font = 'bold 8px monospace';
-      ctx.fillText(bull ? 'OB+' : 'OB-', x1 + 4, y1 + 9);
-    });
-
-    m.structures.filter((s) => (s.kind === 'BOS' ? f.bos : f.choch)).slice(-8).forEach((s) => {
-      const bull = s.dir === 'BULL';
-      const x1 = x(s.from), x2 = x(s.to), py = y(s.price);
-      ctx.save();
-      ctx.strokeStyle = bull ? '#34d399' : '#f87171';
-      if (s.kind === 'BOS') ctx.setLineDash([4, 3]);
-      ctx.beginPath(); ctx.moveTo(x1, py); ctx.lineTo(x2, py); ctx.stroke();
-      ctx.restore();
-      ctx.fillStyle = bull ? '#34d399' : '#f87171';
-      ctx.font = 'bold 8px monospace';
-      ctx.fillText(s.kind, (x1 + x2) / 2 - 10, bull ? py - 3 : py + 9);
-    });
-
-    m.eqs.filter((e) => (e.kind === 'EQH' ? f.eqh : f.eql)).slice(-6).forEach((e) => {
-      const x1 = x(e.from), x2 = x(e.to), py = y(e.price);
-      ctx.save();
-      ctx.strokeStyle = '#fbbf24';
-      ctx.setLineDash([2, 2]);
-      ctx.beginPath(); ctx.moveTo(x1, py); ctx.lineTo(x2, py); ctx.stroke();
-      ctx.restore();
-      ctx.fillStyle = '#fde047';
-      ctx.font = 'bold 8px monospace';
-      ctx.fillText(e.kind + ' $$$', (x1 + x2) / 2 - 14, e.kind === 'EQH' ? py - 3 : py + 9);
-    });
-
-    if (f.inducement) {
-      m.idms.forEach((im) => {
-        const x1 = x(im.i), x2 = x(im.i + 6), py = y(im.price);
-        ctx.save();
-        ctx.strokeStyle = '#c084fc';
-        ctx.setLineDash([3, 3]);
-        ctx.beginPath(); ctx.moveTo(x1, py); ctx.lineTo(x2, py); ctx.stroke();
-        ctx.restore();
-        ctx.fillStyle = '#d8b4fe';
-        ctx.font = 'bold 8px monospace';
-        ctx.fillText('IDM', x1 + 2, im.dir === 'BEAR' ? py - 3 : py + 9);
-      });
-    }
-  }
-
-  function drawSndZones(ctx, api, list) {
-    if (!list || !list.length) return;
-    const { w, x, y } = api;
-    list.forEach((z) => {
-      const isSupply = z.side === 'SUPPLY';
-      const x1 = x(z.i), y1 = y(z.top);
-      const boxH = Math.max(8, y(z.bot) - y1);
-      ctx.fillStyle = isSupply ? 'rgba(239, 68, 68, 0.22)' : 'rgba(16, 185, 129, 0.22)';
-      ctx.strokeStyle = isSupply ? '#ef4444' : '#10b981';
-      ctx.lineWidth = 1.2;
-      ctx.fillRect(x1, y1, w - x1, boxH);
-      ctx.strokeRect(x1, y1, w - x1, boxH);
-      ctx.fillStyle = isSupply ? '#ef4444' : '#10b981';
-      ctx.fillRect(w - 86, y1, 86, 12);
-      ctx.fillStyle = '#ffffff';
-      ctx.font = 'bold 7.5px monospace';
-      ctx.fillText((isSupply ? 'SUPPLY' : 'DEMAND') + ' • ' + z.pattern, w - 83, y1 + 9);
-    });
-  }
-
-  function drawSrLevels(ctx, api, levels, tfLabel, symbol) {
-    if (!levels || !levels.length) return;
-    const { w, y } = api;
-    levels.forEach((lv) => {
-      const py = y(lv.price);
-      const col = lv.role === 'RES' ? '#f97316' : '#06b6d4';
-      ctx.save();
-      ctx.strokeStyle = col;
-      ctx.lineWidth = 1.3;
-      ctx.setLineDash([6, 4]);
-      ctx.beginPath(); ctx.moveTo(0, py); ctx.lineTo(w, py); ctx.stroke();
-      ctx.restore();
-      const label = lv.role + ' (' + tfLabel + ') ' + formatPriceByPair(symbol, lv.price);
-      ctx.font = 'bold 7.5px monospace';
-      const tw = ctx.measureText(label).width;
-      ctx.fillStyle = col;
-      ctx.fillRect(4, py - 11, tw + 10, 11);
-      ctx.fillStyle = '#05070a';
-      ctx.fillText(label, 8, py - 3);
-    });
-  }
-
-  function drawLines(ctx, api, lines) {
-    if (!lines || !lines.length) return;
-    const { x, y } = api;
-    lines.forEach((ln) => {
-      ctx.beginPath();
-      ctx.strokeStyle = ln.color;
-      ctx.lineWidth = 1.6;
-      ln.points.forEach((p, idx) => {
-        if (idx === 0) ctx.moveTo(x(p.i), y(p.v));
-        else ctx.lineTo(x(p.i), y(p.v));
-      });
-      ctx.stroke();
-    });
-  }
-
-  function drawTrade(ctx, api, tr, symbol) {
-    const { w, x, y } = api;
-    const xi = x(tr.nI);
-    const xe = tr.closed ? x(tr.nEnd) : w;
-    const fmt = (v) => formatPriceByPair(symbol, v);
-
-    if (tr.kind === 'smc_entry' && tr.nZone != null) {
-      const xz = x(tr.nZone);
-      const yT = y(tr.zoneTop), yB = y(tr.zoneBot);
-      ctx.fillStyle = tr.dir === 1 ? 'rgba(16, 185, 129, 0.10)' : 'rgba(239, 68, 68, 0.10)';
-      ctx.strokeStyle = tr.dir === 1 ? 'rgba(52, 211, 153, 0.5)' : 'rgba(248, 113, 113, 0.5)';
-      ctx.fillRect(xz, yT, Math.max(4, xe - xz), Math.max(3, yB - yT));
-      ctx.strokeRect(xz, yT, Math.max(4, xe - xz), Math.max(3, yB - yT));
-    }
-
-    const hline = (price, color, dash, label, width) => {
-      const py = y(price);
-      ctx.save();
-      ctx.strokeStyle = color;
-      ctx.lineWidth = width;
-      ctx.setLineDash(dash);
-      ctx.beginPath(); ctx.moveTo(xi, py); ctx.lineTo(xe, py); ctx.stroke();
-      ctx.restore();
-      ctx.font = 'bold 8px monospace';
-      ctx.fillStyle = color;
-      ctx.fillText(label, xi + 4, py - 3);
-    };
-    hline(tr.entry, '#e2e8f0', [4, 3], 'ENTRY ' + fmt(tr.entry), 1.2);
-    hline(tr.sl, '#ef4444', [], 'SL ' + fmt(tr.sl), 1.4);
-    tr.tps.forEach((tp, n) => hline(tp, '#22c55e', [6, 3], 'TP' + (n + 1) + ' ' + fmt(tp), 1.2));
-
-    const my = tr.dir === 1 ? y(tr.markPrice) + 12 : y(tr.markPrice) - 6;
-    ctx.font = 'bold 9px monospace';
-    ctx.fillStyle = tr.dir === 1 ? '#10b981' : '#ef4444';
-    ctx.fillText(tr.dir === 1 ? '▲ BUY' : '▼ SELL', xi - 10, my);
-
-    if (tr.closed) {
-      ctx.font = 'bold 8px monospace';
-      ctx.fillStyle = '#cbd5e1';
-      ctx.fillText('● ' + tr.outcome, Math.max(xi + 4, xe - 90), y(tr.entry) + 12);
-    }
-  }
-
-  // Dipanggil oleh chart-tab-fix di dalam renderCanvas (api.x = indeks -> px, api.y = harga -> px)
-  function drawIndicatorOverlay(ctx, api) {
-    const cs = getNativeChartState();
-    if (!cs) return;
-    const data = computeOverlayData(cs);
-    if (data.smc) drawSmcLayers(ctx, api, data.smc, data.smcFlags);
-    drawSndZones(ctx, api, data.snd);
-    drawSrLevels(ctx, api, data.sr, data.srTf, cs.symbol);
-    data.scripts.forEach((sc) => {
-      drawLines(ctx, api, sc.lines);
-      if (sc.smc) drawSmcLayers(ctx, api, sc.smc, sc.smcFlags);
-      drawSndZones(ctx, api, sc.snd);
-      drawSrLevels(ctx, api, sc.sr, sc.srTf, cs.symbol);
-      if (sc.trade) drawTrade(ctx, api, sc.trade, cs.symbol);
-    });
-  }
-
-  function registerOverlayWithChart() {
-    const tab = window.__aluChartTab;
-    if (!tab || typeof tab.registerOverlay !== 'function') return false;
-    tab.registerOverlay(drawIndicatorOverlay);
-    return true;
-  }
-
-  // Tidak menggambar sendiri: minta chart-tab-fix me-render ulang (overlay ikut digambar)
   function redrawAllIndicators() {
     const paneChart = document.getElementById('pane-chart');
     if (!paneChart) return;
-    ['czBuiltInIndicatorsCanvas', 'czBuiltInIndicatorToolbar', 'szBuildStrategyBottomBar'].forEach((id) => {
-      const el = document.getElementById(id);
-      if (el) el.remove();
-    });
+
+    // Bersihkan toolbar terpisah lama jika ada
+    const oldTopBar = document.getElementById('czBuiltInIndicatorToolbar');
+    if (oldTopBar) oldTopBar.remove();
+    const oldBotBar = document.getElementById('szBuildStrategyBottomBar');
+    if (oldBotBar) oldBotBar.remove();
+
+    // Rapikan header bar Chart-Z agar tombol dapat digeser horizontal di layar HP
     const fxBtn = Array.from(paneChart.querySelectorAll('button')).find((b) => /\+\s*fx/i.test((b.textContent || '').trim()));
     if (fxBtn && fxBtn.parentElement) {
       fxBtn.parentElement.style.overflowX = 'auto';
       fxBtn.parentElement.style.flexWrap = 'nowrap';
       fxBtn.parentElement.style.scrollbarWidth = 'none';
     }
-    const tab = window.__aluChartTab;
-    if (tab && typeof tab.redraw === 'function') tab.redraw();
+
+    const nativeCanvases = Array.from(paneChart.querySelectorAll('canvas')).filter(
+      (c) => c.id !== 'czBuiltInIndicatorsCanvas' && c.offsetParent !== null
+    );
+    const nativeCanvas = nativeCanvases[0] || null;
+    const host = nativeCanvas ? nativeCanvas.parentElement : paneChart;
+    if (!host) return;
+    if (getComputedStyle(host).position === 'static') host.style.position = 'relative';
+
+    let overlay = document.getElementById('czBuiltInIndicatorsCanvas');
+    if (!overlay) {
+      overlay = document.createElement('canvas');
+      overlay.id = 'czBuiltInIndicatorsCanvas';
+      overlay.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:12;';
+      host.appendChild(overlay);
+    }
+
+    const rect = host.getBoundingClientRect();
+    const w = Math.max(280, Math.floor(rect.width || host.clientWidth || 360));
+    const h = Math.max(260, Math.floor(rect.height || host.clientHeight || 380));
+    const dpr = window.devicePixelRatio || 1;
+    overlay.width = w * dpr;
+    overlay.height = h * dpr;
+
+    const ctx = overlay.getContext('2d');
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, w, h);
+
+    const { pair, tfMin } = getActiveChartPairAndTf();
+    const bars = getRealCandlesForPair(pair, tfMin, 75);
+    if (!bars || bars.length === 0) return;
+
+    const smcCfg = getSmcCfg();
+    const sndCfg = getSndCfg();
+    const srCfg = getSrCfg();
+    const activeAiScripts = getSavedAiScripts().filter((s) => s.active);
+
+    const highs = bars.map((b) => b.high);
+    const lows = bars.map((b) => b.low);
+    const closes = bars.map((b) => b.close);
+
+    const maxP = Math.max(...highs);
+    const minP = Math.min(...lows);
+    const padP = (maxP - minP) * 0.1 || (maxP * 0.002) || 1;
+    const topP = maxP + padP;
+    const botP = minP - padP;
+
+    const padLeft = 10;
+    const padRight = 62;
+    const plotW = Math.max(80, w - padLeft - padRight);
+    const stepX = plotW / Math.max(1, bars.length - 1);
+
+    const nativeRendered = hasValidNativePriceAxis(nativeCanvas);
+    const xOf = (idx) => padLeft + Math.max(0, Math.min(bars.length - 1, idx)) * stepX;
+    const yOf = getNativeYMapper(nativeCanvas, topP, botP, h);
+
+    // Jika canvas Chart-Z bawaan masih menampilkan sumbu kosong (0.17 - 0.83),
+    // gambar candlestick asli lokal (FXOpen) dan skala harga kanannya di sini
+    if (!nativeRendered) {
+      ctx.fillStyle = '#070a10';
+      ctx.fillRect(0, 0, w, h);
+
+      ctx.strokeStyle = 'rgba(148, 163, 184, 0.14)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(w - padRight, 0);
+      ctx.lineTo(w - padRight, h);
+      ctx.stroke();
+
+      for (let g = 0; g <= 5; g++) {
+        const py = 34 + (g / 5) * (h - 54);
+        const pVal = topP - (g / 5) * (topP - botP);
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.05)';
+        ctx.beginPath();
+        ctx.moveTo(padLeft, py);
+        ctx.lineTo(w - padRight, py);
+        ctx.stroke();
+
+        ctx.fillStyle = '#94a3b8';
+        ctx.font = '10px monospace';
+        ctx.fillText(formatPriceByPair(pair, pVal), w - padRight + 5, py + 3);
+      }
+
+      const candleW = Math.max(3, Math.min(8, stepX * 0.65));
+      bars.forEach((b, idx) => {
+        const cx = xOf(idx);
+        const yO = yOf(b.open);
+        const yC = yOf(b.close);
+        const yH = yOf(b.high);
+        const yL = yOf(b.low);
+        const isBull = b.close >= b.open;
+        const col = isBull ? '#10b981' : '#ef4444';
+
+        ctx.strokeStyle = col;
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(cx, yH);
+        ctx.lineTo(cx, yL);
+        ctx.stroke();
+
+        ctx.fillStyle = col;
+        ctx.fillRect(cx - candleW / 2, Math.min(yO, yC), candleW, Math.max(1.5, Math.abs(yC - yO)));
+      });
+
+      const lastBar = bars[bars.length - 1];
+      const liveY = yOf(lastBar.close);
+      const liveCol = lastBar.close >= lastBar.open ? '#10b981' : '#ef4444';
+      ctx.save();
+      ctx.strokeStyle = liveCol;
+      ctx.setLineDash([3, 3]);
+      ctx.beginPath();
+      ctx.moveTo(padLeft, liveY);
+      ctx.lineTo(w - padRight, liveY);
+      ctx.stroke();
+      ctx.restore();
+
+      ctx.fillStyle = liveCol;
+      ctx.fillRect(w - padRight + 1, liveY - 8, padRight - 2, 16);
+      ctx.fillStyle = '#ffffff';
+      ctx.font = 'bold 9.5px monospace';
+      ctx.fillText(formatPriceByPair(pair, lastBar.close), w - padRight + 4, liveY + 3);
+    }
+
+    if (!smcCfg.enabled && !sndCfg.enabled && !srCfg.enabled && activeAiScripts.length === 0) {
+      return;
+    }
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(0, 0, w - padRight, h);
+    ctx.clip();
+
+    // -----------------------------------------------------------------------
+    // LAYER 1: SMART MONEY CONCEPT (SMC)
+    // -----------------------------------------------------------------------
+    if (smcCfg.enabled) {
+      const smc = computeSmcAnalysis(bars, smcCfg);
+
+      if (smcCfg.premiumDiscount && smc.dealingRange) {
+        const dr = smc.dealingRange;
+        const xStart = xOf(dr.startIdx);
+        const xEnd = w - padRight;
+        const yHigh = yOf(dr.high);
+        const yEq = yOf(dr.eq);
+        const yLow = yOf(dr.low);
+
+        ctx.fillStyle = 'rgba(239, 68, 68, 0.06)';
+        ctx.fillRect(xStart, yHigh, xEnd - xStart, Math.max(2, yEq - yHigh));
+        ctx.fillStyle = 'rgba(16, 185, 129, 0.06)';
+        ctx.fillRect(xStart, yEq, xEnd - xStart, Math.max(2, yLow - yEq));
+
+        ctx.save();
+        ctx.strokeStyle = 'rgba(251, 191, 36, 0.65)';
+        ctx.setLineDash([5, 4]);
+        ctx.beginPath();
+        ctx.moveTo(xStart, yEq);
+        ctx.lineTo(xEnd, yEq);
+        ctx.stroke();
+        ctx.restore();
+
+        ctx.font = 'bold 8px monospace';
+        ctx.fillStyle = '#fbbf24';
+        ctx.fillText('EQ 50%', xStart + 4, yEq - 3);
+      }
+
+      smc.fvgs.slice(-8).forEach((fvg) => {
+        if (fvg.dir === 'BULL' && !smcCfg.fvgBull) return;
+        if (fvg.dir === 'BEAR' && !smcCfg.fvgBear) return;
+        const x1 = xOf(fvg.idx);
+        const x2 = Math.min(w - padRight, x1 + 85);
+        const y1 = yOf(fvg.top);
+        const y2 = yOf(fvg.bot);
+        const boxH = Math.max(4, y2 - y1);
+
+        ctx.fillStyle = fvg.dir === 'BULL' ? 'rgba(56, 189, 248, 0.16)' : 'rgba(244, 63, 94, 0.16)';
+        ctx.strokeStyle = fvg.dir === 'BULL' ? 'rgba(56, 189, 248, 0.5)' : 'rgba(244, 63, 94, 0.5)';
+        ctx.fillRect(x1, y1, x2 - x1, boxH);
+        ctx.strokeRect(x1, y1, x2 - x1, boxH);
+        ctx.fillStyle = fvg.dir === 'BULL' ? '#7dd3fc' : '#fda4af';
+        ctx.font = 'bold 7.5px monospace';
+        ctx.fillText(fvg.dir === 'BULL' ? 'FVG+' : 'FVG-', x1 + 3, y1 + 8);
+      });
+
+      smc.obs.slice(-6).forEach((ob) => {
+        if (ob.dir === 'BULL' && !smcCfg.obBull) return;
+        if (ob.dir === 'BEAR' && !smcCfg.obBear) return;
+        const x1 = xOf(ob.idx);
+        const x2 = w - padRight;
+        const y1 = yOf(ob.top);
+        const y2 = yOf(ob.bot);
+        const boxH = Math.max(7, y2 - y1);
+
+        ctx.fillStyle = ob.dir === 'BULL' ? 'rgba(16, 185, 129, 0.17)' : 'rgba(239, 68, 68, 0.17)';
+        ctx.strokeStyle = ob.dir === 'BULL' ? 'rgba(52, 211, 153, 0.65)' : 'rgba(248, 113, 113, 0.65)';
+        ctx.fillRect(x1, y1, x2 - x1, boxH);
+        ctx.strokeRect(x1, y1, x2 - x1, boxH);
+        ctx.fillStyle = ob.dir === 'BULL' ? '#6ee7b7' : '#fca5a5';
+        ctx.font = 'bold 8px monospace';
+        ctx.fillText(ob.dir === 'BULL' ? 'OB+' : 'OB-', x1 + 4, y1 + 9);
+      });
+
+      smc.structures.slice(-8).forEach((st) => {
+        if (st.kind === 'BOS' && !smcCfg.bos) return;
+        if (st.kind === 'CHoCH' && !smcCfg.choch) return;
+        const x1 = xOf(st.fromIdx);
+        const x2 = xOf(st.toIdx);
+        const y = yOf(st.price);
+        const isBull = st.dir === 'BULL';
+
+        ctx.save();
+        ctx.strokeStyle = isBull ? '#34d399' : '#f87171';
+        if (st.kind === 'BOS') ctx.setLineDash([4, 3]);
+        ctx.beginPath();
+        ctx.moveTo(x1, y);
+        ctx.lineTo(x2, y);
+        ctx.stroke();
+        ctx.restore();
+
+        ctx.fillStyle = isBull ? '#34d399' : '#f87171';
+        ctx.font = 'bold 8px monospace';
+        ctx.fillText(st.kind, (x1 + x2) / 2 - 10, isBull ? y - 3 : y + 9);
+      });
+
+      smc.eqLevels.slice(-6).forEach((eq) => {
+        if (eq.kind === 'EQH' && !smcCfg.eqh) return;
+        if (eq.kind === 'EQL' && !smcCfg.eql) return;
+        const x1 = xOf(eq.fromIdx);
+        const x2 = xOf(eq.toIdx);
+        const y = yOf(eq.price);
+        ctx.save();
+        ctx.strokeStyle = '#fbbf24';
+        ctx.setLineDash([2, 2]);
+        ctx.beginPath();
+        ctx.moveTo(x1, y);
+        ctx.lineTo(x2, y);
+        ctx.stroke();
+        ctx.restore();
+        ctx.fillStyle = '#fde047';
+        ctx.font = 'bold 8px monospace';
+        ctx.fillText(`${eq.kind} $$$`, (x1 + x2) / 2 - 14, eq.kind === 'EQH' ? y - 3 : y + 9);
+      });
+
+      if (smcCfg.inducement) {
+        smc.inducements.forEach((idm) => {
+          const x1 = xOf(idm.idx);
+          const x2 = Math.min(w - padRight, x1 + 42);
+          const y = yOf(idm.price);
+          ctx.save();
+          ctx.strokeStyle = '#c084fc';
+          ctx.setLineDash([3, 3]);
+          ctx.beginPath();
+          ctx.moveTo(x1, y);
+          ctx.lineTo(x2, y);
+          ctx.stroke();
+          ctx.restore();
+          ctx.fillStyle = '#d8b4fe';
+          ctx.font = 'bold 8px monospace';
+          ctx.fillText('IDM', x1 + 2, idm.dir === 'BEAR' ? y - 3 : y + 9);
+        });
+      }
+    }
+
+    // -----------------------------------------------------------------------
+    // LAYER 2: SUPPLY (MERAH) & DEMAND (HIJAU)
+    // -----------------------------------------------------------------------
+    if (sndCfg.enabled) {
+      computeSupplyDemandZones(bars, sndCfg).forEach((z) => {
+        const isSupply = z.side === 'SUPPLY';
+        const x1 = xOf(z.idx);
+        const x2 = w - padRight;
+        const y1 = yOf(z.top);
+        const y2 = yOf(z.bot);
+        const boxH = Math.max(8, y2 - y1);
+
+        ctx.fillStyle = isSupply ? 'rgba(239, 68, 68, 0.22)' : 'rgba(16, 185, 129, 0.22)';
+        ctx.strokeStyle = isSupply ? '#ef4444' : '#10b981';
+        ctx.lineWidth = 1.2;
+        ctx.fillRect(x1, y1, x2 - x1, boxH);
+        ctx.strokeRect(x1, y1, x2 - x1, boxH);
+
+        const badgeText = `${isSupply ? 'SUPPLY' : 'DEMAND'} • ${z.pattern}`;
+        ctx.fillStyle = isSupply ? '#ef4444' : '#10b981';
+        ctx.fillRect(x2 - 86, y1, 86, 12);
+        ctx.fillStyle = '#ffffff';
+        ctx.font = 'bold 7.5px monospace';
+        ctx.fillText(badgeText, x2 - 83, y1 + 9);
+      });
+    }
+
+    // -----------------------------------------------------------------------
+    // LAYER 3: AUTO SUPPORT & RESISTANCE (MULTI-TIMEFRAME)
+    // -----------------------------------------------------------------------
+    if (srCfg.enabled) {
+      const autoSrData = computeAutoSupportResistance(pair, tfMin, srCfg);
+      autoSrData.levels.forEach((lv) => {
+        const y = yOf(lv.price);
+        if (y < 12 || y > h - 12) return;
+        const lineCol = lv.role === 'RES' ? '#f97316' : '#06b6d4';
+        ctx.save();
+        ctx.strokeStyle = lineCol;
+        ctx.lineWidth = 1.3;
+        ctx.setLineDash([6, 4]);
+        ctx.beginPath();
+        ctx.moveTo(padLeft, y);
+        ctx.lineTo(w - padRight, y);
+        ctx.stroke();
+        ctx.restore();
+
+        const labelStr = `${lv.role} (${autoSrData.tfLabel}) ${formatPriceByPair(pair, lv.price)}`;
+        ctx.fillStyle = lineCol;
+        ctx.fillRect(padLeft + 2, y - 11, ctx.measureText(labelStr).width + 10, 11);
+        ctx.fillStyle = '#05070a';
+        ctx.font = 'bold 7.5px monospace';
+        ctx.fillText(labelStr, padLeft + 6, y - 3);
+      });
+    }
+
+    // -----------------------------------------------------------------------
+    // LAYER 4: CUSTOM AI SCRIPTS AKTIF
+    // -----------------------------------------------------------------------
+    activeAiScripts.forEach((script) => {
+      const spec = script.spec || {};
+      const computedLines = [];
+      (spec.lines || []).forEach((lineCfg) => {
+        const series = lineCfg.type === 'SMA' ? calcSMA(closes, lineCfg.period) : calcEMA(closes, lineCfg.period);
+        computedLines.push(series);
+        ctx.beginPath();
+        ctx.strokeStyle = lineCfg.color || '#38bdf8';
+        ctx.lineWidth = 1.6;
+        series.forEach((val, idx) => {
+          if (idx === 0) ctx.moveTo(xOf(idx), yOf(val));
+          else ctx.lineTo(xOf(idx), yOf(val));
+        });
+        ctx.stroke();
+      });
+
+      if (spec.useSignals !== false && computedLines.length >= 2) {
+        const fast = computedLines[0];
+        const slow = computedLines[1];
+        for (let i = 2; i < bars.length; i++) {
+          if (fast[i - 1] <= slow[i - 1] && fast[i] > slow[i]) {
+            ctx.fillStyle = '#10b981';
+            ctx.font = 'bold 8px monospace';
+            ctx.fillText('▲ BUY', xOf(i) - 10, yOf(lows[i]) + 12);
+          } else if (fast[i - 1] >= slow[i - 1] && fast[i] < slow[i]) {
+            ctx.fillStyle = '#ef4444';
+            ctx.font = 'bold 8px monospace';
+            ctx.fillText('▼ SELL', xOf(i) - 12, yOf(highs[i]) - 6);
+          }
+        }
+      }
+    });
+
+    ctx.restore();
   }
 
   window.__czIndicatorsRedraw = redrawAllIndicators;
@@ -1176,8 +1042,7 @@
       const m = (terpasangLabel.textContent || '').match(/TERPASANG\s*\((\d+)\)/i);
       if (m) {
         if (!terpasangLabel.dataset.nativeBaseCount) {
-          // Label dibuat ulang oleh chart-tab-fix setiap render, angkanya sudah = jumlah indikator chart
-          terpasangLabel.dataset.nativeBaseCount = String(Number(m[1]));
+          terpasangLabel.dataset.nativeBaseCount = String(Math.max(0, Number(m[1]) - activeRows.length));
         }
         const nativeCount = Number(terpasangLabel.dataset.nativeBaseCount || 0);
         terpasangLabel.textContent = `TERPASANG (${nativeCount + activeRows.length})`;
@@ -1443,6 +1308,23 @@
     } catch (e) { return null; }
   }
 
+  function localFallbackParse(promptText, revisionText = '') {
+    const combined = `${promptText} ${revisionText}`.toLowerCase();
+    const emaMatches = [...combined.matchAll(/(?:ema|ma|sma)\s*(\d{1,3})/g)].map((m) => Number(m[1])).filter((n) => n >= 2 && n <= 500);
+    const periods = emaMatches.length ? [...new Set(emaMatches)].slice(0, 3) : [20, 50];
+    const palette = ['#38bdf8', '#fbbf24', '#a855f7'];
+    const lines = periods.map((p, idx) => ({ type: combined.includes('sma') && !combined.includes('ema') ? 'SMA' : 'EMA', period: p, color: palette[idx % palette.length] }));
+
+    return {
+      name: (promptText.trim().slice(0, 30) || 'Custom Strategy').toUpperCase(),
+      indicators: lines.map((l) => `${l.type} ${l.period}`).join(' + ') + ' + Entry Signal',
+      buyCondition: lines.length >= 2 ? `${lines[0].type} ${lines[0].period} cross up ${lines[1].type} ${lines[1].period}` : 'Harga menembus ke atas garis dinamis',
+      sellCondition: lines.length >= 2 ? `${lines[0].type} ${lines[0].period} cross down ${lines[1].type} ${lines[1].period}` : 'Harga menembus ke bawah garis dinamis',
+      riskManagement: 'SL di luar swing terdekat • TP1 1:1 (SL+), TP2 1:2 RRR',
+      spec: { lines, useSignals: true }
+    };
+  }
+
   function buildPineFromSpec(name, spec) {
     const out = [`//@version=6`, `indicator("${name.replace(/"/g, '')} [Charting Z]", overlay=true)`];
     (spec.lines || []).forEach((l, i) => {
@@ -1457,41 +1339,19 @@
     return out.join('\n');
   }
 
-  function readUserEmail() {
-    try {
-      const kk = (typeof K !== 'undefined') ? K : window.K;
-      return kk && kk.email ? (localStorage.getItem(kk.email) || '') : '';
-    } catch (e) { return ''; }
-  }
-
-  // Selalu mengembalikan { ok, data } atau { ok:false, reason }. Tidak pernah diam-diam pakai default.
   async function requestQwenMiddleware(mode, payload) {
     try {
       const res = await fetch(MIDDLEWARE_URL, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ mode, email: readUserEmail(), ...payload })
+        body: JSON.stringify({ mode, ...payload })
       });
-      let json = null;
-      try { json = await res.json(); } catch (e) {}
-      if (json && json.ok && json.data) return { ok: true, data: json.data };
-      const reason = (json && json.reason) || ('server tidak merespons (HTTP ' + res.status + ')');
-      return { ok: false, reason };
-    } catch (e) {
-      return { ok: false, reason: 'gagal terhubung ke server AI (' + (e.message || e) + ').' };
-    }
-  }
-
-  function setSchemaStatus(msg, kind) {
-    const el = document.getElementById('szSchemaStatus');
-    if (!el) return;
-    const cls = kind === 'err'
-      ? 'border-red-500/50 bg-red-500/10 text-red-300'
-      : kind === 'ok'
-        ? 'border-emerald-500/50 bg-emerald-500/10 text-emerald-300'
-        : 'border-sky-500/40 bg-sky-500/10 text-sky-300';
-    el.className = 'text-[9.5px] font-bold rounded-lg p-2 border ' + cls;
-    el.textContent = msg;
+      if (res.ok) {
+        const json = await res.json();
+        if (json && json.ok && json.data) return json.data;
+      }
+    } catch (e) {}
+    return null;
   }
 
   function ensureAiScriptModalDOM() {
@@ -1521,13 +1381,12 @@
         <div id="szAiBuilderView" class="space-y-3">
           <div>
             <label class="block text-gray-300 font-bold mb-1">KOLOM AI SCRIPT (MINTA BUATKAN STRATEGY):</label>
-            <textarea id="szAiPromptInput" rows="3" placeholder="Contoh: ICT. Setelah BOS/CHoCH, entry di OB/FVG searah, SL di balik OB, TP 1:2, hanya tampilkan sinyal terbaru." class="w-full px-3 py-2 rounded-xl bg-darkbg border border-panelborder focus:border-sky-400 text-white outline-none resize-none"></textarea>
+            <textarea id="szAiPromptInput" rows="3" placeholder="Contoh: Buatkan indikator EMA 20 dan EMA 50 crossover dengan sinyal Buy dan Sell..." class="w-full px-3 py-2 rounded-xl bg-darkbg border border-panelborder focus:border-sky-400 text-white outline-none resize-none"></textarea>
           </div>
 
           <button type="button" id="szGenerateSchemaBtn" class="w-full py-2.5 rounded-xl bg-gradient-to-r from-sky-500 to-indigo-600 text-white font-extrabold tracking-wider cursor-pointer">
             BUAT SKEMA STRATEGY (QWEN 4 MAX)
           </button>
-          <p id="szSchemaStatus" class="hidden"></p>
 
           <div id="szSchemaResultCard" class="hidden rounded-xl bg-darkbg border border-sky-500/40 p-3 space-y-2.5">
             <p class="font-extrabold text-sky-400 border-b border-panelborder pb-1">SKEMA STRATEGY DARI AI</p>
@@ -1581,25 +1440,17 @@
 
     document.getElementById('szGenerateSchemaBtn').addEventListener('click', async () => {
       const promptVal = (document.getElementById('szAiPromptInput').value || '').trim();
-      if (!promptVal) { setSchemaStatus('Tulis dulu permintaan indikatornya.', 'err'); return; }
+      if (!promptVal) return;
       const btn = document.getElementById('szGenerateSchemaBtn');
       btn.textContent = 'QWEN 4 MAX MENYUSUN SKEMA...';
       btn.disabled = true;
-      setSchemaStatus('Qwen 4 Max sedang menyusun skema...', 'info');
 
-      const r = await requestQwenMiddleware('schema', { prompt: promptVal });
+      const remote = await requestQwenMiddleware('schema', { prompt: promptVal });
+      pendingDraftProposal = Object.assign({}, remote || localFallbackParse(promptVal), { originalPrompt: promptVal });
 
       btn.textContent = 'BUAT SKEMA STRATEGY (QWEN 4 MAX)';
       btn.disabled = false;
       document.getElementById('szSchemaRevisionBox').classList.add('hidden');
-      if (!r.ok) {
-        pendingDraftProposal = null;
-        document.getElementById('szSchemaResultCard').classList.add('hidden');
-        setSchemaStatus('Skema belum bisa dibuat: ' + r.reason + ' Tidak ada skema default yang dipakai. Coba lagi.', 'err');
-        return;
-      }
-      pendingDraftProposal = Object.assign({}, r.data, { originalPrompt: promptVal });
-      setSchemaStatus('Periksa skema di bawah. Setujui jika sudah sesuai, atau kirim perbaikan.', 'info');
       renderSchemaBox(pendingDraftProposal);
     });
 
@@ -1615,17 +1466,16 @@
       const btn = document.getElementById('szSubmitRevisionBtn');
       btn.textContent = 'MEMPERBARUI SKEMA...';
       btn.disabled = true;
-      const prev = pendingDraftProposal;
 
-      const r = await requestQwenMiddleware('schema', { prompt: prev.originalPrompt, revision: rev, previousSpec: prev.spec });
+      const remote = await requestQwenMiddleware('schema', { prompt: pendingDraftProposal.originalPrompt, revision: rev });
+      pendingDraftProposal = Object.assign({}, remote || localFallbackParse(pendingDraftProposal.originalPrompt, rev), {
+        originalPrompt: `${pendingDraftProposal.originalPrompt} (${rev})`
+      });
 
       btn.textContent = 'KIRIM PERBAIKAN';
       btn.disabled = false;
-      if (!r.ok) { setSchemaStatus('Perbaikan gagal: ' + r.reason + ' Skema sebelumnya masih dipakai.', 'err'); return; }
-      pendingDraftProposal = Object.assign({}, r.data, { originalPrompt: prev.originalPrompt });
       document.getElementById('szSchemaRevisionInput').value = '';
       document.getElementById('szSchemaRevisionBox').classList.add('hidden');
-      setSchemaStatus('Skema diperbarui. Periksa lagi sebelum disetujui.', 'info');
       renderSchemaBox(pendingDraftProposal);
     });
 
@@ -1635,31 +1485,30 @@
       btn.textContent = 'MEMBUAT...';
       btn.disabled = true;
 
-      const r = await requestQwenMiddleware('compile', { prompt: pendingDraftProposal.originalPrompt, approvedSchema: pendingDraftProposal });
+      const compiled = await requestQwenMiddleware('compile', {
+        prompt: pendingDraftProposal.originalPrompt,
+        approvedSchema: pendingDraftProposal
+      });
 
-      btn.textContent = 'Ya';
-      btn.disabled = false;
-      if (!r.ok) { setSchemaStatus('Indikator belum dibuat: ' + r.reason, 'err'); return; }
-
-      const compiled = r.data;
       const activeUser = JSON.parse(localStorage.getItem('sz_active_user') || 'null');
       const list = getSavedAiScripts();
       list.unshift({
         id: makeScriptId(),
-        name: String(compiled.name || pendingDraftProposal.name).toUpperCase(),
+        name: ((compiled && compiled.name) || pendingDraftProposal.name).toUpperCase(),
         author: activeUser?.name || activeUser?.email?.split('@')[0] || 'Charting Z Trader',
-        summary: compiled.summary || pendingDraftProposal.indicators,
-        spec: compiled.spec,
-        pineCode: compiled.pineCode,
+        summary: (compiled && compiled.summary) || pendingDraftProposal.indicators,
+        spec: (compiled && compiled.spec) || pendingDraftProposal.spec,
+        pineCode: (compiled && compiled.pineCode) || buildPineFromSpec(pendingDraftProposal.name, pendingDraftProposal.spec),
         active: true,
         createdAt: new Date().toLocaleString('id-ID', { timeZone: 'Asia/Jakarta' }) + ' WIB'
       });
       saveAiScripts(list);
 
+      btn.textContent = 'Ya';
+      btn.disabled = false;
       document.getElementById('szSchemaResultCard').classList.add('hidden');
       document.getElementById('szAiPromptInput').value = '';
       pendingDraftProposal = null;
-      setSchemaStatus('Indikator dibuat dan langsung aktif di chart.', 'ok');
       switchAiTab('folder');
     });
 
@@ -1706,6 +1555,7 @@
         const nextCode = document.getElementById('szEditScriptCodeInp').value;
         if (nextName) target.name = nextName.toUpperCase();
         target.pineCode = nextCode;
+        target.spec = localFallbackParse(`${nextName} ${nextCode}`).spec;
         saveAiScripts(list);
       }
       editingScriptId = null;
@@ -1746,16 +1596,12 @@
     const card = document.getElementById('szSchemaResultCard');
     const body = document.getElementById('szSchemaDetailsBody');
     if (!card || !body) return;
-    const notes = Array.isArray(p.notes) && p.notes.length
-      ? `<div class="p-2 rounded bg-[#0b0f17] border border-slate-600"><span class="text-gray-400 font-bold">Catatan:</span> ${p.notes.map(n => escapeHtml(String(n))).join('<br>')}</div>`
-      : '';
     body.innerHTML = `
-      <div class="p-2 rounded bg-[#0b0f17] border border-panelborder"><span class="text-gray-400">Nama:</span> <b class="text-white">${escapeHtml(String(p.name || ''))}</b></div>
-      <div class="p-2 rounded bg-[#0b0f17] border border-panelborder"><span class="text-gray-400">Indikator:</span> <b class="text-sky-300">${escapeHtml(String(p.indicators || '-'))}</b></div>
-      <div class="p-2 rounded bg-[#0b0f17] border border-emerald-500/30"><span class="text-emerald-400 font-bold">BUY:</span> ${escapeHtml(String(p.buyCondition || '-'))}</div>
-      <div class="p-2 rounded bg-[#0b0f17] border border-red-500/30"><span class="text-red-400 font-bold">SELL:</span> ${escapeHtml(String(p.sellCondition || '-'))}</div>
-      <div class="p-2 rounded bg-[#0b0f17] border border-amber-500/30"><span class="text-amber-300 font-bold">Risk:</span> ${escapeHtml(String(p.riskManagement || '-'))}</div>
-      ${notes}
+      <div class="p-2 rounded bg-[#0b0f17] border border-panelborder"><span class="text-gray-400">Nama:</span> <b class="text-white">${escapeHtml(p.name)}</b></div>
+      <div class="p-2 rounded bg-[#0b0f17] border border-panelborder"><span class="text-gray-400">Indikator:</span> <b class="text-sky-300">${escapeHtml(p.indicators)}</b></div>
+      <div class="p-2 rounded bg-[#0b0f17] border border-emerald-500/30"><span class="text-emerald-400 font-bold">BUY:</span> ${escapeHtml(p.buyCondition)}</div>
+      <div class="p-2 rounded bg-[#0b0f17] border border-red-500/30"><span class="text-red-400 font-bold">SELL:</span> ${escapeHtml(p.sellCondition)}</div>
+      <div class="p-2 rounded bg-[#0b0f17] border border-amber-500/30"><span class="text-amber-300 font-bold">Risk:</span> ${escapeHtml(p.riskManagement)}</div>
     `;
     card.classList.remove('hidden');
   }
@@ -1819,7 +1665,6 @@
   }
 
   function mountAll() {
-    if (!overlayRegistered) overlayRegistered = registerOverlayWithChart();
     injectIntoNativeIndicatorPopup();
     syncTopIndicatorBadgeCount();
     redrawAllIndicators();
