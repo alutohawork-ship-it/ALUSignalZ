@@ -160,7 +160,14 @@
   }
 
   function attach() {
-    if (document.getElementById('rgOpenBtn')) return;
+    var exist = document.getElementById('rgOpenBtn');
+    if (exist) {
+      if (!exist.__rgBound) {
+        exist.__rgBound = true;
+        exist.onclick = function () { st.lang = null; st.plan = null; st.pay = null; st.agree = false; open(false); };
+      }
+      return;
+    }
     var form = document.getElementById('authForm');
     if (!form || !form.parentElement) return;
     var b = document.createElement('button');
