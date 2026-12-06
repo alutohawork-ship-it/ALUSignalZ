@@ -4,6 +4,7 @@ import loginHandler from '../api/login.js';
 import userInfoHandler from '../api/user-info.js';
 import generateHandler from '../api/generate.js';
 import clientsHandler from '../api/clients.js';
+import settingsHandler from '../api/settings.js';
 
 const ROUTES = {
   '/api/candles': candlesHandler,
@@ -11,6 +12,7 @@ const ROUTES = {
   '/api/user-info': userInfoHandler,
   '/api/generate': generateHandler,
   '/api/clients': clientsHandler,
+  '/api/settings': settingsHandler,
 };
 const CORS = {
   'access-control-allow-origin': '*',
