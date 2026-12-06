@@ -83,7 +83,7 @@
   // Harga live dari server
   function liveSyms() {
     var m = (typeof window.market === 'string' && window.market && window.market !== 'VISION') ? window.market : null;
-    return ['XAUUSD', 'BTCUSD', m].filter(function (x, i, a) { return x && a.indexOf(x) === i; });
+    return ['XAUUSD', 'BTCUSD'].concat(window.SIG_PAIRS || [], [m]).filter(function (x, i, a) { return x && a.indexOf(x) === i; });
   }
   function poll() {
     var email = localStorage.getItem('alu_user_email');
@@ -203,6 +203,7 @@
     if (typeof MARKETS === 'undefined' || MARKETS[k]) return;
     MARKETS[k] = { aliases: [k], min: 0, max: 1e12, pip: k.indexOf('JPY') > -1 ? 0.001 : (k === 'ETHUSD' ? 0.1 : 0.0001), tv: '', h24: true };
     if (typeof ALIAS_MAP !== 'undefined') ALIAS_MAP.set(k.replace(/[^A-Z0-9]/g, ''), k);
+    if (typeof KEYS !== 'undefined' && KEYS.indexOf(k) < 0) KEYS.push(k);
   });
   var sel = document.getElementById('marketSelect');
   function addOpts() {
