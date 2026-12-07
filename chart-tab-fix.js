@@ -439,6 +439,38 @@
     if (isChartTabActive()) renderCanvas();
   }
 
+  // v-fix: poll harga Chart-Z yang tidak diam saat server tidak mengembalikan kutipan.
+  // - ambil kutipan yang SIMBOLNYA cocok (bukan quotes[0] sembarang)
+  // - jika 3x berturut-turut tidak ada kutipan, tarik ulang candle terakhir lewat mode 'candles'
+  //   dan gabungkan ke chart tanpa mereset scroll/zoom
+  let liveMiss = 0;
+  let lastTailSync = 0;
+
+  function normSym(x) { return String(x || '').toUpperCase().replace(/[^A-Z0-9]/g, ''); }
+
+  async function refreshTailCandles() {
+    const now = Date.now();
+    if (now - lastTailSync < 8000) return;
+    lastTailSync = now;
+    const email = getEmail();
+    if (!email || typeof post !== 'function') return;
+    try {
+      const r = await post('/api/candles', {
+        value: email, email, mode: 'candles', allowAnySymbol: true,
+        symbol: st.symbol, tf: st.tf, limit: 30,
+      });
+      const rows = r && r.ok && r.data && Array.isArray(r.data.candles) ? r.data.candles : [];
+      if (!rows.length) return;
+      const byT = new Map(st.candles.map(c => [c.t, c]));
+      rows.forEach(c => { if (c && c.t > 0 && c.c > 0) byT.set(c.t, c); });
+      st.candles = Array.from(byT.values()).sort((a, b) => a.t - b.t).slice(-500);
+      const last = st.candles[st.candles.length - 1];
+      if (last) st.bid = last.c;
+      updatePriceHeader();
+      if (isChartTabActive()) renderCanvas();
+    } catch (e) {}
+  }
+
   function startFallbackPoll() {
     clearInterval(fallbackTimer);
     fallbackTimer = setInterval(async () => {
@@ -446,14 +478,27 @@
       const email = getEmail();
       if (!email || typeof post !== 'function') return;
       try {
-        const r = await post('/api/candles', { value: email, email, mode: 'live', symbols: [st.symbol] });
-        if (r && r.ok && r.data && Array.isArray(r.data.quotes) && r.data.quotes[0]) {
-          const q = r.data.quotes[0];
-          applyLiveTick(q.bid, q.ask, q.t);
+        const sym = st.symbol;
+        const r = await post('/api/candles', { value: email, email, mode: 'live', symbols: [sym] });
+        const quotes = r && r.ok && r.data && Array.isArray(r.data.quotes) ? r.data.quotes : [];
+        const q = quotes.find(x => normSym(x.symbol) === normSym(sym));
+        if (q && Number(q.bid) > 0 && sym === st.symbol && !(r.data && r.data.stale)) {
+          liveMiss = 0;
+          applyLiveTick(Number(q.bid), Number(q.ask), Date.now());
           if (st.wsStatus !== 'WS LIVE') st.wsStatus = 'REST LIVE';
+        } else {
+          liveMiss++;
+          if (liveMiss === 3) console.warn('[Chart-Z] harga live kosong untuk', sym, '- status HTTP:', r && r.status, r && r.data);
+          if (liveMiss >= 3) {
+            st.wsStatus = 'LIVE OFF';
+            await refreshTailCandles();
+          }
         }
-      } catch (e) {}
-    }, 1500);
+      } catch (e) {
+        liveMiss++;
+        if (liveMiss >= 3) { st.wsStatus = 'LIVE OFF'; refreshTailCandles(); }
+      }
+    }, 2500);
   }
 
   function subscribeWsSymbol(sym) {
@@ -475,7 +520,11 @@
 
   async function connectChartWs() {
     const email = getEmail();
-    if (!email || typeof post !== 'function') return;
+    if (!email || typeof post !== 'function') {
+      // v-fix: jangan berhenti diam-diam bila email/login belum siap saat mount; poller memeriksa email tiap putaran
+      st.wsStatus = 'REST LIVE';
+      return startFallbackPoll();
+    }
     try {
       const r = await post('/api/candles', { value: email, email, mode: 'ws-auth' });
       if (!r || !r.ok || !r.data || !r.data.wsUrl) {
@@ -3569,6 +3618,12 @@
     loadCandles();
     loadDrawingsFromGitHub();
     connectChartWs();
+    // v-fix: penjaga - jika poller harga belum/tidak berjalan, nyalakan lagi (mis. login selesai setelah mount)
+    setInterval(() => {
+      if (!isChartTabActive()) return;
+      if (!fallbackTimer) startFallbackPoll();
+      if (!st.candles.length) loadCandles();
+    }, 5000);
   }
 
   window.__aluChartTab = {
