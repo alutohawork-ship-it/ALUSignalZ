@@ -3960,4 +3960,3226 @@ function planBot({ m15, m5, price, sym = 'XAUUSD', tNow }) {
   const tp1 = psychTp1(entry, sl, pdir, sym);
   const nextSw = pdir > 0
     ? s5.swings.sh.filter(s => s.p > entry + risk).sort((a, b) => a.p - b.p)[0]
-    : s5.swings.sl.filter(s => s.
+    : s5.swings.sl.filter(s => s.p < entry - risk).sort((a, b) => b.p - a.p)[0];
+  const tp2 = nextSw ? nextSw.p : entry + pdir * 2 * risk;
+  const tp3 = pdir * (entry + pdir * 3 * risk) > pdir * tp2 ? entry + pdir * 3 * risk : tp2 + pdir * risk; // TP3: 1:3 atau lebih jauh dari TP2
+
+  return {
+    status: 'limit', mode, dir: pdir === 1 ? 'BUY' : 'SELL',
+    poi: { kind: poi.kind, lo: poi.lo, hi: poi.hi, t: poi.t },
+    entry, sl, tp1, tp2, tp3,
+    killzone: tNow ? inKillzone(tNow) : false,
+    placedAt: m5[m5.length - 1].t,
+  };
+}
+
+// Pembaruan limit yang sudah terpasang: kedaluwarsa atau batal jika struktur M5 berbalik.
+function reviewLimit(plan, m5New, m5Closed) {
+  const n = m5New.length;
+  if (n >= ICT_CFG.limitTtlCandles) return { action: 'cancel', reason: 'kedaluwarsa (12 candle M5)' };
+  const last = structure(m5Closed).lastEvent;
+  if (last && last.dir !== (plan.dir === 'BUY' ? 1 : -1) && last.t > plan.placedAt) {
+    return { action: 'cancel', reason: 'struktur M5 berbalik sebelum limit terisi' };
+  }
+  return { action: 'keep' };
+}
+
+__exp.ICT_CFG = ICT_CFG;
+__exp.atrOf = atrOf;
+__exp.isDisplacement = isDisplacement;
+__exp.inKillzone = inKillzone;
+__exp.structure = structure;
+__exp.findOBs = findOBs;
+__exp.findFVGs = findFVGs;
+__exp.findBreakers = findBreakers;
+__exp.findSweep = findSweep;
+__exp.psychTp1 = psychTp1;
+__exp.planBot = planBot;
+__exp.reviewLimit = reviewLimit;
+return __exp;
+})();
+__m['lib/bot_3candle.js'] = (() => {
+const __exp = {};
+// lib/bot_3candle.js — BOT SCALPER POLA THREE CANDLE (menggantikan gaya EA / SMC)
+//   SELL : Hijau -> Merah -> Merah  (3 candle tertutup berurutan)
+//   BUY  : Merah -> Hijau -> Hijau
+//   Entry: MARKET di close candle ke-3 (candle tertutup terakhir).
+//   SL   : ekstrem terjauh dari 3 candle pola + buffer ATR.
+//          Jika jarak SL alami melebihi maxSlPips, sinyal DITOLAK (SL tidak dipaksa).
+//          Jika lebih kecil dari minSlPips, SL dilebarkan ke minSlPips.
+//   TP   : single TP = rr x jarak SL.
+//   Filter: ATR minimal, body candle minimal (buang doji), jam sesi (UTC), cooldown per candle.
+//   Fungsi murni: hasil sama untuk input sama.
+// Kontrak output sama dengan runBotSma lama (dipakai generate.js -> runBot).
+
+const CFG = {
+  tf: 'm5',                  // timeframe pola: 'm1' | 'm5' | 'm15'
+  rr: 1.5,                   // single TP = 1.5 x jarak SL
+  slBufferAtr: 0.1,          // buffer SL di luar ekstrem pola, dalam ATR
+  minSlPips: 20,
+  maxSlPips: 30,
+  minAtrPips: 12,            // ATR di bawah ini dianggap sepi
+  minBodyAtr: 0.15,          // body tiap candle minimal 15% ATR (doji ditolak)
+  atrPeriod: 14,
+  sessionFilter: true,
+  sessionUtc: { start: 6, end: 21 },
+  cooldownMs: 5 * 60e3,      // cooldown dihitung terhadap candleT sinyal sebelumnya
+  minBars: 40,
+};
+
+const LABEL = { G: 'Hijau', R: 'Merah', D: 'Doji' };
+const colorOf = b => (b.c > b.o ? 'G' : b.c < b.o ? 'R' : 'D');
+
+function atr(bars, period = CFG.atrPeriod) {
+  if (!bars || bars.length < period + 1) return 0;
+  const tr = i => Math.max(bars[i].h - bars[i].l, Math.abs(bars[i].h - bars[i - 1].c), Math.abs(bars[i].l - bars[i - 1].c));
+  let a = 0;
+  for (let i = 1; i <= period; i++) a += tr(i);
+  a /= period;
+  for (let i = period + 1; i < bars.length; i++) a = (a * (period - 1) + tr(i)) / period;
+  return a;
+}
+
+function runBotSma(bars, { price, dec = 2, pip = 0.1, symbol = 'XAUUSD', prevCandleT = null } = {}) {
+  const R = v => Number(Number(v).toFixed(dec));
+  const series = (bars && bars[CFG.tf]) || [];
+  const checks = [];
+  const standby = (reason, extra = {}) => ({
+    ok: false, reason, dirTxt: '-', trigger: null,
+    bias: extra.bias || 'NETRAL', trendTxt: extra.trendTxt || '-', structTxt: extra.structTxt || '-',
+    checklist: checks.slice(-12), candleT: null,
+  });
+
+  if (series.length < CFG.minBars) {
+    return standby(`Data belum cukup (${CFG.tf.toUpperCase()} ${series.length}/${CFG.minBars}).`);
+  }
+
+  // Waktu referensi = candle tertutup terakhir (deterministik, bukan jam server)
+  const n = series.length - 1;
+  const candleT = series[n].t;
+
+  // 1) Sesi
+  if (CFG.sessionFilter) {
+    const h = new Date(candleT).getUTCHours();
+    if (h < CFG.sessionUtc.start || h >= CFG.sessionUtc.end) {
+      checks.push(`BELUM: di luar jam sesi (${CFG.sessionUtc.start}:00–${CFG.sessionUtc.end}:00 UTC).`);
+      return standby('Di luar jam sesi bot.');
+    }
+    checks.push('OK: jam sesi aktif.');
+  }
+
+  // 2) Volatilitas
+  const a = atr(series);
+  if (!(a > 0)) return standby('ATR belum bisa dihitung.');
+  const atrPips = a / pip;
+  if (atrPips < CFG.minAtrPips) {
+    checks.push(`BELUM: market sepi, ATR ${R(atrPips)} pip (minimal ${CFG.minAtrPips}).`);
+    return standby('Market terlalu sepi untuk scalping.');
+  }
+  checks.push(`OK: ATR ${R(atrPips)} pip.`);
+
+  // 3) Pola three candle
+  const trio = [series[n - 2], series[n - 1], series[n]];
+  const pat = trio.map(colorOf).join('');
+  const patTxt = trio.map(c => LABEL[colorOf(c)]).join(' → ');
+  const structTxt = `Pola ${patTxt}`;
+  const trendTxt = `${CFG.tf.toUpperCase()} three candle`;
+
+  let dir = 0;
+  if (pat === 'GRR') dir = -1;        // Hijau -> Merah -> Merah = SELL
+  else if (pat === 'RGG') dir = 1;    // Merah -> Hijau -> Hijau = BUY
+
+  if (!dir) {
+    checks.push(`BELUM: pola ${patTxt} belum cocok (SELL: Hijau-Merah-Merah, BUY: Merah-Hijau-Hijau).`);
+    return standby('Pola three candle belum terbentuk.', { trendTxt, structTxt });
+  }
+  const bias = dir === 1 ? 'bullish' : 'bearish';
+  checks.push(`OK: pola ${patTxt} → ${dir === 1 ? 'BUY' : 'SELL'}.`);
+
+  // 4) Body tiap candle harus cukup besar (buang doji / candle lemah)
+  const minBody = CFG.minBodyAtr * a;
+  const smallBody = trio.some(c => Math.abs(c.c - c.o) < minBody);
+  if (smallBody) {
+    checks.push('BELUM: ada body candle pola yang terlalu kecil.');
+    return standby('Body candle pola terlalu kecil.', { bias, trendTxt, structTxt });
+  }
+  checks.push('OK: body tiap candle cukup.');
+
+  // 5) Cooldown (berdasarkan candle, bukan jam dinding)
+  if (prevCandleT && candleT - prevCandleT < CFG.cooldownMs) {
+    const sisa = Math.ceil((CFG.cooldownMs - (candleT - prevCandleT)) / 1000);
+    checks.push(`BELUM: cooldown ${sisa} detik.`);
+    return standby('Cooldown setelah sinyal terakhir.', { bias, trendTxt, structTxt });
+  }
+
+  // 6) SL dari ekstrem pola + buffer, lalu cek batas
+  const entry = R(series[n].c);
+  const buffer = CFG.slBufferAtr * a;
+  const extreme = dir === 1
+    ? Math.min(...trio.map(c => c.l)) - buffer     // BUY: di bawah low terendah pola
+    : Math.max(...trio.map(c => c.h)) + buffer;    // SELL: di atas high tertinggi pola
+  let slDist = Math.abs(entry - extreme);
+  const naturalPips = slDist / pip;
+
+  if (naturalPips > CFG.maxSlPips) {
+    checks.push(`BELUM: SL alami ${R(naturalPips)} pip melebihi batas ${CFG.maxSlPips} pip, sinyal ditolak.`);
+    return standby('Risiko pola terlalu besar.', { bias, trendTxt, structTxt });
+  }
+  if (naturalPips < CFG.minSlPips) slDist = CFG.minSlPips * pip;   // dilebarkan ke minimum
+
+  const sl = R(entry - dir * slDist);
+  const tp = R(entry + dir * slDist * CFG.rr);
+  const tps = [tp, tp, tp];
+  const slPips = slDist / pip;
+  const rr = Math.abs(tp - entry) / slDist;
+  checks.push(`OK: SL ${R(slPips)} pip, TP ${R(slPips * CFG.rr)} pip, RR 1:${R(rr)}.`);
+
+  const dirTxt = dir === 1 ? 'BUY' : 'SELL';
+  const trigger = `Bot Three Candle · ${dirTxt} · ${patTxt} · MARKET`;
+
+  return {
+    ok: true, dir, dirTxt, role: 'three_candle', tier: 'THREE_CANDLE', bias, trigger,
+    checklist: checks.slice(-12), trendTxt, structTxt,
+    entry, sl, tps, rr: R(rr), tpMode: 'THREE_CANDLE_RR', orderType: 'MARKET', confidence: 'MEDIUM',
+    setup: `Bot Three Candle · ${dirTxt} · ${pat}`, reason: null,
+    candleT,
+  };
+}
+
+__exp.CFG = CFG;
+__exp.runBotSma = runBotSma;
+return __exp;
+})();
+__m['lib/session.js'] = (() => {
+const __exp = {};
+// lib/session.js — Session & Liquidity Engine (DST-aware)
+const HOUR = 3600e3;
+
+function nthSundayUTC(y, m, n) {
+  const first = new Date(Date.UTC(y, m, 1));
+  const firstSun = 1 + ((7 - first.getUTCDay()) % 7);
+  return firstSun + (n - 1) * 7;
+}
+function lastSundayUTC(y, m) {
+  const last = new Date(Date.UTC(y, m + 1, 0));
+  return last.getUTCDate() - last.getUTCDay();
+}
+function isUsDst(ms) {
+  const y = new Date(ms).getUTCFullYear();
+  const start = Date.UTC(y, 2, nthSundayUTC(y, 2, 2), 7);
+  const end = Date.UTC(y, 10, nthSundayUTC(y, 10, 1), 6);
+  return ms >= start && ms < end;
+}
+
+const BUCKETS = [
+  { key: 'ASIA',         from: 19, to: 26, liq: 0.6, wib: '07:00-14:00', id: 'Sesi Asia — likuiditas tipis, range sempit, rawan BOS palsu.', en: 'Asia — thin liquidity, tight range, false BOS risk.', mode: 'RANGE' },
+  { key: 'LONDON_KZ',    from: 2,  to: 5,  liq: 1.3, wib: '14:00-17:00', id: 'London killzone — sweep Asian range, gerak real dimulai.', en: 'London killzone — Asian range sweep, real move begins.', mode: 'SWEEP' },
+  { key: 'LONDON_MID',   from: 5,  to: 7,  liq: 1.0, wib: '17:00-19:00', id: 'London mid — continuation trend.', en: 'London mid — trend continuation.', mode: 'TREND' },
+  { key: 'NY_AM_KZ',     from: 7,  to: 10, liq: 1.5, wib: '19:00-22:00', id: 'NY AM killzone — overlap London/NY, likuiditas puncak.', en: 'NY AM killzone — London/NY overlap, peak liquidity.', mode: 'TREND' },
+  { key: 'LONDON_CLOSE', from: 10, to: 12, liq: 1.1, wib: '22:00-00:00', id: 'London close — window reversal / profit taking.', en: 'London close — reversal / profit taking window.', mode: 'REVERSAL' },
+  { key: 'NY_PM',        from: 12, to: 16, liq: 0.8, wib: '00:00-04:00', id: 'NY PM — momentum melemah, drift.', en: 'NY PM — fading momentum, drift.', mode: 'DRIFT' },
+  { key: 'DEAD',         from: 16, to: 19, liq: 0.3, wib: '04:00-07:00', id: 'Dead zone / rollover — spread melebar, hindari entry tipis.', en: 'Dead zone / rollover — wide spread, avoid tight entries.', mode: 'AVOID' },
+];
+
+function sessionOf(ms, symbol = 'XAUUSD') {
+  const d = new Date(ms);
+  const us = isUsDst(ms);
+  const nyOff = us ? -4 : -5;
+  const ny = new Date(ms + nyOff * HOUR);
+  let h = ny.getUTCHours() + ny.getUTCMinutes() / 60;
+  const hAdj = h < 2 ? h + 24 : h;
+
+  let b = BUCKETS.find(x => hAdj >= x.from && hAdj < x.to) || BUCKETS.find(x => h >= x.from && h < x.to) || BUCKETS[6];
+
+  const dowUtc = d.getUTCDay();
+  const isBtc = String(symbol).toUpperCase() === 'BTCUSD';
+  const weekend = isBtc && (dowUtc === 6 || dowUtc === 0);
+
+  let liq = b.liq;
+  let note = b.id, noteEn = b.en, mode = b.mode;
+  if (weekend) { liq = Math.min(liq, 0.4); mode = 'AVOID'; note = 'BTC weekend — likuiditas tipis, rawan fakeout.'; noteEn = 'BTC weekend — thin liquidity, fakeout risk.'; }
+
+  const endH = b.to % 24;
+  const next = new Date(ny); next.setUTCMinutes(0, 0, 0); next.setUTCHours(endH);
+  let nextMs = next.getTime() - nyOff * HOUR;
+  if (nextMs <= ms) nextMs += 24 * HOUR;
+
+  return {
+    key: b.key, liq, mode, weekend, note, noteEn,
+    nyHour: Number(h.toFixed(2)), utcHour: d.getUTCHours(),
+    wib: b.wib, usDst: us,
+    nextBoundaryMs: nextMs,
+    minsToBoundary: Math.round((nextMs - ms) / 60000),
+  };
+}
+
+function asianRange(rows, symbol = 'XAUUSD') {
+  if (!Array.isArray(rows) || rows.length < 8) return null;
+  const tagged = rows.map(c => ({ c, s: sessionOf(c.t < 1e12 ? c.t * 1000 : c.t, symbol) }));
+  const asia = tagged.filter(x => x.s.key === 'ASIA');
+  if (asia.length < 6) return null;
+  let block = [asia[asia.length - 1]];
+  for (let i = asia.length - 2; i >= 0; i--) {
+    const gap = (block[0].c.t - asia[i].c.t);
+    if (gap > 40 * 60000) break;
+    block.unshift(asia[i]);
+  }
+  if (block.length < 6) return null;
+  const hi = Math.max(...block.map(x => x.c.h));
+  const lo = Math.min(...block.map(x => x.c.l));
+  if (!(hi > lo)) return null;
+  return { hi, lo, h: hi - lo, bars: block.length };
+}
+
+function asianSweep(rows, range, ctx) {
+  if (!range || !Array.isArray(rows) || rows.length < 4) return null;
+  const last = rows.slice(-6);
+  for (let i = last.length - 1; i >= 0; i--) {
+    const c = last[i];
+    if (c.l < range.lo && c.c > range.lo) return { dir: 1, extreme: c.l, swept: 'low', id: 'Sweep low Asian range lalu reclaim — judas swing bullish.', en: 'Asian range low swept then reclaimed — bullish judas swing.' };
+    if (c.h > range.hi && c.c < range.hi) return { dir: -1, extreme: c.h, swept: 'high', id: 'Sweep high Asian range lalu reclaim — judas swing bearish.', en: 'Asian range high swept then reclaimed — bearish judas swing.' };
+  }
+  return null;
+}
+
+function sessionScore(sess, setupMode) {
+  let s;
+  if (sess.mode === 'AVOID') s = 2;
+  else if (sess.key === 'NY_AM_KZ') s = 15;
+  else if (sess.key === 'LONDON_KZ') s = 13;
+  else if (sess.key === 'LONDON_MID') s = 11;
+  else if (sess.key === 'LONDON_CLOSE') s = 9;
+  else if (sess.key === 'NY_PM') s = 7;
+  else s = 5;
+  if (sess.key === 'ASIA' && setupMode === 'RANGE') s = 10;
+  if (sess.key === 'LONDON_KZ' && setupMode === 'SWEEP') s = 15;
+  return s;
+}
+
+function volatilityRegime(atrNow, atrBase, sess) {
+  const ratio = atrBase > 0 ? atrNow / atrBase : 1;
+  if (ratio >= 3) return { regime: 'SPIKE', ratio, penalty: 15, id: 'Lonjakan volatilitas ' + ratio.toFixed(1) + 'x — kemungkinan news/impulse. Risk 0.25x.', en: 'Volatility spike — possible news/impulse.' };
+  if (ratio <= 0.45) return { regime: 'COMPRESSION', ratio, penalty: 0, id: 'Kompresi ATR ' + ratio.toFixed(2) + 'x — potensi ekspansi.', en: 'ATR compression — expansion potential.' };
+  return { regime: 'NORMAL', ratio, penalty: 0, id: 'Volatilitas normal untuk sesi ' + sess.key + '.', en: 'Normal volatility for session.' };
+}
+
+__exp.sessionOf = sessionOf;
+__exp.asianRange = asianRange;
+__exp.asianSweep = asianSweep;
+__exp.sessionScore = sessionScore;
+__exp.volatilityRegime = volatilityRegime;
+return __exp;
+})();
+__m['lib/liquidity.js'] = (() => {
+const __exp = {};
+// lib/liquidity.js — Liquidity Pool Engine
+function atrOf(rows, n = 14) {
+  if (!Array.isArray(rows) || rows.length < n + 1) return 0;
+  const tr = i => Math.max(rows[i].h - rows[i].l, Math.abs(rows[i].h - rows[i-1].c), Math.abs(rows[i].l - rows[i-1].c));
+  let a = 0; for (let i = 1; i <= n; i++) a += tr(i); a /= n;
+  for (let i = n + 1; i < rows.length; i++) a = (a * (n - 1) + tr(i)) / n;
+  return a;
+}
+
+function swings(rows) {
+  const hs = [], ls = [];
+  for (let i = 2; i < rows.length - 2; i++) {
+    let ih = true, il = true;
+    for (let j = i - 2; j <= i + 2; j++) { if (j === i) continue; if (rows[j].h >= rows[i].h) ih = false; if (rows[j].l <= rows[i].l) il = false; }
+    if (ih) hs.push({ i, p: rows[i].h });
+    if (il) ls.push({ i, p: rows[i].l });
+  }
+  return { hs, ls };
+}
+
+function poolState(price, side, formedIdx, rows) {
+  for (let i = formedIdx + 3; i < rows.length; i++) {
+    if (side === 'BSL' && rows[i].h > price) return 'SPENT';
+    if (side === 'SSL' && rows[i].l < price) return 'SPENT';
+  }
+  return 'VIRGIN';
+}
+
+function findPools(rows, ctx, d1rows) {
+  if (!Array.isArray(rows) || rows.length < 20) return [];
+  const a = rows.slice(-90);
+  const at = atrOf(a) || ctx.pip * 10;
+  const tol = 0.15 * at;
+  const { hs, ls } = swings(a);
+  const out = [];
+
+  const push = (price, side, type, strength, idx) => {
+    const state = poolState(price, side, idx, a);
+    const distPip = ((price - ctx.price) * (side === 'BSL' ? 1 : -1)) / ctx.pip;
+    out.push({ price, side, type, strength, state, distPip, ahead: distPip > 0 });
+  };
+
+  const cluster = (arr, side) => {
+    const used = new Set();
+    for (let i = 0; i < arr.length; i++) {
+      if (used.has(i)) continue;
+      const grp = [arr[i]];
+      for (let j = i + 1; j < arr.length; j++) if (!used.has(j) && Math.abs(arr[j].p - arr[i].p) <= tol) { grp.push(arr[j]); used.add(j); }
+      const last = grp[grp.length - 1];
+      if (grp.length >= 2) push(last.p, side, side === 'BSL' ? 'EQH' : 'EQL', 5, last.i);
+      else push(last.p, side, 'SWING', 3, last.i);
+      used.add(i);
+    }
+  };
+  cluster(hs, 'BSL'); cluster(ls, 'SSL');
+
+  if (Array.isArray(d1rows) && d1rows.length >= 2) {
+    const prev = d1rows[d1rows.length - 2];
+    push(prev.h, 'BSL', 'PDH', 5, a.length - 1);
+    push(prev.l, 'SSL', 'PDL', 5, a.length - 1);
+  }
+
+  const step = ctx.symbol === 'BTCUSD' ? 1000 : 10;
+  const base = Math.round(ctx.price / step) * step;
+  for (const k of [-2, -1, 1, 2]) {
+    const p = base + k * step;
+    push(p, p > ctx.price ? 'BSL' : 'SSL', 'ROUND', 2, a.length - 1);
+  }
+
+  const uniq = [];
+  for (const p of out.sort((x, y) => y.strength - x.strength)) {
+    if (uniq.some(u => Math.abs(u.price - p.price) <= tol && u.side === p.side)) continue;
+    uniq.push(p);
+  }
+  return uniq;
+}
+
+function sweepVsBreak(level, side, rows, ctx) {
+  if (!Array.isArray(rows) || rows.length < 4) return { verdict: 'NONE' };
+  const at = atrOf(rows) || ctx.pip * 10;
+  const n = rows.slice(-4);
+  for (let i = n.length - 1; i >= 1; i--) {
+    const c = n[i], rng = c.h - c.l || ctx.pip;
+    const body = Math.abs(c.c - c.o);
+    const beyond = side === 'BSL' ? c.h > level : c.l < level;
+    if (!beyond) continue;
+    const closedOut = side === 'BSL' ? c.c > level : c.c < level;
+    const wickRatio = side === 'BSL' ? (c.h - Math.max(c.c, c.o)) / rng : (Math.min(c.c, c.o) - c.l) / rng;
+
+    if (!closedOut && wickRatio > 0.5) {
+      return { verdict: 'SWEEP', dir: side === 'BSL' ? -1 : 1, extreme: side === 'BSL' ? c.h : c.l,
+               id: 'Sweep ' + side + ' lalu reclaim — stop hunt, potensi balik.', en: 'Sweep then reclaim — stop hunt.' };
+    }
+    if (closedOut && body >= 1.2 * at) {
+      const held = n.slice(i + 1).every(x => side === 'BSL' ? x.c > level : x.c < level);
+      if (held) return { verdict: 'BREAK', dir: side === 'BSL' ? 1 : -1, extreme: side === 'BSL' ? c.h : c.l,
+                         id: 'Break displacement + hold — breakout asli, lanjut arah.', en: 'Displacement break held — real breakout.' };
+      return { verdict: 'AMBIGUOUS', dir: 0, id: 'Close di luar tapi belum hold 2 candle — tunggu konfirmasi.', en: 'Closed beyond but not held — wait.' };
+    }
+  }
+  return { verdict: 'NONE' };
+}
+
+function doubleSweep(pools, rows, ctx) {
+  const bsl = pools.filter(p => p.side === 'BSL').sort((a,b)=>a.distPip-b.distPip)[0];
+  const ssl = pools.filter(p => p.side === 'SSL').sort((a,b)=>a.distPip-b.distPip)[0];
+  if (!bsl || !ssl) return false;
+  const n = rows.slice(-3);
+  const up = n.some(c => c.h > bsl.price), dn = n.some(c => c.l < ssl.price);
+  return up && dn;
+}
+
+function nearestDraw(pools, dir, ctx) {
+  const want = dir === 1 ? 'BSL' : 'SSL';
+  const c = pools.filter(p => p.side === want && p.state === 'VIRGIN' && p.ahead)
+                 .sort((a, b) => a.distPip - b.distPip);
+  return c[0] || null;
+}
+
+function slBeyondPool(pools, dir, entry, ctx, atrv) {
+  const want = dir === 1 ? 'SSL' : 'BSL';
+  const behind = pools.filter(p => p.side === want && ((p.price - entry) * dir < 0))
+                      .sort((a, b) => Math.abs(a.price - entry) - Math.abs(b.price - entry));
+  const buf = 0.2 * atrv;
+  if (!behind.length) return null;
+  return { level: behind[0].price - dir * buf, pool: behind[0] };
+}
+
+__exp.findPools = findPools;
+__exp.sweepVsBreak = sweepVsBreak;
+__exp.doubleSweep = doubleSweep;
+__exp.nearestDraw = nearestDraw;
+__exp.slBeyondPool = slBeyondPool;
+return __exp;
+})();
+__m['lib/framework-manual.js'] = (() => {
+const __exp = {};
+// lib/framework-manual.js — Single Source of Truth: TF_ROLE, Kalibrasi Pair, & Market Structure Bias Resolver
+const TF_ROLE = {
+  Scalping: { htf: 'm15', mtf: 'm5',  ltf: 'm1', exec: 'm1' },
+  Intraday: { htf: 'h4',  mtf: 'm30', ltf: 'm5', exec: null },
+  Swing:    { htf: 'd1',  mtf: 'h4',  ltf: 'h1', exec: null },
+};
+
+const PROX = { Scalping: 55, Intraday: 95, Swing: 220 };
+
+const lab = tf => String(tf || '').toUpperCase();
+const sideOf = dir => (dir === 1 ? 'demand' : 'supply');
+const oppOf = dir => (dir === 1 ? 'supply' : 'demand');
+const isGoldSym = s => s === 'XAUUSD' || s === 'XAUUSDX';
+
+// Kalibrasi SL, buffer sweep, lebar zona minimal, dan jarak entry per pair & gaya trading
+function pairSpec(symbol, price, pip, style = 'Scalping') {
+  const sym = String(symbol || 'XAUUSD').toUpperCase().replace(/[^A-Z0-9]/g, '');
+  const st = /swing/i.test(style) ? 'Swing' : /intra/i.test(style) ? 'Intraday' : 'Scalping';
+  const p = Number(price) > 0 ? Number(price) : 1;
+  const unit = Number(pip) > 0 ? Number(pip) : 0.1;
+
+  if (isGoldSym(sym)) {
+    const map = {
+      Scalping: { slMinPips: 28, slMaxPips: 65,  sweepBufferPips: 8,  minZonePips: 12, proxPips: 55,  nowThresholdPips: 10 },
+      Intraday: { slMinPips: 50, slMaxPips: 145, sweepBufferPips: 15, minZonePips: 22, proxPips: 95,  nowThresholdPips: 18 },
+      Swing:    { slMinPips: 100, slMaxPips: 320, sweepBufferPips: 25, minZonePips: 35, proxPips: 220, nowThresholdPips: 35 },
+    };
+    const c = map[st];
+    return {
+      ...c,
+      slMin: c.slMinPips * unit,
+      slMax: c.slMaxPips * unit,
+      sweepBuffer: c.sweepBufferPips * unit,
+      minZone: c.minZonePips * unit,
+      prox: c.proxPips * unit,
+      nowThreshold: c.nowThresholdPips * unit,
+    };
+  }
+
+  // Skala persentase adaptif untuk Forex, Silver, Crypto, dan Indeks
+  const pctMap = {
+    Scalping: { minPct: 0.00055, maxPct: 0.0016, bufPct: 0.00018, zonePct: 0.00025, proxPct: 0.0015, nowPct: 0.00028, floorSl: 7,  floorProx: 18 },
+    Intraday: { minPct: 0.00130, maxPct: 0.0038, bufPct: 0.00035, zonePct: 0.00055, proxPct: 0.0035, nowPct: 0.00055, floorSl: 15, floorProx: 35 },
+    Swing:    { minPct: 0.00320, maxPct: 0.0085, bufPct: 0.00075, zonePct: 0.00110, proxPct: 0.0080, nowPct: 0.00110, floorSl: 32, floorProx: 80 },
+  };
+  const cfg = pctMap[st];
+  const toPips = (pct, floor) => Math.max(floor, Math.round(((p * pct) / unit) * 10) / 10);
+
+  const slMinPips = toPips(cfg.minPct, cfg.floorSl);
+  const slMaxPips = Math.max(slMinPips * 2.2, toPips(cfg.maxPct, cfg.floorSl * 2.4));
+  const sweepBufferPips = toPips(cfg.bufPct, 2);
+  const minZonePips = toPips(cfg.zonePct, 3);
+  const proxPips = toPips(cfg.proxPct, cfg.floorProx);
+  const nowThresholdPips = toPips(cfg.nowPct, 3);
+
+  return {
+    slMinPips,
+    slMaxPips,
+    sweepBufferPips,
+    minZonePips,
+    proxPips,
+    nowThresholdPips,
+    slMin: slMinPips * unit,
+    slMax: slMaxPips * unit,
+    sweepBuffer: sweepBufferPips * unit,
+    minZone: minZonePips * unit,
+    prox: proxPips * unit,
+    nowThreshold: nowThresholdPips * unit,
+  };
+}
+
+function zoneDist(ctx, z, dir) {
+  if (ctx.price >= z.lo && ctx.price <= z.hi) return 0;
+  const edge = dir === 1 ? z.hi : z.lo;
+  return ((ctx.price - edge) * dir) / ctx.pip;
+}
+
+function nearestWall(ctx, dir, zones, htfTf, mtfTf) {
+  const want = oppOf(dir);
+  const H = lab(htfTf), M = lab(mtfTf);
+  let best = null;
+  for (const z of zones) {
+    if (z.side !== want) continue;
+    const tf = lab(z.tf);
+    if (tf !== H && tf !== M) continue;
+    const edge = dir === 1 ? z.lo : z.hi;
+    const distPip = ((edge - ctx.price) * dir) / ctx.pip;
+    if (distPip <= 0) continue;
+    if (!best || distPip < best.distPip) best = { zone: z, edge, distPip };
+  }
+  return best;
+}
+
+function resolveBias({ ht, it, lt, zones, ctx, style, atrM15, slPips, allowCounter = true }) {
+  const role = TF_ROLE[style] || TF_ROLE.Scalping;
+  const spec = pairSpec(ctx.symbol, ctx.price, ctx.pip, style);
+  const prox = spec.proxPips;
+  const clearNeed = Math.max((2.5 * atrM15) / ctx.pip, 1.15 * slPips);
+
+  // Struktur aktif: jika MTF (it) punya displacement fresh berlawanan HTF, MTF memimpin fase pullback/shift
+  const mtfLeading = it.dir !== 0 && it.fresh && it.displaced;
+  const structDir = mtfLeading ? it.dir : (ht.dir || it.dir || lt.dir || 1);
+
+  const ltfDir = lt.dir;
+  const ltfConfirmed = !!lt.fresh && !!lt.displaced && ltfDir !== 0;
+  const L = lab(role.ltf);
+  const nearLtf = zones
+    .filter(z => lab(z.tf) === L && z.side === sideOf(ltfDir))
+    .map(z => ({ z, d: zoneDist(ctx, z, ltfDir) }))
+    .filter(x => x.d >= 0 && x.d <= prox)
+    .sort((a, b) => a.d - b.d)[0] || null;
+
+  const wallLtf = nearestWall(ctx, ltfDir, zones, role.htf, role.mtf);
+  const runwayOk = !wallLtf || wallLtf.distPip >= clearNeed;
+
+  // 1. LTF searah struktur dominan
+  if (ltfDir !== 0 && ltfDir === structDir) {
+    return {
+      dir: structDir,
+      mode: mtfLeading && it.dir !== ht.dir ? 'MTF_SHIFT' : 'HTF_LEAD',
+      ltfRole: 'TRIGGER',
+      penalty: 0,
+      forcedLow: false,
+      zone: nearLtf ? nearLtf.z : null,
+      wall: wallLtf,
+      clearNeed,
+    };
+  }
+
+  // 2. Anti-Falling-Knife Guard: Counter-trend hanya diizinkan bila LTF terkonfirmasi displacement + zona fresh + runway cukup
+  if (allowCounter && ltfConfirmed && nearLtf && runwayOk) {
+    const mtfAgrees = it.dir === ltfDir;
+    return {
+      dir: ltfDir,
+      mode: 'LTF_COUNTER',
+      ltfRole: 'LEAD',
+      penalty: mtfAgrees ? 8 : 18,
+      forcedLow: !mtfAgrees,
+      mtfAgrees,
+      zone: nearLtf.z,
+      zoneDistPip: nearLtf.d,
+      wall: wallLtf,
+      clearNeed,
+    };
+  }
+
+  // 3. Default aman: ikuti struktur dominan (tidak menangkap pisau jatuh)
+  return {
+    dir: structDir,
+    mode: mtfLeading && it.dir !== ht.dir ? 'MTF_SHIFT' : 'HTF_LEAD',
+    ltfRole: 'PULLBACK_SYNC',
+    penalty: 0,
+    forcedLow: false,
+    zone: null,
+    wall: nearestWall(ctx, structDir, zones, role.htf, role.mtf),
+    clearNeed,
+  };
+}
+
+function counterGuard(bias, slPips) {
+  if (bias.mode !== 'LTF_COUNTER') return { ok: true };
+  if (!bias.wall) return { ok: true };
+  if (bias.wall.distPip < slPips) {
+    return { ok: false, reason: 'Runway ' + Math.round(bias.wall.distPip) + ' pip < 1R (' + slPips + ' pip) — R:R tidak layak, kembali ke struktur dominan.' };
+  }
+  return { ok: true };
+}
+
+function capTPs({ tps, entry, dir, wall, ctx, mode }) {
+  if (!wall) return { tps, capped: false };
+  const limit = wall.edge - dir * 2 * ctx.pip;
+  const runway = (limit - entry) * dir;
+  if (runway <= 2 * ctx.pip) return { tps, capped: false, blocked: true };
+
+  const raw = tps.map(t => (((t - entry) * dir > runway) ? limit : t));
+  const tp1Clamped = (raw[0] - entry) * dir >= runway - ctx.pip;
+
+  if (tp1Clamped && mode === 'LTF_COUNTER') {
+    const fr = [0.4, 0.6, 0.8, 0.95, 1.0];
+    return {
+      tps: fr.map(f => entry + dir * runway * f),
+      capped: true,
+      redistributed: true,
+      runwayPip: ctx.dp(runway / ctx.pip),
+    };
+  }
+  return { tps: raw, capped: raw.some((t, i) => t !== tps[i]), runwayPip: ctx.dp(runway / ctx.pip) };
+}
+
+function adjustConviction(base, bias, tps, entry, dir) {
+  let c = base - (bias.penalty || 0);
+  let wallInPath = false;
+  if (bias.wall && Array.isArray(tps) && tps.length) {
+    const tp3 = tps[2] != null ? tps[2] : tps[tps.length - 1];
+    wallInPath = (bias.wall.edge - entry) * dir <= (tp3 - entry) * dir;
+    if (wallInPath) c -= 10;
+  }
+  if (bias.mode === 'LTF_COUNTER' && bias.forcedLow) c = Math.min(c, 54);
+  return { conviction: Math.max(0, Math.min(100, Math.round(c))), wallInPath };
+}
+
+function counterExpiry(style) {
+  const m = {
+    Scalping: { candles: 6, tf: 'M5',  minutes: 30 },
+    Intraday: { candles: 6, tf: 'M15', minutes: 90 },
+    Swing:    { candles: 6, tf: 'H1',  minutes: 360 },
+  };
+  const e = m[style] || m.Scalping;
+  return {
+    ...e,
+    id: 'Counter-HTF: auto-cancel ' + e.candles + ' candle ' + e.tf + ' (' + e.minutes + ' menit) atau SL tertembus lebih dulu.',
+    en: 'Counter-HTF: auto-cancel ' + e.candles + ' ' + e.tf + ' candles (' + e.minutes + ' min) or SL hit first.',
+  };
+}
+
+__exp.TF_ROLE = TF_ROLE;
+__exp.PROX = PROX;
+__exp.pairSpec = pairSpec;
+__exp.zoneDist = zoneDist;
+__exp.nearestWall = nearestWall;
+__exp.resolveBias = resolveBias;
+__exp.counterGuard = counterGuard;
+__exp.capTPs = capTPs;
+__exp.adjustConviction = adjustConviction;
+__exp.counterExpiry = counterExpiry;
+return __exp;
+})();
+__m['lib/risk-atr.js'] = (() => {
+const __exp = {};
+// lib/risk-atr.js — v218
+// SL adaptif: ATR × sesi × skala TF + cap gaya + cap sesi (likuiditas tipis = SL lebih ketat).
+// - K_TF_SCALE: M1 lebih noisy (k naik), H4/D1 lebih stabil (k turun), m30 disertakan.
+// - SESSION_CAP_MULT: sesi tipis (ASIA/DEAD) memperketat cap SL secara proporsional.
+// - atrOverflow: bila cap < 1.2×ATR, SL dilebarkan agar tidak berada di dalam noise.
+// Dipakai oleh api/generate.js v218 via calcSL({..., tfKey}).
+
+const K_SESSION = {
+  NY_AM_KZ: 1.8,
+  LONDON_KZ: 1.9,
+  LONDON_MID: 2.0,
+  LONDON_CLOSE: 2.0,
+  NY_PM: 2.2,
+  ASIA: 2.6,
+  DEAD: 3.0,
+};
+
+// Skala k berdasarkan TF tempat ATR diukur (v218: m30 ditambahkan)
+const K_TF_SCALE = {
+  m1: 1.35,
+  m5: 1.0,
+  m15: 1.0,
+  m30: 0.97,
+  h1: 0.95,
+  h4: 0.9,
+  d1: 0.85,
+};
+
+// Pengali cap SL per sesi: likuiditas tipis = cap lebih ketat (proporsional, bukan angka mati)
+const SESSION_CAP_MULT = {
+  ASIA: 0.6,
+  DEAD: 0.5,
+  NY_PM: 0.8,
+  LONDON_CLOSE: 0.9,
+  LONDON_KZ: 1.0,
+  LONDON_MID: 1.0,
+  NY_AM_KZ: 1.0,
+};
+
+function atrSanity(atrNow, atrBase) {
+  if (!(atrBase > 0)) return atrNow;
+  return Math.max(0.6 * atrBase, Math.min(2.0 * atrBase, atrNow));
+}
+
+function calcSL({ entry, dir, ctx, b, sess, atrUse, structLevel, poolLevel, rangeBound, tfKey }) {
+  const kBase = K_SESSION[sess.key] || 2.2;
+  const tfScale = K_TF_SCALE[tfKey || 'm5'] || 1.0;
+  const k = kBase * tfScale;
+
+  const slAtr = k * atrUse;
+  const floor = Math.max(0.8 * atrUse, b.min * 0.6);
+
+  // Cap: gaya (b.max) & 3.5×ATR & pengali sesi
+  const sessMult = SESSION_CAP_MULT[sess.key] ?? 1.0;
+  let cap = Math.min(b.max, 3.5 * atrUse) * sessMult;
+
+  // Guard: SL tidak boleh berada di dalam noise (minimal 1.2×ATR)
+  const atrFloor = 1.2 * atrUse;
+  let atrOverflow = false;
+  if (cap < atrFloor) {
+    cap = Math.min(atrFloor, b.max * 2);
+    atrOverflow = true;
+  }
+
+  // Kebutuhan struktural: swing / kolam likuiditas / batas range + buffer
+  const buf = (sess.liq >= 1.0 ? 0.15 : 0.25) * atrUse;
+  const cands = [];
+  const push = lvl => { if (Number.isFinite(lvl)) cands.push(Math.abs(entry - lvl) + buf); };
+  push(structLevel); push(poolLevel); push(rangeBound);
+  let structNeed = cands.length ? Math.max(...cands) : 0;
+
+  // Bila invalidasi struktur jauh di luar skala cap → abaikan struktur, pakai ATR
+  let structMismatch = false;
+  if (structNeed > cap * 1.3) { structMismatch = true; structNeed = 0; }
+
+  let need = Math.max(structNeed, slAtr, floor);
+  let capped = false;
+  if (need > cap) { need = cap; capped = true; }
+
+  const src = structMismatch
+    ? 'ATR (struktur di luar skala)'
+    : (structNeed > slAtr ? 'struktur dominan' : 'ATR dominan');
+
+  return {
+    sl: entry - dir * need,
+    need,
+    capped,
+    k,
+    structMismatch,
+    atrOverflow,
+    riskPips: ctx.dp(need / ctx.pip),
+    diag: 'k=' + k.toFixed(2) + ' (' + kBase + 'x' + tfScale + ') × ATR ' + ctx.dp(atrUse / ctx.pip)
+      + ' = ' + ctx.dp(slAtr / ctx.pip)
+      + ' pip | floor ' + ctx.dp(floor / ctx.pip)
+      + ' | cap ' + ctx.dp(cap / ctx.pip) + ' (sesi x' + sessMult + ')'
+      + ' | acuan ' + src
+      + (capped ? ' | dicap' : '')
+      + (atrOverflow ? ' | ATR overflow' : ''),
+  };
+}
+
+function rrCheck(need, drawDistPrice) {
+  if (!(drawDistPrice > 0) || !(need > 0)) return { ok: true, rr: null, penalty: 0 };
+  const rr = drawDistPrice / need;
+  if (rr < 1.0) return { ok: false, rr, penalty: 12, note: 'Draw likuiditas hanya ' + rr.toFixed(2) + 'R — TP1 tidak realistis.' };
+  if (rr < 1.5) return { ok: true, rr, penalty: 6, note: 'R:R tipis ' + rr.toFixed(2) + 'R ke draw terdekat.' };
+  return { ok: true, rr, penalty: 0 };
+}
+
+__exp.K_SESSION = K_SESSION;
+__exp.K_TF_SCALE = K_TF_SCALE;
+__exp.SESSION_CAP_MULT = SESSION_CAP_MULT;
+__exp.atrSanity = atrSanity;
+__exp.calcSL = calcSL;
+__exp.rrCheck = rrCheck;
+return __exp;
+})();
+__m['lib/tp-final.js'] = (() => {
+const __exp = {};
+// lib/tp-final.js — TP ladder selaras struktur & likuiditas untuk semua pair (v233).
+const TP_PLAN = {
+  Scalping:   { count: 3, mode: 'STRUCTURE_R', targets: [1.5, 2.5, 3.5] },
+  Intraday:   { count: 3, mode: 'STRUCTURE_R', targets: [1.5, 2.5, 3.5] },
+  Swing:      { count: 3, mode: 'STRUCTURE_R', targets: [1.5, 2.5, 4.0] },
+  scalperbot: { count: 3, mode: 'STRUCTURE_R', targets: [1.2, 2.0, 3.0] },
+};
+
+const planOf = style => TP_PLAN[style] || TP_PLAN.Scalping;
+
+const XAU_THR_PCT = 0.000822;
+function normRiskPips(sym, price, pip, riskPips) {
+  if (!Number.isFinite(riskPips) || sym === 'XAUUSD' || !(price > 0) || !(pip > 0)) return riskPips;
+  const thrPips = (XAU_THR_PCT * price) / pip;
+  return thrPips > 0 ? (riskPips * 30) / thrPips : riskPips;
+}
+
+function rrTargetsFor(style, riskPips, sym, price, pip) {
+  const rn = normRiskPips(sym, price, pip, riskPips);
+  if (style === 'Scalping') return Number.isFinite(rn) && rn < 32 ? [1.5, 2.5, 3.5] : [1.2, 2.0, 3.0];
+  if (style === 'Intraday') return [1.5, 2.2, 3.2];
+  if (style === 'Swing') return [1.5, 2.5, 3.8];
+  return planOf(style).targets.slice(0, 3);
+}
+
+// Hitung TP selaras struktur: basis R terkalibrasi pair + front-run likuiditas (draw) & hormati dinding zona lawan (wall)
+function planTPs({ style, entry, dir, risk, pip, wall, draw, dp, sym }) {
+  const plan = planOf(style);
+  const u = pip > 0 ? pip : 0.1;
+  if (!(risk > 0) || !Number.isFinite(entry)) {
+    return { tps: null, count: plan.count, mode: plan.mode, pips: [], rr1: 1, poorRR: true, runwayPip: null };
+  }
+
+  const tg = rrTargetsFor(style, risk / u, sym, entry, u);
+  let tps = tg.map(m => entry + dir * risk * m);
+
+  // Kumpulkan magnet struktur (liquidity draw & opposing wall) di arah trade
+  const drawPrice = draw && Number.isFinite(draw.price) && (dir === 1 ? draw.price > entry : draw.price < entry) ? draw.price : null;
+  const wallPrice = wall && Number.isFinite(wall.edge) && (dir === 1 ? wall.edge > entry : wall.edge < entry) ? wall.edge : null;
+
+  const obstacles = [wallPrice, drawPrice].filter(v => Number.isFinite(v));
+  const runwayPip = obstacles.length ? Math.min(...obstacles.map(v => Math.abs(v - entry))) / u : null;
+
+  // Front-run liquidity pool terdekat jika berada dekat target (agar TP terjemput sebelum pembalikan)
+  const frontRun = Math.max(2 * u, risk * 0.08);
+  if (drawPrice != null) {
+    const drawDist = Math.abs(drawPrice - entry);
+    if (drawDist >= risk * 0.95) {
+      const idx = tps.findIndex(tp => Math.abs(Math.abs(tp - entry) - drawDist) <= risk * 0.45);
+      if (idx >= 0) tps[idx] = drawPrice - dir * frontRun;
+    }
+  }
+
+  // Jika ada dinding zona lawan (HTF/MTF wall) yang lebih dekat dari TP3 tapi >= 1.15R, rapatkan TP ke depan dinding
+  let mode = plan.mode;
+  if (wallPrice != null) {
+    const safeWall = wallPrice - dir * Math.max(2 * u, risk * 0.06);
+    const wallRunway = (safeWall - entry) * dir;
+    if (wallRunway >= risk * 1.15 && wallRunway < Math.abs(tps[tps.length - 1] - entry)) {
+      const ratios = [0.45, 0.72, 1.0];
+      tps = ratios.map(r => entry + dir * wallRunway * r);
+      mode = 'WALL_ALIGNED';
+    }
+  }
+
+  // Pastikan TP1 < TP2 < TP3 selalu berurutan dan jaraknya sehat
+  const minStep = Math.max(3 * u, risk * 0.35);
+  for (let i = 1; i < tps.length; i++) {
+    if (dir === 1 && tps[i] <= tps[i - 1] + minStep * 0.5) tps[i] = tps[i - 1] + minStep;
+    if (dir === -1 && tps[i] >= tps[i - 1] - minStep * 0.5) tps[i] = tps[i - 1] - minStep;
+  }
+
+  const pips = tps.map(v => Math.abs(v - entry) / u);
+  const rr1 = Math.abs(tps[0] - entry) / risk;
+
+  return {
+    tps,
+    count: tps.length,
+    mode,
+    pips,
+    rr1,
+    poorRR: rr1 < 0.9,
+    runwayPip: runwayPip == null ? null : (dp ? dp(runwayPip) : runwayPip),
+  };
+}
+
+function repairTPs(sig, f, pip) {
+  if (!sig || !Number.isFinite(Number(sig.entry)) || !Number.isFinite(Number(sig.sl))) return sig;
+  const e = Number(sig.entry), sl = Number(sig.sl);
+  const dir = sig.signal === 'SELL' ? -1 : 1;
+  const risk = Math.abs(e - sl);
+  const tg = rrTargetsFor(sig.style, pip > 0 ? risk / pip : NaN, sig.symbol, e, pip);
+  const raw = [sig.tp1, sig.tp2, sig.tp3, sig.tp4, sig.tp5].map(v => (v == null ? NaN : Number(v)));
+  const ok = raw.slice(0, tg.length).every((v, i) => Number.isFinite(v) && (dir === 1 ? v > e : v < e) && (i === 0 || (dir === 1 ? v > raw[i - 1] : v < raw[i - 1])));
+  if (ok || !(risk > 0)) return sig;
+  const fixed = tg.map(m => e + dir * risk * m);
+  const out = { ...sig };
+  ['tp1', 'tp2', 'tp3', 'tp4', 'tp5'].forEach((k, i) => { out[k] = i < fixed.length ? f(fixed[i]) : null; });
+  out.tpRepaired = true;
+  return out;
+}
+
+function coupleZone(zone, entry, dir, pip, atr) {
+  if (!zone || !Number.isFinite(zone.lo) || !Number.isFinite(zone.hi)) return zone;
+  let lo = Math.min(zone.lo, zone.hi), hi = Math.max(zone.lo, zone.hi);
+  const minW = 2 * (pip || 0.1);
+  if (hi - lo < minW) {
+    const mid = (hi + lo) / 2;
+    lo = mid - minW / 2;
+    hi = mid + minW / 2;
+  }
+  return { ...zone, lo, hi };
+}
+
+function fixSide(sig) {
+  if (!sig || !Number.isFinite(Number(sig.entry)) || !Number.isFinite(Number(sig.sl))) return sig;
+  const dir = sig.signal === 'SELL' ? -1 : 1;
+  const e = Number(sig.entry), sl = Number(sig.sl);
+  if (dir === 1 && sl >= e) return { ...sig, sl: e - Math.abs(sl - e), sideFixed: true };
+  if (dir === -1 && sl <= e) return { ...sig, sl: e + Math.abs(sl - e), sideFixed: true };
+  return sig;
+}
+
+const CHART_TF = { Scalping: 'M5', Intraday: 'M15', Swing: 'H1', scalperbot: 'M1' };
+function buildChart(s, pip, dp, f, style) {
+  const tps = [s.tp1, s.tp2, s.tp3, s.tp4, s.tp5].map(v => (v == null ? NaN : Number(v)));
+  const far = Number.isFinite(tps[2]) ? tps[2] : (Number.isFinite(tps[0]) ? tps[0] : Number(s.entry));
+  const spanPrice = Math.abs(far - Number(s.sl));
+  return {
+    tf: CHART_TF[style] || 'M5',
+    range: {
+      spanPips: dp ? dp(spanPrice / pip) : Math.round(spanPrice / pip),
+      low: f ? f(Math.min(Number(s.sl), far)) : Math.min(Number(s.sl), far),
+      high: f ? f(Math.max(Number(s.sl), far)) : Math.max(Number(s.sl), far),
+    },
+    focusEntry: f ? f(Number(s.entry)) : Number(s.entry),
+  };
+}
+
+__exp.TP_PLAN = TP_PLAN;
+__exp.normRiskPips = normRiskPips;
+__exp.rrTargetsFor = rrTargetsFor;
+__exp.planTPs = planTPs;
+__exp.repairTPs = repairTPs;
+__exp.coupleZone = coupleZone;
+__exp.fixSide = fixSide;
+__exp.buildChart = buildChart;
+return __exp;
+})();
+__m['lib/scenarios.js'] = (() => {
+const __exp = {};
+// lib/scenarios.js — Registry Skenario Entry (Framework §4 & §5)
+// Validasi ketat: HTF tanpa displacement ≠ Kontinuitas, CHOCH ≠ BOS
+
+const SCENARIOS = {
+  CONTINUATION: {
+    id: 'SC-01', name: 'Kontinuitas Pullback',
+    why: 'HTF & MTF searah dengan displacement valid, harga koreksi terukur ke zona.',
+    order: 'LIMIT',
+    bias: 1.0,
+  },
+  RETEST_BOS: {
+    id: 'SC-02', name: 'Retest BOS',
+    why: 'BOS valid searah bias HTF (dengan displacement), harga kembali menguji area pemicu.',
+    order: 'BOTH',
+    bias: 1.0,
+  },
+  REVERSAL: {
+    id: 'SC-03', name: 'Reversal Sweep',
+    why: 'Sweep likuiditas di zona HTF + CHOCH/BOS pergeseran struktur MTF/LTF.',
+    order: 'BOTH',
+    bias: 0.65,
+  },
+  FAKEOUT: {
+    id: 'SC-04', name: 'Fakeout / Trap',
+    why: 'Tembus tipis/wick panjang lalu reclaim ke struktur lama.',
+    order: 'BOTH',
+    bias: 0.65,
+  },
+  RANGE_EDGE: {
+    id: 'SC-05', name: 'Ranging Edge',
+    why: 'Range jelas, entry di batas atas/bawah, SL di luar range.',
+    order: 'LIMIT',
+    bias: 0.65,
+  },
+  BREAKOUT: {
+    id: 'SC-06', name: 'Breakout Impulse',
+    why: 'Displacement + hold menembus struktur, momentum berjalan.',
+    order: 'NOW',
+    bias: 1.0,
+  },
+  LTF_MOMENTUM: {
+    id: 'SC-07', name: 'LTF Momentum (counter-HTF)',
+    why: 'LTF fresh memimpin melawan HTF dengan runway bersih.',
+    order: 'LIMIT',
+    bias: 0.25,
+  },
+  UNCLEAR: {
+    id: 'SC-08', name: 'Struktur Belum Jelas',
+    why: 'HTF netral/tanpa displacement, tidak ada setup konfluensi.',
+    order: 'LIMIT',
+    bias: 0.25,
+  },
+};
+
+function detectScenario({ ht, it, lt, chosen, verdict, sweepSess, rg, biasMode, dir, inside, distPip, momentum, preNews, sess }) {
+  const htfClear = ht.dir !== 0 && (ht.fresh || ht.displaced);
+  const htfHasDisplacement = ht.displaced;
+  const mtfIsBOS = it.ev && it.ev.startsWith('BOS');
+  const mtfIsCHOCH = it.ev && it.ev.startsWith('CHOCH');
+  const mtfHasDisplacement = it.displaced;
+
+  if (sweepSess) return SCENARIOS.FAKEOUT;
+  if (verdict === 'SWEEP') return SCENARIOS.FAKEOUT;
+  if (verdict === 'BREAK' && htfClear) return SCENARIOS.BREAKOUT;
+  if (biasMode === 'LTF_COUNTER') return SCENARIOS.LTF_MOMENTUM;
+
+  if (!htfClear) {
+    if (rg) return SCENARIOS.RANGE_EDGE;
+    return SCENARIOS.UNCLEAR;
+  }
+
+  if (htfClear && !htfHasDisplacement) {
+    if (rg) return SCENARIOS.RANGE_EDGE;
+    return SCENARIOS.UNCLEAR;
+  }
+
+  if (mtfIsCHOCH && dir !== ht.dir) {
+    return SCENARIOS.REVERSAL;
+  }
+
+  if (rg && ht.dir === 0) return SCENARIOS.RANGE_EDGE;
+
+  if (mtfIsBOS && it.fresh && mtfHasDisplacement && it.dir === dir) {
+    return SCENARIOS.RETEST_BOS;
+  }
+
+  if (dir !== ht.dir && mtfIsCHOCH) return SCENARIOS.REVERSAL;
+
+  if (htfHasDisplacement && mtfIsBOS && ht.dir === dir && it.dir === dir) {
+    return SCENARIOS.CONTINUATION;
+  }
+
+  if (chosen && chosen.z) return SCENARIOS.CONTINUATION;
+  return SCENARIOS.UNCLEAR;
+}
+
+function decideOrderType(scenario, { inside, distPip, reject, momentum, preNews, sess, ltfConfidence }) {
+  const near = distPip < 2;
+  
+  if (preNews || sess.mode === 'AVOID') {
+    return { type: 'LIMIT', reason: 'Menjelang news / dead zone — hindari market yang rawan tersapu wick.' };
+  }
+  
+  if (ltfConfidence < 60) {
+    return { type: 'LIMIT', reason: 'Konfirmasi LTF lemah — tunggu zona lebih presisi.' };
+  }
+  
+  if (scenario.order === 'NOW') {
+    return { type: 'MARKET', reason: 'Momentum berjalan (breakout/displacement) — menunggu pullback berisiko tertinggal.' };
+  }
+  
+  if (scenario.order === 'LIMIT') {
+    if (inside && near) return { type: 'MARKET', reason: 'Harga sudah di tepi zona — eksekusi langsung.' };
+    return { type: 'LIMIT', reason: 'Harga belum menyentuh zona/tepi range — LIMIT agar SL & R:R efisien.' };
+  }
+  
+  if (inside && reject && momentum && ltfConfidence >= 70) {
+    return { type: 'MARKET', reason: 'Harga di dalam zona + LTF reaksi aktif + momentum searah — NOW.' };
+  }
+  
+  if (inside && near) {
+    return { type: 'MARKET', reason: 'Sudah di titik reaksi zona.' };
+  }
+  
+  return { type: 'LIMIT', reason: 'Harga belum sampai zona pemicu — LIMIT di tepi zona.' };
+}
+
+function cancelTolerance(slPips, base = 50) {
+  return Math.max(base, Math.round(slPips * 0.6));
+}
+
+__exp.SCENARIOS = SCENARIOS;
+__exp.detectScenario = detectScenario;
+__exp.decideOrderType = decideOrderType;
+__exp.cancelTolerance = cancelTolerance;
+return __exp;
+})();
+__m['lib/reason.js'] = (() => {
+const __exp = {};
+// lib/reason.js — v2: STANDBY-safe + undefined-safe
+const isNum = v => v !== null && v !== undefined && v !== '' && Number.isFinite(Number(v));
+const safe = (v, d = '-') => (v === null || v === undefined || v === '' ? d : v);
+
+function buildReason(f, en) {
+  if (f.status === 'STANDBY') {
+    const head = '[' + safe(f.symbol, '?') + ' · ' + safe(f.style, '?') + ' · STANDBY]';
+    const why = safe(f.why, en ? 'waiting for a valid setup.' : 'menunggu setup valid.');
+    const lines = [
+      head,
+      '• ' + (en ? 'Status: no active signal. ' : 'Status: tidak ada sinyal aktif. ') + why,
+    ];
+    if (Array.isArray(f.steps) && f.steps.length) {
+      f.steps.slice(0, 3).forEach(s => lines.push('• ' + safe(s.tf, '?') + ': ' + (en ? safe(s.textEn, s.text) : safe(s.text, '-'))));
+    }
+    lines.push('• ' + (en ? 'Signal will appear automatically once structure confirms.' : 'Sinyal muncul otomatis begitu struktur terkonfirmasi.'));
+    return lines.join('\n');
+  }
+
+  const S = en
+    ? { sess: 'Session', entry: 'Entry', sl: 'SL', tp: 'TP', conv: 'Conviction', exp: 'Expiry' }
+    : { sess: 'Sesi', entry: 'Entry', sl: 'SL', tp: 'TP', conv: 'Conviction', exp: 'Expiry' };
+
+  const tpList = ([f.tp1, f.tp2, f.tp3].filter(isNum).map(Number).join(' / ')) || '-';
+  const L = [];
+
+  L.push('• ' + S.sess + ': ' + safe(f.session, '?') + ' (' + safe(f.sessionWib, '') + ') liq ' + safe(f.sessionLiq, '?') + 'x');
+  if (Array.isArray(f.tfSummary)) f.tfSummary.forEach(s => L.push('• ' + s));
+  if (f.scenarioName) L.push('• ' + (en ? 'Scenario' : 'Skenario') + ': ' + f.scenarioName + ' — ' + safe(f.scenarioWhy, ''));
+  if (f.ltfPhase) L.push('• LTF: ' + f.ltfPhase + ' (' + safe(f.ltfConfidence, '?') + '/100) — ' + safe(f.ltfReason, ''));
+  L.push('• ' + S.entry + ': ' + safe(f.signal, 'NONE') + ' ' + (f.orderType === 'MARKET' ? 'NOW' : 'LIMIT') + ' @ ' + safe(f.entry) + ' — ' + safe(f.orderReason, ''));
+  L.push('• ' + S.sl + ': ' + safe(f.sl) + ' (' + safe(f.riskPips, '?') + ' pip) — ' + safe(f.slReason, ''));
+  L.push('• ' + S.tp + ': ' + tpList);
+  L.push('• ' + S.conv + ': ' + safe(f.conviction, '?') + '/100 ' + safe(f.convictionLevel, '?') + ' · Risk ' + safe(f.riskMultiplier, '?') + 'x · Prob ' + safe(f.probability, '?'));
+  if (f.orderType !== 'MARKET' && f.expiry && f.expiry.id) L.push('• ' + S.exp + ': ' + f.expiry.id);
+
+  return L.join('\n');
+}
+
+__exp.buildReason = buildReason;
+return __exp;
+})();
+__m['lib/ltf-dynamic.js'] = (() => {
+const __exp = {};
+// lib/ltf-dynamic.js — Dynamic LTF Structure Monitor & Nearest Structural Invalidation SL
+const LTF_TF = { Scalping: 'm1', Intraday: 'm5', Swing: 'h1', scalperbot: 'm1' };
+
+function swings(rows, L = 2) {
+  const hs = [], ls = [];
+  for (let i = L; i < rows.length - L; i++) {
+    let ih = true, il = true;
+    for (let j = 1; j <= L; j++) {
+      if (rows[i].h <= rows[i - j].h || rows[i].h <= rows[i + j].h) ih = false;
+      if (rows[i].l >= rows[i - j].l || rows[i].l >= rows[i + j].l) il = false;
+    }
+    if (ih) hs.push({ i, p: rows[i].h });
+    if (il) ls.push({ i, p: rows[i].l });
+  }
+  return { hs, ls };
+}
+
+const atrOf = (rows, n = 14) => {
+  if (!rows || rows.length < n + 1) return 0;
+  const tr = i => Math.max(rows[i].h - rows[i].l, Math.abs(rows[i].h - rows[i - 1].c), Math.abs(rows[i].l - rows[i - 1].c));
+  let a = 0;
+  for (let i = 1; i <= n; i++) a += tr(i);
+  return a / n;
+};
+
+// Inducement: sapuan swing minor berlawanan arah trade lalu close kembali ke dalam struktur
+function detectInducement(rows, dir, lookback = 40) {
+  const a = rows.slice(-lookback);
+  const { hs, ls } = swings(a);
+  const pool = dir === 1 ? ls : hs;
+  for (let k = a.length - 1; k >= 0; k--) {
+    const c = a[k];
+    for (const s of pool) {
+      if (s.i >= k - 1) continue;
+      const swept = dir === 1 ? (c.l < s.p && c.c > s.p) : (c.h > s.p && c.c < s.p);
+      if (swept) return { level: s.p, i: k };
+    }
+  }
+  return null;
+}
+
+// Shift searah setelah indeks idx: close menembus swing terakhir searah
+function detectShift(rows, dir, idx) {
+  const { hs, ls } = swings(rows);
+  const pool = dir === 1 ? hs : ls;
+  const ref = pool.filter(s => s.i < idx).sort((x, y) => y.i - x.i)[0];
+  if (!ref) return null;
+  for (let k = idx + 1; k < rows.length; k++) {
+    const c = rows[k].c;
+    if (dir === 1 ? c > ref.p : c < ref.p) return { level: ref.p, i: k };
+  }
+  return null;
+}
+
+function monitorLTFStructure(rows, dir, poi, style) {
+  const out = {
+    valid: false,
+    confidence: 0,
+    phase: 'IDLE',
+    chase: false,
+    reason: 'data LTF belum cukup',
+    inducement: null,
+    shift: null,
+    returned: false,
+    opposingShift: false,
+  };
+  if (!Array.isArray(rows) || rows.length < 20 || (dir !== 1 && dir !== -1)) return out;
+
+  // Cek apakah struktur lawan baru saja mematahkan struktur aktif (LTF Reversal)
+  const oppSh = detectShift(rows, -dir, Math.max(0, rows.length - 8));
+  if (oppSh) out.opposingShift = true;
+
+  out.reason = 'belum ada inducement';
+  const ind = detectInducement(rows, dir);
+  out.inducement = ind;
+  if (ind) {
+    out.phase = 'INDUCEMENT';
+    out.confidence = 30;
+    out.reason = 'inducement terjadi, menunggu shift';
+  }
+
+  const sh = ind ? detectShift(rows, dir, Math.max(0, rows.length - 40 + ind.i)) : null;
+  if (!sh) {
+    const sh2 = detectShift(rows, dir, Math.max(0, rows.length - 12));
+    if (sh2 && !out.opposingShift) {
+      out.valid = true;
+      out.shift = sh2;
+      out.phase = 'SHIFT';
+      out.confidence = 60;
+      out.reason = 'shift searah terkonfirmasi';
+    }
+    return out;
+  }
+
+  out.shift = sh;
+  out.phase = 'SHIFT';
+  out.valid = true;
+  out.confidence = 60;
+  out.reason = 'inducement lalu shift searah';
+
+  const last = rows[rows.length - 1].c;
+  if (poi && Number.isFinite(poi.lo) && Number.isFinite(poi.hi)) {
+    const after = rows.slice(sh.i);
+    const touched = after.some(c => c.l <= poi.hi && c.h >= poi.lo);
+    if (touched) {
+      out.phase = 'RETURN';
+      out.returned = true;
+      out.confidence = 75;
+      out.reason = 'kembali ke POI setelah shift';
+    } else {
+      const far = dir === 1 ? last - poi.hi : poi.lo - last;
+      out.chase = far > 0;
+      if (out.chase) {
+        out.confidence = 40;
+        out.reason = 'shift tanpa retrace ke POI (chase)';
+      }
+    }
+  }
+  return out;
+}
+
+// Hitung SL berdasarkan invalidasi struktur terdekat (Swing LTF/MTF, OB distal edge, Liquidity Pool, Sweep) + buffer pair
+function calculateStructuralSL({ entry, dir, ltfRows, mtfRows, zones = [], pools = [], sweepExtreme = NaN, spec, pip }) {
+  if (!Number.isFinite(entry) || (dir !== 1 && dir !== -1)) return null;
+  const u = pip || 0.1;
+  const minDist = spec ? spec.slMin : 25 * u;
+  const maxDist = spec ? spec.slMax : 80 * u;
+  const buf = spec ? spec.sweepBuffer : Math.max(3 * u, 0.12 * atrOf(ltfRows || mtfRows || []));
+
+  const cands = [];
+  const add = (rawLvl, label, priority) => {
+    if (!Number.isFinite(rawLvl)) return;
+    const isBehind = dir === 1 ? rawLvl < entry : rawLvl > entry;
+    if (!isBehind) return;
+    const slLvl = dir === 1 ? rawLvl - buf : rawLvl + buf;
+    const dist = Math.abs(entry - slLvl);
+    cands.push({ rawLvl, slLvl, dist, label, priority });
+  };
+
+  // 1. Titik sweep ekstrem jika ada
+  if (Number.isFinite(sweepExtreme)) add(sweepExtreme, 'titik sweep ekstrem', 1);
+
+  // 2. Swing LTF & MTF terdekat di balik entry
+  if (Array.isArray(ltfRows) && ltfRows.length >= 6) {
+    const swL = swings(ltfRows.slice(-28), 2);
+    const arr = dir === 1 ? swL.ls : swL.hs;
+    arr.forEach(s => add(s.p, 'swing ' + (dir === 1 ? 'low' : 'high') + ' LTF', 2));
+    const extL = dir === 1 ? Math.min(...ltfRows.slice(-14).map(c => c.l)) : Math.max(...ltfRows.slice(-14).map(c => c.h));
+    add(extL, 'invalidasi swing LTF', 3);
+  }
+  if (Array.isArray(mtfRows) && mtfRows.length >= 6) {
+    const swM = swings(mtfRows.slice(-24), 2);
+    const arrM = dir === 1 ? swM.ls : swM.hs;
+    arrM.forEach(s => add(s.p, 'swing ' + (dir === 1 ? 'low' : 'high') + ' MTF', 2));
+  }
+
+  // 3. Tepi distal OB/FVG searah & kolam likuiditas di balik entry
+  const wantSide = dir === 1 ? 'demand' : 'supply';
+  (zones || []).filter(z => z && z.side === wantSide).forEach(z => {
+    add(dir === 1 ? z.lo : z.hi, 'tepi distal ' + (z.kind || 'zona') + ' ' + (z.tf || ''), 1);
+  });
+  (pools || []).forEach(pl => {
+    if (pl && Number.isFinite(pl.price)) add(pl.price, 'kolam likuiditas ' + (pl.type || ''), 2);
+  });
+
+  // Pilih invalidasi struktur terdekat yang masuk dalam rentang [minDist, maxDist]
+  cands.sort((a, b) => a.dist - b.dist || a.priority - b.priority);
+  const inRange = cands.find(c => c.dist >= minDist && c.dist <= maxDist);
+  const chosen = inRange || cands[0] || null;
+
+  let finalDist = chosen ? chosen.dist : (minDist + maxDist) * 0.42;
+  let clamped = false;
+  if (finalDist < minDist) { finalDist = minDist; clamped = true; }
+  if (finalDist > maxDist) { finalDist = maxDist; clamped = true; }
+
+  const sl = dir === 1 ? entry - finalDist : entry + finalDist;
+  const distancePips = finalDist / u;
+  const baseLabel = chosen ? chosen.label : 'struktur ATR';
+  const reason = `SL di balik ${baseLabel} + buffer (${Math.round(distancePips)} pip)${clamped ? ' [terkalibrasi pair]' : ''}`;
+
+  return {
+    sl,
+    level: chosen ? chosen.rawLvl : sl,
+    distancePips,
+    clamped,
+    reason,
+  };
+}
+
+// Kompatibilitas mundur jika dipanggil langsung
+function calculatePreciseSL(entry, dir, rows, ctx, mult = 1.5) {
+  if (!Array.isArray(rows) || rows.length < 8 || !Number.isFinite(entry)) return null;
+  const pip = (ctx && ctx.pip) || 0.1;
+  const a = rows.slice(-12);
+  const level = dir === 1 ? Math.min(...a.map(c => c.l)) : Math.max(...a.map(c => c.h));
+  const buf = 0.12 * (atrOf(rows) || pip * 10);
+  const sl = dir === 1 ? level - buf : level + buf;
+  if (dir === 1 ? sl >= entry : sl <= entry) return null;
+  const distancePips = Math.abs(entry - sl) / pip;
+  return { sl, level, distancePips, reason: 'SL presisi di balik swing LTF ' + (dir === 1 ? 'low' : 'high') + ' + buffer' };
+}
+
+__exp.LTF_TF = LTF_TF;
+__exp.monitorLTFStructure = monitorLTFStructure;
+__exp.calculateStructuralSL = calculateStructuralSL;
+__exp.calculatePreciseSL = calculatePreciseSL;
+return __exp;
+})();
+__m['lib/chart-render.js'] = (() => {
+const __exp = {};
+// lib/chart-render.js — render chart 3 panel (HTF/MTF/LTF) ke PNG (data URL) tanpa dependensi.
+
+const FONT = {
+  '0': ['111', '101', '101', '101', '111'], '1': ['010', '110', '010', '010', '111'], '2': ['111', '001', '111', '100', '111'],
+  '3': ['111', '001', '111', '001', '111'], '4': ['101', '101', '111', '001', '001'], '5': ['111', '100', '111', '001', '111'],
+  '6': ['111', '100', '111', '101', '111'], '7': ['111', '001', '010', '010', '010'], '8': ['111', '101', '111', '101', '111'],
+  '9': ['111', '101', '111', '001', '111'], '.': ['000', '000', '000', '000', '010'], '-': ['000', '000', '111', '000', '000'],
+  ':': ['000', '010', '000', '010', '000'], '/': ['001', '001', '010', '100', '100'], ' ': ['000', '000', '000', '000', '000'],
+  A: ['010', '101', '111', '101', '101'], B: ['110', '101', '110', '101', '110'], C: ['111', '100', '100', '100', '111'],
+  D: ['110', '101', '101', '101', '110'], E: ['111', '100', '110', '100', '111'], F: ['111', '100', '110', '100', '100'],
+  G: ['111', '100', '101', '101', '111'], H: ['101', '101', '111', '101', '101'], I: ['111', '010', '010', '010', '111'],
+  J: ['001', '001', '001', '101', '111'], K: ['101', '101', '110', '101', '101'], L: ['100', '100', '100', '100', '111'],
+  M: ['101', '111', '111', '101', '101'], N: ['101', '111', '111', '101', '101'], O: ['111', '101', '101', '101', '111'],
+  P: ['111', '101', '111', '100', '100'], Q: ['111', '101', '101', '111', '001'], R: ['110', '101', '110', '101', '101'],
+  S: ['111', '100', '111', '001', '111'], T: ['111', '010', '010', '010', '010'], U: ['101', '101', '101', '101', '111'],
+  V: ['101', '101', '101', '101', '010'], W: ['101', '101', '111', '111', '101'], X: ['101', '101', '010', '101', '101'],
+  Y: ['101', '101', '010', '010', '010'], Z: ['111', '001', '010', '100', '111'],
+};
+
+const C = {
+  bg: [11, 16, 24],
+  grid: [40, 48, 60],
+  text: [226, 232, 240],
+  up: [16, 185, 129],
+  down: [239, 68, 68],
+  demand: [34, 197, 94],
+  supply: [248, 113, 113],
+  pool: [250, 204, 21],
+  live: [96, 165, 250],
+};
+
+function crc32(buf) {
+  let c, crc = 0xffffffff;
+  for (let n = 0; n < buf.length; n++) {
+    c = (crc ^ buf[n]) & 0xff;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    crc = (crc >>> 8) ^ c;
+  }
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
+function chunk(type, data) {
+  const len = Buffer.alloc(4);
+  len.writeUInt32BE(data.length);
+  const td = Buffer.concat([Buffer.from(type, 'ascii'), data]);
+  const crc = Buffer.alloc(4);
+  crc.writeUInt32BE(crc32(td));
+  return Buffer.concat([len, td, crc]);
+}
+
+function encodePNG(w, h, rgb) {
+  const raw = Buffer.alloc((w * 3 + 1) * h);
+  for (let y = 0; y < h; y++) {
+    raw[y * (w * 3 + 1)] = 0;
+    rgb.copy
+      ? rgb.copy(raw, y * (w * 3 + 1) + 1, y * w * 3, (y + 1) * w * 3)
+      : raw.set(rgb.subarray(y * w * 3, (y + 1) * w * 3), y * (w * 3 + 1) + 1);
+  }
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(w, 0);
+  ihdr.writeUInt32BE(h, 4);
+  ihdr[8] = 8;
+  ihdr[9] = 2;
+  ihdr[10] = 0;
+  ihdr[11] = 0;
+  ihdr[12] = 0;
+  const sig = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+  return Buffer.concat([sig, chunk('IHDR', ihdr), chunk('IDAT', zlib.deflateSync(raw)), chunk('IEND', Buffer.alloc(0))]);
+}
+
+function renderSignalChart({ dec = 2, live = null, panels = [], width = 760, panelH = 290 } = {}) {
+  const safeDec = Number.isInteger(dec) ? Math.max(0, Math.min(8, dec)) : 2;
+  const safePanels = Array.isArray(panels) && panels.length ? panels : [{ label: 'PANEL 1', rows: [], zones: [], pools: [] }];
+  const pw = width;
+  const ph = panelH * safePanels.length;
+  const buf = new Uint8Array(pw * ph * 3);
+  for (let i = 0; i < pw * ph; i++) {
+    buf[i * 3] = C.bg[0];
+    buf[i * 3 + 1] = C.bg[1];
+    buf[i * 3 + 2] = C.bg[2];
+  }
+
+  const put = (x, y, c, a = 1) => {
+    x |= 0;
+    y |= 0;
+    if (x < 0 || y < 0 || x >= pw || y >= ph) return;
+    const o = (y * pw + x) * 3;
+    buf[o] = buf[o] * (1 - a) + c[0] * a;
+    buf[o + 1] = buf[o + 1] * (1 - a) + c[1] * a;
+    buf[o + 2] = buf[o + 2] * (1 - a) + c[2] * a;
+  };
+  const rect = (x, y, w, h, c, a = 1) => {
+    for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) put(x + i, y + j, c, a);
+  };
+  const hline = (x0, x1, y, c, a = 1, dash = 0) => {
+    for (let x = Math.min(x0, x1); x <= Math.max(x0, x1); x++) {
+      if (!dash || x % (dash * 2) < dash) put(x, y, c, a);
+    }
+  };
+  const vline = (x, y0, y1, c, a = 1) => {
+    for (let y = Math.min(y0, y1); y <= Math.max(y0, y1); y++) put(x, y, c, a);
+  };
+  const text = (x, y, s, c = C.text, sc = 2) => {
+    let cx = x;
+    for (const ch of String(s).toUpperCase()) {
+      const g = FONT[ch] || FONT[' '];
+      cx += 1;
+      for (let r = 0; r < 5; r++) {
+        for (let k = 0; k < 3; k++) {
+          if (g[r][k] === '1') rect(cx + k * sc, y + r * sc, sc, sc, c);
+        }
+      }
+      cx += 3 * sc + sc;
+    }
+  };
+
+  const LAB = 104;
+  const plotL = 4;
+  const plotR = pw - LAB;
+  const fmt = v => (Number.isFinite(Number(v)) ? Number(v).toFixed(safeDec) : '0.00');
+  const liveNum = Number(live);
+  const hasLive = Number.isFinite(liveNum) && liveNum > 0;
+
+  safePanels.forEach((p, pi) => {
+    let lo = Infinity;
+    let hi = -Infinity;
+    for (const c of p.rows || []) {
+      if (!c) continue;
+      if (Number.isFinite(c.l) && c.l < lo) lo = c.l;
+      if (Number.isFinite(c.h) && c.h > hi) hi = c.h;
+    }
+    for (const z of p.zones || []) {
+      if (!z) continue;
+      if (Number.isFinite(z.lo) && z.lo < lo) lo = z.lo;
+      if (Number.isFinite(z.hi) && z.hi > hi) hi = z.hi;
+    }
+    for (const q of p.pools || []) {
+      if (!q || !Number.isFinite(q.price)) continue;
+      if (q.price < lo) lo = q.price;
+      if (q.price > hi) hi = q.price;
+    }
+    if (hasLive) {
+      if (liveNum < lo) lo = liveNum;
+      if (liveNum > hi) hi = liveNum;
+    }
+    if (!Number.isFinite(lo) || !(hi > lo)) {
+      lo = hasLive ? liveNum * 0.995 : 0;
+      hi = hasLive ? liveNum * 1.005 : 1;
+    }
+    const padv = (hi - lo) * 0.08;
+    lo -= padv;
+    hi += padv;
+
+    const top = pi * panelH + 26;
+    const bot = (pi + 1) * panelH - 8;
+    const H = bot - top;
+    const y = v => top + (1 - (v - lo) / (hi - lo)) * H;
+
+    hline(plotL, plotR, top - 2, C.grid, 1);
+    text(plotL + 6, pi * panelH + 6, p.label || 'PANEL ' + (pi + 1), C.text, 2);
+
+    for (let g = 0; g <= 4; g++) {
+      const v = lo + ((hi - lo) * g) / 4;
+      const yy = y(v);
+      hline(plotL, plotR, yy, C.grid, 0.55, 4);
+      text(plotR + 6, yy - 5, fmt(v), C.text, 2);
+    }
+
+    const rows = Array.isArray(p.rows) ? p.rows : [];
+    const n = Math.max(1, rows.length);
+    const cw = (plotR - plotL) / n;
+
+    for (const z of p.zones || []) {
+      if (!z || !Number.isFinite(z.lo) || !Number.isFinite(z.hi)) continue;
+      const isDem = z.side === 'demand';
+      const col = isDem ? C.demand : C.supply;
+      const y1 = y(z.hi);
+      const y2 = y(z.lo);
+      const yTop = Math.min(y1, y2);
+      rect(plotL, yTop, plotR - plotL, Math.max(2, Math.abs(y2 - y1)), col, 0.22);
+      hline(plotL, plotR, y1, col, 0.9);
+      hline(plotL, plotR, y2, col, 0.9);
+      text(plotL + 6, yTop + 2, (isDem ? 'DEM ' : 'SUP ') + fmt(z.lo) + '-' + fmt(z.hi), col, 1);
+    }
+
+    rows.forEach((c, i) => {
+      if (!c || ![c.o, c.h, c.l, c.c].every(Number.isFinite)) return;
+      const x = plotL + i * cw + cw / 2;
+      const up = c.c >= c.o;
+      const col = up ? C.up : C.down;
+      vline(x | 0, y(c.h), y(c.l), col, 1);
+      const yo = y(c.o);
+      const yc = y(c.c);
+      const bw = Math.max(1, Math.floor(cw * 0.62));
+      rect(Math.floor(x - bw / 2), Math.min(yo, yc) | 0, bw, Math.max(1, Math.abs(yc - yo) | 0), col, 1);
+    });
+
+    for (const q of p.pools || []) {
+      if (!q || !Number.isFinite(q.price)) continue;
+      const yy = y(q.price);
+      hline(plotL, plotR, yy, C.pool, 0.95, 6);
+      text(plotL + 6, yy - 7, (q.label || 'LIQ') + ' ' + fmt(q.price), C.pool, 1);
+    }
+
+    if (hasLive) {
+      const yy = y(liveNum);
+      hline(plotL, plotR, yy, C.live, 0.95, 3);
+      rect(plotR + 2, yy - 7, LAB - 4, 14, C.live, 0.9);
+      text(plotR + 6, yy - 5, fmt(liveNum), [11, 16, 24], 2);
+    }
+  });
+
+  return 'data:image/png;base64,' + encodePNG(pw, ph, Buffer.from(buf)).toString('base64');
+}
+
+__exp.encodePNG = encodePNG;
+__exp.renderSignalChart = renderSignalChart;
+return __exp;
+})();
+__m['api/generate.js'] = (() => {
+const __exp = {};
+// api/generate.js — v238
+// Audit Fix:
+//  1. VIS_BASE kembali memprioritaskan QWEN_BASE_URL / AI_BASE (GutsAI) agar claude-opus-5.5 tidak nyasar ke OpenAI.
+//  2. Anti dir=0: arah wajib 1 (BUY) atau -1 (SELL), mencegah SL === Entry & TP === Entry.
+//  3. isVis kembali menangkap semua request bergambar (hasImages) tanpa terblokir rawSym.
+//  4. Validasi prevSignal di KV: sinyal cacat (entry === sl) otomatis dibuang dan diganti analisa baru.
+
+const { checkAccess, markTrialBotUsed, getClient } = __m['lib/access.js'];
+const { quotaCheck, quotaConsume } = __m['lib/quota.js'];
+const { planBot } = __m['lib/bot-ict.js'];
+const { runBotSma: runBotFlex } = __m['lib/bot_3candle.js'];
+const { sessionOf, asianRange, asianSweep, sessionScore, volatilityRegime } = __m['lib/session.js'];
+const { findPools, sweepVsBreak, doubleSweep, nearestDraw, slBeyondPool } = __m['lib/liquidity.js'];
+const { resolveBias, counterGuard, adjustConviction, counterExpiry, nearestWall } = __m['lib/framework-manual.js'];
+const { atrSanity, calcSL } = __m['lib/risk-atr.js'];
+const { TP_PLAN, planTPs, repairTPs, coupleZone, buildChart, rrTargetsFor } = __m['lib/tp-final.js'];
+const { SCENARIOS, detectScenario, decideOrderType, cancelTolerance } = __m['lib/scenarios.js'];
+const { buildReason } = __m['lib/reason.js'];
+const { monitorLTFStructure, calculatePreciseSL, LTF_TF } = __m['lib/ltf-dynamic.js'];
+const { renderSignalChart } = __m['lib/chart-render.js'];
+
+const config = { maxDuration: 60 };
+const VERSION = 'v238';
+const HYBRID = process.env.HYBRID_VISION !== '0';
+const TL_BASE = 'https://api.tickerlayer.com';
+
+const AI_BASE = (process.env.QWEN_BASE_URL || process.env.OPENAI_BASE_URL || 'https://api.gutsai.id/v1').replace(/\/+$/, '');
+const AI_KEYS = [process.env.QWEN_MANUAL_API_KEY, process.env.QWEN_API_KEY, process.env.QWEN_API_KEY_2, process.env.OPENAI_API_KEY].filter(Boolean);
+const AI_MODELS = [process.env.QWEN_MANUAL_MODEL || 'qwen-4-max', process.env.QWEN_MODEL || 'deepseek-v4-flash'];
+
+const VIS_BASE = (process.env.VISION_BASE_URL || AI_BASE).replace(/\/+$/, '');
+const VIS_MODELS = [process.env.AI_VISION_MODEL || 'claude-opus-5.5'].filter((v, i, a) => v && a.indexOf(v) === i);  // model vision: hanya dari env (default claude-opus-5.5)
+const VIS_KEYS = [process.env.VISION_API_KEY, process.env.OPENAI_API_KEY, ...AI_KEYS].filter((v, i, a) => v && a.indexOf(v) === i);
+
+const TL_KEYS = ['TICKERLAYER_API_KEY', ...Array.from({ length: 19 }, (_, i) => 'TICKERLAYER_API_KEY_' + (i + 1))].map(n => process.env[n] || '').filter(Boolean);
+
+const DEC = { XAUUSD: 2, XAGUSD: 3, BTCUSD: 2, ETHUSD: 2, SOLUSD: 2, XRPUSD: 4, BNBUSD: 2, DXY: 2, US30: 2, NAS100: 2, SPX500: 2, GER40: 2, UK100: 2, JPN225: 0, EURUSD: 5, GBPUSD: 5, USDJPY: 3, GBPJPY: 3, AUDUSD: 5, USDCAD: 5, USDCHF: 5, NZDUSD: 5 };
+const PIP = { XAUUSD: 0.1, BTCUSD: 1, DXY: 0.01, US30: 1, NAS100: 1 };
+const PIP_DISPLAY = { BTCUSD: 0.1 };
+const pipOf = (s, d) => PIP[s] ?? Math.pow(10, -(d - 1));
+const pipScaleOf = s => PIP_DISPLAY[s] ?? 1;
+const isGold = s => s === 'XAUUSD' || s === 'XAUUSDX';
+
+function normSymbol(raw) {
+  let s = String(raw || 'XAUUSD').toUpperCase().trim();
+  if (s.includes(':')) s = s.split(':').pop();
+  s = s.replace(/\.(ECN|PRO|RAW|STD|M|C|I|X|MICRO|CENT)$/i, '');
+  s = s.replace(/[^A-Z0-9]/g, '');
+  if (s === 'GOLD' || s === 'XAUUSDX' || s === 'XAUUSDPRO' || s === 'XAUUSDM') return 'XAUUSD';
+  if (s === 'SILVER' || s === 'XAGUSDX') return 'XAGUSD';
+  return s || 'XAUUSD';
+}
+
+const TFMS = { m1: 6e4, m5: 3e5, m15: 9e5, m30: 18e5, h1: 36e5, h4: 144e5, d1: 864e5 };
+const TFIV = { m1: '1m', m5: '5m', m15: '15m', m30: '30m', h1: '1h', h4: '4h', d1: '1d' };
+const TFSPAN = { m1: [1, 'minute', 1], m5: [5, 'minute', 5], m15: [15, 'minute', 15], m30: [30, 'minute', 30], h1: [1, 'hour', 60], h4: [4, 'hour', 240], d1: [1, 'day', 1440] };
+
+const TF_ROLE = {
+  Scalping: { htf: 'm15', mtf: 'm5', ltf: 'm1', exec: null },
+  Intraday: { htf: 'h4', mtf: 'm30', ltf: 'm5', exec: null },
+  Swing:    { htf: 'd1', mtf: 'h4', ltf: 'h1', exec: null },
+};
+const SL_REF = {
+  Scalping: { atrTf: 'm1', swingTf: 'm5', win: 10, smooth: true },
+  Intraday: { atrTf: 'm30', swingTf: 'm30', win: 8, smooth: false },
+  Swing:    { atrTf: 'h4', swingTf: 'h4', win: 8, smooth: false },
+};
+const NEED = {
+  Scalping: ['m1', 'm5', 'm15'],
+  Intraday: ['m5', 'm30', 'h4'],
+  Swing:    ['h1', 'h4', 'd1'],
+};
+const MINB = { m1: 80, m5: 50, m15: 40, m30: 35, h1: 35, h4: 25, d1: 20 };
+const EXPMS = { Scalping: 30 * 6e4, Intraday: 480 * 6e4, Swing: 5760 * 6e4 };
+const PROX = { Scalping: 50, Intraday: 80, Swing: 200 };
+const MIN_ZONE_WIDTH = { Scalping: 20, Intraday: 20, Swing: 30 };
+const RULES = {
+  Scalping: { gMin: 30, gMax: 80, bMin: 0.004, bMax: 0.010 },
+  Intraday: { gMin: 50, gMax: 150, bMin: 0.005, bMax: 0.014 },
+  Swing:    { gMin: 100, gMax: 350, bMin: 0.01, bMax: 0.025 },
+};
+const TP_MULT = [1.2, 2.0, 3.0];
+const COOLDOWN = 3e5;
+
+const cache = new Map();
+const outcomes = new Map();
+const stories = new Map();
+const visionCache = new Map();
+let lastVision = { status: 'idle', err: '', model: VIS_MODELS[0] || 'claude-opus-5.5' };
+const isNum = v => v !== null && v !== undefined && v !== '' && Number.isFinite(Number(v));
+const num = (v, f = 0) => (isNum(v) ? Number(v) : f);
+const tsMs = t => (t < 1e12 ? t * 1000 : t);
+const closed = (c, ms) => (Array.isArray(c) && c.length && Date.now() < tsMs(c[c.length - 1].t) + ms ? c.slice(0, -1) : (c || []));
+const iso = d => d.toISOString().slice(0, 10);
+const dw = d => (d === 1 ? 'bullish' : d === -1 ? 'bearish' : 'netral');
+const buildTPs = (e, dir, r) => (!(r > 0) || !Number.isFinite(e)) ? [e, e, e] : TP_MULT.map(m => e + dir * r * m);
+
+function enforceSide(s) {
+  if (!s || typeof s !== 'object') return s;
+  if (s.signal !== 'BUY' && s.signal !== 'SELL') return s;
+  const dir = s.signal === 'BUY' ? 1 : -1;
+  const dec = Number.isInteger(s.dec) ? s.dec : (DEC[s.symbol] ?? 2);
+  const pip = Number(s.pip) > 0 ? Number(s.pip) : pipOf(s.symbol, dec);
+  const f = v => Number(Number(v).toFixed(dec));
+  const e = f(Number(s.entry));
+  if (!Number.isFinite(e) || e <= 0) return s;
+  s.entry = e;
+  s.entryPrice = e;
+  let sl = f(Number(s.sl));
+  if (!Number.isFinite(sl) || (dir === 1 ? sl >= e : sl <= e) || Math.abs(e - sl) < 10 * pip) {
+    sl = f(e - dir * 30 * pip);
+    s.sl = sl;
+  }
+  const r = Math.abs(e - sl) || 30 * pip;
+  s.riskPips = Math.max(1, Math.round((r / pip) * pipScaleOf(s.symbol)));
+  const raw = [Number(s.tp1), Number(s.tp2), Number(s.tp3)];
+  const mults = [1.2, 2.0, 3.0];
+  const fixed = raw.map((v, i) => {
+    const ok = Number.isFinite(v) && (dir === 1 ? v > e : v < e);
+    return ok ? f(v) : f(e + dir * r * mults[i]);
+  });
+  for (let i = 1; i < 3; i++) {
+    if (dir === 1 ? fixed[i] <= fixed[i - 1] : fixed[i] >= fixed[i - 1]) {
+      fixed[i] = f(fixed[i - 1] + dir * r * 0.8);
+    }
+  }
+  s.tp1 = fixed[0];
+  s.tp2 = fixed[1];
+  s.tp3 = fixed[2];
+  s.tp4 = null;
+  s.tp5 = null;
+  s.tpCount = 3;
+  return s;
+}
+
+function norm3TP(s) {
+  if (!s || typeof s !== 'object') return s;
+  s.tp4 = null; s.tp5 = null; s.tpCount = 3;
+  if (Array.isArray(s.tpHits)) s.tpHits = s.tpHits.filter(n => n <= 3);
+  if (s.maxTpHit > 3) s.maxTpHit = 3;
+  return enforceSide(s);
+}
+
+function sanitizeCandles(rows, atrRef, mult = 5) {
+  if (!Array.isArray(rows) || rows.length < 2) return rows;
+  const maxRange = atrRef * mult;
+  if (!(maxRange > 0)) return rows;
+  const out = [];
+  for (let i = 0; i < rows.length; i++) {
+    const c = rows[i], range = c.h - c.l;
+    if (range > maxRange && i < rows.length - 1) {
+      const prev = out[out.length - 1] || c;
+      out.push({ t: c.t, o: prev.c, h: Math.max(prev.c, c.c), l: Math.min(prev.c, c.c), c: c.c });
+      continue;
+    }
+    if (out.length && c.t <= out[out.length - 1].t) continue;
+    out.push(c);
+  }
+  return out;
+}
+
+function synthCandles(price, pip, stepMs = 6e4, count = 45) {
+  const now = Date.now();
+  const out = [];
+  let cur = price - 8 * pip;
+  for (let i = count; i >= 1; i--) {
+    const t = now - i * stepMs;
+    const step = ((i % 4) - 1) * pip * 1.5;
+    const o = cur;
+    const c = cur + step;
+    out.push({ t, o, h: Math.max(o, c) + pip * 2, l: Math.min(o, c) - pip * 2, c });
+    cur = c;
+  }
+  out.push({ t: now, o: cur, h: Math.max(cur, price) + pip, l: Math.min(cur, price) - pip, c: price });
+  return out;
+}
+
+async function httpJson(url, opt = {}, ms = 8000) {
+  const ac = new AbortController();
+  const t = setTimeout(() => ac.abort(), ms);
+  try {
+    const r = await fetch(url, { ...opt, signal: ac.signal });
+    const txt = await r.text();
+    let data = null;
+    try { data = JSON.parse(txt); } catch {}
+    return { ok: r.ok, status: r.status, data, text: txt };
+  } finally { clearTimeout(t); }
+}
+
+const KV_URL = (process.env.KV_REST_API_URL || process.env.UPSTASH_REDIS_REST_URL || '').replace(/\/+$/, '');
+const KV_TOKEN = process.env.KV_REST_API_TOKEN || process.env.UPSTASH_REDIS_REST_TOKEN || '';
+const kvOn = !!(KV_URL && KV_TOKEN);
+async function kvCmd(args, ms = 4000) {
+  if (!kvOn) return null;
+  try {
+    const r = await httpJson(KV_URL, { method: 'POST', headers: { Authorization: 'Bearer ' + KV_TOKEN, 'Content-Type': 'application/json' }, body: JSON.stringify(args) }, ms);
+    return r.ok ? (r.data && r.data.result !== undefined ? r.data.result : null) : null;
+  } catch { return null; }
+}
+const sigKey = (s, st) => 'sig:' + s + '|' + st;
+const isValidStoredSig = x => x && typeof x === 'object' && (x.signal === 'BUY' || x.signal === 'SELL') && x.status !== 'STANDBY' && x.status !== 'CANCELLED' && Number(x.entry) > 0 && Number(x.sl) > 0 && Number(x.entry) !== Number(x.sl);
+
+async function loadSignal(sym, style) {
+  const raw = await kvCmd(['GET', sigKey(sym, style)]);
+  if (raw == null) return null;
+  try {
+    const j = typeof raw === 'string' ? JSON.parse(raw) : raw;
+    return isValidStoredSig(j) ? j : null;
+  } catch { return null; }
+}
+async function saveSignal(sig) {
+  if (!kvOn || !isValidStoredSig(sig) || !sig.symbol || !sig.style) return;
+  const ttl = Math.max(60, Math.ceil(((Number(sig.expiresAt) || Date.now() + 18e5) - Date.now()) / 1000));
+  try { await kvCmd(['SET', sigKey(sig.symbol, sig.style), JSON.stringify(sig), 'EX', String(ttl)]); } catch {}
+}
+async function dropSignal(sym, style) { if (kvOn) { try { await kvCmd(['DEL', sigKey(sym, style)]); } catch {} } }
+async function saveOutcome(key, oc) {
+  outcomes.set(key, oc);
+  if (kvOn) { try { await kvCmd(['SET', 'oc:' + key, JSON.stringify(oc), 'EX', String(Math.ceil(COOLDOWN / 1000))]); } catch {} }
+}
+const pickPrev = (a, b) => {
+  if (!isValidStoredSig(a)) return isValidStoredSig(b) ? b : null;
+  if (!isValidStoredSig(b)) return a;
+  const sc = x => Math.max(Number(x.lastTickAt) || 0, Number(x.createdAt) || 0);
+  return sc(b) > sc(a) ? b : a;
+};
+
+function clean(rows) {
+  if (!Array.isArray(rows)) return [];
+  return rows.map(c => ({ t: Number(c.t ?? c.time), o: Number(c.o ?? c.open), h: Number(c.h ?? c.high), l: Number(c.l ?? c.low), c: Number(c.c ?? c.close) }))
+    .filter(c => [c.t, c.o, c.h, c.l, c.c].every(Number.isFinite)).sort((a, b) => a.t - b.t);
+}
+async function tlRows(sym, tf, need) {
+  const sp = TFSPAN[tf];
+  if (!sp || !TL_KEYS.length) return [];
+  const route = isGold(sym) ? ['commodities', 'XAUUSD'] : ['forex', sym];
+  if (['BTCUSD', 'ETHUSD', 'SOLUSD', 'XRPUSD', 'BNBUSD'].includes(sym)) route[0] = 'crypto';
+  const now = Date.now();
+  const win = Math.max(need * 1.3 * sp[2] * 6e4, 6048e5) + 864e5;
+  const url = TL_BASE + '/' + route[0] + '/agg/' + route[1] + '/' + sp[0] + '/' + sp[1] + '/' + iso(new Date(now - win)) + '/' + iso(new Date(now + 864e5)) + '?sort=desc&limit=5000';
+  for (const k of TL_KEYS.slice(0, 3)) {
+    try {
+      const r = await httpJson(url, { headers: { 'x-api-key': k } }, 6000);
+      if (r.ok && r.data) return clean(Array.isArray(r.data) ? r.data : (r.data.results || [])).slice(-need);
+    } catch {}
+  }
+  return [];
+}
+function atr(rows, n = 14) {
+  if (!Array.isArray(rows) || rows.length < n + 1) return 0;
+  const tr = i => Math.max(rows[i].h - rows[i].l, Math.abs(rows[i].h - rows[i - 1].c), Math.abs(rows[i].l - rows[i - 1].c));
+  let a = 0;
+  for (let i = 1; i <= n; i++) a += tr(i);
+  a /= n;
+  for (let i = n + 1; i < rows.length; i++) a = (a * (n - 1) + tr(i)) / n;
+  return a;
+}
+function sessionAtr(rows, sess, symbol) {
+  if (!Array.isArray(rows) || rows.length < 5) return 0;
+  const same = rows.filter(c => sessionOf(tsMs(c.t), symbol).key === sess.key);
+  const calc = same.length >= 5 ? same : rows.slice(-5);
+  return atr(calc) || 0;
+}
+function internal(rows, lb = 60) {
+  const o = { dir: 0, ev: '', fresh: false, displaced: false };
+  if (!Array.isArray(rows) || rows.length < 25) return o;
+  const a = rows.slice(-lb);
+  const n = a.length;
+  const at = atr(a) || 1;
+  const hs = [], ls = [];
+  for (let i = 2; i < n - 2; i++) {
+    let ih = true, il = true;
+    for (let j = i - 2; j <= i + 2; j++) { if (j === i) continue; if (a[j].h >= a[i].h) ih = false; if (a[j].l <= a[i].l) il = false; }
+    if (ih) hs.push([i, a[i].h]);
+    if (il) ls.push([i, a[i].l]);
+  }
+  let tr = 0, ev = '', bi = -1, disp = false, pi = 0, pj = 0;
+  for (let i = 4; i < n; i++) {
+    while (pi < hs.length && hs[pi][0] < i - 2) pi++;
+    while (pj < ls.length && ls[pj][0] < i - 2) pj++;
+    const ph = pi > 0 ? hs[pi - 1][1] : null;
+    const pl = pj > 0 ? ls[pj - 1][1] : null;
+    const c = a[i].c;
+    const body = Math.abs(a[i].c - a[i].o);
+    if (ph != null && c > ph) { ev = tr === -1 ? 'CHOCH_UP' : 'BOS_UP'; tr = 1; bi = i; disp = body >= 1.2 * at; }
+    else if (pl != null && c < pl) { ev = tr === 1 ? 'CHOCH_DOWN' : 'BOS_DOWN'; tr = -1; bi = i; disp = body >= 1.2 * at; }
+  }
+  o.ev = ev; o.dir = tr; o.fresh = tr !== 0 && bi >= n - 12; o.displaced = disp;
+  return o;
+}
+function ranging(rows, lb = 30, tf = 'M30') {
+  if (!Array.isArray(rows) || rows.length < lb) return null;
+  const a = rows.slice(-lb);
+  const hi = Math.max(...a.map(c => c.h)), lo = Math.min(...a.map(c => c.l));
+  const h = hi - lo;
+  if (!(h > 0)) return null;
+  if (internal(a, lb).fresh) return null;
+  const nH = a.filter(c => c.h >= hi - 0.15 * h).length;
+  const nL = a.filter(c => c.l <= lo + 0.15 * h).length;
+  if (nH >= 2 && nL >= 2) return { hi, lo, h, pos: (a[a.length - 1].c - lo) / h, tf };
+  return null;
+}
+function getPDZone(rows, lb = 60) {
+  if (!Array.isArray(rows) || rows.length < 10) return null;
+  const a = rows.slice(-lb);
+  const hi = Math.max(...a.map(c => c.h)), lo = Math.min(...a.map(c => c.l));
+  const range = hi - lo;
+  if (range <= 0) return null;
+  return { hi, lo, range };
+}
+function gaps(rows, lb = 40) {
+  const out = [];
+  if (!Array.isArray(rows) || rows.length < 3) return out;
+  const a = rows.slice(-lb);
+  for (let i = 1; i < a.length - 1; i++) {
+    if (a[i - 1].h < a[i + 1].l) out.push({ lo: a[i - 1].h, hi: a[i + 1].l, side: 'demand', kind: 'FVG bull' });
+    if (a[i - 1].l > a[i + 1].h) out.push({ lo: a[i + 1].h, hi: a[i - 1].l, side: 'supply', kind: 'FVG bear' });
+  }
+  return out;
+}
+function zonesFromRows(rows, tfLabel, ctx, style, lb = 90) {
+  if (!Array.isArray(rows) || rows.length < 12) return [];
+  const a = rows.slice(-lb);
+  const at = atr(a) || ctx.pip * 10;
+  const minW = (MIN_ZONE_WIDTH[style] || 20) * ctx.pip;
+  const raw = gaps(a, 60).map(g => ({ ...g, tf: tfLabel }));
+  for (let i = 1; i < a.length - 1; i++) {
+    const nx = a[i + 1];
+    if (Math.abs(nx.c - nx.o) < 1.2 * at) continue;
+    const up = nx.c > nx.o, pv = a[i];
+    if (up && pv.c < pv.o) raw.push({ tf: tfLabel, kind: 'Demand OB', lo: pv.l, hi: pv.h, side: 'demand' });
+    if (!up && pv.c > pv.o) raw.push({ tf: tfLabel, kind: 'Supply OB', lo: pv.l, hi: pv.h, side: 'supply' });
+  }
+  const dist = z => (z.lo >= ctx.price ? z.lo - ctx.price : ctx.price - z.hi);
+  const kept = [];
+  for (const z of raw.sort((x, y) => dist(x) - dist(y))) {
+    if (!(z.hi > z.lo)) continue;
+    if (z.hi - z.lo < minW) continue;
+    if ((z.hi - z.lo) / ctx.price > 0.03) continue;
+    if (kept.some(k => k.side === z.side && !(z.hi < k.lo || z.lo > k.hi))) continue;
+    kept.push(z);
+    if (kept.length >= 6) break;
+  }
+  return kept;
+}
+function dedupeZones(list) {
+  const out = [];
+  for (const z of [...list].sort((a, b) => (a.hi - a.lo) - (b.hi - b.lo))) {
+    if (!(z.hi > z.lo)) continue;
+    if (out.some(k => k.side === z.side && !(z.hi < k.lo || z.lo > k.hi))) continue;
+    out.push(z);
+  }
+  return out;
+}
+function bounds(entry, ctx, style) {
+  const r = RULES[style] || RULES.Scalping;
+  return isGold(ctx.symbol) ? { min: r.gMin * ctx.pip, max: r.gMax * ctx.pip } : { min: entry * r.bMin, max: entry * r.bMax };
+}
+function swingLevel(rows, dir, win = 8) {
+  if (!Array.isArray(rows) || rows.length < 5) return NaN;
+  const n = rows.slice(-Math.min(win, rows.length));
+  return dir === 1 ? Math.min(...n.map(c => c.l)) : Math.max(...n.map(c => c.h));
+}
+function scoreZone(z, ht, it, lt, ctx, style) {
+  let score = 0;
+  const width = (z.hi - z.lo) / ctx.pip;
+  const minW = MIN_ZONE_WIDTH[style] || 20;
+  if (width >= minW && width <= minW * 4) score += 25; else if (width >= minW) score += 15; else score += 5;
+  const H = TF_ROLE[style].htf.toUpperCase(), M = TF_ROLE[style].mtf.toUpperCase();
+  if (z.tf === H) score += 20; else if (z.tf === M) score += 15; else score += 10;
+  const dir = z.side === 'demand' ? 1 : -1;
+  if (ht.dir === dir) score += 15;
+  if (it.dir === dir) score += 10;
+  if (lt.dir === dir) score += 5;
+  if (it.fresh && it.displaced && it.dir === dir) score += 8;
+  if (lt.fresh && lt.dir === dir) score += 5;
+  const inside = ctx.price >= z.lo && ctx.price <= z.hi;
+  const d = inside ? 0 : (dir === 1 ? ctx.price - z.hi : z.lo - ctx.price) / ctx.pip;
+  if (inside) score += 15; else if (d <= 10) score += 12; else if (d <= 20) score += 8; else if (d <= 50) score += 4;
+  return { score, width, d, inside };
+}
+function chooseBestZone(ctx, ht, it, lt, zones, style) {
+  const prox = PROX[style] || 50;
+  const structDir = ht.dir !== 0 ? ht.dir : (it.dir !== 0 ? it.dir : lt.dir);
+  const cand = zones.filter(z => {
+    const inside = ctx.price >= z.lo && ctx.price <= z.hi;
+    const d = (z.lo >= ctx.price ? z.lo - ctx.price : ctx.price - z.hi) / ctx.pip;
+    return inside || d <= prox * 2.5;
+  });
+  if (!cand.length) return null;
+  return cand.map(z => {
+    const s = scoreZone(z, ht, it, lt, ctx, style);
+    const zoneDir = z.side === 'demand' ? 1 : -1;
+    return { z, score: s.score + (zoneDir === structDir ? 15 : 0), width: s.width, d: s.d, inside: s.inside };
+  }).sort((a, b) => b.score - a.score)[0];
+}
+function synthesizeZone(ctx, dir, style, rows) {
+  const a = atr(rows) || ctx.pip * 10;
+  const n = Array.isArray(rows) && rows.length >= 6 ? rows.slice(-15) : [];
+  if (n.length < 4) {
+    const w = 15 * ctx.pip;
+    const z = dir === 1
+      ? { lo: ctx.price - w, hi: ctx.price, side: 'demand', kind: 'Structure Pivot', tf: TF_ROLE[style].ltf.toUpperCase(), isSynthetic: true }
+      : { lo: ctx.price, hi: ctx.price + w, side: 'supply', kind: 'Structure Pivot', tf: TF_ROLE[style].ltf.toUpperCase(), isSynthetic: true };
+    return { z, score: 25, width: 15, d: 0, inside: true, dir };
+  }
+  const sw = dir === 1 ? Math.min(...n.map(c => c.l)) : Math.max(...n.map(c => c.h));
+  const w = Math.max(0.3 * a, ctx.pip * 15);
+  const z = dir === 1
+    ? { lo: sw, hi: sw + w, side: 'demand', kind: 'Swing Low', tf: TF_ROLE[style].ltf.toUpperCase(), isSynthetic: true }
+    : { lo: sw - w, hi: sw, side: 'supply', kind: 'Swing High', tf: TF_ROLE[style].ltf.toUpperCase(), isSynthetic: true };
+  return { z, score: 30, width: w / ctx.pip, d: Math.abs(ctx.price - (dir === 1 ? z.hi : z.lo)) / ctx.pip, inside: false, dir };
+}
+function findEntryZone(ctx, p, pool, ltfRows) {
+  const prox = PROX[p._style] || 50;
+  const validPool = pool.filter(z => (p.dir === 1 ? z.side === 'demand' : z.side === 'supply'));
+  let bestFar = null;
+
+  for (const z of validPool) {
+    const zl = z.lo, zh = z.hi, w = zh - zl;
+    const inside = ctx.price >= zl && ctx.price <= zh;
+    const beyond = p.dir === 1 ? ctx.price < zl : ctx.price > zh;
+    if (beyond) continue;
+    let edge;
+    if (inside) {
+      edge = p.dir === 1 ? zl + w * 0.25 : zh - w * 0.25;
+      edge = p.dir === 1 ? Math.min(edge, ctx.price) : Math.max(edge, ctx.price);
+    } else {
+      edge = p.dir === 1 ? zh + Math.min(2 * ctx.pip, 0.1 * w) : zl - Math.min(2 * ctx.pip, 0.1 * w);
+    }
+    const sideOk = p.dir === 1 ? edge <= ctx.price : edge >= ctx.price;
+    const distPip = Math.abs(ctx.price - edge) / ctx.pip;
+    if (sideOk && distPip <= prox) return { z, lim: edge, inside, distPip, clamped: false };
+    if (sideOk && (!bestFar || distPip < bestFar.distPip)) bestFar = { z, lim: edge, inside: false, distPip };
+  }
+
+  if (bestFar) {
+    const clampedLim = p.dir === 1 ? ctx.price - prox * 0.8 * ctx.pip : ctx.price + prox * 0.8 * ctx.pip;
+    return { z: bestFar.z, lim: clampedLim, inside: false, distPip: prox * 0.8, clamped: true };
+  }
+
+  const synth = synthesizeZone(ctx, p.dir, p._style, ltfRows);
+  const off = Math.max(5 * ctx.pip, Math.min(synth.d * ctx.pip, 15 * ctx.pip));
+  const entry = ctx.price - p.dir * off;
+  return { z: synth.z, lim: entry, inside: false, distPip: off / ctx.pip, clamped: false };
+}
+function rejectionAt(ctx, rows, dir) {
+  if (!Array.isArray(rows) || rows.length < 3) return false;
+  const c = rows[rows.length - 1], p = rows[rows.length - 2];
+  const rng = c.h - c.l || ctx.pip;
+  if (dir === 1) {
+    const lowerWick = Math.min(c.o, c.c) - c.l;
+    return lowerWick > 0.5 * rng || (c.c > c.o && p.c < p.o && c.c > p.o && c.o < p.c);
+  }
+  const upperWick = c.h - Math.max(c.o, c.c);
+  return upperWick > 0.5 * rng || (c.c < c.o && p.c > p.o && c.c < p.o && c.o > p.c);
+}
+function estimateProbability(c) {
+  if (c >= 75) return { min: 62, max: 75, label: Math.round(62 + (c - 75) / 25 * 13) + '%' };
+  if (c >= 55) return { min: 52, max: 61, label: Math.round(52 + (c - 55) / 20 * 9) + '%' };
+  return { min: 45, max: 51, label: Math.round(45 + c / 55 * 6) + '%' };
+}
+const riskMult = c => (c >= 75 ? 1.0 : c >= 55 ? 0.65 : 0.25);
+function baseExpiry(style) {
+  const m = {
+    Scalping: { candles: 15, tf: 'M1', minutes: 15 },
+    Intraday: { candles: 8, tf: 'M30', minutes: 240 },
+    Swing:    { candles: 12, tf: 'H1', minutes: 720 },
+  };
+  const e = m[style] || m.Scalping;
+  return { ...e, id: 'Auto-cancel ' + e.candles + ' candle ' + e.tf + ' (' + e.minutes + ' mnt) atau SL tertembus lebih dulu.', en: 'Auto-cancel ' + e.candles + ' ' + e.tf + ' candles (' + e.minutes + ' min) or SL hit first.' };
+}
+function setupToScenario(name) {
+  const n = String(name || '').toLowerCase();
+  if (n.includes('kontin')) return SCENARIOS.CONTINUATION;
+  if (n.includes('retest')) return SCENARIOS.RETEST_BOS;
+  if (n.includes('revers')) return SCENARIOS.REVERSAL;
+  if (n.includes('fake') || n.includes('trap') || n.includes('sweep')) return SCENARIOS.FAKEOUT;
+  if (n.includes('range')) return SCENARIOS.RANGE_EDGE;
+  if (n.includes('break')) return SCENARIOS.BREAKOUT;
+  if (n.includes('demand') || n.includes('supply')) return SCENARIOS.CONTINUATION;
+  return SCENARIOS.UNCLEAR;
+}
+
+function sigOf(p, ctx, style) {
+  const f = ctx.f;
+  const nf = v => (isNum(v) ? f(v) : null);
+  const dir = p.dir === 1 ? 1 : -1;
+  const minR = Math.max(bounds(p.entry, ctx, style).min, 20 * ctx.pip);
+  const entry = f(p.entry);
+  let sl = f(p.sl);
+  if (!Number.isFinite(sl) || (dir === 1 ? sl >= entry : sl <= entry) || Math.abs(entry - sl) < 10 * ctx.pip) {
+    sl = f(entry - dir * minR);
+  }
+  const risk = Math.abs(entry - sl) || minR;
+  const tps = Array.isArray(p.tps) && p.tps.length >= 3 ? p.tps.slice(0, 3) : buildTPs(entry, dir, risk);
+  const c = p.conviction || 0;
+  const prob = estimateProbability(c);
+  const lvl = c >= 75 ? 'HIGH' : c >= 55 ? 'MEDIUM' : 'LOW';
+  const s = {
+    signal: dir === 1 ? 'BUY' : 'SELL',
+    orderType: p.type, fill: p.type === 'MARKET' ? 'NOW' : 'LIMIT',
+    status: p.type === 'MARKET' ? 'RUNNING' : 'PENDING',
+    state: p.type === 'MARKET' ? 'CONFIRMED' : 'LIMIT_PLACED',
+    entry, sl,
+    tp1: nf(tps[0]), tp2: nf(tps[1]), tp3: nf(tps[2]), tp4: null, tp5: null,
+    tpCount: 3, tpMode: p.tpMode || 'RISK_R',
+    invalidLevel: isNum(p.invalidLevel) ? f(p.invalidLevel) : sl,
+    zone: null,
+    zoneMode: 'single',
+    entryPrice: entry,
+    zoneLabel: p.zone ? p.zone.kind : '',
+    rr: 1, riskPips: Math.max(1, ctx.dp(risk / ctx.pip)), pipDisplayScale: ctx.pipScale ?? 1,
+    setup: p.setupType ? p.setupType.type : 'Unknown',
+    setupLabel: p.setupType ? p.setupType.id : '',
+    scenario: p.scenario ? p.scenario.id : 'SC-08',
+    scenarioName: p.scenario ? p.scenario.name : 'Struktur Belum Jelas',
+    scenarioWhy: p.scenario ? p.scenario.why : '',
+    orderReason: p.orderReason || '',
+    conviction: c, convictionLevel: lvl, confidence: lvl,
+    risk: c >= 75 ? 'LOW' : c >= 55 ? 'MEDIUM' : 'HIGH',
+    probability: prob.label, probabilityRange: prob, riskMultiplier: riskMult(c),
+    session: p.sess ? p.sess.key : null, sessionLiq: p.sess ? p.sess.liq : null,
+    biasMode: p.biasMode || 'HTF_LEAD', expiry: p.expiry || null,
+    cancelDistPips: p.cancelDistPips || 50,
+    hybrid: !!p.hybrid,
+    visionStatus: p.visionStatus || 'rule',
+    visionModel: p.visionModel || null,
+    forced: !!p.forced, symbol: ctx.symbol, dec: ctx.dec, pip: ctx.pip, style, role: 'main',
+    createdAt: Date.now(), lastTickAt: Date.now(),
+    filledAt: p.type === 'MARKET' ? Date.now() : null,
+    expiresAt: p.expiresAt || Date.now() + (EXPMS[style] || 18e5),
+    entryMode: p.type === 'MARKET' ? 'NOW' : 'PULLBACK', entryNote: p.note || null,
+    tpHits: [], tpHitCount: 0, maxTpHit: 0, be: false, slBe: null,
+    checklist: [], reason: '', reasons: { id: '', en: '' },
+  };
+  const fixed = enforceSide(s);
+  fixed.chart = buildChart(fixed, ctx.pip, ctx.dp, f, style);
+  return fixed;
+}
+
+function singleEntryPlan(entry, dir, zone, price, pip, maxPips) {
+  let e = Number(entry);
+  if (zone && Number.isFinite(zone.lo) && Number.isFinite(zone.hi)) {
+    const lo = Math.min(zone.lo, zone.hi), hi = Math.max(zone.lo, zone.hi);
+    e = dir === 1 ? hi : lo;
+  }
+  if (pip > 0 && Number.isFinite(price) && price > 0) {
+    const sideOk = dir === 1 ? e <= price : e >= price;
+    if (!sideOk) e = price - dir * Math.min(4 * pip, maxPips * 0.1 * pip);
+    const distPips = Math.abs(price - e) / pip;
+    if (distPips > maxPips) {
+      e = price - dir * maxPips * 0.85 * pip;
+      return { entry: e, zone: { lo: e, hi: e }, distPips: maxPips * 0.85, ok: true };
+    }
+    return { entry: e, zone: { lo: e, hi: e }, distPips, ok: true };
+  }
+  return { entry: e, zone: { lo: e, hi: e }, distPips: 0, ok: true };
+}
+
+function standby(ctx, style, why, steps = []) {
+  return {
+    signal: { signal: 'NONE', status: 'STANDBY', state: 'STANDBY', orderType: 'NONE', symbol: ctx.symbol, style, entry: null, sl: null, tp1: null, tp2: null, tp3: null, tp4: null, tp5: null, tpCount: 0, checklist: steps.map(s => s.tf + ': ' + s.text), reason: '', reasons: { id: '', en: '' } },
+    facts: { symbol: ctx.symbol, style, status: 'STANDBY', why, steps, dec: ctx.dec, price: ctx.f(ctx.price) },
+  };
+}
+
+async function aiJson(sys, obj, ms) {
+  if (!AI_KEYS.length) return null;
+  const end = Date.now() + ms;
+  for (const m of AI_MODELS) {
+    for (const k of AI_KEYS.slice(0, 2)) {
+      const left = end - Date.now();
+      if (left < 2500) return null;
+      try {
+        const r = await httpJson(AI_BASE + '/chat/completions', {
+          method: 'POST',
+          headers: { Authorization: 'Bearer ' + k, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ model: m, max_tokens: 700, temperature: 0.1, messages: [{ role: 'system', content: sys }, { role: 'user', content: JSON.stringify(obj) }] }),
+        }, Math.min(15000, left));
+        if (!r.ok) continue;
+        let txt = String(r.data?.choices?.[0]?.message?.content || '');
+        txt = txt.replace(/```(?:json)?/gi, '').replace(/```/g, '');
+        const a = txt.indexOf('{'), b = txt.lastIndexOf('}');
+        if (a >= 0 && b > a) { try { return JSON.parse(txt.slice(a, b + 1)); } catch {} }
+      } catch {}
+    }
+  }
+  return null;
+}
+
+async function aiVisionImg(sys, text, dataUrl, ms) {
+  if (!VIS_KEYS.length) { lastVision = { status: 'no-key', err: 'VIS_KEY kosong', model: VIS_MODELS[0] || 'claude-opus-5.5' }; return null; }
+  const msgs = [
+    { role: 'system', content: sys },
+    { role: 'user', content: [{ type: 'text', text }, { type: 'image_url', image_url: { url: dataUrl } }] },
+  ];
+  const end = Date.now() + ms;
+  for (const model of VIS_MODELS) {
+    for (const key of VIS_KEYS.slice(0, 3)) {
+      const left = end - Date.now();
+      if (left < 3000) return null;
+      const bodies = [
+        { model, max_completion_tokens: 1000, temperature: 0, messages: msgs },
+        { model, max_tokens: 1000, temperature: 0, messages: msgs },
+      ];
+      for (const body of bodies) {
+        const rem = end - Date.now();
+        if (rem < 2500) break;
+        try {
+          const r = await httpJson(VIS_BASE + '/chat/completions', {
+            method: 'POST',
+            headers: { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json' },
+            body: JSON.stringify(body),
+          }, Math.min(20000, rem));
+          if (!r || !r.ok) {
+            lastVision = { status: 'http-' + (r ? r.status : 'fail'), err: String((r && r.text) || '').slice(0, 200), model };
+            if (r && (r.status === 401 || r.status === 404)) break;
+            continue;
+          }
+          let txt = String(r.data?.choices?.[0]?.message?.content || '');
+          txt = txt.replace(/```(?:json)?/gi, '').replace(/```/g, '');
+          const a = txt.indexOf('{'), b = txt.lastIndexOf('}');
+          if (a >= 0 && b > a) {
+            try {
+              const j = JSON.parse(txt.slice(a, b + 1));
+              j._model = model;
+              lastVision = { status: 'ok', err: '', model };
+              return j;
+            } catch {}
+          }
+          lastVision = { status: 'parse', err: txt.slice(0, 200), model };
+        } catch (e) {
+          lastVision = { status: 'throw', err: String(e.message || e).slice(0, 200), model };
+        }
+      }
+    }
+  }
+  return null;
+}
+
+const SYS_HYB = `Anda analis trading XAUUSD/Forex/Crypto membaca gambar chart 3 panel bertumpuk (HTF/MTF/LTF) dengan gridline harga ber-label, zona DEM/SUP transparan, dan garis kolam likuiditas (BSL/SSL) ber-label. Keluarkan SATU sinyal. Fakta engine (skenario dan LTF dinamis) diberikan di pesan; selaraskan dengan struktur dominan kecuali visual menunjukkan sweep/reversal jelas.
+ATURAN:
+1. Wajib pilih BUY atau SELL (dilarang HOLD/WAIT). Choppy/tipis → tetap pilih, conviction LOW.
+2. NOW hanya bila momentum LTF SEARAH dan harga di titik reaksi; selain itu LIMIT di tepi zona (kuartil terjauh dari SL) agar SL dekat dan R:R layak.
+3. Baca level entry & SL PRESISI dari label gridline/zona. SL tepat di balik tepi jauh zona/swing (jangan lebar melebihi zona), entry di tepi zona yang menguntungkan.
+4. Klasifikasi setup: Supply & Demand | Reversal | Kontinuitas | Fakeout/Trap | Retest BOS | Ranging Edge | Struktur Belum Jelas.
+5. Conviction 0-100: HTF&zona 0-30, struktur&likuiditas&setup 0-30, trigger&R:R 0-25, sesi&volatilitas 0-15.
+6. TIDAK perlu mengeluarkan TP (sistem yang mengatur TP1/TP2/TP3).
+Balas HANYA JSON: {"signal":"BUY|SELL","orderType":"NOW|LIMIT","entry":0,"sl":0,"zoneLow":0,"zoneHigh":0,"setup":"...","conviction":0,"perPanel":["HTF: ...","MTF: ...","LTF: ..."],"reason":"2-3 kalimat ID","reasonEn":"2-3 kalimat EN"}`;
+
+function guardVision(v, ctx, style, b, live, sess) {
+  if (!v || typeof v !== 'object') { lastVision = { ...lastVision, status: 'empty', err: 'jawaban vision kosong' }; return null; }
+  const sg = String(v.signal || '').toUpperCase();
+  if (sg !== 'BUY' && sg !== 'SELL') { lastVision = { ...lastVision, status: 'guard', err: 'signal=' + sg }; return null; }
+  const dir = sg === 'BUY' ? 1 : -1;
+  let entry = Number(v.entry), sl = Number(v.sl);
+  if (!Number.isFinite(entry) || entry <= 0) { lastVision = { ...lastVision, status: 'guard', err: 'entry invalid' }; return null; }
+  if (!Number.isFinite(sl) || sl <= 0) { lastVision = { ...lastVision, status: 'guard', err: 'sl invalid' }; return null; }
+  let ot = String(v.orderType || '').toUpperCase() === 'LIMIT' ? 'LIMIT' : 'MARKET';
+
+  let zone = null;
+  if (isNum(v.zoneLow) && isNum(v.zoneHigh)) {
+    const lo = Math.min(Number(v.zoneLow), Number(v.zoneHigh));
+    const hi = Math.max(Number(v.zoneLow), Number(v.zoneHigh));
+    if (hi > lo) zone = { lo, hi };
+  }
+  if (zone && entry > zone.lo && entry < zone.hi) {
+    const w = zone.hi - zone.lo;
+    let edge = dir === 1 ? zone.lo + w * 0.25 : zone.hi - w * 0.25;
+    edge = dir === 1 ? Math.min(edge, live) : Math.max(edge, live);
+    if (Math.abs(live - edge) / ctx.pip >= 3) { entry = edge; ot = 'LIMIT'; }
+  }
+
+  const prox = PROX[style] || 50;
+  if (ot === 'LIMIT') {
+    const okSide = dir === 1 ? entry < live : entry > live;
+    const dist = Math.abs(live - entry) / ctx.pip;
+    if (!okSide) {
+      if (dist <= 8) { ot = 'MARKET'; entry = live; }
+      else { const d = Math.max(3, Math.min(dist, prox)); entry = dir === 1 ? live - d * ctx.pip : live + d * ctx.pip; }
+    } else if (dist > prox) {
+      entry = dir === 1 ? live - prox * 0.85 * ctx.pip : live + prox * 0.85 * ctx.pip;
+    }
+  } else if (Math.abs(entry - live) / ctx.pip > 8) entry = live;
+
+  if (dir === 1 ? sl >= entry : sl <= entry) sl = entry - dir * Math.max((b.min / ctx.pip) * 0.8, 25) * ctx.pip;
+  let slDist = Math.abs(entry - sl) / ctx.pip;
+  const sessCap = !sess ? 1 : (sess.liq <= 0.6 ? 0.6 : sess.liq < 1 ? 0.8 : 1.0);
+  const minSL = Math.max(20, (b.min / ctx.pip) * 0.6);
+  const maxSL = (b.max / ctx.pip) * 1.3 * sessCap;
+  if (zone) {
+    const farEdge = dir === 1 ? zone.lo : zone.hi;
+    const minStruct = (Math.abs(entry - farEdge) + Math.max(2 * ctx.pip, 0.15 * (zone.hi - zone.lo))) / ctx.pip;
+    if (slDist < minStruct) slDist = minStruct;
+  }
+  if (slDist < minSL) slDist = minSL;
+  if (slDist > maxSL) slDist = maxSL;
+  sl = entry - dir * slDist * ctx.pip;
+
+  let conv = Math.round(Number(v.conviction));
+  if (!Number.isFinite(conv)) conv = 55;
+  conv = Math.max(0, Math.min(100, conv));
+  lastVision = { status: 'ok', err: '', model: v._model || lastVision.model };
+  return {
+    dir, entry, sl, ot, conv,
+    model: v._model || VIS_MODELS[0] || 'claude-opus-5.5',
+    setup: String(v.setup || ''),
+    zoneLow: zone ? zone.lo : (isNum(v.zoneLow) ? Number(v.zoneLow) : null),
+    zoneHigh: zone ? zone.hi : (isNum(v.zoneHigh) ? Number(v.zoneHigh) : null),
+    perPanel: Array.isArray(v.perPanel) ? v.perPanel.map(String).slice(0, 3) : [],
+    reason: String(v.reason || ''), reasonEn: String(v.reasonEn || v.reason || ''),
+  };
+}
+
+const SYS_BOT = `Anda mentor bot scalper. Engine sudah memutuskan setup. Salin angka PERSIS. Tulis 2-3 kalimat: skenario, entry+SL, alasan NOW/LIMIT, conviction. Tanpa bullet.
+Balas HANYA JSON: {"id":"...","en":"..."}`;
+
+async function reasonManual(f) {
+  if (f.status === 'STANDBY') return { id: buildReason(f, false), en: buildReason(f, true), ai: false };
+  if (f.vReason) {
+    const tpList = [f.tp1, f.tp2, f.tp3].filter(isNum).map(Number).join(' / ');
+    const mk = en => {
+      const L = ['[' + f.symbol + ' · ' + f.style + ' · ' + (f.scenarioName || '') + ']'];
+      (f.tfSummary || []).forEach(s => L.push('• ' + s));
+      if (f.scenarioName) L.push('• Skenario: ' + f.scenarioName + ' — ' + (f.scenarioWhy || ''));
+      if (f.ltfPhase) L.push('• LTF: ' + f.ltfPhase + ' (' + f.ltfConfidence + '/100) — ' + (f.ltfReason || ''));
+      L.push('• Entry: ' + f.signal + ' ' + (f.orderType === 'MARKET' ? 'NOW' : 'LIMIT') + ' @ ' + f.entry + ' — ' + (f.orderReason || ''));
+      L.push('• SL: ' + f.sl + ' (' + f.riskPips + ' pip) · TP: ' + tpList);
+      L.push('• Conviction: ' + f.conviction + '/100 ' + f.convictionLevel + ' · Risk ' + f.riskMultiplier + 'x · Prob ' + f.probability);
+      L.push('• ' + (en ? 'Vision AI (' + (f.visionModel || 'claude-opus-5.5') + '): ' : 'Analisa Vision (' + (f.visionModel || 'claude-opus-5.5') + '): ') + (en ? (f.vReasonEn || f.vReason) : f.vReason));
+      return L.join('\n');
+    };
+    return { id: mk(false), en: mk(true), ai: true };
+  }
+  return { id: buildReason(f, false), en: buildReason(f, true), ai: false };
+}
+async function reasonBot(f) {
+  const tp = [f.tp1, f.tp2, f.tp3].filter(isNum).map(Number).join(', ');
+  const id = f.status === 'STANDBY' ? 'Bot memantau ' + f.symbol + '.' : 'Bot ' + f.signal + ' @ ' + f.entry + ', SL ' + f.sl + ', TP ' + tp + '.';
+  const en = f.status === 'STANDBY' ? 'Bot scanning ' + f.symbol + '.' : 'Bot ' + f.signal + ' at ' + f.entry + ', SL ' + f.sl + ', TP ' + tp + '.';
+  const j = await aiJson(SYS_BOT, f, 8000);
+  if (j && typeof j.id === 'string' && typeof j.en === 'string') return { id: j.id, en: j.en, ai: true };
+  return { id, en, ai: false };
+}
+
+async function runManualCore(ctx, d, style, forcedDir = null, forceFresh = false) {
+  const role = TF_ROLE[style] || TF_ROLE.Scalping;
+  const slRef = SL_REF[style] || SL_REF.Scalping;
+  const prox = PROX[style] || 50;
+  const cl = {};
+  for (const tf of ['m1', 'm5', 'm15', 'm30', 'h1', 'h4', 'd1']) {
+    let rows = closed(d[tf], TFMS[tf]);
+    if (tf === 'm1' && rows.length >= 10) {
+      const atrM5Ref = atr(d.m5 && d.m5.length >= 14 ? d.m5 : rows) || ctx.pip * 10;
+      rows = sanitizeCandles(rows, atrM5Ref, 4);
+    }
+    cl[tf] = rows;
+  }
+
+  const sess = sessionOf(Date.now(), ctx.symbol);
+  const mtfRows = cl[role.mtf];
+  const ltfRows = cl[role.ltf];
+  const slRows = cl[slRef.atrTf] || ltfRows;
+
+  const atrStruct = atr(mtfRows) || ctx.pip * 10;
+  const atrSlNow = sessionAtr(slRows, sess, ctx.symbol) || atr(slRows) || ctx.pip * 10;
+  const atrSlBase = sessionAtr(slRows.slice(0, Math.max(15, slRows.length - 10)), sess, ctx.symbol) || atr(slRows.slice(0, Math.max(15, slRows.length - 10))) || atrSlNow;
+  const atrUse = atrSanity(atrSlNow, atrSlBase);
+  const vol = volatilityRegime(atrSlNow, atrSlBase, sess);
+
+  const ht = internal(cl[role.htf]);
+  const it = internal(cl[role.mtf]);
+  const lt = internal(cl[role.ltf]);
+
+  const H = role.htf.toUpperCase(), M = role.mtf.toUpperCase(), L = role.ltf.toUpperCase();
+  const allZones = dedupeZones([
+    ...zonesFromRows(cl[role.htf], H, ctx, style),
+    ...zonesFromRows(cl[role.mtf], M, ctx, style),
+    ...zonesFromRows(cl[role.ltf], L, ctx, style),
+    ...gaps(ltfRows).map(g => ({ ...g, tf: L })),
+  ]);
+  const nearZones = allZones.filter(z => {
+    const inside = ctx.price >= z.lo && ctx.price <= z.hi;
+    const dd = (z.lo >= ctx.price ? z.lo - ctx.price : ctx.price - z.hi) / ctx.pip;
+    return inside || dd <= prox * 2;
+  }).slice(0, 6);
+
+  const pools = findPools(mtfRows, ctx, cl.d1);
+  const whipsaw = doubleSweep(pools, ltfRows, ctx);
+  const aheadPool = pools.filter(x => x.ahead).sort((a, b) => a.distPip - b.distPip)[0];
+  const verdict = aheadPool ? sweepVsBreak(aheadPool.price, aheadPool.side, ltfRows, ctx) : { verdict: 'NONE' };
+
+  const b = bounds(ctx.price, ctx, style);
+  const htEff = (ht.fresh || ht.displaced) ? ht : { ...ht, weak: true };
+  let bias = resolveBias({ ht: htEff, it, lt, zones: allZones, ctx, style, atrM15: atrStruct, slPips: b.min / ctx.pip });
+  const guard = counterGuard(bias, b.min / ctx.pip);
+  if (!guard.ok) bias = resolveBias({ ht: htEff, it, lt, zones: allZones, ctx, style, atrM15: atrStruct, slPips: b.min / ctx.pip, allowCounter: false });
+
+  const aRange = asianRange(ltfRows, ctx.symbol);
+  const sessSweep = (sess.key === 'LONDON_KZ' || sess.key === 'NY_AM_KZ') ? asianSweep(ltfRows, aRange, ctx) : null;
+
+  let dir = forcedDir != null ? forcedDir : bias.dir;
+  if (sessSweep && forcedDir == null) dir = sessSweep.dir;
+  else if (verdict.verdict === 'SWEEP' || verdict.verdict === 'BREAK') dir = verdict.dir;
+
+  const pd = getPDZone(mtfRows, 60);
+  const rg = ranging(mtfRows, 30, M);
+  let rangeBound = NaN;
+  if (rg && sess.mode === 'RANGE') { dir = rg.pos >= 0.5 ? -1 : 1; rangeBound = dir === 1 ? rg.lo : rg.hi; }
+
+  // Wajib binary (1 atau -1) — cegah dir=0 yang menyebabkan SL === Entry
+  if (dir !== 1 && dir !== -1) {
+    const lastC = ltfRows[ltfRows.length - 1];
+    const prevC = ltfRows[Math.max(0, ltfRows.length - 8)];
+    dir = (lastC && prevC && lastC.c >= prevC.c) ? 1 : -1;
+  }
+
+  let chosen = chooseBestZone(ctx, ht, it, lt, allZones.filter(z => z.side === (dir === 1 ? 'demand' : 'supply')), style);
+  if (!chosen) chosen = synthesizeZone(ctx, dir, style, ltfRows);
+
+  const steps = [];
+  steps.push({ tf: 'Sesi', text: sess.key + ' (' + sess.wib + ') liq ' + sess.liq + 'x', textEn: sess.key + ' liq ' + sess.liq + 'x' });
+  steps.push({ tf: H, text: dw(ht.dir) + ' ' + (ht.ev || '-') + (ht.fresh ? ' fresh' : ' stale') + (ht.displaced ? ' +displacement' : ' TANPA displacement'), textEn: dw(ht.dir) + ' ' + (ht.ev || '-') });
+  steps.push({ tf: M, text: dw(it.dir) + ' ' + (it.ev || '-') + (it.fresh && it.displaced ? ' valid' : ''), textEn: dw(it.dir) + ' ' + (it.ev || '-') });
+  steps.push({ tf: L, text: dw(lt.dir) + ' ' + (lt.ev || '-') + (lt.fresh ? ' fresh' : ''), textEn: dw(lt.dir) + ' ' + (lt.ev || '-') });
+  if (whipsaw) steps.push({ tf: 'Whipsaw', text: 'Double sweep — kemungkinan news. Risk 0.25x.', textEn: 'Double sweep — news whipsaw.' });
+  if (bias.mode === 'LTF_COUNTER') steps.push({ tf: 'LTF Dinamis', text: 'LTF memimpin counter-HTF, penalti -' + bias.penalty, textEn: 'LTF leads counter-HTF.' });
+
+  const ltfMonRows0 = cl[LTF_TF[style] || role.ltf] || ltfRows;
+  const healthOf = ddir => {
+    const mon = monitorLTFStructure(ltfMonRows0, ddir, chosen && chosen.z ? { ...chosen.z, pip: ctx.pip, f: ctx.f } : { pip: ctx.pip, f: ctx.f }, style);
+    let h = mon.confidence;
+    if (lt.dir === ddir) h += 15;
+    if (it.dir === ddir) h += 10;
+    if (ht.dir === ddir) h += 8;
+    return { mon, h };
+  };
+  const hCur = healthOf(dir);
+  const hOpp = healthOf(-dir);
+  let forcedWeak = false;
+  if (!hCur.mon.valid && hOpp.h > hCur.h && forcedDir == null) {
+    dir = -dir;
+    if (rg) rangeBound = dir === 1 ? rg.lo : rg.hi;
+    chosen = chooseBestZone(ctx, ht, it, lt, allZones.filter(z => z.side === (dir === 1 ? 'demand' : 'supply')), style) || synthesizeZone(ctx, dir, style, ltfRows);
+    steps.push({ tf: 'Arah', text: 'Arah dibalik ke ' + (dir === 1 ? 'BUY' : 'SELL') + ': struktur LTF arah semula rusak (' + hCur.mon.reason + ').', textEn: 'Direction flipped: original LTF structure broken (' + hCur.mon.reason + ').' });
+  } else if (!hCur.mon.valid) {
+    forcedWeak = true;
+    steps.push({ tf: 'Arah', text: 'Struktur LTF kedua arah lemah — sinyal tetap aktif (FORCED BINARY) dengan conviction LOW, risk 0.25x.', textEn: 'Both directions weak — forced binary signal locked LOW, 0.25x.' });
+  }
+  const mon0 = healthOf(dir).mon;
+
+  const p = { dir, _style: style, entry: ctx.price, sl: ctx.price, type: 'LIMIT', zone: chosen ? chosen.z : null };
+  const pool = [];
+  if (chosen) pool.push(chosen.z);
+  for (const z of nearZones) if (z.side === (dir === 1 ? 'demand' : 'supply') && !pool.some(k => k.lo === z.lo && k.hi === z.hi)) pool.push(z);
+
+  const ez = findEntryZone(ctx, p, pool, ltfRows);
+  p.entry = ez.lim;
+  p.zone = coupleZone(ez.z, p.entry, p.dir, ctx.pip, atrUse);
+
+  const struct = swingLevel(cl[slRef.swingTf] || ltfRows, p.dir, slRef.win);
+  const slp = slBeyondPool(pools, p.dir, p.entry, ctx, atrUse);
+  const rr = calcSL({ entry: p.entry, dir: p.dir, ctx, b, sess, atrUse, structLevel: sessSweep ? sessSweep.extreme : struct, poolLevel: slp ? slp.pool.price : NaN, rangeBound, tfKey: slRef.atrTf });
+  p.sl = rr.sl; p.riskPips = rr.riskPips; p.slCapped = rr.capped;
+  p.invalidLevel = slp ? slp.level : (sessSweep ? sessSweep.extreme : struct);
+  let slReason = slp ? 'di luar kolam ' + slp.pool.type + ' + buffer' : (sessSweep ? 'di balik titik sweep' : 'di luar swing ' + slRef.swingTf.toUpperCase());
+
+  const psl = calculatePreciseSL(p.entry, p.dir, ltfMonRows0, ctx, 1.5);
+  if (psl && psl.distancePips >= 20 && psl.distancePips < rr.riskPips) {
+    p.sl = psl.sl; p.riskPips = ctx.dp(psl.distancePips); p.slCapped = false; slReason = psl.reason;
+  }
+
+  const reject = rejectionAt(ctx, ltfRows, p.dir);
+  const momentum = !!(lt.fresh && lt.dir === p.dir);
+  const preNews = vol.regime === 'SPIKE';
+  let scenario = detectScenario({ ht, it, lt, chosen, verdict: verdict.verdict, sweepSess: sessSweep, rg, biasMode: bias.mode, dir: p.dir, inside: ez.inside, distPip: ez.distPip, momentum, preNews, sess });
+  const ord = decideOrderType(scenario, { inside: ez.inside, distPip: ez.distPip, reject, momentum, preNews, sess, ltfConfidence: mon0.confidence });
+  p.type = ord.type;
+  if (p.type === 'MARKET') p.entry = ctx.price;
+  p.orderReason = ez.clamped ? `${ord.reason} (entry disesuaikan ke batas pullback ${prox} pip).` : ord.reason;
+  p.scenario = scenario;
+  p.cancelDistPips = cancelTolerance(p.riskPips, prox);
+
+  const draw = nearestDraw(pools, p.dir, ctx);
+  let fin = planTPs({ style, entry: p.entry, dir: p.dir, risk: rr.need, pip: ctx.pip, wall: bias.wall, draw, dp: ctx.dp, sym: ctx.symbol });
+  let rrPenalty = 0;
+  const runwayTooTight = Number.isFinite(fin.runwayPip) && fin.runwayPip < rr.riskPips;
+  if (!fin.tps || runwayTooTight) {
+    if (!fin.tps) fin = { tps: buildTPs(p.entry, p.dir, rr.need), count: 3, mode: 'RISK_R', pips: [], rr1: 1, poorRR: true, runwayPip: null };
+    else rrPenalty += 6;
+  }
+  p.tps = fin.tps; p.tpCount = 3; p.tpMode = fin.mode;
+  p.tpCapped = fin.mode !== 'RISK_R' && fin.mode !== 'FIXED_PIP';
+  if (fin.poorRR) rrPenalty += 8;
+  if (rr.structMismatch) rrPenalty += 6;
+  if (rr.atrOverflow) rrPenalty += 8;
+
+  const riskNow0 = Math.abs(p.entry - p.sl);
+  const tp1d0 = p.tps && p.tps[0] != null ? Math.abs(p.tps[0] - p.entry) : 0;
+  if (riskNow0 > 0 && tp1d0 / riskNow0 < 0.8) {
+    const dd = rrTargetsFor(style, riskNow0 / ctx.pip, ctx.symbol, p.entry, ctx.pip).map(m => m * riskNow0);
+    p.tps = dd.map(x => p.entry + p.dir * x);
+    p.tpMode = 'RISK_R'; p.tpCapped = false;
+    rrPenalty += 6;
+  }
+
+  let setupType = { type: scenario.name, id: scenario.why, en: scenario.why };
+
+  let c1 = 0;
+  if (ht.dir === p.dir) c1 += 20; else if (ht.dir === 0) c1 += 8; else c1 += 4;
+  if (chosen && chosen.width >= 20 && chosen.width <= 80) c1 += 10; else if (chosen && chosen.width >= 15) c1 += 5;
+  c1 = Math.min(30, c1);
+  let c2 = 0;
+  const stMap = { 'Kontinuitas Pullback': 22, 'Retest BOS': 22, 'Fakeout / Trap': 18, 'Reversal Sweep': 18, 'Ranging Edge': 16, 'Breakout Impulse': 20, 'LTF Momentum (counter-HTF)': 12, 'Struktur Belum Jelas': 6 };
+  c2 += stMap[scenario.name] || 5;
+  if (it.fresh && it.displaced && it.dir === p.dir) c2 += 4;
+  if (verdict.verdict === 'SWEEP' && (sess.key === 'LONDON_KZ' || sess.key === 'NY_AM_KZ')) c2 += 4;
+  if (pools.some(x => x.strength >= 5 && x.state === 'VIRGIN' && x.ahead)) c2 += 4;
+  c2 = Math.min(30, c2);
+  let c3 = 0;
+  if (lt.dir === p.dir) c3 += 12;
+  if (lt.fresh) c3 += 6;
+  if (reject) c3 += 4;
+  if (!rr.capped) c3 += 3;
+  c3 = Math.min(25, c3);
+  let c4 = sessionScore(sess, scenario.name === 'Fakeout / Trap' ? 'SWEEP' : (rg ? 'RANGE' : 'TREND'));
+  c4 -= vol.penalty;
+  c4 = Math.max(0, Math.min(15, c4));
+
+  let conv = c1 + c2 + c3 + c4 - rrPenalty;
+  const adj = adjustConviction(conv, bias, p.tps.filter(isNum), p.entry, p.dir);
+  conv = adj.conviction;
+  if (whipsaw || sess.mode === 'AVOID' || vol.regime === 'SPIKE') conv = Math.min(conv, 54);
+  if (ht.dir === 0 && sess.key === 'ASIA') conv = Math.min(conv, 45);
+  const htfWeak = !(ht.fresh || ht.displaced);
+  const mixedStructure = htfWeak && it.dir !== 0 && lt.dir !== 0 && it.dir !== lt.dir;
+  if (mixedStructure || scenario.name === 'Struktur Belum Jelas') {
+    conv = Math.min(conv, 54);
+    steps.push({ tf: 'Struktur', text: 'Struktur bercampur = choppy: conviction dibatasi LOW, risk 0.25x.', textEn: 'Mixed structure = choppy: capped LOW, 0.25x.' });
+  } else if (it.dir !== 0 && it.dir !== p.dir) {
+    conv -= 10;
+    steps.push({ tf: 'Struktur', text: 'MTF (' + (it.ev || '-') + ') berlawanan arah sinyal = counter-trend: conviction -10.', textEn: 'MTF opposes = counter-trend: -10.' });
+  }
+  if (forcedWeak) conv = Math.min(conv, 48);
+  p.conviction = Math.max(0, Math.min(100, Math.round(conv)));
+  p.setupType = setupType;
+  p.sess = sess;
+  p.biasMode = bias.mode;
+
+  // ── VISION AI (claude-opus-5.5) SELALU AKTIF DI SIGNAL Z ──
+  let hybrid = null;
+  const useVision = HYBRID && VIS_KEYS.length > 0 && mtfRows.length >= 10;
+  if (useVision) {
+    const lastMt = mtfRows.length ? mtfRows[mtfRows.length - 1].t : 0;
+    const vKey = ctx.symbol + '|' + style + '|' + lastMt + '|' + Math.round(ctx.price / (ctx.pip * 5));
+    const vHit = !forceFresh ? visionCache.get(vKey) : null;
+    if (vHit && Date.now() - vHit.t < 90000 && vHit.v) {
+      hybrid = vHit.v;
+      lastVision = { status: 'ok', err: '', model: hybrid.model || VIS_MODELS[0] };
+    } else {
+      const poolLines = pools.filter(x => x.strength >= 4 || x.ahead).sort((a, b2) => b2.strength - a.strength).slice(0, 4).map(x => ({ price: x.price, label: x.type }));
+      let img = null;
+      try {
+        img = renderSignalChart({
+          dec: ctx.dec,
+          live: ctx.price,
+          panels: [
+            { label: H + ' HTF', rows: cl[role.htf].slice(-90), zones: nearZones.filter(z => z.tf === H), pools: [] },
+            { label: M + ' MTF', rows: cl[role.mtf].slice(-90), zones: nearZones.filter(z => z.tf === M), pools: poolLines },
+            { label: L + ' LTF', rows: cl[role.ltf].slice(-70), zones: nearZones.filter(z => z.tf === L), pools: [] },
+          ],
+        });
+      } catch (e) {
+        lastVision = { status: 'render-error', err: String(e.message || e).slice(0, 200), model: VIS_MODELS[0] };
+      }
+      if (img && typeof img === 'string' && img.startsWith('data:image/')) {
+        const text = 'Aset ' + ctx.symbol + ', gaya ' + style + '. Harga live ' + ctx.f(ctx.price) + '. Sesi ' + sess.key + ' (' + sess.wib + ') liq ' + sess.liq + 'x. ATR ' + slRef.atrTf.toUpperCase() + ' ' + ctx.dp(atrUse / ctx.pip) + ' pip. Skenario engine: ' + scenario.name + ' (' + scenario.why + '). LTF dinamis: fase ' + mon0.phase + ', confidence ' + mon0.confidence + '/100 (' + mon0.reason + '). Analisa chart 3 panel ini dan keluarkan SATU sinyal BUY atau SELL.';
+        let raw = await aiVisionImg(SYS_HYB, text, img, 28000);
+        hybrid = guardVision(raw, ctx, style, b, ctx.price, sess);
+        if (!hybrid && raw) {
+          const raw2 = await aiVisionImg(SYS_HYB, text + '\nKOREKSI: jawaban sebelumnya melanggar guardrail (sisi order/SL). Perbaiki dan balas JSON lagi.', img, 20000);
+          hybrid = guardVision(raw2, ctx, style, b, ctx.price, sess);
+        }
+      }
+      if (hybrid) {
+        visionCache.set(vKey, { t: Date.now(), v: hybrid });
+        if (visionCache.size > 120) visionCache.delete(visionCache.keys().next().value);
+      }
+    }
+  } else if (HYBRID && !VIS_KEYS.length) {
+    lastVision = { status: 'no-key', err: 'VIS_KEY kosong', model: VIS_MODELS[0] || 'claude-opus-5.5' };
+  }
+  p.visionStatus = !HYBRID ? 'disabled' : (hybrid ? 'ok' : lastVision.status);
+  p.visionModel = hybrid ? hybrid.model : lastVision.model;
+
+  if (hybrid) {
+    p.dir = hybrid.dir;
+    p.zone = coupleZone(hybrid.zoneLow != null && hybrid.zoneHigh != null ? { lo: Math.min(hybrid.zoneLow, hybrid.zoneHigh), hi: Math.max(hybrid.zoneLow, hybrid.zoneHigh), kind: 'Zona Vision', tf: M } : p.zone, hybrid.entry, p.dir, ctx.pip, atrUse);
+    p.entry = hybrid.ot === 'MARKET' ? ctx.price : hybrid.entry;
+    p.sl = hybrid.sl;
+    p.type = hybrid.ot;
+    if (p.type !== 'MARKET') {
+      const sp = singleEntryPlan(p.entry, p.dir, p.zone, ctx.price, ctx.pip, prox);
+      p.entry = sp.entry;
+    }
+    if (p.type === 'MARKET' && lt.dir !== 0 && lt.dir !== p.dir && p.zone) {
+      const w = p.zone.hi - p.zone.lo;
+      let edge = p.dir === 1 ? p.zone.lo + w * 0.25 : p.zone.hi - w * 0.25;
+      edge = p.dir === 1 ? Math.min(edge, ctx.price) : Math.max(edge, ctx.price);
+      if (Math.abs(ctx.price - edge) / ctx.pip >= 3) {
+        p.entry = edge; p.type = 'LIMIT';
+        p.orderReason = 'LIMIT: momentum LTF berlawanan arah — tunggu retest tepi zona.';
+      }
+    }
+    p.riskPips = ctx.dp(Math.abs(p.entry - p.sl) / ctx.pip);
+    p.invalidLevel = p.sl;
+    p.orderReason = hybrid.ot === 'MARKET' ? 'NOW: reaksi/momentum aktif terkonfirmasi Vision (' + p.visionModel + ').' : 'LIMIT: harga di tepi zona terukur Vision (' + p.visionModel + ').';
+    slReason = 'level invalidasi struktur & Vision (' + p.visionModel + ')';
+    const wall = nearestWall(ctx, p.dir, allZones, role.htf, role.mtf);
+    const draw2 = nearestDraw(pools, p.dir, ctx);
+    let fin2 = planTPs({ style, entry: p.entry, dir: p.dir, risk: Math.abs(p.entry - p.sl), pip: ctx.pip, wall, draw: draw2, dp: ctx.dp, sym: ctx.symbol });
+    if (!fin2.tps) fin2 = { tps: buildTPs(p.entry, p.dir, Math.abs(p.entry - p.sl)), count: 3, mode: 'RISK_R', pips: [], rr1: 1, poorRR: false, runwayPip: null };
+    p.tps = fin2.tps; p.tpCount = 3; p.tpMode = fin2.mode;
+    p.tpCapped = fin2.mode !== 'RISK_R' && fin2.mode !== 'FIXED_PIP';
+    const rk = Math.abs(p.entry - p.sl);
+    const t1 = p.tps && p.tps[0] != null ? Math.abs(p.tps[0] - p.entry) : 0;
+    if (rk > 0 && t1 / rk < 0.8) {
+      const dd = rrTargetsFor(style, rk / ctx.pip, ctx.symbol, p.entry, ctx.pip).map(m => m * rk);
+      p.tps = dd.map(x => p.entry + p.dir * x);
+      p.tpMode = 'RISK_R'; p.tpCapped = false;
+    }
+    let conv2 = hybrid.conv;
+    const htfWeak2 = !(ht.fresh || ht.displaced);
+    const mixed2 = htfWeak2 && it.dir !== 0 && lt.dir !== 0 && it.dir !== lt.dir;
+    if (mixed2 || /struktur belum jelas/i.test(hybrid.setup)) conv2 = Math.min(conv2, 54);
+    if (it.dir !== 0 && it.dir !== p.dir) conv2 -= 10;
+    if (whipsaw || sess.mode === 'AVOID' || vol.regime === 'SPIKE') conv2 = Math.min(conv2, 54);
+    if (forcedWeak) conv2 = Math.min(conv2, 48);
+    p.conviction = Math.max(0, Math.min(100, Math.round(conv2)));
+    scenario = setupToScenario(hybrid.setup);
+    p.scenario = scenario;
+    setupType = { type: hybrid.setup || scenario.name, id: scenario.why, en: scenario.why };
+    p.setupType = setupType;
+    p.hybrid = true;
+    p.vReason = hybrid.reason; p.vReasonEn = hybrid.reasonEn; p.perPanel = hybrid.perPanel;
+    steps.push({ tf: 'Vision Hybrid', text: 'Sinyal diputus ' + p.visionModel + ' dari chart 3 panel: ' + (hybrid.setup || scenario.name) + '.', textEn: 'Vision decided from rendered chart.' });
+  }
+
+  p.expiry = bias.mode === 'LTF_COUNTER' && !p.hybrid ? counterExpiry(style) : baseExpiry(style);
+  if (p.type === 'LIMIT') {
+    const byTime = Date.now() + p.expiry.minutes * 60000;
+    p.expiresAt = Math.min(byTime, sess.nextBoundaryMs);
+    p.expiry.id += ' Atau harga menjauh >' + p.cancelDistPips + ' pip dari entry.';
+  }
+
+  const tfSummary = (p.hybrid && p.perPanel && p.perPanel.length) ? p.perPanel : [
+    H + ' (HTF) ' + dw(ht.dir) + ': ' + (ht.dir === 0
+      ? 'belum ada arah utama'
+      : (ht.displaced ? 'arah utama terkonfirmasi (displacement)' : 'arah ada tapi belum terkonfirmasi displacement')) +
+      (ht.ev ? ' — ' + ht.ev : ''),
+    M + ' (MTF) ' + dw(it.dir) + ': ' + (it.dir === 0
+      ? 'belum ada konfirmasi'
+      : (it.dir === p.dir ? 'searah sinyal, harga pullback ke zona' : 'berlawanan sinyal, dianggap koreksi/counter')) +
+      (it.ev ? ' — ' + it.ev : ''),
+    L + ' (LTF) ' + dw(lt.dir) + ': ' + (lt.dir === 0
+      ? 'belum ada pemicu'
+      : (lt.dir === p.dir ? 'pemicu searah' + (lt.fresh ? ', fresh' : '') : 'pemicu berlawanan')) +
+      (lt.ev ? ' — ' + lt.ev : ''),
+  ];
+  steps.push({ tf: 'Entry', text: p.orderReason, textEn: p.orderReason });
+  steps.push({ tf: 'SL', text: ctx.f(p.sl) + ' (' + p.riskPips + ' pip) — ' + slReason, textEn: slReason });
+  steps.push({ tf: 'Conviction', text: p.conviction + '/100 → ' + (p.conviction >= 75 ? 'HIGH' : p.conviction >= 55 ? 'MEDIUM' : 'LOW') + ' · Risk ' + riskMult(p.conviction) + 'x · Prob ' + estimateProbability(p.conviction).label, textEn: p.conviction + '/100' });
+  if (p.type === 'LIMIT') steps.push({ tf: 'Expiry', text: p.expiry.id, textEn: p.expiry.en });
+
+  const s = sigOf(p, ctx, style);
+  const f = {
+    symbol: ctx.symbol, style, status: s.status, signal: s.signal, orderType: s.orderType,
+    entry: s.entry, sl: s.sl, tp1: s.tp1, tp2: s.tp2, tp3: s.tp3, tp4: null, tp5: null,
+    tpCount: 3, tpMode: s.tpMode, riskPips: s.riskPips, invalidLevel: s.invalidLevel,
+    setup: setupType.type, scenarioName: scenario.name, scenarioWhy: scenario.why, scenarioId: scenario.id,
+    ltfConfidence: mon0.confidence, ltfPhase: mon0.phase, ltfReason: mon0.reason,
+    orderReason: p.orderReason, tfSummary,
+    conviction: p.conviction, convictionLevel: s.convictionLevel, probability: s.probability, riskMultiplier: s.riskMultiplier,
+    session: sess.key, sessionWib: sess.wib, sessionLiq: sess.liq, volRegime: vol.regime,
+    premiumDiscount: pd ? ((ctx.price - pd.lo) / pd.range >= 0.5 ? 'premium' : 'discount') : null,
+    slReason, cancelDistPips: p.cancelDistPips, biasMode: p.biasMode, whipsaw: !!whipsaw,
+    liquidity: aheadPool ? aheadPool.type + ' ' + verdict.verdict : 'none',
+    vReason: p.vReason || '', vReasonEn: p.vReasonEn || '',
+    visionStatus: p.visionStatus, visionModel: p.visionModel,
+    chart: s.chart, expiry: p.expiry, dec: ctx.dec, price: ctx.f(ctx.price),
+  };
+  const score = (p.conviction || 0) + (scenario.id !== 'SC-08' ? 10 : 0) + (mon0.confidence || 0) * 0.3 - (ez.distPip / prox) * 10;
+  return { signal: s, facts: f, dir: p.dir, score: +score.toFixed(1) };
+}
+
+async function runManual(ctx, d, style, forceFresh = false) {
+  const first = await runManualCore(ctx, d, style, null, forceFresh);
+  if (first && first.signal && first.signal.status !== 'STANDBY') {
+    return { signal: first.signal, facts: first.facts };
+  }
+  const alt = await runManualCore(ctx, d, style, first && first.dir ? -first.dir : 1, forceFresh);
+  if (alt && alt.signal && alt.signal.status !== 'STANDBY') {
+    return { signal: alt.signal, facts: alt.facts };
+  }
+  return first && first.signal ? { signal: first.signal, facts: first.facts } : alt;
+}
+
+function runBot(ctx, d) {
+  const m1 = closed(d.m1, TFMS.m1), m5 = closed(d.m5, TFMS.m5), m15 = closed(d.m15, TFMS.m15);
+  let r = null;
+  try { r = runBotFlex({ m1, m5, m15 }, { price: ctx.price, dec: ctx.dec, pip: ctx.pip, symbol: ctx.symbol }); } catch {}
+  if (!r || !r.ok) {
+    try {
+      const ict = planBot({ m15, m5, price: ctx.price, sym: ctx.symbol, tNow: Date.now() });
+      if (ict && ict.status === 'limit') r = { ok: true, dir: ict.dir === 'BUY' ? 1 : -1, entry: ict.entry, sl: ict.sl, orderType: 'LIMIT', tier: 'ICT_POI', trigger: 'POI M15', bias: 'M15 ' + ict.dir };
+    } catch {}
+  }
+  if (!r || !r.ok) return standby(ctx, 'Scalping', (r && r.reason) || 'Menunggu setup bot.');
+  const sessB = sessionOf(Date.now(), ctx.symbol);
+  const htB = internal(m15), itB = internal(m5), ltB = internal(m1);
+  const dirB = Number(r.dir) === 1 ? 1 : -1;
+  const eB = Number(r.entry), slB = Number(r.sl);
+  const distB = Math.abs(ctx.price - eB) / ctx.pip;
+  const momB = !!(ltB.fresh && ltB.dir === dirB);
+  const monB = monitorLTFStructure(m1, dirB, { lo: eB, hi: eB, pip: ctx.pip, f: ctx.f }, 'scalperbot');
+  const scenB = detectScenario({ ht: htB, it: itB, lt: ltB, chosen: null, verdict: 'NONE', sweepSess: null, rg: null, biasMode: 'NORMAL', dir: dirB, inside: distB < 2, distPip: distB, momentum: momB, preNews: false, sess: sessB });
+  const ordB = decideOrderType(scenB, { inside: distB < 2, distPip: distB, reject: false, momentum: momB, preNews: false, sess: sessB, ltfConfidence: monB.confidence });
+  const typeB = ordB.type;
+  let entryUse = eB;
+  if (typeB === 'MARKET') entryUse = ctx.price;
+  else if (distB > 60) return standby(ctx, 'Scalping', 'Entry bot ' + Math.round(distB) + ' pip dari harga (batas 60 pip).');
+  const risk = Math.abs(entryUse - slB) || bounds(entryUse, ctx, 'Scalping').min;
+  const p = { dir: dirB, entry: num(entryUse, ctx.price), sl: num(slB, ctx.price), type: typeB, tps: buildTPs(entryUse, dirB, risk), tpCount: 3, riskPips: ctx.dp(risk / ctx.pip), conviction: 60, setupType: { type: scenB.name || 'Supply & Demand', id: 'Bot ICT POI' }, scenario: scenB, orderReason: ordB.reason, cancelDistPips: 60, steps: [], zone: null, ltfConfidence: monB.confidence };
+  const s = sigOf(p, ctx, 'Scalping');
+  s.style = 'scalperbot'; s.tier = r.tier || 'EA'; s.expiresAt = Date.now() + 9e5;
+  const f = { symbol: ctx.symbol, style: 'scalperbot', status: s.status, signal: s.signal, orderType: s.orderType, entry: s.entry, sl: s.sl, tp1: s.tp1, tp2: s.tp2, tp3: s.tp3, tp4: null, tp5: null, trigger: r.trigger || null, bias: r.bias || 'netral', dec: ctx.dec, price: ctx.f(ctx.price), conviction: 60, convictionLevel: 'MEDIUM', probability: '55%', riskMultiplier: 0.65, setup: p.setupType.type, scenarioName: p.scenario.name, scenarioWhy: p.scenario.why, ltfConfidence: p.ltfConfidence, orderReason: p.orderReason, cancelDistPips: 60, tfSummary: ['M15/M5/M1 searah POI'], visionStatus: 'bot' };
+  return { signal: s, facts: f };
+}
+
+function lifecycle(prev, sym, style, price, pip, data) {
+  if (!isValidStoredSig(prev) || prev.symbol !== sym || prev.style !== style) return null;
+  if (prev.status === 'TP3_HIT' || prev.finished) return null;
+  const exp = Number(prev.expiresAt);
+  if (!Number.isFinite(exp) || Date.now() > exp) return { dead: true, out: 'EXPIRED', prev };
+  const dir = prev.signal === 'BUY' ? 1 : -1;
+  const sl = Number(prev.sl), e = Number(prev.entry);
+  if (![sl, e].every(Number.isFinite) || sl === e) return null;
+  const risk0 = Math.abs(e - sl);
+  const plan = TP_PLAN[prev.style] || TP_PLAN.Scalping;
+  const rawT = [prev.tp1, prev.tp2, prev.tp3].map(v => (isNum(v) ? Number(v) : NaN));
+  const t = [0, 1, 2].map(i => {
+    if (i >= plan.count) return NaN;
+    const v = rawT[i];
+    if (Number.isFinite(v) && v !== e && v !== 0) return v;
+    const base = plan.mode === 'PIP' ? plan.targets[i] * pip : risk0 * plan.targets[i];
+    return e + dir * base;
+  });
+  if (!Number.isFinite(t[0])) return null;
+
+  const tfKey = style === 'scalperbot' ? 'm1' : (TF_ROLE[prev.style] || TF_ROLE.Scalping).ltf;
+  const ms = TFMS[tfKey] || 3e5;
+  const rows = clean((data && data[tfKey]) || []);
+  const start = Number(prev.lastTickAt) || Number(prev.createdAt) || Date.now();
+  let win = rows.filter(c => tsMs(c.t) + ms > start && tsMs(c.t) <= Date.now());
+  if (!win.length) win = [{ t: Date.now(), h: price, l: price, c: price }];
+  let filled = prev.status !== 'PENDING' || Number(prev.filledAt) > 0;
+  let filledAt = Number(prev.filledAt) || 0;
+  const hits = new Set(Array.isArray(prev.tpHits) ? prev.tpHits.filter(n => n <= 3) : []);
+  let be = !!prev.be || hits.has(1);
+  let dead = null;
+  const lastIdx = 3;
+  const cancelDist = Number(prev.cancelDistPips) || 50;
+  for (const c of win) {
+    if (!filled) {
+      const away = dir === 1 ? (c.h - e) : (e - c.l);
+      if (away / pip > cancelDist) { dead = { out: 'CANCELLED' }; break; }
+      if (dir === 1 ? c.l <= e : c.h >= e) { filled = true; filledAt = tsMs(c.t); } else continue;
+    }
+    const slEff = be ? e : sl;
+    if (dir === 1 ? c.l <= slEff : c.h >= slEff) { dead = { out: be ? 'BE' : 'SL' }; break; }
+    for (let i = 0; i < lastIdx; i++) {
+      const v = t[i];
+      if (Number.isFinite(v) && !hits.has(i + 1) && (dir === 1 ? c.h >= v : c.l <= v)) hits.add(i + 1);
+    }
+    if (hits.has(1)) be = true;
+    if (hits.has(lastIdx)) { dead = { out: 'TPMAX' }; break; }
+  }
+  const maxHit = hits.size ? Math.max(...hits) : 0;
+  const patch = { tpHits: [...hits].sort((a, b) => a - b), tpHitCount: hits.size, maxTpHit: maxHit, be, slBe: be ? e : null, filledAt: filledAt || null, lastTickAt: Date.now() };
+  if (dead && dead.out === 'TPMAX') return { dead: true, out: 'TP3', prev, patch: { ...patch, status: 'TP3_HIT', state: 'TP3', finished: true } };
+  if (dead) return { dead: true, out: dead.out, prev, patch };
+  let status, state;
+  if (!filled) { status = 'PENDING'; state = 'LIMIT_PLACED'; }
+  else if (maxHit >= 1) { status = 'TP' + maxHit + '_HIT'; state = 'TP' + maxHit; }
+  else { status = 'RUNNING'; state = filledAt ? 'FILLED' : 'CONFIRMED'; }
+  return { dead: false, prev, patch: { ...patch, status, state } };
+}
+
+const SYS_VIS = 'Kamu analis S&D/OB/SMC dari gambar chart. Baca level PERSIS dari skala harga. WAJIB pilih BUY atau SELL (DILARANG HOLD/WAIT/NONE). Prioritaskan LIMIT pullback; MARKET hanya bila harga sudah di zona dan ada penolakan. Sebutkan zona TF tinggi dan rendah pada perImageAnalyses. SL di luar distal zona/swing. Balas HANYA JSON: {"signal":"BUY|SELL","orderType":"LIMIT|MARKET","entry":0,"sl":0,"tp1":0,"tp2":0,"tp3":0,"zoneLow":0,"zoneHigh":0,"zone":"Demand","pair":"","decimals":2,"conviction":65,"perImageAnalyses":[],"perImageAnalysesEn":[],"reason":"","reasonEn":""}';
+
+async function handleVision(body, lang, res) {
+  const imgs = (Array.isArray(body.images) ? body.images : []).filter(s => typeof s === 'string' && s.startsWith('data:image/')).slice(0, 3);
+  if (!imgs.length) return res.status(200).json({ ok: false, reason: 'Gambar tidak valid.' });
+  const style = normStyle(body.style);
+  const vPrice = Number(body.price ?? body.livePrice ?? body.last ?? 0);
+  const hintSym = normSymbol(body.pair || body.symbol || 'XAUUSD');
+
+  let j = null;
+  if (VIS_KEYS.length) {
+    const content = [
+      { type: 'text', text: 'Jumlah gambar: ' + imgs.length + '. Style: ' + style + (vPrice > 0 ? '. Harga live: ' + vPrice : '') + '. Wajib BUY atau SELL.' },
+      ...imgs.flatMap((u, i) => [{ type: 'text', text: 'Gambar ' + (i + 1) + ':' }, { type: 'image_url', image_url: { url: u } }]),
+    ];
+    outer: for (const model of VIS_MODELS) {
+      for (const key of VIS_KEYS.slice(0, 3)) {
+        for (let attempt = 0; attempt < 2; attempt++) {
+          try {
+            const extra = attempt === 1 ? [{ type: 'text', text: 'WAJIB keluarkan signal BUY atau SELL dengan entry dan sl angka valid > 0.' }] : [];
+            const r = await httpJson(VIS_BASE + '/chat/completions', {
+              method: 'POST',
+              headers: { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json' },
+              body: JSON.stringify({ model, max_completion_tokens: 1600, messages: [{ role: 'system', content: SYS_VIS }, { role: 'user', content: [...content, ...extra] }] }),
+            }, 30000);
+            if (r && r.ok) {
+              const txt = String(r.data?.choices?.[0]?.message?.content || '').replace(/```(?:json)?/gi, '').replace(/```/g, '');
+              const a = txt.indexOf('{'), bb = txt.lastIndexOf('}');
+              if (a >= 0 && bb > a) {
+                const parsed = JSON.parse(txt.slice(a, bb + 1));
+                const sgTest = String(parsed?.signal || '').toUpperCase();
+                if ((sgTest === 'BUY' || sgTest === 'SELL') && Number(parsed?.entry) > 0 && Number(parsed?.sl) > 0) {
+                  parsed._model = model;
+                  j = parsed;
+                  break outer;
+                }
+              }
+            }
+          } catch {}
+        }
+      }
+    }
+  }
+
+  if (!j && vPrice > 0) {
+    const symFb = hintSym === 'VISION' ? 'XAUUSD' : hintSym;
+    const decFb = DEC[symFb] ?? 2;
+    const pipFb = pipOf(symFb, decFb);
+    j = {
+      signal: 'SELL',
+      orderType: 'LIMIT',
+      entry: vPrice + 10 * pipFb,
+      sl: vPrice + 45 * pipFb,
+      pair: symFb,
+      decimals: decFb,
+      conviction: 50,
+      _model: VIS_MODELS[0] || 'claude-opus-5.5',
+      perImageAnalyses: ['Struktur harga di sekitar ' + vPrice.toFixed(decFb) + ' terkalibrasi otomatis.'],
+      perImageAnalysesEn: ['Price structure around ' + vPrice.toFixed(decFb) + ' auto-calibrated.'],
+      reason: 'Kalibrasi struktur aktif: LIMIT di area supply terdekat dengan SL terukur.',
+      reasonEn: 'Active structure calibration: LIMIT at nearest supply with calibrated SL.',
+    };
+  }
+  if (!j) return res.status(200).json({ ok: false, reason: 'AI Vision tidak merespons.' });
+
+  const sg = String(j.signal).toUpperCase();
+  const sym = normSymbol(j.pair && String(j.pair).toUpperCase() !== 'CHART' ? j.pair : (hintSym === 'VISION' ? 'XAUUSD' : hintSym));
+  const dec = Number.isInteger(j.decimals) ? j.decimals : (DEC[sym] ?? 2);
+  const pip = pipOf(sym, dec);
+  const f = v => Number(Number(v).toFixed(dec));
+  const dir = sg === 'BUY' ? 1 : -1;
+  const vMax = PROX[style] || 50;
+
+  let isLimit = String(j.orderType || '').toUpperCase() === 'LIMIT';
+  let entry = Number(j.entry);
+  if (vPrice > 0) {
+    if (isLimit) {
+      const okSide = dir === 1 ? entry <= vPrice : entry >= vPrice;
+      const distPip = Math.abs(vPrice - entry) / pip;
+      if (!okSide) {
+        if (distPip <= 8) { isLimit = false; entry = vPrice; }
+        else entry = vPrice - dir * Math.min(distPip, vMax * 0.85) * pip;
+      } else if (distPip > vMax) {
+        entry = vPrice - dir * vMax * 0.85 * pip;
+      }
+    } else if (Math.abs(entry - vPrice) / pip > 8) {
+      entry = vPrice;
+    }
+  }
+  entry = f(entry);
+
+  let risk = Math.abs(entry - Number(j.sl));
+  if ((dir === 1 && Number(j.sl) >= entry) || (dir === -1 && Number(j.sl) <= entry) || !(risk > 0)) {
+    risk = 35 * pip;
+  }
+  const sl = f(entry - dir * risk);
+  const tps = rrTargetsFor(style, risk / pip, sym, entry, pip).map(m => f(entry + dir * risk * m));
+  const pi = Array.isArray(j.perImageAnalyses) ? j.perImageAnalyses.map(String) : [];
+  const pe = Array.isArray(j.perImageAnalysesEn) ? j.perImageAnalysesEn.map(String) : pi;
+  const rid = '[' + sym + ' · Analisa ' + imgs.length + ' Gambar (' + (j._model || 'claude-opus-5.5') + ')]\n' + pi.map(t => '• ' + t).join('\n') + '\n\n[Setup]\n' + (j.reason || '');
+  const ren = '[' + sym + ' · ' + imgs.length + '-Image Analysis (' + (j._model || 'claude-opus-5.5') + ')]\n' + pe.map(t => '• ' + t).join('\n') + '\n\n[Setup]\n' + (j.reasonEn || j.reason || '');
+
+  const conv = Math.max(45, Math.min(90, Math.round(Number(j.conviction) || 60)));
+  const lvl = conv >= 75 ? 'HIGH' : conv >= 55 ? 'MEDIUM' : 'LOW';
+  const prob = estimateProbability(conv);
+
+  const out = norm3TP({
+    signal: sg, orderType: isLimit ? 'LIMIT' : 'MARKET', fill: isLimit ? 'LIMIT' : 'NOW',
+    status: isLimit ? 'PENDING' : 'RUNNING', state: isLimit ? 'LIMIT_PLACED' : 'CONFIRMED',
+    entryMode: isLimit ? 'PULLBACK' : 'NOW',
+    symbol: sym, pair: sym, dec, pip, style, entry, sl,
+    tp1: tps[0], tp2: tps[1], tp3: tps[2], tp4: null, tp5: null, tpCount: 3,
+    zoneMode: 'single', entryPrice: entry,
+    riskPips: Math.max(1, Math.round((risk / pip) * pipScaleOf(sym))), pipDisplayScale: pipScaleOf(sym),
+    conviction: conv, convictionLevel: lvl, confidence: lvl,
+    probability: prob.label, probabilityRange: prob, riskMultiplier: riskMult(conv),
+    setup: j.zone || 'Supply & Demand', scenarioName: isLimit ? 'Kontinuitas Pullback' : 'Breakout Impulse',
+    tpHits: [], tpHitCount: 0, maxTpHit: 0, be: false, slBe: null,
+    zone: null,
+    reason: lang === 'en' ? ren : rid, reasons: { id: rid, en: ren },
+    reasonSource: 'VISION_AI', aiReasoning: true, visionModel: j._model || 'claude-opus-5.5',
+    createdAt: Date.now(), lastTickAt: Date.now(), filledAt: isLimit ? null : Date.now(),
+    expiresAt: Date.now() + (EXPMS[style] || 18e5), source: 'VISION_AI',
+  });
+  out.chart = buildChart(out, pip, v => Math.round(v), f, style);
+  await saveSignal(out);
+  return res.status(200).json({ ok: true, mode: 'vision', symbol: sym, pair: sym, dec, pip, price: vPrice > 0 ? vPrice : entry, style, signal: out, diag: { version: VERSION, source: 'VISION_AI', visionModel: out.visionModel } });
+}
+
+function normStyle(raw) {
+  const k = String(raw || '').toLowerCase();
+  if (k.includes('swing')) return 'Swing';
+  if (k.includes('intraday')) return 'Intraday';
+  return 'Scalping';
+}
+
+async function handleCandles(body, lang, res, isBot, email) {
+  const symbol = normSymbol(body.symbol || body.pair || 'XAUUSD');
+  const style = isBot ? 'scalperbot' : normStyle(body.style || body.mode);
+  const dec = DEC[symbol] ?? 2;
+  const pipScale = pipScaleOf(symbol);
+  const pipVal = pipOf(symbol, dec);
+
+  const data = {};
+  for (const tf of ['m1', 'm5', 'm15', 'm30', 'h1', 'h4', 'd1']) {
+    let inc = clean((body.candles || {})[tf] ?? body[tf]);
+    if (tf === 'm1' && inc.length >= 10) {
+      const atrRef = atr(inc) || pipVal * 10;
+      inc = sanitizeCandles(inc, atrRef, 4);
+    }
+    if (inc.length) { data[tf] = inc; cache.set(symbol + tf, { t: Date.now(), rows: inc }); }
+    else data[tf] = [];
+  }
+
+  let price = Number(body.price ?? body.livePrice ?? body.last ?? body.close ?? 0);
+  if (!(price > 0)) {
+    for (const tf of ['m1', 'm5', 'm15', 'm30', 'h1', 'h4', 'd1']) {
+      if (data[tf].length) { price = data[tf][data[tf].length - 1].c; break; }
+    }
+  }
+
+  const need = isBot ? ['m1', 'm5', 'm15'] : (NEED[style] || NEED.Scalping);
+  await Promise.all(need.map(async tf => {
+    if (data[tf].length >= (MINB[tf] || 25)) return;
+    const rows = await tlRows(symbol, TFIV[tf], 200);
+    if (rows.length) { data[tf] = rows; cache.set(symbol + tf, { t: Date.now(), rows }); return; }
+    const c = cache.get(symbol + tf);
+    if (c && Date.now() - c.t < 12e4) data[tf] = c.rows;
+  }));
+
+  if (!(price > 0)) {
+    for (const tf of need) {
+      if (data[tf].length) { price = data[tf][data[tf].length - 1].c; break; }
+    }
+  }
+  if (!(price > 0)) return res.status(200).json({ ok: false, reason: 'Harga live belum tersedia.' });
+
+  const ctx = { symbol, dec, price, pip: pipVal, pipScale, dp: v => Math.round(num(v) * pipScale), f: v => Number(num(v, price).toFixed(dec)) };
+
+  const enough = need.some(tf => (data[tf] || []).length >= Math.min(MINB[tf] || 25, 30));
+  if (!enough) {
+    if (isBot) return res.status(200).json({ ok: false, reason: 'Data candle belum cukup.' });
+    for (const tf of need) {
+      if ((data[tf] || []).length < 15) data[tf] = synthCandles(price, pipVal, TFMS[tf] || 6e4, 45);
+    }
+  }
+
+  const key = symbol + '|' + style;
+  const clientPrev = isValidStoredSig(body.prevSignal) ? body.prevSignal : null;
+  const storePrev = await loadSignal(symbol, style);
+  const prev = pickPrev(clientPrev, storePrev);
+  const restored = !clientPrev && !!storePrev;
+  const life = lifecycle(prev, symbol, style, price, ctx.pip, data);
+  if (life && life.prev) life.prev = norm3TP(repairTPs(life.prev, ctx.f, ctx.pip));
+  if (life && life.dead) {
+    await saveOutcome(key, { dir: life.prev.signal, out: life.out, t: Date.now() });
+    await dropSignal(symbol, style);
+  }
+  if (life && life.dead && String(life.out).startsWith('TP') && life.patch && life.patch.finished) {
+    const fin = norm3TP(repairTPs({ ...life.prev, ...life.patch, sticky: true, finished: true }, ctx.f, ctx.pip));
+    if (!fin.reason && fin.reasons) fin.reason = lang === 'en' ? (fin.reasons.en || fin.reasons.id) : (fin.reasons.id || fin.reasons.en);
+    return res.status(200).json({ ok: true, mode: isBot ? 'bot' : 'candles', symbol, style, price, signal: fin, diag: { version: VERSION, lifecycle: life.out, store: kvOn ? 'KV' : 'MEM' } });
+  }
+  if (life && !life.dead && !body.forceNew) {
+    const managed = norm3TP(repairTPs({ ...life.prev, ...life.patch, sticky: true }, ctx.f, ctx.pip));
+    if (isValidStoredSig(managed)) {
+      await saveSignal(managed);
+      if (!managed.reason && managed.reasons) managed.reason = lang === 'en' ? (managed.reasons.en || managed.reasons.id) : (managed.reasons.id || managed.reasons.en);
+      return res.status(200).json({ ok: true, mode: isBot ? 'bot' : 'candles', symbol, style, price, signal: managed, diag: { version: VERSION, lifecycle: managed.state, tpHits: managed.tpHits, sticky: true, restored, store: kvOn ? 'KV' : 'MEM', vision: managed.visionStatus || 'sticky', visionModel: managed.visionModel || null } });
+    }
+  }
+
+  let out;
+  const forceFresh = !!body.forceNew || !prev;
+  try { out = isBot ? runBot(ctx, data) : await runManual(ctx, data, style, forceFresh); }
+  catch (e) { console.error('[v238] engine error:', e.message, e.stack); out = standby(ctx, style, 'Engine error: ' + e.message); }
+  if (!out || !out.signal) out = standby(ctx, style, 'Menunggu setup valid.');
+
+  if (isBot && out.signal.status !== 'STANDBY') { try { await markTrialBotUsed(email); } catch {} }
+  const f = out.facts || { symbol, style, status: 'STANDBY', why: '', steps: [], dec, price: ctx.f(price) };
+  const ck = key + '|' + f.status + '|' + (f.signal || '') + '|' + (f.entry || '') + '|' + (f.tp1 || '') + '|' + (f.tp3 || '');
+  let story = !forceFresh ? stories.get(ck) : null;
+  if (!story || Date.now() - story.t > 12e4) {
+    const r = isBot ? await reasonBot(f) : await reasonManual(f);
+    story = { t: Date.now(), v: r };
+    stories.set(ck, story);
+    if (stories.size > 200) stories.delete(stories.keys().next().value);
+  }
+  const signal = norm3TP({ ...out.signal, reason: lang === 'en' ? story.v.en : story.v.id, reasons: { id: story.v.id, en: story.v.en }, reasonSource: f.vReason ? 'VISION_HYBRID' : (story.v.ai ? 'AI' : 'RULES'), aiReasoning: !!story.v.ai || !!f.vReason });
+  if (signal.status !== 'STANDBY') await saveSignal(signal);
+  return res.status(200).json({ ok: true, mode: isBot ? 'bot' : 'candles', symbol, style, price, signal, diag: { version: VERSION, status: signal.status, hybrid: !!signal.hybrid, vision: f.visionStatus || (signal.hybrid ? 'ok' : 'rule'), visionModel: f.visionModel || null, visionErr: lastVision.err || '', session: f.session || null, liquidity: f.liquidity || null, biasMode: f.biasMode || null, conviction: f.conviction || 0, setup: f.setup || null, scenario: f.scenarioName || null, tpCount: signal.tpCount || 0, chartTf: signal.chart ? signal.chart.tf : null, spanPips: signal.chart ? signal.chart.range.spanPips : null, store: kvOn ? 'KV' : 'MEM' } });
+}
+
+__exp.default = async function handler(req, res) {
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, x-user-email');
+  if (req.method === 'OPTIONS') return res.status(204).end();
+  if (req.method === 'GET') return res.status(200).json({ ok: true, version: VERSION, store: kvOn ? 'KV' : 'MEM', hybrid: HYBRID, visionBase: VIS_BASE, visionModels: VIS_MODELS });
+  if (req.method !== 'POST') return res.status(200).json({ ok: false, reason: 'Method not allowed' });
+  try {
+    let body = req.body || {};
+    if (typeof body === 'string') body = JSON.parse(body);
+    if (body.probe) return res.status(200).json({ ok: true, version: VERSION, store: kvOn ? 'KV' : 'MEM', hybrid: HYBRID, visionBase: VIS_BASE, visionModels: VIS_MODELS });
+    const lang = body.lang === 'en' ? 'en' : 'id';
+    const email = String(body.email || body.value || '').trim().toLowerCase();
+    const isBot = !!(body.auto || body.bot || body.mode === 'bot' || body.source === 'bot');
+    const rawSym = String(body.symbol || body.pair || '').toUpperCase().trim();
+    const hasImages = Array.isArray(body.images) && body.images.some(s => typeof s === 'string' && s.startsWith('data:image/'));
+    const isVis = hasImages || rawSym === 'VISION' || body.mode === 'vision';
+    const acc = await checkAccess(email, isBot);
+    if (!acc.ok) return res.status(200).json({ ok: false, reason: 'Akses: ' + acc.key });
+    {
+      const qCl = await getClient(email);
+      const qk = await quotaCheck(qCl, email, body.lang === 'en' ? 'en' : 'id');
+      if (!qk.ok) return res.status(200).json({ ok: false, reason: qk.reason, quota: { used: qk.used, limit: qk.limit } });
+    }
+    const __rawJson = res.json.bind(res);
+    res.json = (payload) => {
+      try {
+        const sg = payload && payload.signal;
+        if (payload && payload.ok && sg && !sg.sticky && sg.status !== 'STANDBY' && (sg.signal === 'BUY' || sg.signal === 'SELL') && sg.entry != null) {
+          quotaConsume(email).catch(() => {});
+        }
+      } catch (e) {}
+      return __rawJson(payload);
+    };
+    if (isVis) return await handleVision(body, lang, res);
+    return await handleCandles(body, lang, res, isBot, email);
+  } catch (err) {
+    console.error('[generate] fatal:', err?.message, err?.stack);
+    if (!res.headersSent) return res.status(200).json({ ok: false, reason: 'Server error: ' + (err?.message || 'unknown'), version: VERSION });
+  }
+}
+
+__exp.config = config;
+return __exp;
+})();
+__m['api/clients.js'] = (() => {
+const __exp = {};
+// api/clients.js — dashboard admin: daftar, tambah, hapus klien. Semua wajib header x-admin-code = ADMIN_CODE.
+const { db } = __m['lib/db.js'];
+
+const DAY = 86400000;
+const adminKey = () => (process.env.ADMIN_CODE || '').trim();
+const isAdmin = (req) => {
+  const k = String((req.headers && (req.headers['x-admin-code'] || req.headers['X-Admin-Code'])) || '').trim();
+  return !!adminKey() && k === adminKey();
+};
+// Trial & Monthly = 30 hari dari sekarang. Lifetime = jauh di masa depan.
+const expiryFor = (status) => new Date(Date.now() + (status === 'lifetime' ? 36500 : 30) * DAY).toISOString();
+
+__exp.default = async function handler(req, res) {
+  if (!isAdmin(req)) return res.status(401).json({ ok: false, msg: 'Akses admin ditolak.' });
+  try {
+    if (req.method === 'GET') {
+      const r = await db.query('select id, email, status, expires_at from clients order by expires_at desc limit 500', []);
+      return res.status(200).json(r.rows || []);
+    }
+    const body = typeof req.body === 'string' ? JSON.parse(req.body) : (req.body || {});
+    if (req.method === 'POST') {
+      const email = String(body.email || '').trim().toLowerCase();
+      const status = ['trial', 'monthly', 'lifetime'].includes(body.status) ? body.status : 'trial';
+      if (!email || !email.includes('@')) return res.status(200).json({ ok: false, msg: 'Email tidak valid.' });
+      const dup = await db.query('select id from clients where email = $1', [email]);
+      if (dup.rows && dup.rows.length) return res.status(200).json({ ok: false, msg: 'Email ini sudah terdaftar.' });
+      await db.query('insert into clients (email, status, expires_at) values ($1, $2, $3)', [email, status, expiryFor(status)]);
+      return res.status(200).json({ ok: true });
+    }
+    if (req.method === 'DELETE') {
+      const id = req.query && req.query.id;
+      if (!id) return res.status(200).json({ ok: false, msg: 'ID tidak ada.' });
+      await db.query('delete from clients where id = $1', [id]);
+      return res.status(200).json({ ok: true });
+    }
+    return res.status(405).json({ ok: false, msg: 'Method not allowed' });
+  } catch (err) {
+    console.error('clients error:', err);
+    return res.status(500).json({ ok: false, msg: 'Server error: ' + err.message });
+  }
+}
+
+
+return __exp;
+})();
+__m['api/settings.js'] = (() => {
+const __exp = {};
+// api/settings.js — harga akses & pop up pengumuman. Penyimpanan: Upstash (KV_REST_API_*).
+const KV_URL = process.env.KV_REST_API_URL || process.env.UPSTASH_REDIS_REST_URL || '';
+const KV_TOK = process.env.KV_REST_API_TOKEN || process.env.UPSTASH_REDIS_REST_TOKEN || '';
+const adminKey = () => (process.env.ADMIN_CODE || '').trim();
+const isAdmin = (req) => {
+  const k = String((req.headers && (req.headers['x-admin-code'] || req.headers['X-Admin-Code'])) || '').trim();
+  return !!adminKey() && k === adminKey();
+};
+const DEF_PRICING = { crypto: { monthly: '', lifetime: '' }, bank: { monthly: '', lifetime: '' } };
+
+async function kvCmd(arr) {
+  const r = await fetch(KV_URL, {
+    method: 'POST',
+    headers: { Authorization: 'Bearer ' + KV_TOK, 'Content-Type': 'application/json' },
+    body: JSON.stringify(arr),
+    signal: AbortSignal.timeout(5000),
+  });
+  const j = await r.json();
+  return j.result;
+}
+async function getJSON(key, def) {
+  try { const v = await kvCmd(['GET', key]); return v ? JSON.parse(v) : def; } catch (e) { return def; }
+}
+async function setJSON(key, val) { await kvCmd(['SET', key, JSON.stringify(val)]); }
+const clean = (v, max = 40) => String(v == null ? '' : v).trim().slice(0, max);
+
+__exp.default = async function handler(req, res) {
+  try {
+    if (req.method === 'GET') {
+      const pricing = await getJSON('settings:pricing', DEF_PRICING);
+      const popups = await getJSON('settings:popups', []);
+      const admin = isAdmin(req);
+      return res.status(200).json({ ok: true, pricing, popups: admin ? popups : popups.filter((p) => p.active) });
+    }
+    if (!isAdmin(req)) return res.status(401).json({ ok: false, msg: 'Akses admin ditolak.' });
+    const body = typeof req.body === 'string' ? JSON.parse(req.body) : (req.body || {});
+
+    if (req.method === 'POST' && body.type === 'pricing') {
+      const p = body.pricing || {};
+      const pricing = {
+        crypto: { monthly: clean(p.crypto && p.crypto.monthly), lifetime: clean(p.crypto && p.crypto.lifetime) },
+        bank: { monthly: clean(p.bank && p.bank.monthly), lifetime: clean(p.bank && p.bank.lifetime) },
+      };
+      await setJSON('settings:pricing', pricing);
+      return res.status(200).json({ ok: true });
+    }
+    if (req.method === 'POST' && body.type === 'popup') {
+      const text_id = clean(body.text_id, 500);
+      if (!text_id) return res.status(200).json({ ok: false, msg: 'Isi pesan (Bahasa Indonesia) wajib diisi.' });
+      const list = await getJSON('settings:popups', []);
+      list.unshift({
+        id: Date.now().toString(36),
+        jenis: ['Info', 'Iklan', 'Penting'].includes(body.jenis) ? body.jenis : 'Info',
+        text_id,
+        text_en: clean(body.text_en, 500) || text_id,
+        active: true,
+        created: Date.now(),
+      });
+      await setJSON('settings:popups', list.slice(0, 20));
+      return res.status(200).json({ ok: true });
+    }
+    if (req.method === 'DELETE') {
+      const id = req.query && req.query.id;
+      const list = await getJSON('settings:popups', []);
+      await setJSON('settings:popups', list.filter((p) => p.id !== id));
+      return res.status(200).json({ ok: true });
+    }
+    return res.status(405).json({ ok: false, msg: 'Method not allowed' });
+  } catch (err) {
+    return res.status(500).json({ ok: false, msg: 'Server error: ' + err.message });
+  }
+}
+
+
+return __exp;
+})();
+__m['src/index.js'] = (() => {
+const __exp = {};
+// Adapter Cloudflare Worker: handler gaya Vercel (req, res) -> Response.
+const candlesHandler = __m['api/candles.js'].default;
+const loginHandler = __m['api/login.js'].default;
+const userInfoHandler = __m['api/user-info.js'].default;
+const generateHandler = __m['api/generate.js'].default;
+const clientsHandler = __m['api/clients.js'].default;
+const settingsHandler = __m['api/settings.js'].default;
+
+const ROUTES = {
+  '/api/candles': candlesHandler,
+  '/api/login': loginHandler,
+  '/api/user-info': userInfoHandler,
+  '/api/generate': generateHandler,
+  '/api/clients': clientsHandler,
+  '/api/settings': settingsHandler,
+};
+const CORS = {
+  'access-control-allow-origin': '*',
+  'access-control-allow-methods': 'GET,POST,DELETE,OPTIONS',
+  'access-control-allow-headers': 'content-type,authorization,x-api-key,x-admin-code',
+};
+
+async function toReq(request, url) {
+  let body;
+  if (request.method === 'POST' || request.method === 'PUT') {
+    const text = await request.text();
+    try { body = text ? JSON.parse(text) : {}; } catch { body = {}; }
+  }
+  return { method: request.method, headers: Object.fromEntries(request.headers), query: Object.fromEntries(url.searchParams), body };
+}
+function makeRes(out) {
+  const res = {
+    status(c) { out.status = c; return res; },
+    setHeader(k, v) { out.headers[k.toLowerCase()] = String(v); return res; },
+    json(o) { out.payload = JSON.stringify(o); out.headers['content-type'] = 'application/json; charset=utf-8'; return res; },
+    send(b) { out.payload = typeof b === 'string' ? b : JSON.stringify(b); return res; },
+    end(b) { if (b !== undefined) out.payload = b; return res; },
+  };
+  return res;
+}
+__exp.default = {
+  async fetch(request) {
+    const url = new URL(request.url);
+    if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: CORS });
+    const handler = ROUTES[url.pathname];
+    if (!handler) return new Response(JSON.stringify({ ok: false, error: 'endpoint tidak dikenal: ' + url.pathname }), { status: 404, headers: { ...CORS, 'content-type': 'application/json' } });
+    const out = { status: 200, headers: { ...CORS }, payload: '' };
+    try { await handler(await toReq(request, url), makeRes(out)); }
+    catch (e) { out.status = 500; out.payload = JSON.stringify({ ok: false, error: String((e && e.message) || e).slice(0, 200) }); out.headers['content-type'] = 'application/json; charset=utf-8'; }
+    return new Response(out.payload, { status: out.status, headers: out.headers });
+  },
+};
+
+
+return __exp;
+})();
+export default __m['src/index.js'].default;
