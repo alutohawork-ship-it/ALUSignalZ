@@ -1,4 +1,6 @@
-/* api-bridge.js (v3): jembatan frontend (GitHub Pages) ke API Netlify.
+/* api-bridge.js (v4, hemat request): semua polling harga live (api-bridge, biquote-feed, ws-auth-sync, Chart-Z)
+   digabung jadi SATU request ke server per ~2,5 dtk lewat cache di browser; tab tersembunyi memakai cache 30 dtk.
+   (v3): jembatan frontend (GitHub Pages) ke API Netlify.
    - /api/* diarahkan ke API_BASE.
    - /api/stream-token dijawab langsung di browser (XBTFX sudah tidak dipakai), tidak ada request ke Netlify.
    - WebSocket xbtfx / alamat tidak valid dimatikan (koneksi palsu, tidak ada reconnect).
@@ -22,6 +24,68 @@
   function localDrawings(em) { try { return (JSON.parse(localStorage.getItem(DKEY) || '{}')[em]) || null; } catch (e) { return null; } }
   function saveLocalDrawings(em, by) { try { var all = JSON.parse(localStorage.getItem(DKEY) || '{}'); all[em] = by || {}; localStorage.setItem(DKEY, JSON.stringify(all)); } catch (e) {} }
 
+  // ── Penggabung request harga live: banyak poller -> satu request ──
+  var LIVE_TTL = 2500;          // umur cache saat tab terlihat
+  var LIVE_TTL_HIDDEN = 30000;  // umur cache saat tab tersembunyi
+  var liveCache = {};           // SYM -> { q, at, stale }
+  var liveTried = {};           // SYM -> waktu terakhir diminta ke server (juga untuk simbol yang tidak dijawab)
+  var liveSeen = {};            // SYM -> waktu terakhir diminta oleh poller mana pun
+  var liveInflight = null;
+  function nsym(x) { return String(x || '').toUpperCase().replace(/[^A-Z0-9]/g, ''); }
+  function jsonResp(obj, status) {
+    return new Response(JSON.stringify(obj), { status: status || 200, headers: { 'content-type': 'application/json' } });
+  }
+  function liveResponse(syms) {
+    var now = Date.now(), quotes = [], stale = false;
+    syms.forEach(function (s) {
+      var h = liveCache[s];
+      if (!h) return;
+      quotes.push(h.q);
+      if (h.stale || now - h.at > 10000) stale = true;
+    });
+    return jsonResp({ ok: true, quotes: quotes, source: 'bridge-cache', at: now, stale: stale });
+  }
+  function realLive(u, o, body) {
+    var now = Date.now();
+    var want = Object.keys(liveSeen).filter(function (s) { return now - liveSeen[s] < 60000; }).slice(0, 12);
+    var b = Object.assign({}, body, { symbols: want });
+    want.forEach(function (s) { liveTried[s] = now; });
+    return _fetch.call(window, API_BASE + u, Object.assign({}, o, { body: JSON.stringify(b) })).then(function (r) {
+      return r.clone().json().then(function (j) {
+        if (!r.ok || !j || !j.ok || !Array.isArray(j.quotes)) return { passthrough: r };
+        j.quotes.forEach(function (q) {
+          var k = nsym(q && q.symbol);
+          if (k) liveCache[k] = { q: q, at: Date.now(), stale: !!j.stale };
+        });
+        return {};
+      }, function () { return { passthrough: r }; });
+    });
+  }
+  function liveRequest(u, o, body, depth) {
+    var syms = (Array.isArray(body.symbols) ? body.symbols : []).map(nsym).filter(Boolean);
+    if (!syms.length) return _fetch.call(window, API_BASE + u, o);
+    var t0 = Date.now();
+    syms.forEach(function (s) { liveSeen[s] = t0; });
+    var ttl = document.hidden ? LIVE_TTL_HIDDEN : LIVE_TTL;
+    var fresh = syms.every(function (s) { return liveTried[s] && t0 - liveTried[s] < ttl; });
+    if (fresh) return Promise.resolve(liveResponse(syms));
+    if (!liveInflight) {
+      // tunggu 60 ms supaya poller lain yang bersamaan ikut terkumpul dalam satu request
+      liveInflight = new Promise(function (ok) { setTimeout(ok, 60); })
+        .then(function () { return realLive(u, o, body); })
+        .then(
+          function (res) { liveInflight = null; return res; },
+          function (e) { liveInflight = null; throw e; }
+        );
+    }
+    return liveInflight.then(function (res) {
+      if (res && res.passthrough) return res.passthrough.clone();
+      var missed = syms.some(function (s) { return !liveTried[s] || liveTried[s] < t0; });
+      if (missed && !depth) return liveRequest(u, o, body, 1);
+      return liveResponse(syms);
+    });
+  }
+
   // Pengalih fetch
   var _fetch = window.fetch;
   window.fetch = function (u, o) {
@@ -29,6 +93,11 @@
     if (isApi && u.indexOf('/api/stream-token') === 0) {
       return Promise.resolve(new Response(JSON.stringify({ ok: false, msg: 'Stream XBTFX dinonaktifkan' }),
         { status: 404, headers: { 'content-type': 'application/json' } }));
+    }
+    if (isApi && u.indexOf('/api/candles') === 0 && o && typeof o.body === 'string') {
+      var lb = null;
+      try { lb = JSON.parse(o.body); } catch (e) {}
+      if (lb && lb.mode === 'live') return liveRequest(u, o, lb);
     }
     if (isApi && u.indexOf('/api/candles') === 0 && o && typeof o.body === 'string') {
       try {
@@ -88,7 +157,8 @@
   function poll() {
     var email = localStorage.getItem('alu_user_email');
     if (!email || typeof window.onQuote !== 'function') return;
-    _fetch.call(window, API_BASE + '/api/candles', {
+    if (document.hidden) return;
+    window.fetch('/api/candles', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ mode: 'live', email: email, value: email, symbols: liveSyms() })
@@ -134,7 +204,7 @@
     }
     setBadge();
     poll();
-    setInterval(poll, 1500);
+    setInterval(poll, 3000);
 
     // Label sumber candle
     if (typeof window.srcOf === 'function') {
