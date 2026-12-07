@@ -1,66 +1,68 @@
-m.querySelectorAll('.up-pkg').forEach(el =>
+// ── Init utama ──
+function init(opts) {
+opts = opts || {};
+state.email = opts.email || localStorage.getItem('alu_user_email');
+state.status = opts.status || localStorage.getItem('alu_user_status') || 'trial';
+state.expiresAt = opts.expiresAt || localStorage.getItem('alu_user_expires');
 
-el.onclick = () => {
+var header = findHeader();
 
-SEL = el.dataset.k;
+if (state.el && state.el.parentNode) state.el.parentNode.removeChild(state.el);
 
-m.querySelectorAll('.up-pkg').forEach(x => x.classList.remove('sel'));
+if (state.badge && state.badge.parentNode) state.badge.parentNode.removeChild(state.badge);
 
-el.classList.add('sel');
+// Badge countdown (trial saja)
 
-});
+if (state.status === 'trial' && state.expiresAt) {
 
-m.querySelector('#upWaBtn').onclick = () => {
+state.badge = document.createElement('span');
 
-const pkgNames = { trial: 'Free Trial 1 Bulan', monthly: 'Monthly', lifetime: 'Lifetime' };
+state.badge.style.cssText = 'background:rgba(56,189,248,.12);border:1px solid #38bdf8;color:#7dd3fc;font-size:11px;font-weight:700;padding:4px 10px;border-radius:99px;margin-left:8px;white-space:nowrap;';
 
-const email = m.querySelector('#upEmail').value;
+header.appendChild(state.badge);
 
-const price = PRICES[SEL] != null ? rp(PRICES[SEL]) : 'Akan diinformasikan admin';
+renderBadge();
 
-const msg =
-
-`Halo Admin, saya ingin upgrade layanan:\n\n` +
-
-`📧 Email: ${email}\n` +
-
-`📦 Paket: ${pkgNames[SEL]}\n` +
-
-`💰 Harga: ${price}\n\n` +
-
-`Mohon diproses, terima kasial.`;
-
-if (WA_NUMBER) {
-
-window.open(`https://wa.me/${WA_NUMBER}?text=${encodeURIComponent(msg)}`, '_blank');
-
-} else {
-
-navigator.clipboard?.writeText(msg);
-
-alert('Nomor WA admin belum diatur.\nTemplate pesan sudah dicopy, kirim manual ke admin:\n\n' + msg);
+if (!state.timer) state.timer = setInterval(renderBadge, 30000);
 
 }
 
-};
+// Badge kuota x/5
 
-m.classList.add('active');
+if (state.status === 'trial') {
+
+state.badgeQuota = document.createElement('span');
+
+state.badgeQuota.textContent = '📶 ... sinyal';
+
+state.badgeQuota.style.cssText = 'background:rgba(167,139,250,.12);border:1px solid #a78bfa;color:#c4b5fd;font-size:11px;font-weight:700;padding:4px 10px;border-radius:99px;margin-left:8px;white-space:nowrap;';
+
+header.appendChild(state.badgeQuota);
+
+refreshQuota();
+
+setInterval(refreshQuota, 60000);
 
 }
 
-// ---- Init ----
-window.initUpgrade = function (user) {
-USER = user; // { email, status, expiresAt }
-ensureHeaderWidgets();
-loadAdminSettings().then(refreshBadge);
-setInterval(refreshBadge, 60000); // refresh waktu mundur tiap menit
-};
+// Tombol UPGRADE (trial & monthly; lifetime tidak perlu)
 
-// Template chat request (bisa dipakai tempat lain)
-window.requestUpgradeTemplate = function (pkgKey) {
-const pkgNames = { trial: 'Free Trial 1 Bulan', monthly: 'Monthly', lifetime: 'Lifetime' };
-const price = PRICES[pkgKey] != null ? rp(PRICES[pkgKey]) : 'Akan diinformasikan admin';
-return Halo Admin, saya ingin upgrade layanan:\n\n📧 Email: ${USER?.email || '-'}\n +
-📦 Paket: ${pkgNames[pkgKey]}\n💰 Harga: ${price}\n\nMohon diproses, terima kasih.;
-};
+if (state.status !== 'lifetime') {
+
+state.el = document.createElement('button');
+
+state.el.textContent = '⚡ UPGRADE';
+
+state.el.style.cssText = 'background:linear-gradient(135deg,#f59e0b,#f97316);color:#1a0d00;font-weight:800;font-size:12px;letter-spacing:1px;padding:7px 16px;border:none;border-radius:99px;margin-left:10px;cursor:pointer;box-shadow:0 0 14px rgba(245,158,11,.4);';
+
+state.el.onclick = openModal;
+
+header.appendChild(state.el);
+
+}
+
+}
+
+window.initUpgrade = init;
+window._upgradeOpenModal = openModal;
 })();
