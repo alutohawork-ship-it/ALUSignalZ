@@ -1914,10 +1914,12 @@ function evalTrade(t, p, lo = p, hi = p, now = Date.now()) {
   const lost = v => v != null && (d > 0 ? lo <= v + eps : hi >= v - eps);
   let changed = false;
 
+  let hitNow = false;
   for (const k of TP_KEYS) {
     if (t[k] != null && !t.hits[k] && reached(t[k])) {
       t.hits[k] = { at: now, price: t[k] };
       changed = true;
+      hitNow = true;
     }
   }
 
@@ -1934,7 +1936,11 @@ function evalTrade(t, p, lo = p, hi = p, now = Date.now()) {
 
   if (t.src === 'bot' && t.hits.tp2 && !t.hits.tp3) updateTrail(t, p);
   const stop = t.trailSL != null ? t.trailSL : (hitKeys(t).length ? t.entry : t.sl);
-  if (lost(stop)) {
+  // Rentang tick (lo..hi) dapat memuat harga SEBELUM TP tersentuh (urutan tidak diketahui), sehingga
+  // BE langsung tercatat padahal harga masih jauh di atas/bawah entry. Bila TP baru kena pada evaluasi
+  // ini, BE/trail hanya diuji dengan harga sekarang (p); evaluasi berikutnya memakai rentang normal.
+  const stopLost = hitNow ? (d > 0 ? p <= stop + eps : p >= stop - eps) : lost(stop);
+  if (stopLost) {
     closeTrade(t, hitKeys(t).length ? 'BE' : 'SL', stop);
     return true;
   }
@@ -4138,6 +4144,7 @@ window.addEventListener('load', async () => {
 <script src="./signalz-engine-fix.js"></script>
 <script src="./bitquote-feed-fix.js"></script>
 <script src="./ui-luxury-fix.js"></script>
+<script src="./upgrade-fix.js"></script>
 <script src="./register-fix.js"></script>
 <script src="./popup-ticker.js"></script>
 </body>
