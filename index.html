@@ -921,7 +921,9 @@ function log(msg, type) { console.log(`[${type || 'info'}] ${msg}`); }
 function renderQuotaBadge(used, limit) {
   const badges = document.querySelectorAll('.req-quota-badge');
   if (!badges.length) return;
-  const unlimited = limit === null || limit === Infinity || (window.__userStatus && (window.__userStatus === 'lifetime' || window.__userStatus === 'admin') && limit == null);
+  const st = window.__userStatus;
+  const isPaidUnlim = st === 'lifetime' || st === 'admin' || (st === 'monthly' && used != null && limit == null);
+  const unlimited = isPaidUnlim || limit === Infinity;
   let text = 'Request -/-';
   let cls = 'req-quota-badge text-[8px] font-mono font-bold px-1.5 py-0.5 rounded border ';
   if (unlimited) {
@@ -946,7 +948,7 @@ function renderQuotaBadge(used, limit) {
 }
 
 function syncQuotaAfterGenerate(j) {
-  if (j && j.ok && j.quota && j.quota.used != null) {
+  if (j && j.quota && j.quota.used != null) {
     renderQuotaBadge(j.quota.used, j.quota.limit);
     fetch('/api/user-info', {
       method: 'POST',
