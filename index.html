@@ -138,11 +138,15 @@ if (window.tailwind) tailwind.config = { darkMode: 'class', theme: { extend: { c
         </div>
         <div>
           <label class="text-[9px] font-bold text-gray-400 block mb-1">PAKET / STATUS</label>
-          <select id="newClientStatus" class="w-full bg-darkbg border border-panelborder text-xs font-bold text-white p-2.5 rounded-lg focus:outline-none">
+          <select id="newClientStatus" onchange="toggleTrialQuotaField()" class="w-full bg-darkbg border border-panelborder text-xs font-bold text-white p-2.5 rounded-lg focus:outline-none">
             <option value="trial">Trial 1 Bulan</option>
             <option value="monthly">Langganan Bulanan (Monthly)</option>
             <option value="lifetime">Akses Selamanya (Lifetime)</option>
           </select>
+        </div>
+        <div id="newClientQuotaWrap">
+          <label class="text-[9px] font-bold text-gray-400 block mb-1">KUOTA SIGNAL TRIAL (TERHITUNG SEJAK DAFTAR)</label>
+          <input type="number" id="newClientQuota" min="0" value="5" placeholder="Kosongkan untuk default bertahap" class="w-full bg-darkbg border border-panelborder rounded-lg p-2.5 text-xs font-mono text-white focus:outline-none focus:border-accentblue">
         </div>
         <button onclick="registerClient()" class="w-full bg-emerald-600 hover:bg-emerald-500 text-white font-bold py-2.5 rounded-lg text-xs transition shadow-md">+ SIMPAN & DAFTARKAN KLIEN</button>
       </div>
@@ -1150,6 +1154,20 @@ function showAdmin() {
   $('registerDashboard').classList.remove('hidden');
   loadClients();
 }
+function toggleTrialQuotaField() {
+  const wrap = $('newClientQuotaWrap');
+  const st = $('newClientStatus');
+  if (wrap && st) wrap.classList.toggle('hidden', st.value !== 'trial');
+}
+async function editClientQuota(email, curLimit) {
+  const val = prompt('Masukkan kuota baru untuk ' + email + ' (hitungan dipakai mulai 0 lagi sejak disimpan):', curLimit != null ? String(curLimit) : '5');
+  if (val === null) return;
+  const num = Number(val);
+  if (!Number.isFinite(num) || num < 0) return alert('Angka kuota tidak valid.');
+  const r = await post('/api/clients', { action: 'quota', email, quota: Math.round(num) }, adminH());
+  if (!r.ok || !r.data || !r.data.ok) return alert((r.data && r.data.msg) || 'Gagal mengubah kuota.');
+  loadClients();
+}
 async function registerClient() {
   const email = $('newClientEmail').value.trim().toLowerCase();
   if (!email) return alert('Masukkan email klien.');
@@ -1160,7 +1178,11 @@ async function registerClient() {
     const exp = existing.expires_at ? new Date(existing.expires_at).toLocaleDateString('id-ID') : '-';
     return alert(`Email ini sudah terdaftar.\nStatus: ${existing.status}\nBerlaku s/d: ${exp}\n\nHapus dulu dari daftar jika ingin mendaftarkan ulang.`);
   }
-  const r = await post('/api/clients', { email, status: $('newClientStatus').value }, adminH());
+  const st = $('newClientStatus').value;
+  const qRaw = $('newClientQuota') ? $('newClientQuota').value.trim() : '';
+  const body = { email, status: st };
+  if (st === 'trial' && qRaw !== '') body.quota = Math.max(0, Math.round(Number(qRaw) || 0));
+  const r = await post('/api/clients', body, adminH());
   // Server membalas HTTP 200 dengan ok:false untuk email duplikat, jadi cek data.ok juga
   if (!r.ok || !r.data || !r.data.ok) return alert((r.data && r.data.msg) || errOf(r, 'Gagal mendaftarkan klien.'));
   alert('Berhasil mendaftarkan klien: ' + email);
@@ -1182,10 +1204,12 @@ async function loadClients() {
   if (!list.length) { box.innerHTML = '<p class="text-[10px] text-gray-500 text-center py-2">Belum ada klien.</p>'; return; }
   box.innerHTML = list.map(d => {
     const exp = new Date(d.expires_at) < new Date();
+    const qInfo = d.status === 'trial' && d.quota && d.quota.limit != null ? ` · Kuota ${d.quota.used}/${d.quota.limit}` : '';
+    const qBtn = d.status === 'trial' ? `<button onclick="editClientQuota('${esc(d.email)}', ${d.quota && d.quota.limit != null ? Number(d.quota.limit) : 5})" class="text-sky-400 hover:text-sky-300 text-[9px] font-bold px-2 py-1 border border-sky-500/30 rounded mr-1">Kuota</button>` : '';
     return `<div class="bg-darkbg border border-panelborder p-2 rounded flex justify-between items-center text-xs">
-      <div><p class="font-bold text-white font-mono">${esc(d.email)}</p>
-      <p class="text-[9px] uppercase ${exp ? 'text-red-400' : 'text-yellow-400'}">Status: ${esc(d.status)}${exp ? ' (exp)' : ''} · s/d ${new Date(d.expires_at).toLocaleDateString('id-ID')}</p></div>
-      <button onclick="delClient('${esc(d.id)}')" class="text-red-400 hover:text-red-300 text-[10px] px-2 py-1"><i class="fa-solid fa-trash"></i></button>
+      <div class="min-w-0"><p class="font-bold text-white font-mono truncate">${esc(d.email)}</p>
+      <p class="text-[9px] uppercase ${exp ? 'text-red-400' : 'text-yellow-400'}">Status: ${esc(d.status)}${exp ? ' (exp)' : ''} · s/d ${new Date(d.expires_at).toLocaleDateString('id-ID')}${qInfo}</p></div>
+      <div class="flex items-center shrink-0">${qBtn}<button onclick="delClient('${esc(d.id)}')" class="text-red-400 hover:text-red-300 text-[10px] px-2 py-1"><i class="fa-solid fa-trash"></i></button></div>
     </div>`;
   }).join('');
 }
