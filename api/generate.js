@@ -1,4 +1,3 @@
-```javascript
 // api/generate.js — v239 (Thinking Process + gpt-6-astra)
 import { checkAccess, markTrialBotUsed, getClient } from '../lib/access.js';
 import { quotaCheck, quotaConsume } from '../lib/quota-v2.js';
