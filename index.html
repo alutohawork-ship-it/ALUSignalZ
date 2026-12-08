@@ -45,6 +45,10 @@ if (window.tailwind) tailwind.config = { darkMode: 'class', theme: { extend: { c
 .smc-tf-btn.active { background-color: #2962ff; color: white; border-color: #2962ff; }
 #smcCanvas, #botCanvas { touch-action: none; cursor: grab; }
 #smcCanvas:active, #botCanvas:active { cursor: grabbing; }
+@keyframes aluTickerSlide { 0% { transform: translateX(0%); } 100% { transform: translateX(-50%); } }
+.alu-dyn-ticker { overflow: hidden; white-space: nowrap; mask-image: linear-gradient(to right, transparent, black 4%, black 96%, transparent); -webkit-mask-image: linear-gradient(to right, transparent, black 4%, black 96%, transparent); }
+.alu-dyn-track { display: inline-flex; align-items: center; gap: 18px; width: max-content; animation: aluTickerSlide 20s linear infinite; }
+.alu-dyn-ticker:hover .alu-dyn-track { animation-play-state: paused; }
 </style>
 </head>
 <body class="bg-darkbg text-gray-200 font-sans min-h-screen flex flex-col justify-between p-2 sm:p-4">
@@ -277,6 +281,22 @@ function setAdminTab(t) {
     </div>
   </header>
 
+  <div id="aluDynamicTickerBar" class="hidden max-w-md md:max-w-6xl mx-auto w-full px-1 pt-1.5">
+    <div class="bg-cardbg/90 border border-panelborder rounded-xl px-2.5 py-1.5 flex items-center justify-between gap-2 shadow-sm">
+      <div class="flex items-center gap-1.5 shrink-0">
+        <span id="dynDot" class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
+        <span id="dynPlan" class="text-[9px] font-mono font-extrabold text-yellow-400">TRIAL</span>
+      </div>
+      <div class="alu-dyn-ticker flex-1 min-w-0">
+        <div id="dynTickerTrack" class="alu-dyn-track text-[9px] font-mono text-gray-300">
+          <span>Memuat status kuota &amp; akses...</span>
+          <span>Memuat status kuota &amp; akses...</span>
+        </div>
+      </div>
+      <span id="dynQuotaPill" class="text-[9px] font-mono font-extrabold px-2 py-0.5 rounded-md border border-panelborder bg-darkbg text-gray-300 shrink-0">Request -/-</span>
+    </div>
+  </div>
+
   <main class="max-w-md md:max-w-6xl mx-auto w-full flex-1 grid grid-cols-1 lg:grid-cols-2 gap-2 pt-2 items-start">
 
     <!-- KOLOM KIRI -->
@@ -288,12 +308,9 @@ function setAdminTab(t) {
       </div>
 
       <div class="bg-cardbg rounded-xl border border-panelborder p-2.5 space-y-2 shadow-md">
-        <div class="flex justify-between items-center gap-1.5">
+        <div class="flex justify-between items-center">
           <span data-i18n="lblMarket" class="text-[9px] font-bold text-gray-400"></span>
-          <div class="flex items-center gap-1.5">
-            <span class="req-quota-badge text-[8px] font-mono font-bold px-1.5 py-0.5 rounded border border-panelborder bg-darkbg text-gray-300">Request -/-</span>
-            <span id="selectedPairBadge" class="text-[9px] font-mono text-yellow-400 font-bold">XAUUSD</span>
-          </div>
+          <span id="selectedPairBadge" class="text-[9px] font-mono text-yellow-400 font-bold">XAUUSD</span>
         </div>
         <select id="marketSelect" onchange="syncMarket()" class="w-full bg-darkbg border border-panelborder text-xs font-bold text-white p-2 rounded-lg focus:outline-none">
           <option value="XAUUSD">XAUUSD / Gold</option>
@@ -304,12 +321,9 @@ function setAdminTab(t) {
 
         <!-- PANEL AUTOBOT XAUUSD: 2 KOLOM (SCANNING ASLI + AI REASONING) -->
         <div id="botPanel" class="hidden bg-darkbg border border-panelborder rounded-xl p-2.5 space-y-2">
-          <div class="flex justify-between items-center gap-1.5">
+          <div class="flex justify-between items-center">
             <span class="text-[9px] font-bold text-gray-400 flex items-center gap-1"><i class="fa-solid fa-robot text-accentblue"></i> AUTOBOT Xauusd</span>
-            <div class="flex items-center gap-1.5">
-              <span class="req-quota-badge text-[8px] font-mono font-bold px-1.5 py-0.5 rounded border border-panelborder bg-cardbg text-gray-300">Request -/-</span>
-              <span id="botBadge" class="text-[8px] font-mono font-bold px-2 py-0.5 rounded border">OFF</span>
-            </div>
+            <span id="botBadge" class="text-[8px] font-mono font-bold px-2 py-0.5 rounded border">OFF</span>
           </div>
           <div class="grid grid-cols-2 gap-1.5">
             <div class="bg-cardbg border border-panelborder text-[10px] font-bold text-white p-1.5 rounded-lg">Scalping · SMA20 M1</div>
@@ -393,10 +407,6 @@ function setAdminTab(t) {
       </div>
 
       <div id="visionPanel" class="hidden bg-cardbg rounded-xl border border-panelborder p-3 shadow-md space-y-3">
-        <div class="flex justify-between items-center">
-          <span class="text-[9px] font-bold text-gray-400 flex items-center gap-1"><i class="fa-solid fa-eye text-accentblue"></i> VISION CHART</span>
-          <span class="req-quota-badge text-[8px] font-mono font-bold px-1.5 py-0.5 rounded border border-panelborder bg-darkbg text-gray-300">Request -/-</span>
-        </div>
         <div class="text-center">
           <label class="cursor-pointer inline-flex items-center gap-2 bg-panelborder hover:bg-gray-700 text-white font-bold py-2 px-4 rounded-lg transition text-xs">
             <i class="fa-solid fa-cloud-arrow-up"></i> <span data-i18n="visionUpload"></span>
@@ -922,14 +932,38 @@ const botLiveTrade = () => { const t = botTrade(); return t && t.status !== 'CLO
 
 function log(msg, type) { console.log(`[${type || 'info'}] ${msg}`); }
 
+function updateDynamicTicker(timerText) {
+  const bar = $('aluDynamicTickerBar');
+  const track = $('dynTickerTrack');
+  const planEl = $('dynPlan');
+  const dotEl = $('dynDot');
+  if (!bar || !track) return;
+  bar.classList.remove('hidden');
+  const st = String(window.__userStatus || 'trial').toUpperCase();
+  if (planEl) {
+    planEl.textContent = st === 'ADMIN' ? 'LIFETIME' : st;
+    planEl.className = 'text-[9px] font-mono font-extrabold ' + (st === 'MONTHLY' ? 'text-emerald-400' : 'text-yellow-400');
+  }
+  const q = window.__lastQuota;
+  const qText = q
+    ? (q.limit == null ? 'Kuota Unlimited ∞' : `Sisa Kuota: ${Math.max(0, q.limit - q.used)}/${q.limit} (${q.used} terpakai)`)
+    : 'Menunggu sinkronisasi kuota server';
+  const tText = timerText ? `Aktif: ${timerText}` : (st === 'LIFETIME' || st === 'ADMIN' ? 'Akses Selamanya ∞' : '');
+  const full = st === 'TRIAL' && q && q.limit != null && q.used >= q.limit;
+  if (dotEl) {
+    dotEl.className = 'w-2 h-2 rounded-full ' + (full ? 'bg-red-500 animate-ping' : 'bg-emerald-400 animate-pulse');
+  }
+  const seg = `<span class="inline-flex items-center gap-2"><span class="text-sky-400 font-bold">${esc(st)}</span>${tText ? `<span>•</span><span class="text-amber-300">${esc(tText)}</span>` : ''}<span>•</span><span class="${full ? 'text-red-400 font-bold' : 'text-emerald-400'}">${esc(qText)}</span></span>`;
+  track.innerHTML = seg + seg;
+}
+
 function renderQuotaBadge(used, limit) {
-  const badges = document.querySelectorAll('.req-quota-badge');
-  if (!badges.length) return;
+  const pill = $('dynQuotaPill');
   const st = window.__userStatus;
   const isPaidUnlim = st === 'lifetime' || st === 'admin' || (st === 'monthly' && used != null && limit == null);
   const unlimited = isPaidUnlim || limit === Infinity;
   let text = 'Request -/-';
-  let cls = 'req-quota-badge text-[8px] font-mono font-bold px-1.5 py-0.5 rounded border ';
+  let cls = 'text-[9px] font-mono font-extrabold px-2 py-0.5 rounded-md border shrink-0 ';
   if (unlimited) {
     window.__lastQuota = { used: 0, limit: null };
     text = 'Request ∞';
@@ -945,10 +979,11 @@ function renderQuotaBadge(used, limit) {
   } else {
     cls += 'border-panelborder bg-darkbg text-gray-300';
   }
-  badges.forEach(el => {
-    el.textContent = text;
-    el.className = cls;
-  });
+  if (pill) {
+    pill.textContent = text;
+    pill.className = cls;
+  }
+  updateDynamicTicker(window.__lastTimerText || '');
 }
 
 function syncQuotaAfterGenerate(j) {
@@ -1041,8 +1076,13 @@ function startStatusTimer(data) {
     if (h > 0) parts.push(`${h}h`);
     if (d === 0 && m > 0) parts.push(`${m}m`);
     if (d === 0 && h === 0) parts.push(`${s}s`);
-    elTimer.textContent = parts.join(' ') + ' left';
+    const txtLeft = parts.join(' ') + ' left';
+    elTimer.textContent = txtLeft;
     elTimer.className = 'text-yellow-400';
+    if (window.__lastTimerText !== txtLeft) {
+      window.__lastTimerText = txtLeft;
+      updateDynamicTicker(txtLeft);
+    }
   };
   tick();
   statusInterval = setInterval(tick, 1000);
