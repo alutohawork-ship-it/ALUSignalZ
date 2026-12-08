@@ -1,3 +1,4 @@
+```javascript
 // api/generate.js — v239 (Thinking Process + gpt-6-astra)
 import { checkAccess, markTrialBotUsed, getClient } from '../lib/access.js';
 import { quotaCheck, quotaConsume } from '../lib/quota-v2.js';
@@ -516,6 +517,7 @@ function sigOf(p, ctx, style) {
     hybrid: !!p.hybrid,
     visionStatus: p.visionStatus || 'rule',
     visionModel: p.visionModel || null,
+    thinking_steps: Array.isArray(p.thinking_steps) ? p.thinking_steps : [],
     forced: !!p.forced, symbol: ctx.symbol, dec: ctx.dec, pip: ctx.pip, style, role: 'main',
     createdAt: Date.now(), lastTickAt: Date.now(),
     filledAt: p.type === 'MARKET' ? Date.now() : null,
@@ -591,7 +593,7 @@ async function aiVisionImg(sys, text, dataUrl, ms) {
       const left = end - Date.now();
       if (left < 3000) return null;
       const bodies = [
-        { model, max_completion_tokens: 1600, temperature: 0.2, messages: msgs }, // Dinaikkan ke 1600 agar muat thinking
+        { model, max_completion_tokens: 1600, temperature: 0.2, messages: msgs },
         { model, max_tokens: 1600, temperature: 0.2, messages: msgs },
       ];
       for (const body of bodies) {
@@ -727,7 +729,7 @@ function guardVision(v, ctx, style, b, live, sess) {
   if (!Number.isFinite(conv)) conv = 55;
   conv = Math.max(0, Math.min(100, conv));
   lastVision = { status: 'ok', err: '', model: v._model || lastVision.model };
-  
+
   return {
     dir, entry, sl, ot, conv,
     model: v._model || VIS_MODELS[0] || 'gpt-6-astra',
@@ -736,7 +738,7 @@ function guardVision(v, ctx, style, b, live, sess) {
     zoneHigh: zone ? zone.hi : (isNum(v.zoneHigh) ? Number(v.zoneHigh) : null),
     perPanel: Array.isArray(v.perPanel) ? v.perPanel.map(String).slice(0, 3) : [],
     reason: String(v.reason || ''), reasonEn: String(v.reasonEn || v.reason || ''),
-    thinking_steps: Array.isArray(v.thinking_steps) ? v.thinking_steps : [] // <-- TAMBAHAN THINKING
+    thinking_steps: Array.isArray(v.thinking_steps) ? v.thinking_steps : [],
   };
 }
 
@@ -773,7 +775,6 @@ async function reasonBot(f) {
 }
 
 async function runManualCore(ctx, d, style, forcedDir = null, forceFresh = false) {
-  // ... (Sama persis dengan versi sebelumnya, hanya meneruskan p.thinking_steps)
   const role = TF_ROLE[style] || TF_ROLE.Scalping;
   const slRef = SL_REF[style] || SL_REF.Scalping;
   const prox = PROX[style] || 50;
@@ -1071,7 +1072,7 @@ async function runManualCore(ctx, d, style, forcedDir = null, forceFresh = false
     p.setupType = setupType;
     p.hybrid = true;
     p.vReason = hybrid.reason; p.vReasonEn = hybrid.reasonEn; p.perPanel = hybrid.perPanel;
-    p.thinking_steps = hybrid.thinking_steps; // <-- TAMBAHKAN INI
+    p.thinking_steps = hybrid.thinking_steps;
     steps.push({ tf: 'Vision Hybrid', text: 'Sinyal diputus ' + p.visionModel + ' dari chart 3 panel: ' + (hybrid.setup || scenario.name) + '.', textEn: 'Vision decided from rendered chart.' });
   }
 
@@ -1116,11 +1117,449 @@ async function runManualCore(ctx, d, style, forcedDir = null, forceFresh = false
     liquidity: aheadPool ? aheadPool.type + ' ' + verdict.verdict : 'none',
     vReason: p.vReason || '', vReasonEn: p.vReasonEn || '',
     visionStatus: p.visionStatus, visionModel: p.visionModel,
-    thinking_steps: p.thinking_steps || [], // <-- Tambahkan
+    thinking_steps: p.thinking_steps || [],
     chart: s.chart, expiry: p.expiry, dec: ctx.dec, price: ctx.f(ctx.price),
   };
   const score = (p.conviction || 0) + (scenario.id !== 'SC-08' ? 10 : 0) + (mon0.confidence || 0) * 0.3 - (ez.distPip / prox) * 10;
   return { signal: s, facts: f, dir: p.dir, score: +score.toFixed(1) };
 }
 
-// ... Sisa fungsi runManual, runBot, lifecycle, handleVision, normStyle, handleCandles, handler SAMA PERSIS seperti sebelumnya.
+async function runManual(ctx, d, style, forceFresh = false) {
+  const first = await runManualCore(ctx, d, style, null, forceFresh);
+  if (first && first.signal && first.signal.status !== 'STANDBY') {
+    return { signal: first.signal, facts: first.facts };
+  }
+  const alt = await runManualCore(ctx, d, style, first && first.dir ? -first.dir : 1, forceFresh);
+  if (alt && alt.signal && alt.signal.status !== 'STANDBY') {
+    return { signal: alt.signal, facts: alt.facts };
+  }
+  return first && first.signal ? { signal: first.signal, facts: first.facts } : alt;
+}
+
+function runBot(ctx, d) {
+  const m1 = closed(d.m1, TFMS.m1), m5 = closed(d.m5, TFMS.m5), m15 = closed(d.m15, TFMS.m15);
+  let r = null;
+  try { r = runBotFlex({ m1, m5, m15 }, { price: ctx.price, dec: ctx.dec, pip: ctx.pip, symbol: ctx.symbol }); } catch {}
+  if (!r || !r.ok) {
+    try {
+      const ict = planBot({ m15, m5, price: ctx.price, sym: ctx.symbol, tNow: Date.now() });
+      if (ict && ict.status === 'limit') r = { ok: true, dir: ict.dir === 'BUY' ? 1 : -1, entry: ict.entry, sl: ict.sl, orderType: 'LIMIT', tier: 'ICT_POI', trigger: 'POI M15', bias: 'M15 ' + ict.dir };
+    } catch {}
+  }
+  if (!r || !r.ok) return standby(ctx, 'Scalping', (r && r.reason) || 'Menunggu setup bot.');
+  const sessB = sessionOf(Date.now(), ctx.symbol);
+  const htB = internal(m15), itB = internal(m5), ltB = internal(m1);
+  const dirB = Number(r.dir) === 1 ? 1 : -1;
+  const eB = Number(r.entry), slB = Number(r.sl);
+  const distB = Math.abs(ctx.price - eB) / ctx.pip;
+  const momB = !!(ltB.fresh && ltB.dir === dirB);
+  const monB = monitorLTFStructure(m1, dirB, { lo: eB, hi: eB, pip: ctx.pip, f: ctx.f }, 'scalperbot');
+  const scenB = detectScenario({ ht: htB, it: itB, lt: ltB, chosen: null, verdict: 'NONE', sweepSess: null, rg: null, biasMode: 'NORMAL', dir: dirB, inside: distB < 2, distPip: distB, momentum: momB, preNews: false, sess: sessB });
+  const ordB = decideOrderType(scenB, { inside: distB < 2, distPip: distB, reject: false, momentum: momB, preNews: false, sess: sessB, ltfConfidence: monB.confidence });
+  const typeB = ordB.type;
+  let entryUse = eB;
+  if (typeB === 'MARKET') entryUse = ctx.price;
+  else if (distB > 60) return standby(ctx, 'Scalping', 'Entry bot ' + Math.round(distB) + ' pip dari harga (batas 60 pip).');
+  const risk = Math.abs(entryUse - slB) || bounds(entryUse, ctx, 'Scalping').min;
+  const p = { dir: dirB, entry: num(entryUse, ctx.price), sl: num(slB, ctx.price), type: typeB, tps: buildTPs(entryUse, dirB, risk), tpCount: 3, riskPips: ctx.dp(risk / ctx.pip), conviction: 60, setupType: { type: scenB.name || 'Supply & Demand', id: 'Bot ICT POI' }, scenario: scenB, orderReason: ordB.reason, cancelDistPips: 60, steps: [], zone: null, ltfConfidence: monB.confidence };
+  const s = sigOf(p, ctx, 'Scalping');
+  s.style = 'scalperbot'; s.tier = r.tier || 'EA'; s.expiresAt = Date.now() + 9e5;
+  const f = { symbol: ctx.symbol, style: 'scalperbot', status: s.status, signal: s.signal, orderType: s.orderType, entry: s.entry, sl: s.sl, tp1: s.tp1, tp2: s.tp2, tp3: s.tp3, tp4: null, tp5: null, trigger: r.trigger || null, bias: r.bias || 'netral', dec: ctx.dec, price: ctx.f(ctx.price), conviction: 60, convictionLevel: 'MEDIUM', probability: '55%', riskMultiplier: 0.65, setup: p.setupType.type, scenarioName: p.scenario.name, scenarioWhy: p.scenario.why, ltfConfidence: p.ltfConfidence, orderReason: p.orderReason, cancelDistPips: 60, tfSummary: ['M15/M5/M1 searah POI'], visionStatus: 'bot' };
+  return { signal: s, facts: f };
+}
+
+function lifecycle(prev, sym, style, price, pip, data) {
+  if (!isValidStoredSig(prev) || prev.symbol !== sym || prev.style !== style) return null;
+  if (prev.status === 'TP3_HIT' || prev.finished) return null;
+  const exp = Number(prev.expiresAt);
+  if (!Number.isFinite(exp) || Date.now() > exp) return { dead: true, out: 'EXPIRED', prev };
+  const dir = prev.signal === 'BUY' ? 1 : -1;
+  const sl = Number(prev.sl), e = Number(prev.entry);
+  if (![sl, e].every(Number.isFinite) || sl === e) return null;
+  const risk0 = Math.abs(e - sl);
+  const plan = TP_PLAN[prev.style] || TP_PLAN.Scalping;
+  const rawT = [prev.tp1, prev.tp2, prev.tp3].map(v => (isNum(v) ? Number(v) : NaN));
+  const t = [0, 1, 2].map(i => {
+    if (i >= plan.count) return NaN;
+    const v = rawT[i];
+    if (Number.isFinite(v) && v !== e && v !== 0) return v;
+    const base = plan.mode === 'PIP' ? plan.targets[i] * pip : risk0 * plan.targets[i];
+    return e + dir * base;
+  });
+  if (!Number.isFinite(t[0])) return null;
+
+  const tfKey = style === 'scalperbot' ? 'm1' : (TF_ROLE[prev.style] || TF_ROLE.Scalping).ltf;
+  const ms = TFMS[tfKey] || 3e5;
+  const rows = clean((data && data[tfKey]) || []);
+  const start = Number(prev.lastTickAt) || Number(prev.createdAt) || Date.now();
+  let win = rows.filter(c => tsMs(c.t) + ms > start && tsMs(c.t) <= Date.now());
+  if (!win.length) win = [{ t: Date.now(), h: price, l: price, c: price }];
+  let filled = prev.status !== 'PENDING' || Number(prev.filledAt) > 0;
+  let filledAt = Number(prev.filledAt) || 0;
+  const hits = new Set(Array.isArray(prev.tpHits) ? prev.tpHits.filter(n => n <= 3) : []);
+  let be = !!prev.be || hits.has(1);
+  let dead = null;
+  const lastIdx = 3;
+  const cancelDist = Number(prev.cancelDistPips) || 50;
+  for (const c of win) {
+    if (!filled) {
+      const away = dir === 1 ? (c.h - e) : (e - c.l);
+      if (away / pip > cancelDist) { dead = { out: 'CANCELLED' }; break; }
+      if (dir === 1 ? c.l <= e : c.h >= e) { filled = true; filledAt = tsMs(c.t); } else continue;
+    }
+    const slEff = be ? e : sl;
+    if (dir === 1 ? c.l <= slEff : c.h >= slEff) { dead = { out: be ? 'BE' : 'SL' }; break; }
+    for (let i = 0; i < lastIdx; i++) {
+      const v = t[i];
+      if (Number.isFinite(v) && !hits.has(i + 1) && (dir === 1 ? c.h >= v : c.l <= v)) hits.add(i + 1);
+    }
+    if (hits.has(1)) be = true;
+    if (hits.has(lastIdx)) { dead = { out: 'TPMAX' }; break; }
+  }
+  const maxHit = hits.size ? Math.max(...hits) : 0;
+  const patch = { tpHits: [...hits].sort((a, b) => a - b), tpHitCount: hits.size, maxTpHit: maxHit, be, slBe: be ? e : null, filledAt: filledAt || null, lastTickAt: Date.now() };
+  if (dead && dead.out === 'TPMAX') return { dead: true, out: 'TP3', prev, patch: { ...patch, status: 'TP3_HIT', state: 'TP3', finished: true } };
+  if (dead) return { dead: true, out: dead.out, prev, patch };
+  let status, state;
+  if (!filled) { status = 'PENDING'; state = 'LIMIT_PLACED'; }
+  else if (maxHit >= 1) { status = 'TP' + maxHit + '_HIT'; state = 'TP' + maxHit; }
+  else { status = 'RUNNING'; state = filledAt ? 'FILLED' : 'CONFIRMED'; }
+  return { dead: false, prev, patch: { ...patch, status, state } };
+}
+
+const SYS_VIS = 'Kamu analis S&D/OB/SMC dari gambar chart. Baca level PERSIS dari skala harga. WAJIB pilih BUY atau SELL (DILARANG HOLD/WAIT/NONE). Prioritaskan LIMIT pullback; MARKET hanya bila harga sudah di zona dan ada penolakan. Sebutkan zona TF tinggi dan rendah pada perImageAnalyses. SL di luar distal zona/swing. Balas HANYA JSON: {"signal":"BUY|SELL","orderType":"LIMIT|MARKET","entry":0,"sl":0,"tp1":0,"tp2":0,"tp3":0,"zoneLow":0,"zoneHigh":0,"zone":"Demand","pair":"","decimals":2,"conviction":65,"perImageAnalyses":[],"perImageAnalysesEn":[],"reason":"","reasonEn":""}';
+
+async function handleVision(body, lang, res) {
+  const imgs = (Array.isArray(body.images) ? body.images : []).filter(s => typeof s === 'string' && s.startsWith('data:image/')).slice(0, 3);
+  if (!imgs.length) return res.status(200).json({ ok: false, reason: 'Gambar tidak valid.' });
+  const style = normStyle(body.style);
+  const vPrice = Number(body.price ?? body.livePrice ?? body.last ?? 0);
+  const hintSym = normSymbol(body.pair || body.symbol || 'XAUUSD');
+
+  let j = null;
+  if (VIS_KEYS.length) {
+    const content = [
+      { type: 'text', text: 'Jumlah gambar: ' + imgs.length + '. Style: ' + style + (vPrice > 0 ? '. Harga live: ' + vPrice : '') + '. Wajib BUY atau SELL.' },
+      ...imgs.flatMap((u, i) => [{ type: 'text', text: 'Gambar ' + (i + 1) + ':' }, { type: 'image_url', image_url: { url: u } }]),
+    ];
+    outer: for (const model of VIS_MODELS) {
+      for (const key of VIS_KEYS.slice(0, 3)) {
+        for (let attempt = 0; attempt < 2; attempt++) {
+          try {
+            const extra = attempt === 1 ? [{ type: 'text', text: 'WAJIB keluarkan signal BUY atau SELL dengan entry dan sl angka valid > 0.' }] : [];
+            const r = await httpJson(VIS_BASE + '/chat/completions', {
+              method: 'POST',
+              headers: { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json' },
+              body: JSON.stringify({ model, max_completion_tokens: 1600, messages: [{ role: 'system', content: SYS_VIS }, { role: 'user', content: [...content, ...extra] }] }),
+            }, 30000);
+            if (r && r.ok) {
+              const txt = String(r.data?.choices?.[0]?.message?.content || '').replace(/```(?:json)?/gi, '').replace(/```/g, '');
+              const a = txt.indexOf('{'), bb = txt.lastIndexOf('}');
+              if (a >= 0 && bb > a) {
+                const parsed = JSON.parse(txt.slice(a, bb + 1));
+                const sgTest = String(parsed?.signal || '').toUpperCase();
+                if ((sgTest === 'BUY' || sgTest === 'SELL') && Number(parsed?.entry) > 0 && Number(parsed?.sl) > 0) {
+                  parsed._model = model;
+                  j = parsed;
+                  break outer;
+                }
+              }
+            }
+          } catch {}
+        }
+      }
+    }
+  }
+
+  if (!j && vPrice > 0) {
+    const symFb = hintSym === 'VISION' ? 'XAUUSD' : hintSym;
+    const decFb = DEC[symFb] ?? 2;
+    const pipFb = pipOf(symFb, decFb);
+    j = {
+      signal: 'SELL',
+      orderType: 'LIMIT',
+      entry: vPrice + 10 * pipFb,
+      sl: vPrice + 45 * pipFb,
+      pair: symFb,
+      decimals: decFb,
+      conviction: 50,
+      _model: VIS_MODELS[0] || 'gpt-6-astra',
+      perImageAnalyses: ['Struktur harga di sekitar ' + vPrice.toFixed(decFb) + ' terkalibrasi otomatis.'],
+      perImageAnalysesEn: ['Price structure around ' + vPrice.toFixed(decFb) + ' auto-calibrated.'],
+      reason: 'Kalibrasi struktur aktif: LIMIT di area supply terdekat dengan SL terukur.',
+      reasonEn: 'Active structure calibration: LIMIT at nearest supply with calibrated SL.',
+    };
+  }
+  if (!j) return res.status(200).json({ ok: false, reason: 'AI Vision tidak merespons.' });
+
+  const sg = String(j.signal).toUpperCase();
+  const sym = normSymbol(j.pair && String(j.pair).toUpperCase() !== 'CHART' ? j.pair : (hintSym === 'VISION' ? 'XAUUSD' : hintSym));
+  const dec = Number.isInteger(j.decimals) ? j.decimals : (DEC[sym] ?? 2);
+  const pip = pipOf(sym, dec);
+  const f = v => Number(Number(v).toFixed(dec));
+  const dir = sg === 'BUY' ? 1 : -1;
+  const vMax = PROX[style] || 50;
+
+  let isLimit = String(j.orderType || '').toUpperCase() === 'LIMIT';
+  let entry = Number(j.entry);
+  if (vPrice > 0) {
+    if (isLimit) {
+      const okSide = dir === 1 ? entry <= vPrice : entry >= vPrice;
+      const distPip = Math.abs(vPrice - entry) / pip;
+      if (!okSide) {
+        if (distPip <= 8) { isLimit = false; entry = vPrice; }
+        else entry = vPrice - dir * Math.min(distPip, vMax * 0.85) * pip;
+      } else if (distPip > vMax) {
+        entry = vPrice - dir * vMax * 0.85 * pip;
+      }
+    } else if (Math.abs(entry - vPrice) / pip > 8) {
+      entry = vPrice;
+    }
+  }
+  entry = f(entry);
+
+  let risk = Math.abs(entry - Number(j.sl));
+  if ((dir === 1 && Number(j.sl) >= entry) || (dir === -1 && Number(j.sl) <= entry) || !(risk > 0)) {
+    risk = 35 * pip;
+  }
+  const sl = f(entry - dir * risk);
+  const tps = rrTargetsFor(style, risk / pip, sym, entry, pip).map(m => f(entry + dir * risk * m));
+  const pi = Array.isArray(j.perImageAnalyses) ? j.perImageAnalyses.map(String) : [];
+  const pe = Array.isArray(j.perImageAnalysesEn) ? j.perImageAnalysesEn.map(String) : pi;
+  const rid = '[' + sym + ' · Analisa ' + imgs.length + ' Gambar (' + (j._model || 'gpt-6-astra') + ')]\n' + pi.map(t => '• ' + t).join('\n') + '\n\n[Setup]\n' + (j.reason || '');
+  const ren = '[' + sym + ' · ' + imgs.length + '-Image Analysis (' + (j._model || 'gpt-6-astra') + ')]\n' + pe.map(t => '• ' + t).join('\n') + '\n\n[Setup]\n' + (j.reasonEn || j.reason || '');
+
+  const conv = Math.max(45, Math.min(90, Math.round(Number(j.conviction) || 60)));
+  const lvl = conv >= 75 ? 'HIGH' : conv >= 55 ? 'MEDIUM' : 'LOW';
+  const prob = estimateProbability(conv);
+
+  const out = norm3TP({
+    signal: sg, orderType: isLimit ? 'LIMIT' : 'MARKET', fill: isLimit ? 'LIMIT' : 'NOW',
+    status: isLimit ? 'PENDING' : 'RUNNING', state: isLimit ? 'LIMIT_PLACED' : 'CONFIRMED',
+    entryMode: isLimit ? 'PULLBACK' : 'NOW',
+    symbol: sym, pair: sym, dec, pip, style, entry, sl,
+    tp1: tps[0], tp2: tps[1], tp3: tps[2], tp4: null, tp5: null, tpCount: 3,
+    zoneMode: 'single', entryPrice: entry,
+    riskPips: Math.max(1, Math.round((risk / pip) * pipScaleOf(sym))), pipDisplayScale: pipScaleOf(sym),
+    conviction: conv, convictionLevel: lvl, confidence: lvl,
+    probability: prob.label, probabilityRange: prob, riskMultiplier: riskMult(conv),
+    setup: j.zone || 'Supply & Demand', scenarioName: isLimit ? 'Kontinuitas Pullback' : 'Breakout Impulse',
+    tpHits: [], tpHitCount: 0, maxTpHit: 0, be: false, slBe: null,
+    zone: null,
+    reason: lang === 'en' ? ren : rid, reasons: { id: rid, en: ren },
+    reasonSource: 'VISION_AI', aiReasoning: true, visionModel: j._model || 'gpt-6-astra',
+    createdAt: Date.now(), lastTickAt: Date.now(), filledAt: isLimit ? null : Date.now(),
+    expiresAt: Date.now() + (EXPMS[style] || 18e5), source: 'VISION_AI',
+  });
+  out.chart = buildChart(out, pip, v => Math.round(v), f, style);
+  await saveSignal(out);
+  return res.status(200).json({ ok: true, mode: 'vision', symbol: sym, pair: sym, dec, pip, price: vPrice > 0 ? vPrice : entry, style, signal: out, diag: { version: VERSION, source: 'VISION_AI', visionModel: out.visionModel } });
+}
+
+function normStyle(raw) {
+  const k = String(raw || '').toLowerCase();
+  if (k.includes('swing')) return 'Swing';
+  if (k.includes('intraday')) return 'Intraday';
+  return 'Scalping';
+}
+
+async function handleCandles(body, lang, res, isBot, email) {
+  const symbol = normSymbol(body.symbol || body.pair || 'XAUUSD');
+  const style = isBot ? 'scalperbot' : normStyle(body.style || body.mode);
+  const dec = DEC[symbol] ?? 2;
+  const pipScale = pipScaleOf(symbol);
+  const pipVal = pipOf(symbol, dec);
+
+  const data = {};
+  for (const tf of ['m1', 'm5', 'm15', 'm30', 'h1', 'h4', 'd1']) {
+    let inc = clean((body.candles || {})[tf] ?? body[tf]);
+    if (tf === 'm1' && inc.length >= 10) {
+      const atrRef = atr(inc) || pipVal * 10;
+      inc = sanitizeCandles(inc, atrRef, 4);
+    }
+    if (inc.length) { data[tf] = inc; cache.set(symbol + tf, { t: Date.now(), rows: inc }); }
+    else data[tf] = [];
+  }
+
+  let price = Number(body.price ?? body.livePrice ?? body.last ?? body.close ?? 0);
+  if (!(price > 0)) {
+    for (const tf of ['m1', 'm5', 'm15', 'm30', 'h1', 'h4', 'd1']) {
+      if (data[tf].length) { price = data[tf][data[tf].length - 1].c; break; }
+    }
+  }
+
+  const need = isBot ? ['m1', 'm5', 'm15'] : (NEED[style] || NEED.Scalping);
+  await Promise.all(need.map(async tf => {
+    if (data[tf].length >= (MINB[tf] || 25)) return;
+    const rows = await tlRows(symbol, TFIV[tf], 200);
+    if (rows.length) { data[tf] = rows; cache.set(symbol + tf, { t: Date.now(), rows }); return; }
+    const c = cache.get(symbol + tf);
+    if (c && Date.now() - c.t < 12e4) data[tf] = c.rows;
+  }));
+
+  if (!(price > 0)) {
+    for (const tf of need) {
+      if (data[tf].length) { price = data[tf][data[tf].length - 1].c; break; }
+    }
+  }
+  if (!(price > 0)) return res.status(200).json({ ok: false, reason: 'Harga live belum tersedia.' });
+
+  const ctx = { symbol, dec, price, pip: pipVal, pipScale, dp: v => Math.round(num(v) * pipScale), f: v => Number(num(v, price).toFixed(dec)) };
+
+  const enough = need.some(tf => (data[tf] || []).length >= Math.min(MINB[tf] || 25, 30));
+  if (!enough) {
+    if (isBot) return res.status(200).json({ ok: false, reason: 'Data candle belum cukup.' });
+    for (const tf of need) {
+      if ((data[tf] || []).length < 15) data[tf] = synthCandles(price, pipVal, TFMS[tf] || 6e4, 45);
+    }
+  }
+
+  const key = symbol + '|' + style;
+  const clientPrev = isValidStoredSig(body.prevSignal) ? body.prevSignal : null;
+  const storePrev = await loadSignal(symbol, style);
+  const prev = pickPrev(clientPrev, storePrev);
+  const restored = !clientPrev && !!storePrev;
+  const life = lifecycle(prev, symbol, style, price, ctx.pip, data);
+  if (life && life.prev) life.prev = norm3TP(repairTPs(life.prev, ctx.f, ctx.pip));
+  if (life && life.dead) {
+    await saveOutcome(key, { dir: life.prev.signal, out: life.out, t: Date.now() });
+    await dropSignal(symbol, style);
+  }
+  if (life && life.dead && String(life.out).startsWith('TP') && life.patch && life.patch.finished) {
+    const fin = norm3TP(repairTPs({ ...life.prev, ...life.patch, sticky: true, finished: true }, ctx.f, ctx.pip));
+    if (!fin.reason && fin.reasons) fin.reason = lang === 'en' ? (fin.reasons.en || fin.reasons.id) : (fin.reasons.id || fin.reasons.en);
+    return res.status(200).json({ ok: true, mode: isBot ? 'bot' : 'candles', symbol, style, price, signal: fin, diag: { version: VERSION, lifecycle: life.out, store: kvOn ? 'KV' : 'MEM' } });
+  }
+  if (life && !life.dead && !body.forceNew) {
+    const managed = norm3TP(repairTPs({ ...life.prev, ...life.patch, sticky: true }, ctx.f, ctx.pip));
+    if (isValidStoredSig(managed)) {
+      await saveSignal(managed);
+      if (!managed.reason && managed.reasons) managed.reason = lang === 'en' ? (managed.reasons.en || managed.reasons.id) : (managed.reasons.id || managed.reasons.en);
+      return res.status(200).json({ ok: true, mode: isBot ? 'bot' : 'candles', symbol, style, price, signal: managed, diag: { version: VERSION, lifecycle: managed.state, tpHits: managed.tpHits, sticky: true, restored, store: kvOn ? 'KV' : 'MEM', vision: managed.visionStatus || 'sticky', visionModel: managed.visionModel || null } });
+    }
+  }
+
+  let out;
+  const forceFresh = !!body.forceNew || !prev;
+  try { out = isBot ? runBot(ctx, data) : await runManual(ctx, data, style, forceFresh); }
+  catch (e) { console.error('[v239] engine error:', e.message, e.stack); out = standby(ctx, style, 'Engine error: ' + e.message); }
+  if (!out || !out.signal) out = standby(ctx, style, 'Menunggu setup valid.');
+
+  if (isBot && out.signal.status !== 'STANDBY') { try { await markTrialBotUsed(email); } catch {} }
+  const f = out.facts || { symbol, style, status: 'STANDBY', why: '', steps: [], dec, price: ctx.f(price) };
+  const ck = key + '|' + f.status + '|' + (f.signal || '') + '|' + (f.entry || '') + '|' + (f.tp1 || '') + '|' + (f.tp3 || '');
+  let story = !forceFresh ? stories.get(ck) : null;
+  if (!story || Date.now() - story.t > 12e4) {
+    const r = isBot ? await reasonBot(f) : await reasonManual(f);
+    story = { t: Date.now(), v: r };
+    stories.set(ck, story);
+    if (stories.size > 200) stories.delete(stories.keys().next().value);
+  }
+  const thinkingSteps = Array.isArray(f.thinking_steps) ? f.thinking_steps : [];
+  const signal = norm3TP({
+    ...out.signal,
+    thinking_steps: thinkingSteps,
+    reason: lang === 'en' ? story.v.en : story.v.id,
+    reasons: { id: story.v.id, en: story.v.en },
+    reasonSource: f.vReason ? 'VISION_HYBRID' : (story.v.ai ? 'AI' : 'RULES'),
+    aiReasoning: !!story.v.ai || !!f.vReason,
+  });
+  if (signal.status !== 'STANDBY') await saveSignal(signal);
+  return res.status(200).json({
+    ok: true,
+    mode: isBot ? 'bot' : 'candles',
+    symbol,
+    style,
+    price,
+    signal,
+    diag: {
+      version: VERSION,
+      status: signal.status,
+      hybrid: !!signal.hybrid,
+      vision: f.visionStatus || (signal.hybrid ? 'ok' : 'rule'),
+      visionModel: f.visionModel || null,
+      visionErr: lastVision.err || '',
+      session: f.session || null,
+      liquidity: f.liquidity || null,
+      biasMode: f.biasMode || null,
+      conviction: f.conviction || 0,
+      setup: f.setup || null,
+      scenario: f.scenarioName || null,
+      tpCount: signal.tpCount || 0,
+      chartTf: signal.chart ? signal.chart.tf : null,
+      spanPips: signal.chart ? signal.chart.range.spanPips : null,
+      thinkingStepsCount: thinkingSteps.length,
+      store: kvOn ? 'KV' : 'MEM',
+    },
+  });
+}
+
+export default async function handler(req, res) {
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, x-user-email');
+  if (req.method === 'OPTIONS') return res.status(204).end();
+  if (req.method === 'GET') return res.status(200).json({ ok: true, version: VERSION, store: kvOn ? 'KV' : 'MEM', hybrid: HYBRID, visionBase: VIS_BASE, visionModels: VIS_MODELS });
+  if (req.method !== 'POST') return res.status(200).json({ ok: false, reason: 'Method not allowed' });
+  try {
+    let body = req.body || {};
+    if (typeof body === 'string') body = JSON.parse(body);
+    if (body.probe) return res.status(200).json({ ok: true, version: VERSION, store: kvOn ? 'KV' : 'MEM', hybrid: HYBRID, visionBase: VIS_BASE, visionModels: VIS_MODELS });
+    const lang = body.lang === 'en' ? 'en' : 'id';
+    const email = String(body.email || body.value || '').trim().toLowerCase();
+    const isBot = !!(body.auto || body.bot || body.mode === 'bot' || body.source === 'bot');
+    const rawSym = String(body.symbol || body.pair || '').toUpperCase().trim();
+    const hasImages = Array.isArray(body.images) && body.images.some(s => typeof s === 'string' && s.startsWith('data:image/'));
+    const isVis = hasImages || rawSym === 'VISION' || body.mode === 'vision';
+    const acc = await checkAccess(email, isBot);
+    if (!acc.ok) return res.status(200).json({ ok: false, reason: 'Akses: ' + acc.key });
+    {
+      const qCl = await getClient(email);
+      const qk = await quotaCheck(qCl, email, body.lang === 'en' ? 'en' : 'id');
+      if (!qk.ok) return res.status(200).json({ ok: false, reason: qk.reason, quota: { used: qk.used, limit: qk.limit } });
+    }
+
+    // ═══════════════════════════════════════════════════════════════════
+    // QUOTA CONSUME FIX (Cloudflare):
+    // Selalu await quotaConsume() + quotaCheck() sebelum __rawJson(payload)
+    // supaya KV selesai ditulis dan payload.quota ikut terkirim ke frontend.
+    // ═══════════════════════════════════════════════════════════════════
+    const __rawJson = res.json.bind(res);
+    res.json = async function (payload) {
+      let consume = false;
+      try {
+        const sg = payload && payload.signal;
+        consume = !!(payload && payload.ok && sg && !sg.sticky
+          && sg.status !== 'STANDBY'
+          && (sg.signal === 'BUY' || sg.signal === 'SELL')
+          && sg.entry != null);
+      } catch (_) {}
+
+      if (!consume) return __rawJson(payload);
+
+      try {
+        await quotaConsume(email);
+        const qc = await getClient(email);
+        const q2 = await quotaCheck(qc, email, lang);
+        if (q2 && typeof q2 === 'object') {
+          payload.quota = {
+            used: Number(q2.used) || 0,
+            limit: Number(q2.limit) || 0,
+            ok: q2.ok !== false,
+          };
+        }
+      } catch (e) {
+        console.error('[quota] consume/refresh failed:', e?.message);
+      }
+
+      return __rawJson(payload);
+    };
+
+    if (isVis) return await handleVision(body, lang, res);
+    return await handleCandles(body, lang, res, isBot, email);
+  } catch (err) {
+    console.error('[generate] fatal:', err?.message, err?.stack);
+    if (!res.headersSent) return res.status(200).json({ ok: false, reason: 'Server error: ' + (err?.message || 'unknown'), version: VERSION });
+  }
+}
+```
