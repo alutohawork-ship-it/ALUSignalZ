@@ -3904,7 +3904,6 @@ async function generateSignal() {
     const btn = $('signalBtn');
     btn.disabled = true;
     setTxt('btnText', T('btnGenBusy'));
-    startThinkingWaiting();
 
     const r = await post('/api/generate', {
       value: email,
@@ -3923,16 +3922,11 @@ async function generateSignal() {
       return alert(errOf(r, 'Analisis vision gagal.'));
     }
     syncQuotaAfterGenerate(r.data);
-    const applyVis = () => {
-      visionTrade = r.data.signal;
-      if (visionTrade && visionTrade.card) {
-        visionTrade.card.reason = cleanReason(visionTrade.card.reason);
-      }
-      refreshCard();
-    };
-    const vSteps = extractThinkingSteps(r.data);
-    if (vSteps.length) playThinkingSteps(vSteps, applyVis);
-    else { stopThinkingInline(); applyVis(); }
+    visionTrade = r.data.signal;
+    if (visionTrade && visionTrade.card) {
+      visionTrade.card.reason = cleanReason(visionTrade.card.reason);
+    }
+    refreshCard();
     return;
   }
 
@@ -3951,7 +3945,6 @@ async function generateSignal() {
 
   btnText.textContent = 'Menganalisa...';
   btn.disabled = true;
-  if (!activeTrade()) startThinkingWaiting();
 
   try {
     const style = $('tradingStyleSelect').value;
@@ -4055,13 +4048,7 @@ async function generateSignal() {
       renderAll();
     };
 
-    const steps = extractThinkingSteps(data);
-    if (steps.length && !activeTrade()) {
-      playThinkingSteps(steps, commitAndRender);
-    } else {
-      stopThinkingInline();
-      commitAndRender();
-    }
+    commitAndRender();
 
   } catch (e) {
     stopThinkingInline();
@@ -4458,5 +4445,194 @@ window.addEventListener('load', async () => {
 <script src="./upgrade-fix.js"></script>
 <script src="./register-fix.js"></script>
 <script src="./popup-ticker.js"></script>
+
+<script>
+/* =========================================================================
+   THINKING CARD CONTROLLER & FETCH INTERCEPTOR (RUNS AFTER ALL *-fix.js)
+   ========================================================================= */
+(function() {
+  if (window.__aluThinkingWired) return;
+  window.__aluThinkingWired = true;
+
+  const escH = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+  let cancelTyping = null;
+
+  function ensureThinkingCard() {
+    let card = document.getElementById('signalThinkingCard');
+    let textEl = document.getElementById('signalThinkingText');
+    const anchor = document.getElementById('activeCard') || document.getElementById('standbyView');
+    const host = anchor ? anchor.parentElement : null;
+
+    if (!card) {
+      card = document.createElement('div');
+      card.id = 'signalThinkingCard';
+      card.className = 'hidden bg-[#0a0c10] border border-purple-500/40 rounded-xl p-3 shadow-lg shrink-0';
+      card.innerHTML = `
+        <div class="flex items-center gap-2 border-b border-gray-800 pb-2 mb-2">
+          <i class="fa-solid fa-brain text-purple-400 text-[10px] animate-pulse"></i>
+          <span class="text-[10px] font-extrabold text-purple-400 tracking-wider">AI SEDANG BERPIKIR</span>
+          <span class="text-[8px] font-mono text-gray-500 ml-auto">GPT-6-Astra</span>
+        </div>
+        <div id="signalThinkingText" class="text-[10px] font-mono text-gray-300 leading-relaxed whitespace-pre-wrap max-h-48 overflow-y-auto"></div>
+      `;
+    }
+    if (host && card.parentElement !== host) {
+      host.insertBefore(card, anchor);
+    }
+    textEl = document.getElementById('signalThinkingText');
+    return { card, textEl };
+  }
+
+  function hideOldHourglass() {
+    const ov = document.getElementById('validationOverlay');
+    if (ov) { ov.classList.add('hidden'); ov.classList.remove('active'); }
+  }
+
+  function showWaitingThinking() {
+    if (cancelTyping) { cancelTyping(); cancelTyping = null; }
+    hideOldHourglass();
+    const { card, textEl } = ensureThinkingCard();
+    if (!card || !textEl) return;
+
+    const sv = document.getElementById('standbyView');
+    const ac = document.getElementById('activeCard');
+    if (sv) sv.classList.add('hidden');
+    if (ac) ac.classList.add('hidden');
+    card.classList.remove('hidden');
+
+    const intro = 'Hallo Boss ayo kita cari profit.\n\nMenganalisa struktur market dari HTF ke LTF & memindai zona likuiditas...';
+    let i = 0, alive = true;
+    cancelTyping = () => { alive = false; };
+    textEl.innerHTML = '<span class="ai-cursor"></span>';
+
+    (function tick() {
+      if (!alive) return;
+      if (i < intro.length) {
+        i++;
+        textEl.innerHTML = escH(intro.slice(0, i)) + '<span class="ai-cursor"></span>';
+        textEl.scrollTop = textEl.scrollHeight;
+        setTimeout(tick, 16);
+      }
+    })();
+  }
+
+  function hideThinking() {
+    if (cancelTyping) { cancelTyping(); cancelTyping = null; }
+    const card = document.getElementById('signalThinkingCard');
+    if (card) card.classList.add('hidden');
+  }
+
+  function playSteps(steps) {
+    return new Promise(resolve => {
+      if (cancelTyping) { cancelTyping(); cancelTyping = null; }
+      hideOldHourglass();
+      const { card, textEl } = ensureThinkingCard();
+      if (!card || !textEl) return resolve();
+
+      const sv = document.getElementById('standbyView');
+      const ac = document.getElementById('activeCard');
+      if (sv) sv.classList.add('hidden');
+      if (ac) ac.classList.add('hidden');
+      card.classList.remove('hidden');
+
+      let alive = true;
+      cancelTyping = () => { alive = false; resolve(); };
+      let cur = '', idx = 0;
+
+      function nextStep() {
+        if (!alive) return;
+        if (idx >= steps.length) {
+          setTimeout(() => {
+            if (!alive) return;
+            card.classList.add('hidden');
+            resolve();
+          }, 500);
+          return;
+        }
+        const line = String(steps[idx] ?? '') + '\n\n';
+        let c = 0;
+        function typeChar() {
+          if (!alive) return;
+          if (c < line.length) {
+            cur += line[c++];
+            textEl.innerHTML = escH(cur) + '<span class="ai-cursor"></span>';
+            textEl.scrollTop = textEl.scrollHeight;
+            setTimeout(typeChar, 12);
+          } else {
+            idx++;
+            setTimeout(nextStep, 200);
+          }
+        }
+        typeChar();
+      }
+      nextStep();
+    });
+  }
+
+  function getStepsFromResponse(data) {
+    if (!data || typeof data !== 'object') return [];
+    if (data.facts && Array.isArray(data.facts.thinking_steps) && data.facts.thinking_steps.length) {
+      return data.facts.thinking_steps;
+    }
+    if (data.signal && Array.isArray(data.signal.thinking_steps) && data.signal.thinking_steps.length) {
+      return data.signal.thinking_steps;
+    }
+    const s = data.signal;
+    if (s && (s.signal === 'BUY' || s.signal === 'SELL')) {
+      const out = ['Hallo Boss ayo kita cari profit.'];
+      if (s.scenarioName) out.push('Struktur & Skenario: ' + s.scenarioName + (s.scenarioWhy ? ' — ' + s.scenarioWhy : ''));
+      if (s.orderReason) out.push('Eksekusi: ' + s.signal + ' ' + (s.orderType === 'MARKET' ? 'NOW' : 'LIMIT') + ' @ ' + s.entry + ' — ' + s.orderReason);
+      if (s.reason) out.push(String(s.reason).slice(0, 350));
+      return out;
+    }
+    return [];
+  }
+
+  // Tangkap klik tombol Analisa Signal sebelum/bersamaan dengan handler dari *-fix.js
+  document.addEventListener('click', e => {
+    const btn = e.target && e.target.closest ? e.target.closest('#signalBtn, #btnAnalyzeSignal') : null;
+    if (!btn) return;
+    const ac = document.getElementById('activeCard');
+    const hasOpen = ac && !ac.classList.contains('hidden');
+    if (!hasOpen) showWaitingThinking();
+  }, true);
+
+  // Intercept semua fetch ke /api/generate (baik dari index.html maupun signalz-engine-fix.js)
+  const prevFetch = window.fetch.bind(window);
+  window.fetch = async function(...args) {
+    const url = typeof args[0] === 'string' ? args[0] : (args[0] && args[0].url) || '';
+    const isGen = typeof url === 'string' && url.includes('/api/generate');
+    let isBotReq = false;
+    try {
+      const bodyStr = args[1] && typeof args[1].body === 'string' ? args[1].body : '';
+      if (bodyStr && (bodyStr.includes('"auto":true') || bodyStr.includes('"source":"bot"'))) isBotReq = true;
+    } catch (_) {}
+
+    const response = await prevFetch(...args);
+    if (!isGen || isBotReq) return response;
+
+    try {
+      const clone = response.clone();
+      const data = await clone.json();
+      const isSticky = !!(data && data.signal && data.signal.sticky);
+      const isStandby = !data || !data.ok || !data.signal || data.signal.status === 'STANDBY' || data.signal.signal === 'NONE';
+      if (isSticky || isStandby) {
+        hideThinking();
+        return response;
+      }
+      const steps = getStepsFromResponse(data);
+      if (steps.length > 0) {
+        await playSteps(steps);
+      } else {
+        hideThinking();
+      }
+    } catch (_) {
+      hideThinking();
+    }
+    return response;
+  };
+})();
+</script>
+
 </body>
 </html>
