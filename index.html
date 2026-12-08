@@ -1,3 +1,4 @@
+```html
 <!DOCTYPE html>
 <html lang="id" class="dark">
 <head>
@@ -909,6 +910,36 @@ const botLiveTrade = () => { const t = botTrade(); return t && t.status !== 'CLO
 
 function log(msg, type) { console.log(`[${type || 'info'}] ${msg}`); }
 
+function renderQuotaBadge(used, limit) {
+  const elUsage = $('statusUsage')
+               || document.getElementById('quotaBadge')
+               || document.getElementById('requestBadge')
+               || document.getElementById('userQuota');
+  if (!elUsage) return;
+  const elType = $('statusType');
+  if (elType && elType.textContent && elType.textContent !== 'TRIAL') return;
+  elUsage.classList.remove('hidden');
+  const u = Number(used) || 0;
+  const l = Number(limit) || 2;
+  elUsage.textContent = `${u}/${l} req`;
+  elUsage.className = u >= l
+    ? 'text-red-400 border-l border-panelborder pl-1.5 font-bold'
+    : 'text-emerald-400 border-l border-panelborder pl-1.5';
+}
+
+function syncQuotaAfterGenerate(j) {
+  if (j && j.ok && j.quota && j.quota.used != null) {
+    renderQuotaBadge(j.quota.used, j.quota.limit);
+    fetch('/api/user-info', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ value: localStorage.getItem(K.email) || '' })
+    }).then(r => r.json()).then(u => {
+      if (u && u.ok && u.quota) renderQuotaBadge(u.quota.used, u.quota.limit);
+    }).catch(() => {});
+  }
+}
+
 async function fetchUserStatus() {
   const email = localStorage.getItem(K.email);
   if (!email) return;
@@ -942,10 +973,9 @@ function startStatusTimer(data) {
   if (data.status === 'trial') {
     elType.textContent = 'TRIAL';
     elType.className = 'text-yellow-400';
-    elUsage.classList.remove('hidden');
-    const botUsageCount = botTrades().length;
-    elUsage.textContent = `${botUsageCount}/2 req`;
-    elUsage.className = botUsageCount >= 2 ? 'text-red-400 border-l border-panelborder pl-1.5 font-bold' : 'text-emerald-400 border-l border-panelborder pl-1.5';
+    const used = (data.quota && data.quota.used != null) ? data.quota.used : botTrades().length;
+    const limit = (data.quota && data.quota.limit != null) ? data.quota.limit : 2;
+    renderQuotaBadge(used, limit);
   } else if (data.status === 'monthly') {
     elType.textContent = 'MONTHLY';
     elType.className = 'text-emerald-400';
@@ -3633,6 +3663,7 @@ async function generateSignal() {
     btn.disabled = false;
     setTxt('btnText', T('btnGenVision'));
     if (!r.ok || !r.data || !r.data.ok) return alert(errOf(r, 'Analisis vision gagal.'));
+    syncQuotaAfterGenerate(r.data);
     visionTrade = r.data.signal;
     if (visionTrade && visionTrade.card) {
       visionTrade.card.reason = cleanReason(visionTrade.card.reason);
@@ -3691,6 +3722,7 @@ async function generateSignal() {
       return;
     }
 
+    syncQuotaAfterGenerate(data);
     fetchUserStatus();
     const sig = data.signal;
     standbyNote = null;
@@ -4007,6 +4039,7 @@ async function runBotCycle() {
       return;
     }
 
+    syncQuotaAfterGenerate(data);
     let sig = data.signal;
     if (sig && sig.reason) sig.reason = cleanReason(sig.reason);
 
@@ -4149,3 +4182,4 @@ window.addEventListener('load', async () => {
 <script src="./popup-ticker.js"></script>
 </body>
 </html>
+```
