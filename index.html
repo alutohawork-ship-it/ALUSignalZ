@@ -4429,33 +4429,16 @@ window.addEventListener('load', async () => {
 });
 </script>
 
-<script src="./botz-fix.js"></script>
-<script src="./visionz-fix.js"></script>
-<script src="./live-i18n.js"></script>
-<script src="./live-news-fix.js"></script>
-<script src="./live-calendar-fix.js"></script>
-<script src="./markets-fix.js"></script>
-<script src="./chart-markets-fix.js"></script>
-<script src="./chart-tab-fix.js"></script>
-<script src="./chart-indicators-ai.js"></script>
-<script src="./live-map-smc-fix.js"></script>
-<script src="./signalz-engine-fix.js"></script>
-<script src="./bitquote-feed-fix.js"></script>
-<script src="./ui-luxury-fix.js"></script>
-<script src="./upgrade-fix.js"></script>
-<script src="./register-fix.js"></script>
-<script src="./popup-ticker.js"></script>
-
 <script>
 /* =========================================================================
-   INLINE THINKING CARD CONTROLLER (SEUKURAN REASONING + STRUKTUR NYATA)
+   INLINE THINKING CARD CONTROLLER (HOOKS FETCH BEFORE ALL *-fix.js)
    ========================================================================= */
 (function() {
   if (window.__aluThinkingWired) return;
   window.__aluThinkingWired = true;
 
   const escH = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
-  const cleanVisionText = s => String(s ?? '').replace(/analisa\s+vision\s*[:\-–]?\s*/gi, '').trim();
+  const cleanVisionText = s => String(s ?? '').replace(/analisa\s+vision\s*[:\-–]?\s*/gi, '').replace(/zona\s+vision\s*[—:\-–]?\s*/gi, '').trim();
 
   if (!document.getElementById('alu-thinking-cursor-style')) {
     const st = document.createElement('style');
@@ -4468,6 +4451,28 @@ window.addEventListener('load', async () => {
   }
 
   let cancelTyping = null;
+  window.__aluThinkingPlaying = false;
+
+  // Jaga agar #activeCard tidak muncul memotong animasi thinking sebelum selesai
+  const acEl = document.getElementById('activeCard');
+  if (acEl && typeof MutationObserver !== 'undefined') {
+    new MutationObserver(() => {
+      if (window.__aluThinkingPlaying && !acEl.classList.contains('hidden')) {
+        acEl.classList.add('hidden');
+      }
+    }).observe(acEl, { attributes: true, attributeFilter: ['class'] });
+  }
+
+  // Bersihkan teks "Zona Vision" jika ada script eksternal yang menyuntikkannya
+  const noteEl = document.getElementById('cardZoneNote');
+  if (noteEl && typeof MutationObserver !== 'undefined') {
+    new MutationObserver(() => {
+      const txt = noteEl.textContent || '';
+      if (/zona\s+vision|analisa\s+vision/i.test(txt)) {
+        noteEl.textContent = cleanVisionText(txt);
+      }
+    }).observe(noteEl, { childList: true, characterData: true, subtree: true });
+  }
 
   function ensureThinkingCard() {
     let card = document.getElementById('signalThinkingCard');
@@ -4529,6 +4534,7 @@ window.addEventListener('load', async () => {
   }
 
   function hideThinking() {
+    window.__aluThinkingPlaying = false;
     if (cancelTyping) { cancelTyping(); cancelTyping = null; }
     const card = document.getElementById('signalThinkingCard');
     if (card) card.classList.add('hidden');
@@ -4541,6 +4547,7 @@ window.addEventListener('load', async () => {
       const { card, textEl } = ensureThinkingCard();
       if (!card || !textEl) return resolve();
 
+      window.__aluThinkingPlaying = true;
       const sv = document.getElementById('standbyView');
       const ac = document.getElementById('activeCard');
       if (sv) sv.classList.add('hidden');
@@ -4548,7 +4555,7 @@ window.addEventListener('load', async () => {
       card.classList.remove('hidden');
 
       let alive = true;
-      cancelTyping = () => { alive = false; resolve(); };
+      cancelTyping = () => { alive = false; window.__aluThinkingPlaying = false; resolve(); };
       let cur = '', idx = 0;
 
       function nextStep() {
@@ -4556,9 +4563,10 @@ window.addEventListener('load', async () => {
         if (idx >= steps.length) {
           setTimeout(() => {
             if (!alive) return;
+            window.__aluThinkingPlaying = false;
             card.classList.add('hidden');
             resolve();
-          }, 500);
+          }, 550);
           return;
         }
         const line = cleanVisionText(steps[idx]) + '\n\n';
@@ -4646,6 +4654,22 @@ window.addEventListener('load', async () => {
 })();
 </script>
 
+<script src="./botz-fix.js"></script>
+<script src="./visionz-fix.js"></script>
+<script src="./live-i18n.js"></script>
+<script src="./live-news-fix.js"></script>
+<script src="./live-calendar-fix.js"></script>
+<script src="./markets-fix.js"></script>
+<script src="./chart-markets-fix.js"></script>
+<script src="./chart-tab-fix.js"></script>
+<script src="./chart-indicators-ai.js"></script>
+<script src="./live-map-smc-fix.js"></script>
+<script src="./signalz-engine-fix.js"></script>
+<script src="./bitquote-feed-fix.js"></script>
+<script src="./ui-luxury-fix.js"></script>
+<script src="./upgrade-fix.js"></script>
+<script src="./register-fix.js"></script>
+<script src="./popup-ticker.js"></script>
+
 </body>
 </html>
-```
