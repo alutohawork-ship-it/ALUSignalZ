@@ -6,7 +6,7 @@
 //  4. Validasi prevSignal di KV: sinyal cacat (entry === sl) otomatis dibuang dan diganti analisa baru.
 
 import { checkAccess, markTrialBotUsed, getClient } from '../lib/access.js';
-import { quotaCheck, quotaConsume } from '../lib/quota.js';
+import { quotaCheck, quotaConsume } from '../lib/quota-v2.js';
 import { planBot } from '../lib/bot-ict.js';
 import { runBotSma as runBotFlex } from '../lib/bot_3candle.js';
 import { sessionOf, asianRange, asianSweep, sessionScore, volatilityRegime } from '../lib/session.js';
