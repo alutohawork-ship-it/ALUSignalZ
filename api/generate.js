@@ -1,9 +1,10 @@
-// api/generate.js — v238
+// api/generate.js — v238 (Cloudflare fix: quota consume via waitUntil/await)
 // Audit Fix:
 //  1. VIS_BASE kembali memprioritaskan QWEN_BASE_URL / AI_BASE (GutsAI) agar claude-opus-5.5 tidak nyasar ke OpenAI.
 //  2. Anti dir=0: arah wajib 1 (BUY) atau -1 (SELL), mencegah SL === Entry & TP === Entry.
 //  3. isVis kembali menangkap semua request bergambar (hasImages) tanpa terblokir rawSym.
 //  4. Validasi prevSignal di KV: sinyal cacat (entry === sl) otomatis dibuang dan diganti analisa baru.
+//  5. QUOTA: consume dijalankan via waitUntil (Cloudflare) atau await (fallback) supaya tidak hilang saat isolate mati.
 
 import { checkAccess, markTrialBotUsed, getClient } from '../lib/access.js';
 import { quotaCheck, quotaConsume } from '../lib/quota-v2.js';
@@ -29,7 +30,7 @@ const AI_KEYS = [process.env.QWEN_MANUAL_API_KEY, process.env.QWEN_API_KEY, proc
 const AI_MODELS = [process.env.QWEN_MANUAL_MODEL || 'qwen-4-max', process.env.QWEN_MODEL || 'deepseek-v4-flash'];
 
 const VIS_BASE = (process.env.VISION_BASE_URL || AI_BASE).replace(/\/+$/, '');
-const VIS_MODELS = [process.env.AI_VISION_MODEL || 'claude-opus-5.5'].filter((v, i, a) => v && a.indexOf(v) === i);  // model vision: hanya dari env (default claude-opus-5.5)
+const VIS_MODELS = [process.env.AI_VISION_MODEL || 'claude-opus-5.5'].filter((v, i, a) => v && a.indexOf(v) === i);
 const VIS_KEYS = [process.env.VISION_API_KEY, process.env.OPENAI_API_KEY, ...AI_KEYS].filter((v, i, a) => v && a.indexOf(v) === i);
 
 const TL_KEYS = ['TICKERLAYER_API_KEY', ...Array.from({ length: 19 }, (_, i) => 'TICKERLAYER_API_KEY_' + (i + 1))].map(n => process.env[n] || '').filter(Boolean);
@@ -809,7 +810,6 @@ async function runManualCore(ctx, d, style, forcedDir = null, forceFresh = false
   let rangeBound = NaN;
   if (rg && sess.mode === 'RANGE') { dir = rg.pos >= 0.5 ? -1 : 1; rangeBound = dir === 1 ? rg.lo : rg.hi; }
 
-  // Wajib binary (1 atau -1) — cegah dir=0 yang menyebabkan SL === Entry
   if (dir !== 1 && dir !== -1) {
     const lastC = ltfRows[ltfRows.length - 1];
     const prevC = ltfRows[Math.max(0, ltfRows.length - 8)];
@@ -948,7 +948,6 @@ async function runManualCore(ctx, d, style, forcedDir = null, forceFresh = false
   p.sess = sess;
   p.biasMode = bias.mode;
 
-  // ── VISION AI (claude-opus-5.5) SELALU AKTIF DI SIGNAL Z ──
   let hybrid = null;
   const useVision = HYBRID && VIS_KEYS.length > 0 && mtfRows.length >= 10;
   if (useVision) {
@@ -1454,16 +1453,58 @@ export default async function handler(req, res) {
       const qk = await quotaCheck(qCl, email, body.lang === 'en' ? 'en' : 'id');
       if (!qk.ok) return res.status(200).json({ ok: false, reason: qk.reason, quota: { used: qk.used, limit: qk.limit } });
     }
+
+    // ═══════════════════════════════════════════════════════════════════
+    // QUOTA CONSUME FIX (Cloudflare):
+    // Sebelumnya quotaConsume() fire-and-forget → isolate bisa mati sebelum
+    // tulis KV selesai, kuota tidak bertambah di badge.
+    // Fix: jalankan lewat waitUntil (Cloudflare) atau await (fallback Vercel/lokal),
+    // lalu sisipkan payload.quota agar client bisa update badge secara instan.
+    // ═══════════════════════════════════════════════════════════════════
     const __rawJson = res.json.bind(res);
-    res.json = (payload) => {
+    res.json = function (payload) {
+      let consume = false;
       try {
         const sg = payload && payload.signal;
-        if (payload && payload.ok && sg && !sg.sticky && sg.status !== 'STANDBY' && (sg.signal === 'BUY' || sg.signal === 'SELL') && sg.entry != null) {
-          quotaConsume(email).catch(() => {});
+        consume = !!(payload && payload.ok && sg && !sg.sticky
+          && sg.status !== 'STANDBY'
+          && (sg.signal === 'BUY' || sg.signal === 'SELL')
+          && sg.entry != null);
+      } catch (_) {}
+
+      if (!consume) return __rawJson(payload);
+
+      const task = (async () => {
+        try {
+          await quotaConsume(email);
+          const qc = await getClient(email);
+          const q2 = await quotaCheck(qc, email, lang);
+          if (q2 && typeof q2 === 'object') {
+            payload.quota = {
+              used: Number(q2.used) || 0,
+              limit: Number(q2.limit) || 0,
+              ok: q2.ok !== false,
+            };
+          }
+        } catch (e) {
+          console.error('[quota] consume/refresh failed:', e?.message);
         }
-      } catch (e) {}
-      return __rawJson(payload);
+      })();
+
+      // Cloudflare: waitUntil supaya isolate tidak dimatikan sebelum task selesai.
+      const wu =
+        (res && typeof res.waitUntil === 'function' && res.waitUntil.bind(res)) ||
+        (req && typeof req.waitUntil === 'function' && req.waitUntil.bind(req)) ||
+        (typeof globalThis !== 'undefined' && globalThis.__waitUntil) || null;
+
+      if (wu) {
+        try { wu(task); } catch (_) {}
+        return __rawJson(payload);
+      }
+      // Fallback (Vercel lokal / adapter tanpa waitUntil): await dulu.
+      return task.then(() => __rawJson(payload));
     };
+
     if (isVis) return await handleVision(body, lang, res);
     return await handleCandles(body, lang, res, isBot, email);
   } catch (err) {
