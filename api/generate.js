@@ -1,4 +1,3 @@
-```javascript
 // api/generate.js — v238 (Cloudflare fix: await quota consume before response)
 // Audit Fix:
 //  1. VIS_BASE kembali memprioritaskan QWEN_BASE_URL / AI_BASE (GutsAI) agar claude-opus-5.5 tidak nyasar ke OpenAI.
