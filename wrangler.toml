@@ -6,3 +6,4 @@ compatibility_flags = ["nodejs_compat", "nodejs_compat_populate_process_env"]
 [vars]
 OPENAI_BASE_URL = "https://api.gutsai.id/v1"
 VISION_BASE_URL = "https://api.gutsai.id/v1"
+AI_VISION_MODEL = "claude-opus-5.5"
