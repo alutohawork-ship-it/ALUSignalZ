@@ -4,6 +4,8 @@ compatibility_date = "2025-04-01"
 compatibility_flags = ["nodejs_compat", "nodejs_compat_populate_process_env"]
 
 [vars]
-OPENAI_BASE_URL = "https://api.gutsai.id/v1"
-VISION_BASE_URL = "https://api.gutsai.id/v1"
-AI_VISION_MODEL = "claude-opus-5.5"
+OPENAI_BASE_URL = "https://api.gutsverse.com/v1"
+VISION_BASE_URL = "https://api.gutsverse.com/v1"
+AI_VISION_MODEL = "gpt-6-astra"
+QWEN_MANUAL_MODEL = "gpt-6-astra"
+QWEN_MODEL = "gpt-6-astra"
