@@ -1,10 +1,11 @@
-// api/generate.js — v238 (Cloudflare fix: quota consume via waitUntil/await)
+```javascript
+// api/generate.js — v238 (Cloudflare fix: await quota consume before response)
 // Audit Fix:
 //  1. VIS_BASE kembali memprioritaskan QWEN_BASE_URL / AI_BASE (GutsAI) agar claude-opus-5.5 tidak nyasar ke OpenAI.
 //  2. Anti dir=0: arah wajib 1 (BUY) atau -1 (SELL), mencegah SL === Entry & TP === Entry.
 //  3. isVis kembali menangkap semua request bergambar (hasImages) tanpa terblokir rawSym.
 //  4. Validasi prevSignal di KV: sinyal cacat (entry === sl) otomatis dibuang dan diganti analisa baru.
-//  5. QUOTA: consume dijalankan via waitUntil (Cloudflare) atau await (fallback) supaya tidak hilang saat isolate mati.
+//  5. QUOTA: await quotaConsume + quotaCheck sebelum __rawJson(payload) agar payload.quota selalu terkirim ke frontend.
 
 import { checkAccess, markTrialBotUsed, getClient } from '../lib/access.js';
 import { quotaCheck, quotaConsume } from '../lib/quota-v2.js';
@@ -1456,13 +1457,11 @@ export default async function handler(req, res) {
 
     // ═══════════════════════════════════════════════════════════════════
     // QUOTA CONSUME FIX (Cloudflare):
-    // Sebelumnya quotaConsume() fire-and-forget → isolate bisa mati sebelum
-    // tulis KV selesai, kuota tidak bertambah di badge.
-    // Fix: jalankan lewat waitUntil (Cloudflare) atau await (fallback Vercel/lokal),
-    // lalu sisipkan payload.quota agar client bisa update badge secara instan.
+    // Selalu await quotaConsume() + quotaCheck() sebelum __rawJson(payload)
+    // supaya KV selesai ditulis dan payload.quota ikut terkirim ke frontend.
     // ═══════════════════════════════════════════════════════════════════
     const __rawJson = res.json.bind(res);
-    res.json = function (payload) {
+    res.json = async function (payload) {
       let consume = false;
       try {
         const sg = payload && payload.signal;
@@ -1474,35 +1473,22 @@ export default async function handler(req, res) {
 
       if (!consume) return __rawJson(payload);
 
-      const task = (async () => {
-        try {
-          await quotaConsume(email);
-          const qc = await getClient(email);
-          const q2 = await quotaCheck(qc, email, lang);
-          if (q2 && typeof q2 === 'object') {
-            payload.quota = {
-              used: Number(q2.used) || 0,
-              limit: Number(q2.limit) || 0,
-              ok: q2.ok !== false,
-            };
-          }
-        } catch (e) {
-          console.error('[quota] consume/refresh failed:', e?.message);
+      try {
+        await quotaConsume(email);
+        const qc = await getClient(email);
+        const q2 = await quotaCheck(qc, email, lang);
+        if (q2 && typeof q2 === 'object') {
+          payload.quota = {
+            used: Number(q2.used) || 0,
+            limit: Number(q2.limit) || 0,
+            ok: q2.ok !== false,
+          };
         }
-      })();
-
-      // Cloudflare: waitUntil supaya isolate tidak dimatikan sebelum task selesai.
-      const wu =
-        (res && typeof res.waitUntil === 'function' && res.waitUntil.bind(res)) ||
-        (req && typeof req.waitUntil === 'function' && req.waitUntil.bind(req)) ||
-        (typeof globalThis !== 'undefined' && globalThis.__waitUntil) || null;
-
-      if (wu) {
-        try { wu(task); } catch (_) {}
-        return __rawJson(payload);
+      } catch (e) {
+        console.error('[quota] consume/refresh failed:', e?.message);
       }
-      // Fallback (Vercel lokal / adapter tanpa waitUntil): await dulu.
-      return task.then(() => __rawJson(payload));
+
+      return __rawJson(payload);
     };
 
     if (isVis) return await handleVision(body, lang, res);
@@ -1512,3 +1498,4 @@ export default async function handler(req, res) {
     if (!res.headersSent) return res.status(200).json({ ok: false, reason: 'Server error: ' + (err?.message || 'unknown'), version: VERSION });
   }
 }
+```
