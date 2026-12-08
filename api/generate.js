@@ -119,9 +119,34 @@ async function handleManual(body, lang, res) {
     },
   };
 
-  const aiRaw = await aiJson(SYS_MANUAL, payloadAI, 25000);
+  const SYS_THINKING = `${SYS_MANUAL}
+
+ATURAN WAJIB OUTPUT TAMBAHAN:
+- Sertakan field "thinking_steps" berupa array berisi 6-8 string singkat berbahasa Indonesia yang menjelaskan analisa Top-Down berurutan dari data OHLC nyata: D1 (bias & swing), H4 (struktur BOS/CHoCH & zona), H1 (konfirmasi & likuiditas), M30/M15 (FVG/Order Block), M5/M1 (trigger & entry), serta kesimpulan setup.
+- Field "reason" wajib menjelaskan struktur market (BOS/CHoCH, liquidity sweep, zona OB/FVG, dan alasan entry/SL/TP) secara spesifik berdasarkan harga pada data.`;
+
+  const aiRaw = await aiJson(SYS_THINKING, payloadAI, 25000);
   const aiRes = guardManualAI(aiRaw, ctx, style, PROX, MAX_SL);
   if (!aiRes) return res.status(200).json({ ok: false, reason: 'AI belum menemukan setup valid.' });
+
+  const buildDataSteps = () => {
+    const tfs = [['D1', data.d1], ['H4', data.h4], ['H1', data.h1], ['M15', data.m15], ['M5', data.m5], ['M1', data.m1]];
+    const out = ['Hallo Boss ayo kita cari profit.'];
+    for (const [label, rows] of tfs) {
+      if (!rows || rows.length < 2) continue;
+      const first = rows[0], last = rows[rows.length - 1];
+      const hi = Math.max(...rows.map(r => r.h)), lo = Math.min(...rows.map(r => r.l));
+      const dir = last.c >= first.o ? 'Bullish' : 'Bearish';
+      out.push(`${label}: Struktur ${dir} (Range ${ctx.f(lo)} - ${ctx.f(hi)}, Close ${ctx.f(last.c)}).`);
+    }
+    if (aiRes.setup) out.push(`Setup: ${aiRes.setup}`);
+    out.push(`Kesimpulan: ${aiRes.signal} ${aiRes.orderType} @ ${aiRes.entry} | SL ${aiRes.sl} | TP1 ${aiRes.tp1}`);
+    return out;
+  };
+
+  const thinkingSteps = (Array.isArray(aiRes.thinking_steps) && aiRes.thinking_steps.length)
+    ? aiRes.thinking_steps
+    : (Array.isArray(aiRaw?.thinking_steps) && aiRaw.thinking_steps.length ? aiRaw.thinking_steps : buildDataSteps());
 
   const reasonId = aiRes.reason || '';
   const reasonEn = aiRes.reasonEn || reasonId;
@@ -149,7 +174,7 @@ async function handleManual(body, lang, res) {
     reason: lang === 'en' ? reasonEn : reasonId,
     reasonEn,
     reasons: { id: reasonId, en: reasonEn },
-    thinking_steps: Array.isArray(aiRes.thinking_steps) ? aiRes.thinking_steps : [],
+    thinking_steps: thinkingSteps,
     createdAt: Date.now(),
     lastTickAt: Date.now(),
     filledAt: aiRes.orderType === 'MARKET' ? Date.now() : null,
