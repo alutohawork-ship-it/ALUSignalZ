@@ -3,6 +3,23 @@
    Admin mendaftarkan klien secara manual dari dashboard admin. */
 (function () {
   var WA = '6282317895931';
+  // Harga dari tab Harga di dashboard admin (GET /api/settings). Hanya acuan; nominal ikut ke template chat WhatsApp.
+  var pricing = null, pricingAt = 0;
+  function pnum(v) { var n = Number(String(v == null ? '' : v).replace(/[^0-9.]/g, '')); return isFinite(n) && n > 0 ? n : null; }
+  function usd(v) { var n = pnum(v); return n == null ? null : '$' + (n % 1 ? n.toFixed(2) : n); }
+  function idr(v) { var n = pnum(v); return n == null ? null : 'Rp ' + Math.round(n).toLocaleString('id-ID'); }
+  function priceOf(m, p) { var pr = pricing && pricing[m] ? pricing[m][p] : ''; return m === 'crypto' ? usd(pr) : idr(pr); }
+  function loadPricing() {
+    if (pricing && Date.now() - pricingAt < 60000) return;
+    window.fetch('/api/settings').then(function (r) { return r.json(); }).then(function (j) {
+      if (j && j.ok && j.pricing) { pricing = j.pricing; pricingAt = Date.now(); if (box) render(); }
+    }).catch(function () {});
+  }
+  function priceHtml(k, L) {
+    var pc = priceOf('crypto', k), pb = priceOf('bank', k);
+    return '<span class="text-[9px] font-mono text-yellow-400 text-right"><span class="block">Crypto: ' + esc(pc || L.priceSoon) + '</span>' +
+      '<span class="block">Bank: ' + esc(pb || L.priceSoon) + '</span></span>';
+  }
   var TXT = {
     id: {
       pickLang: 'Pilih bahasa', daftar: 'Daftar Akses', back: 'Kembali', close: 'Tutup',
@@ -26,10 +43,10 @@
   var PLANS = {
     free: {
       id: { name: 'Free Trial 1 Bulan', pay: false,
-        feat: ['Chart-Z (charting seperti TradingView)', 'Signal hari 1: 5 · hari 2: 4 · hari 3: 3', 'Signal hari 4–7: 2 per hari', 'Masa akses 30 hari penuh'],
+        feat: ['Chart-Z (charting seperti TradingView)', 'Signal hari 1: 5 · hari 2: 4 · hari 3: 3', 'Signal hari 4–7: 2 per hari · hari 8–14: 1 per hari', 'Hari 15–30: tanpa signal, akses tetap aktif', 'Masa akses 30 hari penuh'],
         tnc: 'Signal: kuota dihitung per hari dan direset 00:00 WIB. Kuota yang tidak terpakai tidak diakumulasi ke hari berikutnya. Signal bersifat edukasi, bukan saran keuangan. Trading berisiko kehilangan modal.' },
       en: { name: 'Free Trial 1 Month', pay: false,
-        feat: ['Chart-Z (TradingView-style charting)', 'Signals day 1: 5 · day 2: 4 · day 3: 3', 'Signals day 4–7: 2 per day', 'Full 30-day access period'],
+        feat: ['Chart-Z (TradingView-style charting)', 'Signals day 1: 5 · day 2: 4 · day 3: 3', 'Signals day 4–7: 2 per day · day 8–14: 1 per day', 'Day 15–30: no signals, access stays active', 'Full 30-day access period'],
         tnc: 'Signals: quota is counted per day and resets at 00:00 WIB. Unused quota does not carry over. Signals are for education only, not financial advice. Trading carries the risk of losing capital.' }
     },
     monthly: {
@@ -68,18 +85,21 @@
       if (st.plan === 'free') return 'Hallo ,\nsaya mau daftar akses Signal Z\nAkses : free/trial\nemail : ' + em + '\nterimakasih';
       var pl = st.plan === 'monthly' ? 'Monthly' : 'Life time';
       var p = PAY.filter(function (x) { return x.k === st.pay; })[0];
-      var harga = p.cur === '$' ? '----- $ (crypto)' : '----- IDR (bank transfer)';
+      var nom = priceOf(p.cur === '$' ? 'crypto' : 'bank', st.plan);
+      var harga = nom ? nom + (p.cur === '$' ? ' (crypto)' : ' (bank transfer)') : (p.cur === '$' ? '----- $ (crypto)' : '----- IDR (bank transfer)');
       return 'Hallo\nSaya mau berlangganan Signal Z\nAkses : ' + pl + '\nEmail : ' + em + '\nHarga : ' + harga + '\nmetode pembayaran : ' + p.id + '\nsaya mau minta Alamat wallet crypto/BTC/rekening bank transfernya\nterimakasih';
     }
     if (st.plan === 'free') return 'Hello,\nI would like to request access to Signal Z\nAccess: free/trial\nemail: ' + em + '\nthank you';
     var pl2 = st.plan === 'monthly' ? 'Monthly' : 'Lifetime';
     var p2 = PAY.filter(function (x) { return x.k === st.pay; })[0];
-    var harga2 = p2.cur === '$' ? '----- $ (crypto)' : '----- IDR (bank transfer)';
+    var nom2 = priceOf(p2.cur === '$' ? 'crypto' : 'bank', st.plan);
+    var harga2 = nom2 ? nom2 + (p2.cur === '$' ? ' (crypto)' : ' (bank transfer)') : (p2.cur === '$' ? '----- $ (crypto)' : '----- IDR (bank transfer)');
     return 'Hello\nI would like to subscribe to Signal Z\nAccess: ' + pl2 + '\nEmail: ' + em + '\nPrice: ' + harga2 + '\npayment method: ' + p2.en + '\nPlease send me the crypto wallet address / BTC address / bank account for transfer\nthank you';
   }
 
   function render() {
     if (!box) return;
+    var ei = document.getElementById('rgEmail'); if (ei) st.email = ei.value;
     var h = '';
     if (!st.lang) {
       h = '<h3 class="text-sm font-extrabold text-white mb-3">' + TXT.id.pickLang + ' / ' + TXT.en.pickLang + '</h3>' +
@@ -98,7 +118,7 @@
         var on = st.plan === k;
         h += '<div data-plan="' + k + '" class="rg-b cursor-pointer rounded-lg border p-2.5 ' + (on ? 'border-yellow-500 bg-yellow-500/10' : 'border-panelborder bg-darkbg') + '">' +
           '<div class="flex justify-between items-center"><span class="text-xs font-bold text-white">' + esc(P.name) + '</span>' +
-          (PLANS[k].id.pay ? '<span class="text-[9px] font-mono text-yellow-400">' + L.price + ': ' + L.priceSoon + '</span>' : '') + '</div>' +
+          (PLANS[k].id.pay ? priceHtml(k, L) : '') + '</div>' +
           '<ul class="mt-1 space-y-0.5 text-[10px] text-gray-300">' + P.feat.map(function (f) { return '<li>• ' + esc(f) + '</li>'; }).join('') + '</ul></div>';
       });
       h += '</div>';
@@ -130,6 +150,7 @@
     box.style.cssText = 'position:fixed;inset:0;z-index:70;background:rgba(11,14,20,.94);display:flex;align-items:center;justify-content:center;padding:16px';
     box.innerHTML = '<div class="w-full max-w-sm bg-cardbg border border-panelborder rounded-2xl p-4 shadow-2xl max-h-[92vh] overflow-y-auto"><div class="rg-body"></div></div>';
     document.body.appendChild(box);
+    loadPricing();
     box.addEventListener('click', function (e) {
       var el = e.target.closest('[data-lang],[data-plan],[data-pay],[data-act]');
       if (!el) return;
