@@ -1,13 +1,18 @@
-// api/generate.js — v244 (Fixed TP 1:1, 1:1.5, 1:2 untuk semua style)
+// api/generate.js — v246 (Modular Framework)
 import { checkAccess, markTrialBotUsed, getClient } from '../lib/access.js';
 import { quotaCheck, quotaConsume } from '../lib/quota-v2.js';
+import { SYS_MANUAL, guardManualAI } from '../lib/framework-manual.js'; // <-- IMPORT FRAMEWORK
 
 export const config = { maxDuration: 60 };
-const VERSION = 'v244';
+const VERSION = 'v246';
 
 const AI_BASE = (process.env.QWEN_BASE_URL || process.env.OPENAI_BASE_URL || 'https://api.gutsverse.com/v1').replace(/\/+$/, '');
 const AI_KEYS = [process.env.QWEN_MANUAL_API_KEY, process.env.QWEN_API_KEY, process.env.QWEN_API_KEY_2, process.env.OPENAI_API_KEY].filter(Boolean);
 const AI_MODELS = [process.env.QWEN_MANUAL_MODEL || 'gpt-6-astra', process.env.QWEN_MODEL || 'gpt-6-astra'].filter((v, i, a) => v && a.indexOf(v) === i);
+
+const VIS_BASE = (process.env.VISION_BASE_URL || AI_BASE).replace(/\/+$/, '');
+const VIS_MODELS = [process.env.AI_VISION_MODEL || 'gpt-6-astra'].filter((v, i, a) => v && a.indexOf(v) === i);
+const VIS_KEYS = [process.env.VISION_API_KEY, process.env.OPENAI_API_KEY, ...AI_KEYS].filter((v, i, a) => v && a.indexOf(v) === i);
 
 const DEC = { XAUUSD: 2, XAGUSD: 3, BTCUSD: 2, ETHUSD: 2, SOLUSD: 2, XRPUSD: 4, BNBUSD: 2, DXY: 2, US30: 2, NAS100: 2, SPX500: 2, GER40: 2, UK100: 2, JPN225: 0, EURUSD: 5, GBPUSD: 5, USDJPY: 3, GBPJPY: 3, AUDUSD: 5, USDCAD: 5, USDCHF: 5, NZDUSD: 5 };
 const PIP = { XAUUSD: 0.1, BTCUSD: 1, DXY: 0.01, US30: 1, NAS100: 1 };
@@ -61,84 +66,40 @@ async function aiJson(sys, obj, ms) {
   return null;
 }
 
-// ── PROMPT UPDATE: AI HANYA FOKUS ENTRY & SL ──
-const SYS_DATA = `Anda adalah Master Trader AI SMC/ICT. 
-Tugas Anda: Menganalisa data OHLCV dan memberikan sinyal trading untuk pair yang diberikan.
-
-ATURAN MUTLAK:
-1. DILARANG MEMBERIKAN SINYAL STANDBY/WAIT. WAJIB "BUY" ATAU "SELL".
-2. Top-Down Analysis D1 -> H4 -> H1 -> TF Eksekusi (Sesuai Style).
-3. TENTUKAN ENTRY DAN SL (STOP LOSS) SECARA PRESISI BERDASARKAN STRUKTUR (FVG/OB/Sweep).
-4. Gunakan "NOW" jika harga sudah di zona M5/M15 dan M1 menunjukkan penolakan. Gunakan "LIMIT" jika belum.
-5. Jika ragu, pilih arah tren terakhir dengan conviction 30-40%, dan gunakan LIMIT di zona ekstrem.
-6. TIDAK PERLU menghitung TP (TP1/TP2/TP3). Sistem yang akan menghitung TP otomatis menggunakan Risk:Reward.
-
-Output HARUS JSON:
-{
-  "thinking_steps": ["Hallo Boss...", "D1: ...", "H4: ...", "TF Eksekusi: ...", "Kesimpulan..."],
-  "signal": "BUY|SELL",
-  "orderType": "NOW|LIMIT",
-  "entry": 2350.50,
-  "sl": 2348.00,
-  "conviction": 80,
-  "setup": "M5 FVG Retest",
-  "reason": "...", "reasonEn": "..."
-}`;
-
-// ── VALIDASI PAGAR (GUARDRAIL) TP FIXED 1:1, 1:1.5, 1:2 ──
-function guardLiveAI(raw, ctx, style) {
-  let sig = raw && raw.signal ? raw.signal.toUpperCase() : 'NONE';
-  if (sig !== 'BUY' && sig !== 'SELL') sig = 'BUY'; // Paksa fallback
-  
-  const dir = sig === 'BUY' ? 1 : -1;
-  let entry = Number(raw?.entry) || ctx.price;
-  let sl = Number(raw?.sl);
-  
-  if (!Number.isFinite(sl) || sl <= 0) sl = entry - dir * 20 * ctx.pip;
-
-  // 1. Validasi Arah SL
-  if (dir === 1 && sl >= entry) sl = entry - 20 * ctx.pip;
-  if (dir === -1 && sl <= entry) sl = entry + 20 * ctx.pip;
-
-  // 2. Batasi Jarak Entry (PROX)
-  const maxProx = PROX[style] * ctx.pip;
-  if (Math.abs(entry - ctx.price) > maxProx) entry = ctx.price - dir * maxProx * 0.8;
-
-  // 3. Batasi Jarak SL (MAX_SL)
-  let slDist = Math.abs(entry - sl);
-  const maxSlDist = MAX_SL[style] * ctx.pip;
-  if (slDist > maxSlDist) {
-    sl = entry - dir * maxSlDist;
-    slDist = maxSlDist;
+async function aiVisionImg(sys, text, dataUrl, ms) {
+  if (!VIS_KEYS.length) return null;
+  const msgs = [
+    { role: 'system', content: sys },
+    { role: 'user', content: [{ type: 'text', text }, { type: 'image_url', image_url: { url: dataUrl } }] },
+  ];
+  const end = Date.now() + ms;
+  for (const model of VIS_MODELS) {
+    for (const key of VIS_KEYS.slice(0, 3)) {
+      const left = end - Date.now();
+      if (left < 3000) return null;
+      try {
+        const r = await fetch(VIS_BASE + '/chat/completions', {
+          method: 'POST',
+          headers: { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ model, max_tokens: 2000, temperature: 0.2, messages: msgs }),
+          signal: AbortSignal.timeout(Math.min(20000, left))
+        });
+        if (!r || !r.ok) continue;
+        const txt = await r.text();
+        const jsonStr = txt.substring(txt.indexOf('{'), txt.lastIndexOf('}') + 1);
+        return JSON.parse(jsonStr);
+      } catch (e) {}
+    }
   }
-  
-  // 4. HITUNG TP FIXED (1:1, 1:1.5, 1:2)
-  const tp1 = entry + dir * slDist * 1.0;
-  const tp2 = entry + dir * slDist * 1.5;
-  const tp3 = entry + dir * slDist * 2.0;
-
-  const f = ctx.f;
-  return {
-    signal: sig,
-    orderType: raw?.orderType === 'MARKET' ? 'MARKET' : 'LIMIT',
-    entry: f(entry),
-    sl: f(sl),
-    tp1: f(tp1),
-    tp2: f(tp2),
-    tp3: f(tp3),
-    conviction: Math.min(100, Math.max(30, Number(raw?.conviction) || 60)),
-    setup: raw?.setup || 'SMC Top-Down',
-    reason: raw?.reason || 'Analisa Top-Down AI.',
-    reasonEn: raw?.reasonEn || 'AI Top-Down Analysis.',
-    thinking_steps: Array.isArray(raw?.thinking_steps) && raw.thinking_steps.length > 0 
-      ? raw.thinking_steps 
-      : ["Hallo Boss ayo kita cari profit.", "Menganalisa data Top-Down...", "Menentukan arah entry..."]
-  };
+  return null;
 }
 
-async function handleCandles(body, lang, res, isBot, email) {
+// ═══════════════════════════════════════════════════════════════════
+// 1. HANDLE MANUAL (SIGNAL Z)
+// ═══════════════════════════════════════════════════════════════════
+async function handleManual(body, res) {
   const symbol = normSymbol(body.symbol || body.pair || 'XAUUSD');
-  const style = isBot ? 'scalperbot' : normStyle(body.style || body.mode);
+  const style = normStyle(body.style || body.mode);
   const dec = DEC[symbol] ?? 2;
   const pipVal = pipOf(symbol, dec);
 
@@ -158,7 +119,6 @@ async function handleCandles(body, lang, res, isBot, email) {
   if (!(price > 0)) return res.status(200).json({ ok: false, reason: 'Harga live tidak tersedia.' });
 
   const ctx = { symbol, dec, price, pip: pipVal, f: v => Number(num(v, price).toFixed(dec)) };
-
   const summarize = (rows) => (rows || []).slice(-10).map(c => ({ o: ctx.f(c.o), h: ctx.f(c.h), l: ctx.f(c.l), c: ctx.f(c.c) }));
   
   const payloadAI = {
@@ -166,16 +126,17 @@ async function handleCandles(body, lang, res, isBot, email) {
     data: { D1: summarize(data.d1), H4: summarize(data.h4), H1: summarize(data.h1), M30: summarize(data.m30), M15: summarize(data.m15), M5: summarize(data.m5), M1: summarize(data.m1) }
   };
 
-  const aiRaw = await aiJson(SYS_DATA, payloadAI, 25000);
-  const aiRes = guardLiveAI(aiRaw, ctx, style);
+  // Panggil AI dengan Prompt Framework
+  const aiRaw = await aiJson(SYS_MANUAL, payloadAI, 25000);
+  
+  // Validasi dengan Guardrail
+  const aiRes = guardManualAI(aiRaw, ctx, style, PROX, MAX_SL);
 
   const signal = {
-    symbol, style, 
-    status: aiRes.orderType === 'MARKET' ? 'RUNNING' : 'PENDING',
+    symbol, style, status: aiRes.orderType === 'MARKET' ? 'RUNNING' : 'PENDING',
     state: aiRes.orderType === 'MARKET' ? 'CONFIRMED' : 'LIMIT_PLACED',
     signal: aiRes.signal, orderType: aiRes.orderType, entry: aiRes.entry, sl: aiRes.sl,
-    tp1: aiRes.tp1, tp2: aiRes.tp2, tp3: aiRes.tp3,
-    tpCount: 3, riskPips: Math.round(Math.abs(aiRes.entry - aiRes.sl) / pipVal),
+    tp1: aiRes.tp1, tp2: aiRes.tp2, tp3: aiRes.tp3, tpCount: 3, riskPips: Math.round(Math.abs(aiRes.entry - aiRes.sl) / pipVal),
     setup: aiRes.setup, conviction: aiRes.conviction, 
     convictionLevel: aiRes.conviction >= 75 ? 'HIGH' : aiRes.conviction >= 55 ? 'MEDIUM' : 'LOW',
     probability: aiRes.conviction >= 75 ? '68%' : aiRes.conviction >= 55 ? '57%' : '48%',
@@ -185,9 +146,82 @@ async function handleCandles(body, lang, res, isBot, email) {
     expiresAt: Date.now() + (EXPMS[style] || 18e5), dec, pip: pipVal
   };
 
-  return res.status(200).json({ ok: true, mode: 'candles', signal });
+  return res.status(200).json({ ok: true, mode: 'manual', signal });
 }
 
+// ═══════════════════════════════════════════════════════════════════
+// 2. HANDLE VISION (VISION Z - GAMBAR)
+// ═══════════════════════════════════════════════════════════════════
+const SYS_VIS = `Anda analis S&D/SMC dari gambar chart. WAJIB pilih BUY atau SELL. Prioritaskan LIMIT. SL di luar zona.
+Balas HANYA JSON:
+{
+  "thinking_steps": ["Melihat chart...", "Melihat struktur..."],
+  "signal": "BUY|SELL", "orderType": "LIMIT|MARKET",
+  "entry": 0, "sl": 0, "tp1": 0, "tp2": 0, "tp3": 0,
+  "zoneLow": 0, "zoneHigh": 0, "zone": "Demand",
+  "conviction": 65,
+  "reason": "Analisa lengkap...", "reasonEn": "Full analysis..."
+}`;
+
+async function handleVision(body, res) {
+  const imgs = (Array.isArray(body.images) ? body.images : []).filter(s => typeof s === 'string' && s.startsWith('data:image/')).slice(0, 3);
+  if (!imgs.length) return res.status(200).json({ ok: false, reason: 'Gambar tidak valid.' });
+  
+  const vPrice = Number(body.price ?? 0);
+  const style = normStyle(body.style);
+
+  const content = [
+    { type: 'text', text: `Jumlah gambar: ${imgs.length}. Style: ${style}. Harga live: ${vPrice}. Analisa Top-Down dari gambar.` },
+    ...imgs.flatMap((u, i) => [{ type: 'text', text: `Gambar ${i + 1}:` }, { type: 'image_url', image_url: { url: u } }]),
+  ];
+
+  let j = null;
+  for (const model of VIS_MODELS) {
+    if (j) break;
+    for (const key of VIS_KEYS.slice(0, 2)) {
+      if (j) break;
+      try {
+        const r = await fetch(VIS_BASE + '/chat/completions', {
+          method: 'POST',
+          headers: { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ model, max_tokens: 2000, messages: [{ role: 'system', content: SYS_VIS }, { role: 'user', content }] }),
+          signal: AbortSignal.timeout(30000)
+        });
+        if (r.ok) {
+          const txt = await r.text();
+          const jsonStr = txt.substring(txt.indexOf('{'), txt.lastIndexOf('}') + 1);
+          j = JSON.parse(jsonStr);
+        }
+      } catch {}
+    }
+  }
+
+  if (!j) return res.status(200).json({ ok: false, reason: 'AI Vision gagal merespons.' });
+
+  const dec = DEC[body.symbol || 'XAUUSD'] ?? 2;
+  const pip = pipOf(body.symbol || 'XAUUSD', dec);
+  const dir = j.signal === 'BUY' ? 1 : -1;
+  const slDist = Math.abs(Number(j.entry) - Number(j.sl)) || 20 * pip;
+
+  const out = {
+    signal: j.signal, orderType: j.orderType || 'LIMIT',
+    entry: Number(j.entry), sl: Number(j.sl),
+    tp1: Number(j.entry) + dir * slDist * 1.0,
+    tp2: Number(j.entry) + dir * slDist * 1.5,
+    tp3: Number(j.entry) + dir * slDist * 2.0,
+    symbol: body.symbol || 'XAUUSD', style: style, dec: dec, pip: pip,
+    conviction: j.conviction || 65, setup: j.zone || 'Vision AI',
+    reason: j.reason, reasonEn: j.reasonEn || j.reason,
+    thinking_steps: j.thinking_steps || ["Menganalisa gambar...", "Menentukan zona entry..."],
+    createdAt: Date.now(), status: 'PENDING', expiresAt: Date.now() + (EXPMS[style] || 18e5)
+  };
+
+  return res.status(200).json({ ok: true, mode: 'vision', signal: out });
+}
+
+// ═══════════════════════════════════════════════════════════════════
+// 3. ROUTER UTAMA
+// ═══════════════════════════════════════════════════════════════════
 export default async function handler(req, res) {
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
@@ -198,12 +232,16 @@ export default async function handler(req, res) {
     let body = req.body || {};
     if (typeof body === 'string') body = JSON.parse(body);
     
-    const email = String(body.email || body.value || '').trim().toLowerCase();
     const hasImages = Array.isArray(body.images) && body.images.some(s => typeof s === 'string' && s.startsWith('data:image/'));
-    
-    if (hasImages) return res.status(200).json({ ok: false, reason: 'Gunakan endpoint VisionZ.' }); 
-    return await handleCandles(body, 'id', res, false, email);
+    const isVisionMode = hasImages || body.symbol === 'VISION' || body.mode === 'vision';
+
+    if (isVisionMode) {
+      return await handleVision(body, res);
+    } else {
+      return await handleManual(body, res);
+    }
   } catch (err) {
-    if (!res.headersSent) return res.status(200).json({ ok: false, reason: 'Server error: + ' (err?.message || 'unknown') });
+    console.error('[generate] fatal:', err?.message);
+    if (!res.headersSent) return res.status(200).json({ ok: false, reason: 'Server error: ' + (err?.message || 'unknown') });
   }
 }
