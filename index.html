@@ -307,440 +307,403 @@ function setAdminTab(t) {
     </div>
   </div>
 
-  <main class="max-w-[1700px] mx-auto w-full flex-1 flex flex-col lg:grid lg:grid-cols-12 gap-3 lg:gap-4 pt-2 items-start">
+  <main class="w-full max-w-[1700px] mx-auto p-2 lg:p-4 flex-1">
+    <div class="flex flex-col lg:grid lg:grid-cols-12 gap-3 lg:gap-4 lg:h-[calc(100vh-90px)]">
 
-    <!-- ========================================================= -->
-    <!-- KOLOM 1 (KIRI): LIVE CHART SMC & LIVE MAP                 -->
-    <!-- ========================================================= -->
-    <div class="w-full lg:col-span-5 order-1 flex flex-col gap-3 min-w-0">
-
-      <div id="smcPanel" class="bg-cardbg rounded-xl border border-panelborder p-2.5 shadow-md space-y-2">
-        <div class="flex justify-between items-center px-1">
-          <div class="flex items-center gap-2">
-            <span class="text-xs font-black text-white" id="sigChartSymbol">XAUUSD</span>
-            <span class="text-[9px] font-mono font-bold px-2 py-0.5 rounded bg-sky-500/20 text-sky-400 border border-sky-500/30" id="sigChartTFBadge">M1</span>
-          </div>
-          <span class="text-[9px] text-gray-500 font-mono">LIVE SMC CHART</span>
-        </div>
-        <p id="smcInfo" class="text-[8px] font-mono text-gray-400 break-words px-1"></p>
-        <div id="smcBox" class="w-full rounded-lg overflow-hidden border border-panelborder bg-[#0a0c10] p-1 space-y-1">
-          <div class="flex justify-between items-center mb-1 mt-0.5 px-1 gap-1">
-            <div class="flex gap-1">
-              <button onclick="setSmcTf('1m')" class="smc-tf-btn text-[9px] font-bold px-2 py-0.5 rounded border border-panelborder text-gray-400" data-tf="1m">1m</button>
-              <button onclick="setSmcTf('5m')" class="smc-tf-btn text-[9px] font-bold px-2 py-0.5 rounded border border-panelborder text-gray-400" data-tf="5m">5m</button>
-              <button onclick="setSmcTf('15m')" class="smc-tf-btn text-[9px] font-bold px-2 py-0.5 rounded border border-panelborder text-gray-400" data-tf="15m">15m</button>
-              <button onclick="setSmcTf('1h')" class="smc-tf-btn text-[9px] font-bold px-2 py-0.5 rounded border border-panelborder text-gray-400" data-tf="1h">1H</button>
-              <button onclick="setSmcTf('4h')" class="smc-tf-btn text-[9px] font-bold px-2 py-0.5 rounded border border-panelborder text-gray-400" data-tf="4h">4H</button>
+      <!-- ═══════════════ KOLOM 1 (KIRI): LIVE CHART ═══════════════ -->
+      <div class="w-full lg:col-span-5 order-1 flex flex-col gap-3 lg:h-full lg:overflow-y-auto min-w-0">
+        <div id="smcPanel" class="flex flex-col bg-[#0a0c10] rounded-xl border border-gray-800 relative overflow-hidden min-h-[400px] flex-1">
+          <div class="w-full p-2 flex justify-between items-center z-10 bg-gradient-to-b from-[#0a0c10] to-transparent border-b border-gray-800/60">
+            <div class="flex items-center gap-2">
+              <span class="text-xs font-black text-white" id="sigChartSymbol">XAUUSD</span>
+              <span class="text-[9px] font-mono font-bold px-2 py-0.5 rounded bg-sky-500/20 text-sky-400 border border-sky-500/30" id="sigChartTFBadge">M1</span>
             </div>
-            <div class="flex gap-1">
+            <div class="flex items-center gap-1">
+              <button onclick="setSmcTf('1m')" class="smc-tf-btn text-[9px] font-bold px-1.5 py-0.5 rounded border border-panelborder text-gray-400" data-tf="1m">1m</button>
+              <button onclick="setSmcTf('5m')" class="smc-tf-btn text-[9px] font-bold px-1.5 py-0.5 rounded border border-panelborder text-gray-400" data-tf="5m">5m</button>
+              <button onclick="setSmcTf('15m')" class="smc-tf-btn text-[9px] font-bold px-1.5 py-0.5 rounded border border-panelborder text-gray-400" data-tf="15m">15m</button>
+              <button onclick="setSmcTf('1h')" class="smc-tf-btn text-[9px] font-bold px-1.5 py-0.5 rounded border border-panelborder text-gray-400" data-tf="1h">1H</button>
+              <button onclick="setSmcTf('4h')" class="smc-tf-btn text-[9px] font-bold px-1.5 py-0.5 rounded border border-panelborder text-gray-400" data-tf="4h">4H</button>
               <button onclick="zoomSMC(-1)" class="bg-panelborder text-white rounded w-5 h-5 flex items-center justify-center text-[10px] font-bold hover:bg-gray-600">-</button>
               <button onclick="zoomSMC(1)" class="bg-panelborder text-white rounded w-5 h-5 flex items-center justify-center text-[10px] font-bold hover:bg-gray-600">+</button>
               <button onclick="resetSMC()" class="bg-panelborder text-white rounded px-1.5 h-5 flex items-center justify-center text-[8px] font-bold hover:bg-gray-600" title="Reset Zoom">↺</button>
             </div>
+            <span class="hidden sm:inline text-[9px] text-gray-500 font-mono">LIVE SMC CHART</span>
           </div>
-
-          <div class="relative w-full h-[340px] sm:h-[400px] lg:h-[450px]">
+          <p id="smcInfo" class="text-[8px] font-mono text-gray-500 px-2 pt-1 truncate"></p>
+          <div id="smcBox" class="flex-1 w-full relative min-h-[300px]">
             <canvas id="smcCanvas" class="absolute inset-0 w-full h-full"></canvas>
           </div>
-          <div class="flex flex-wrap justify-center gap-x-2.5 gap-y-0.5 text-[8px] font-mono text-gray-400 px-1 pb-0.5 border-t border-gray-800 pt-1">
-            <span><i class="inline-block w-2 h-2 rounded-sm align-middle" style="background:rgba(59,130,246,.6)"></i> FVG ▲</span>
-            <span><i class="inline-block w-2 h-2 rounded-sm align-middle" style="background:rgba(168,85,247,.6)"></i> FVG ▼</span>
-            <span><i class="inline-block w-2 h-2 rounded-sm align-middle" style="background:rgba(16,185,129,.6)"></i> Demand OB</span>
-            <span><i class="inline-block w-2 h-2 rounded-sm align-middle" style="background:rgba(239,68,68,.6)"></i> Supply OB</span>
-            <span><i class="inline-block w-2 h-2 rounded-sm align-middle" style="background:#facc15"></i> SMA 20</span>
-            <span class="text-amber-400">┄ BSL/SSL</span>
-            <span class="text-sky-300">BOS / CHoCH</span>
-            <span><i class="inline-block w-2 h-2 rounded-sm align-middle" style="background:rgba(45,212,191,.6)"></i> Asia</span>
-            <span><i class="inline-block w-2 h-2 rounded-sm align-middle" style="background:rgba(59,130,246,.6)"></i> London</span>
-            <span><i class="inline-block w-2 h-2 rounded-sm align-middle" style="background:rgba(56,189,248,.6)"></i> NY</span>
+          <div class="w-full p-2 bg-[#0a0c10]/90 border-t border-gray-800 flex flex-wrap justify-center gap-3 text-[8.5px] font-mono text-gray-400">
+            <span><span class="text-sky-400">■</span> FVG</span>
+            <span><span class="text-emerald-400">■</span> Demand</span>
+            <span><span class="text-red-400">■</span> Supply</span>
+            <span><span class="text-yellow-400">--</span> BSL/SSL</span>
+            <span><span class="text-white">■</span> BOS/CHoCH</span>
           </div>
         </div>
-      </div>
 
-      <div id="chartPanel" class="bg-cardbg rounded-xl border border-panelborder p-2.5 shadow-md space-y-2">
-        <div class="flex flex-wrap justify-between items-start gap-1">
-          <div class="flex items-center gap-2">
-            <p data-i18n="lblMap" class="text-[9px] font-bold text-gray-400 tracking-wider"></p>
-            <div class="flex items-center gap-1">
+        <div id="chartPanel" class="bg-cardbg rounded-xl border border-panelborder p-2.5 shadow-md space-y-2 shrink-0">
+          <div class="flex flex-wrap justify-between items-start gap-1">
+            <div class="flex items-center gap-2">
+              <p data-i18n="lblMap" class="text-[9px] font-bold text-gray-400 tracking-wider"></p>
               <button id="btnTvToggle" onclick="toggleTV()" class="text-[10px] text-gray-500 hover:text-accentblue flex items-center gap-1 bg-darkbg border border-panelborder px-1.5 py-0.5 rounded transition"><i class="fa-solid fa-chart-candlestick"></i> <span id="btnTvText" class="font-mono font-bold text-[8px]">TV</span></button>
             </div>
+            <span id="tradeStatus" class="hidden text-[8px] font-mono font-bold px-2 py-0.5 rounded border bg-blue-500/20 text-blue-400 border-blue-500/40 whitespace-nowrap">RUNNING</span>
           </div>
-          <span id="tradeStatus" class="hidden text-[8px] font-mono font-bold px-2 py-0.5 rounded border bg-blue-500/20 text-blue-400 border-blue-500/40 whitespace-nowrap">RUNNING</span>
-        </div>
-        <div id="liveTypeBar" class="flex flex-wrap gap-1 pb-1">
-          <button data-live-type="candle" onclick="setLiveType('candle')" class="text-[8px] font-mono font-bold px-1.5 py-0.5 rounded border border-panelborder text-gray-500 hover:text-white transition">CANDLE</button>
-          <button data-live-type="heikin" onclick="setLiveType('heikin')" class="text-[8px] font-mono font-bold px-1.5 py-0.5 rounded border border-panelborder text-gray-500 hover:text-white transition">HEIKIN ASHI</button>
-          <button data-live-type="hollow" onclick="setLiveType('hollow')" class="text-[8px] font-mono font-bold px-1.5 py-0.5 rounded border border-panelborder text-gray-500 hover:text-white transition">HOLLOW</button>
-          <button data-live-type="bar" onclick="setLiveType('bar')" class="text-[8px] font-mono font-bold px-1.5 py-0.5 rounded border border-panelborder text-gray-500 hover:text-white transition">BAR</button>
-          <button data-live-type="line" onclick="setLiveType('line')" class="text-[8px] font-mono font-bold px-1.5 py-0.5 rounded border border-panelborder text-gray-500 hover:text-white transition">LINE</button>
-          <button data-live-type="area" onclick="setLiveType('area')" class="text-[8px] font-mono font-bold px-1.5 py-0.5 rounded border border-panelborder text-gray-500 hover:text-white transition">AREA</button>
-        </div>
-        <p id="tradePnl" class="text-[10px] font-mono font-bold text-gray-400"></p>
-        <p id="tradeLive" class="text-[8px] font-mono text-gray-400"></p>
-
-        <div class="relative w-full h-[220px] sm:h-[260px]">
-          <canvas id="priceChart" class="absolute inset-0 w-full h-full"></canvas>
-        </div>
-
-        <div id="tvBox" class="hidden w-full h-[300px] mt-2 rounded-lg overflow-hidden border border-panelborder bg-darkbg"><div id="tvWidget" class="w-full h-full"></div></div>
-      </div>
-
-      <div id="sessionPanel" class="bg-cardbg rounded-xl border border-panelborder p-2.5 shadow-md space-y-2">
-        <div class="flex justify-between items-center border-b border-panelborder pb-2">
-          <span id="lblSession" class="text-[9px] font-bold text-gray-400 flex items-center gap-1"><i class="fa-solid fa-clock text-accentblue"></i> MARKET SESSIONS</span>
-          <span id="currentSessionBadge" class="text-[8px] font-mono font-bold px-2 py-0.5 rounded border bg-gray-500/20 text-gray-400 border-gray-500/40">--</span>
-        </div>
-        <div id="sessionList" class="space-y-1.5 text-[9px] font-mono"></div>
-      </div>
-
-    </div>
-
-    <!-- ========================================================= -->
-    <!-- KOLOM 2 (TENGAH): KONTROL, THINKING, SIGNAL, BIAS         -->
-    <!-- ========================================================= -->
-    <div class="w-full lg:col-span-4 order-2 flex flex-col gap-3 min-w-0">
-
-      <div id="streamPanel" class="bg-cardbg rounded-xl border border-panelborder p-2.5 shadow-md space-y-1">
-        <span class="text-[9px] font-bold text-gray-400 flex items-center gap-1"><i class="fa-solid fa-tower-broadcast text-accentblue"></i> <span data-i18n="lblStream"></span></span>
-        <div id="tickerList" class="grid grid-cols-1 gap-1"></div>
-      </div>
-
-      <!-- 1. Panel Pilih Pair & Style -->
-      <div class="bg-cardbg border border-panelborder rounded-xl p-3 space-y-2 shadow-lg">
-        <div class="flex justify-between items-center">
-          <span data-i18n="lblMarket" class="text-[9px] font-extrabold text-gray-400"></span>
-          <div class="flex items-center gap-2">
-            <span id="sigLivePrice" class="text-[11px] font-mono font-bold text-emerald-400">--.--</span>
-            <span id="selectedPairBadge" class="text-[9px] font-mono text-yellow-400 font-bold">XAUUSD</span>
+          <div id="liveTypeBar" class="flex flex-wrap gap-1 pb-1">
+            <button data-live-type="candle" onclick="setLiveType('candle')" class="text-[8px] font-mono font-bold px-1.5 py-0.5 rounded border border-panelborder text-gray-500 hover:text-white transition">CANDLE</button>
+            <button data-live-type="heikin" onclick="setLiveType('heikin')" class="text-[8px] font-mono font-bold px-1.5 py-0.5 rounded border border-panelborder text-gray-500 hover:text-white transition">HEIKIN ASHI</button>
+            <button data-live-type="hollow" onclick="setLiveType('hollow')" class="text-[8px] font-mono font-bold px-1.5 py-0.5 rounded border border-panelborder text-gray-500 hover:text-white transition">HOLLOW</button>
+            <button data-live-type="bar" onclick="setLiveType('bar')" class="text-[8px] font-mono font-bold px-1.5 py-0.5 rounded border border-panelborder text-gray-500 hover:text-white transition">BAR</button>
+            <button data-live-type="line" onclick="setLiveType('line')" class="text-[8px] font-mono font-bold px-1.5 py-0.5 rounded border border-panelborder text-gray-500 hover:text-white transition">LINE</button>
+            <button data-live-type="area" onclick="setLiveType('area')" class="text-[8px] font-mono font-bold px-1.5 py-0.5 rounded border border-panelborder text-gray-500 hover:text-white transition">AREA</button>
           </div>
+          <p id="tradePnl" class="text-[10px] font-mono font-bold text-gray-400"></p>
+          <p id="tradeLive" class="text-[8px] font-mono text-gray-400"></p>
+          <div class="relative w-full h-[180px]">
+            <canvas id="priceChart" class="absolute inset-0 w-full h-full"></canvas>
+          </div>
+          <div id="tvBox" class="hidden w-full h-[280px] mt-2 rounded-lg overflow-hidden border border-panelborder bg-darkbg"><div id="tvWidget" class="w-full h-full"></div></div>
         </div>
-        <select id="marketSelect" onchange="syncMarket()" class="w-full bg-[#0a0c10] border border-gray-700 text-xs font-bold text-white p-2 rounded-lg focus:outline-none focus:border-sky-500">
-          <option value="XAUUSD">XAUUSD / Gold</option>
-          <option value="BTCUSD">BTCUSD / Bitcoin</option>
-          <option value="AUTOBOT">AUTOBOT Xauusd</option>
-          <option value="VISION">Vision Chart (Upload)</option>
-        </select>
 
-        <!-- PANEL AUTOBOT XAUUSD: 2 KOLOM (SCANNING ASLI + AI REASONING) -->
-        <div id="botPanel" class="hidden bg-darkbg border border-panelborder rounded-xl p-2.5 space-y-2">
+        <div id="sessionPanel" class="bg-cardbg rounded-xl border border-panelborder p-2.5 shadow-md space-y-2 shrink-0">
+          <div class="flex justify-between items-center border-b border-panelborder pb-2">
+            <span id="lblSession" class="text-[9px] font-bold text-gray-400 flex items-center gap-1"><i class="fa-solid fa-clock text-accentblue"></i> MARKET SESSIONS</span>
+            <span id="currentSessionBadge" class="text-[8px] font-mono font-bold px-2 py-0.5 rounded border bg-gray-500/20 text-gray-400 border-gray-500/40">--</span>
+          </div>
+          <div id="sessionList" class="space-y-1.5 text-[9px] font-mono"></div>
+        </div>
+      </div>
+
+      <!-- ═══════════════ KOLOM 2 (TENGAH): KONTROL & AI ═══════════════ -->
+      <div class="w-full lg:col-span-4 order-2 flex flex-col gap-3 lg:overflow-y-auto pr-1 min-w-0">
+
+        <div id="streamPanel" class="bg-cardbg rounded-xl border border-panelborder p-2.5 shadow-md space-y-1 shrink-0">
+          <span class="text-[9px] font-bold text-gray-400 flex items-center gap-1"><i class="fa-solid fa-tower-broadcast text-accentblue"></i> <span data-i18n="lblStream"></span></span>
+          <div id="tickerList" class="grid grid-cols-1 gap-1"></div>
+        </div>
+
+        <!-- Panel Kontrol -->
+        <div class="bg-cardbg border border-panelborder rounded-xl p-3 shadow-lg shrink-0 space-y-2">
           <div class="flex justify-between items-center">
-            <span class="text-[9px] font-bold text-gray-400 flex items-center gap-1"><i class="fa-solid fa-robot text-accentblue"></i> AUTOBOT Xauusd</span>
-            <span id="botBadge" class="text-[8px] font-mono font-bold px-2 py-0.5 rounded border">OFF</span>
-          </div>
-          <div class="grid grid-cols-2 gap-1.5">
-            <div class="bg-cardbg border border-panelborder text-[10px] font-bold text-white p-1.5 rounded-lg">Scalping · SMA20 M1</div>
-            <select id="botMode" class="bg-cardbg border border-panelborder text-[10px] font-bold text-white p-1.5 rounded-lg focus:outline-none">
-              <option value="loop">Auto-loop</option>
-              <option value="once">Sekali (lanjut manual)</option>
-            </select>
-          </div>
-          <label class="flex items-center gap-1.5 text-[9px] text-gray-400 cursor-pointer"><input type="checkbox" id="botSess" class="rounded bg-cardbg border-panelborder"> Hanya sesi London/NY (07–21 UTC)</label>
-          <button id="botBtn" onclick="toggleBot()" class="hidden w-full font-bold py-2 rounded-lg text-xs transition bg-emerald-600 hover:bg-emerald-500 text-white shadow-lg shadow-emerald-600/20">START SCANNER BOT</button>
-
-          <p id="botCloseTimer" class="text-[10px] font-mono font-bold text-amber-300"></p>
-          <div class="grid grid-cols-2 gap-2 items-stretch">
-            <div class="bg-cardbg border border-panelborder rounded-lg p-2 space-y-1 min-w-0">
-              <p class="text-[8px] font-bold text-accentblue uppercase tracking-wider"><i class="fa-solid fa-satellite-dish"></i> Scanning Asli Bot</p>
-              <p id="botMsg" class="text-[9px] font-mono text-gray-300 min-h-[56px] break-words leading-relaxed">Scanner bot siap memindai struktur pasar...</p>
-              <p id="botStats" class="text-[8px] font-mono text-gray-500">Total Scanner Trade: 0 | Win: 0 | Loss: 0</p>
-            </div>
-
-            <div class="bg-cardbg border border-panelborder rounded-lg p-2 space-y-1 min-w-0">
-              <div class="flex items-center gap-1.5">
-                <svg viewBox="0 0 48 48" width="26" height="26" aria-hidden="true" class="shrink-0">
-                  <line x1="24" y1="4" x2="24" y2="11" stroke="#38bdf8" stroke-width="2"/>
-                  <circle cx="24" cy="4" r="2.5" fill="#fbbf24"/>
-                  <rect x="8" y="11" width="32" height="28" rx="8" fill="#1e293b" stroke="#38bdf8" stroke-width="2"/>
-                  <rect x="3" y="20" width="4" height="8" rx="2" fill="#38bdf8"/>
-                  <rect x="41" y="20" width="4" height="8" rx="2" fill="#38bdf8"/>
-                  <rect x="15" y="16" width="18" height="15" rx="3" fill="#0f172a"/>
-                  <path d="M18 20 H30 L18 27 H30" fill="none" stroke="#fbbf24" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round"/>
-                  <circle cx="19" cy="34" r="1.6" fill="#34d399"/>
-                  <circle cx="29" cy="34" r="1.6" fill="#34d399"/>
-                </svg>
-                <p class="text-[8px] font-bold text-emerald-400 uppercase tracking-wider">AI Reasoning</p>
-              </div>
-              <p id="botAiReason" class="text-[9px] font-mono text-gray-300 min-h-[56px] max-h-[150px] overflow-y-auto break-words leading-relaxed whitespace-pre-line">Menunggu analisa dari bot...</p>
+            <label data-i18n="lblMarket" class="block text-[9px] font-extrabold text-gray-400">PILIH PAIR</label>
+            <div class="flex items-center gap-2">
+              <span id="sigLivePrice" class="text-[11px] font-mono font-bold text-emerald-400">0.000</span>
+              <span id="selectedPairBadge" class="text-[9px] font-mono text-yellow-400 font-bold">XAUUSD</span>
             </div>
           </div>
+          <select id="marketSelect" onchange="syncMarket()" class="w-full bg-[#0a0c10] text-xs font-bold text-white border border-gray-700 rounded-lg p-2 outline-none focus:border-sky-500">
+            <option value="XAUUSD">XAUUSD / Gold</option>
+            <option value="BTCUSD">BTCUSD / Bitcoin</option>
+            <option value="AUTOBOT">AUTOBOT Xauusd</option>
+            <option value="VISION">Vision Chart (Upload)</option>
+          </select>
 
-          <div class="border-t border-panelborder pt-2 space-y-1.5">
+          <!-- PANEL AUTOBOT XAUUSD -->
+          <div id="botPanel" class="hidden bg-darkbg border border-panelborder rounded-xl p-2.5 space-y-2">
             <div class="flex justify-between items-center">
-              <span class="text-[9px] font-bold text-gray-400 flex items-center gap-1"><i class="fa-solid fa-chart-line text-accentblue"></i> SCANNER SMC &amp; SMA20 LIVE MAP</span>
-              <span id="botTradeStatus" class="hidden text-[8px] font-mono font-bold px-2 py-0.5 rounded border bg-blue-500/20 text-blue-400 border-blue-500/40 whitespace-nowrap">RUNNING</span>
+              <span class="text-[9px] font-bold text-gray-400 flex items-center gap-1"><i class="fa-solid fa-robot text-accentblue"></i> AUTOBOT Xauusd</span>
+              <span id="botBadge" class="text-[8px] font-mono font-bold px-2 py-0.5 rounded border">OFF</span>
             </div>
-            <p id="botPnl" class="text-[10px] font-mono font-bold text-gray-400"></p>
-            <p id="botLive" class="text-[8px] font-mono text-gray-400"></p>
-            <div id="botLevels" class="text-[8px] font-mono text-gray-400 break-words"></div>
-            <div class="relative w-full h-[260px] sm:h-[320px]">
-              <canvas id="botCanvas" class="absolute inset-0 w-full h-full"></canvas>
+            <div class="grid grid-cols-2 gap-1.5">
+              <div class="bg-cardbg border border-panelborder text-[10px] font-bold text-white p-1.5 rounded-lg">Scalping · SMA20 M1</div>
+              <select id="botMode" class="bg-cardbg border border-panelborder text-[10px] font-bold text-white p-1.5 rounded-lg focus:outline-none">
+                <option value="loop">Auto-loop</option>
+                <option value="once">Sekali (lanjut manual)</option>
+              </select>
             </div>
-            <div class="flex flex-wrap gap-x-2.5 gap-y-0.5 text-[7px] font-mono text-gray-400 px-1 pb-0.5">
-              <span><i class="inline-block w-2 h-2 rounded-sm align-middle" style="background:rgba(59,130,246,.6)"></i> FVG</span>
-              <span><i class="inline-block w-2 h-2 rounded-sm align-middle" style="background:rgba(16,185,129,.6)"></i> Demand OB</span>
-              <span><i class="inline-block w-2 h-2 rounded-sm align-middle" style="background:rgba(239,68,68,.6)"></i> Supply OB</span>
-              <span class="text-amber-400">┄ BSL/SSL (Liquidity)</span>
-              <span class="text-yellow-300">SMA 20</span>
-              <span class="text-sky-300">BOS / CHoCH</span>
+            <label class="flex items-center gap-1.5 text-[9px] text-gray-400 cursor-pointer"><input type="checkbox" id="botSess" class="rounded bg-cardbg border-panelborder"> Hanya sesi London/NY (07–21 UTC)</label>
+            <button id="botBtn" onclick="toggleBot()" class="hidden w-full font-bold py-2 rounded-lg text-xs transition bg-emerald-600 hover:bg-emerald-500 text-white shadow-lg shadow-emerald-600/20">START SCANNER BOT</button>
+            <p id="botCloseTimer" class="text-[10px] font-mono font-bold text-amber-300"></p>
+            <div class="grid grid-cols-2 gap-2 items-stretch">
+              <div class="bg-cardbg border border-panelborder rounded-lg p-2 space-y-1 min-w-0">
+                <p class="text-[8px] font-bold text-accentblue uppercase tracking-wider"><i class="fa-solid fa-satellite-dish"></i> Scanning Asli Bot</p>
+                <p id="botMsg" class="text-[9px] font-mono text-gray-300 min-h-[56px] break-words leading-relaxed">Scanner bot siap memindai struktur pasar...</p>
+                <p id="botStats" class="text-[8px] font-mono text-gray-500">Total Scanner Trade: 0 | Win: 0 | Loss: 0</p>
+              </div>
+              <div class="bg-cardbg border border-panelborder rounded-lg p-2 space-y-1 min-w-0">
+                <div class="flex items-center gap-1.5">
+                  <svg viewBox="0 0 48 48" width="26" height="26" aria-hidden="true" class="shrink-0">
+                    <line x1="24" y1="4" x2="24" y2="11" stroke="#38bdf8" stroke-width="2"/>
+                    <circle cx="24" cy="4" r="2.5" fill="#fbbf24"/>
+                    <rect x="8" y="11" width="32" height="28" rx="8" fill="#1e293b" stroke="#38bdf8" stroke-width="2"/>
+                    <rect x="3" y="20" width="4" height="8" rx="2" fill="#38bdf8"/>
+                    <rect x="41" y="20" width="4" height="8" rx="2" fill="#38bdf8"/>
+                    <rect x="15" y="16" width="18" height="15" rx="3" fill="#0f172a"/>
+                    <path d="M18 20 H30 L18 27 H30" fill="none" stroke="#fbbf24" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round"/>
+                    <circle cx="19" cy="34" r="1.6" fill="#34d399"/>
+                    <circle cx="29" cy="34" r="1.6" fill="#34d399"/>
+                  </svg>
+                  <p class="text-[8px] font-bold text-emerald-400 uppercase tracking-wider">AI Reasoning</p>
+                </div>
+                <p id="botAiReason" class="text-[9px] font-mono text-gray-300 min-h-[56px] max-h-[150px] overflow-y-auto break-words leading-relaxed whitespace-pre-line">Menunggu analisa dari bot...</p>
+              </div>
             </div>
-            <p class="text-[8px] font-bold text-gray-500 pt-1">RIWAYAT SCANNER</p>
-            <div id="botHistory" class="space-y-1 max-h-[160px] overflow-y-auto pr-1"></div>
-          </div>
-        </div>
-
-        <div id="styleContainer">
-          <div class="flex justify-between items-center mb-1.5">
-            <span data-i18n="lblStyle" class="text-[9px] font-extrabold text-gray-400"></span>
-            <button onclick="toggleStyleInfo()" class="text-[9px] text-accentblue hover:text-blue-400"><i class="fa-solid fa-circle-info"></i></button>
-          </div>
-          <div class="grid grid-cols-3 gap-1.5 mb-1" id="signalStyleBtns">
-            <button type="button" onclick="pickStyleTab('Scalping')" class="bg-sky-500/20 text-sky-400 border border-sky-500/40 rounded-lg py-1.5 text-[10px] font-bold transition" data-style="Scalping">Scalping</button>
-            <button type="button" onclick="pickStyleTab('Intraday')" class="text-gray-400 border border-gray-700 rounded-lg py-1.5 text-[10px] font-bold hover:bg-gray-800 transition" data-style="Intraday">Intraday</button>
-            <button type="button" onclick="pickStyleTab('Swing')" class="text-gray-400 border border-gray-700 rounded-lg py-1.5 text-[10px] font-bold hover:bg-gray-800 transition" data-style="Swing">Swing</button>
-          </div>
-          <select id="tradingStyleSelect" onchange="pickStyleTab(this.value)" class="hidden">
-            <option value="Scalping" data-i18n="optScalp"></option>
-            <option value="Intraday" data-i18n="optIntra"></option>
-            <option value="Swing" data-i18n="optSwing"></option>
-          </select>
-          <div id="styleInfoBox" class="hidden mt-2 bg-darkbg border border-panelborder rounded-lg p-2 text-[9px] text-gray-300 space-y-2 leading-relaxed">
-            <div><span class="font-bold text-accentblue">1. Scalping</span><br><span data-i18n="infoScalp"></span></div>
-            <div><span class="font-bold text-accentblue">2. Intraday</span><br><span data-i18n="infoIntra"></span></div>
-            <div><span class="font-bold text-accentblue">3. Swing</span><br><span data-i18n="infoSwing"></span></div>
-          </div>
-        </div>
-      </div>
-
-      <div id="visionPanel" class="hidden bg-cardbg rounded-xl border border-panelborder p-3 shadow-md space-y-3">
-        <div class="text-center">
-          <label class="cursor-pointer inline-flex items-center gap-2 bg-panelborder hover:bg-gray-700 text-white font-bold py-2 px-4 rounded-lg transition text-xs">
-            <i class="fa-solid fa-cloud-arrow-up"></i> <span data-i18n="visionUpload"></span>
-            <input type="file" id="visionInput" accept="image/*" multiple class="hidden" onchange="handleImageUpload(event)">
-          </label>
-          <p data-i18n="visionFmt" class="text-[8px] text-gray-500 mt-1"></p>
-        </div>
-        <div id="visionPreview" class="grid grid-cols-3 gap-2"></div>
-      </div>
-
-      <!-- 2. Tombol Analisa -->
-      <button id="signalBtn" onclick="generateSignal()" class="w-full bg-gradient-to-r from-yellow-500 to-amber-600 hover:from-yellow-400 text-darkbg font-black py-3 rounded-xl text-xs flex items-center justify-center gap-2 shadow-lg shadow-yellow-500/20 transition active:scale-95 tracking-wide"><i class="fa-solid fa-wand-magic-sparkles"></i> <span id="btnText"></span></button>
-
-      <!-- 3 & 4. Card Thinking + Card Signal Result -->
-      <div class="bg-cardbg rounded-xl border border-panelborder p-2.5 shadow-md space-y-2 relative">
-        <div id="standbyView" class="py-3 text-center text-xs text-gray-400" data-i18n="standby1"></div>
-        <div id="thinkingCardInline" class="hidden ai-thinking-inline">
-          <div class="ai-thinking-inline-hdr">
-            <div class="ai-thinking-inline-av">🤖</div>
-            <div class="min-w-0">
-              <div class="text-[10px] font-bold text-slate-200 tracking-wide">AI SEDANG BERPIKIR</div>
-              <div class="text-[8px] font-mono text-slate-400">Top-Down Analysis · GPT-6-Astra</div>
-            </div>
-          </div>
-          <div id="thinkingInlineBody" class="ai-thinking-inline-body"></div>
-        </div>
-        <div id="styleTabs" class="flex gap-1"></div>
-        <div class="flex justify-end -mb-1">
-          <button id="btnDelSig" onclick="deleteActiveSignal()" class="text-gray-500 hover:text-red-400 transition text-[10px] px-2 py-0.5 rounded border border-panelborder" title="Hapus sinyal aktif"><i class="fa-solid fa-trash"></i> Hapus</button>
-        </div>
-        <div id="activeCard" class="hidden space-y-3">
-          <div class="bg-darkbg/80 border border-panelborder rounded-xl p-3 text-center space-y-1">
-            <div class="flex justify-center items-center gap-2">
-                <span id="sigBadge" class="bg-sky-500 text-white px-4 py-1 rounded-full text-xs font-black tracking-wider shadow-lg">BUY</span>
-                <button onclick="copySignal()" class="text-gray-400 hover:text-white transition" title="Copy Signal"><i class="fa-solid fa-copy"></i></button> <button onclick="deleteActiveSignal()" class="text-gray-400 hover:text-red-400 transition" title="Hapus sinyal"><i class="fa-solid fa-trash"></i></button>
-            </div>
-            <p id="cardSub" class="text-[9px] text-gray-400 pt-1">--</p>
-            <p data-i18n="entryZone" class="text-[9px] font-bold text-gray-400 tracking-widest pt-1"></p>
-            <h2 id="cardZone" class="text-xl font-black text-white font-mono tracking-tight">--</h2>
-            <p id="cardZoneNote" class="text-[8px] text-gray-400 font-mono"></p>
-            <div class="flex justify-center gap-1.5 flex-wrap pt-1">
-              <span id="badgeSetup" class="text-[8px] font-mono font-bold px-2 py-0.5 rounded border bg-darkbg text-gray-300 border-panelborder">--</span>
-              <span id="badgeConf" class="text-[8px] font-mono font-bold px-2 py-0.5 rounded border bg-darkbg text-gray-300 border-panelborder">CONFIDENCE --</span>
-              <span id="badgeRisk" class="text-[8px] font-mono font-bold px-2 py-0.5 rounded border bg-darkbg text-gray-300 border-panelborder">RISK --</span>
-            </div>
-            <div class="pt-1">
-              <span class="inline-flex items-center gap-1.5 bg-darkbg border border-panelborder px-2.5 py-0.5 rounded-full text-[9px] text-gray-300 font-mono">
-                <span class="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span> LIVE <span id="cardLive" class="font-bold text-white">--.--</span>
-              </span>
+            <div class="border-t border-panelborder pt-2 space-y-1.5">
+              <div class="flex justify-between items-center">
+                <span class="text-[9px] font-bold text-gray-400 flex items-center gap-1"><i class="fa-solid fa-chart-line text-accentblue"></i> SCANNER SMC &amp; SMA20 LIVE MAP</span>
+                <span id="botTradeStatus" class="hidden text-[8px] font-mono font-bold px-2 py-0.5 rounded border bg-blue-500/20 text-blue-400 border-blue-500/40 whitespace-nowrap">RUNNING</span>
+              </div>
+              <p id="botPnl" class="text-[10px] font-mono font-bold text-gray-400"></p>
+              <p id="botLive" class="text-[8px] font-mono text-gray-400"></p>
+              <div id="botLevels" class="text-[8px] font-mono text-gray-400 break-words"></div>
+              <div class="relative w-full h-[260px] sm:h-[320px]">
+                <canvas id="botCanvas" class="absolute inset-0 w-full h-full"></canvas>
+              </div>
+              <p class="text-[8px] font-bold text-gray-500 pt-1">RIWAYAT SCANNER</p>
+              <div id="botHistory" class="space-y-1 max-h-[160px] overflow-y-auto pr-1"></div>
             </div>
           </div>
 
-          <div class="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
-            <div id="lb-sl" class="lvl-box bg-darkbg/70 border border-red-500/30 rounded-lg p-2 text-center">
-              <span id="chk-sl" class="hit-badge bg-red-400"><i class="fa-solid fa-xmark"></i></span>
-              <p class="text-[8px] font-bold text-red-400">SL</p><p id="lv-sl" class="text-[10px] font-extrabold text-red-400 font-mono">--</p><p id="pp-sl" class="text-[7px] text-red-400/80 font-mono">--</p>
+          <div id="styleContainer">
+            <div class="flex justify-between items-center mb-1.5">
+              <label data-i18n="lblStyle" class="block text-[9px] font-extrabold text-gray-400">PILIH STYLE</label>
+              <button onclick="toggleStyleInfo()" class="text-[9px] text-accentblue hover:text-blue-400"><i class="fa-solid fa-circle-info"></i></button>
             </div>
-            <div id="lb-tp1" class="lvl-box bg-darkbg/70 border border-emerald-500/30 rounded-lg p-2 text-center">
-              <span id="chk-tp1" class="hit-badge bg-emerald-400"><i class="fa-solid fa-check"></i></span>
-              <p class="text-[8px] font-bold text-emerald-400">TP1</p><p id="lv-tp1" class="text-[10px] font-extrabold text-emerald-400 font-mono">--</p><p id="pp-tp1" class="text-[7px] text-emerald-400/80 font-mono">--</p>
+            <div class="grid grid-cols-3 gap-1.5" id="signalStyleBtns">
+              <button type="button" onclick="pickStyleTab('Scalping')" class="bg-sky-500/20 text-sky-400 border border-sky-500/40 rounded-lg py-1.5 text-[10px] font-bold transition" data-style="Scalping">Scalping</button>
+              <button type="button" onclick="pickStyleTab('Intraday')" class="text-gray-400 border border-gray-700 rounded-lg py-1.5 text-[10px] font-bold hover:bg-gray-800 transition" data-style="Intraday">Intraday</button>
+              <button type="button" onclick="pickStyleTab('Swing')" class="text-gray-400 border border-gray-700 rounded-lg py-1.5 text-[10px] font-bold hover:bg-gray-800 transition" data-style="Swing">Swing</button>
             </div>
-            <div id="lb-tp2" class="lvl-box bg-darkbg/70 border border-emerald-500/30 rounded-lg p-2 text-center">
-              <span id="chk-tp2" class="hit-badge bg-emerald-400"><i class="fa-solid fa-check"></i></span>
-              <p class="text-[8px] font-bold text-emerald-400">TP2</p><p id="lv-tp2" class="text-[10px] font-extrabold text-emerald-400 font-mono">--</p><p id="pp-tp2" class="text-[7px] text-emerald-400/80 font-mono">--</p>
-            </div>
-            <div id="lb-tp3" class="lvl-box bg-darkbg/70 border border-sky-500/30 rounded-lg p-2 text-center">
-              <span id="chk-tp3" class="hit-badge bg-emerald-400"><i class="fa-solid fa-check"></i></span>
-              <p class="text-[8px] font-bold text-sky-400">TP3</p><p id="lv-tp3" class="text-[10px] font-extrabold text-sky-400 font-mono">--</p><p id="pp-tp3" class="text-[7px] text-sky-400/80 font-mono">--</p>
-            </div>
-          </div>
-
-          <div class="bg-darkbg border border-panelborder rounded-lg p-2.5 text-[10px] text-gray-300 leading-relaxed">
-            <p data-i18n="lblReason" class="font-bold text-gray-400 mb-1"></p>
-            <span id="cardReason" class="whitespace-pre-line">---</span>
-          </div>
-        </div>
-
-        <div id="validationOverlay" class="validation-overlay hidden">
-          <div class="validation-box">
-            <svg class="hourglass-spin" viewBox="0 0 64 96">
-              <defs><linearGradient id="sandGrad" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#fbbf24"/><stop offset="100%" stop-color="#d97706"/></linearGradient></defs>
-              <rect x="4" y="2" width="56" height="6" rx="3" fill="#f59e0b"/>
-              <path d="M 12 10 L 52 10 L 32 48 Z" fill="url(#sandGrad)" opacity="0.9"/>
-              <path d="M 12 86 L 52 86 L 32 48 Z" fill="url(#sandGrad)" opacity="0.55"/>
-              <rect x="4" y="88" width="56" height="6" rx="3" fill="#f59e0b"/>
-            </svg>
-            <div data-i18n="valTitle" class="validation-title"></div>
-            <div class="validation-steps" id="validationSteps"></div>
-            <div class="validation-progress"><div class="validation-progress-fill" id="validationProgress"></div></div>
-          </div>
-        </div>
-      </div>
-
-      <!-- 5. Bias Multi-Timeframe -->
-      <div id="biasPanel" class="bg-cardbg rounded-xl border border-panelborder p-2.5 shadow-md space-y-2">
-        <div class="flex justify-between items-center border-b border-panelborder pb-1">
-          <span class="text-[9px] font-bold text-sky-400 flex items-center gap-1"><i class="fa-solid fa-compass text-accentblue"></i> <span data-i18n="lblBias"></span></span>
-          <button onclick="refreshBias(true)" class="text-[9px] text-accentblue hover:underline"><i class="fa-solid fa-rotate"></i> Refresh</button>
-        </div>
-        <div id="biasGrid" class="grid grid-cols-3 gap-1.5"></div>
-        <p id="biasInfo" class="text-[8px] font-mono text-gray-500">memuat...</p>
-      </div>
-
-    </div>
-
-    <!-- ========================================================= -->
-    <!-- KOLOM 3 (KANAN): REKAP HARIAN & LIVE TRACKING             -->
-    <!-- ========================================================= -->
-    <div class="w-full lg:col-span-3 order-3 flex flex-col gap-3 min-w-0">
-
-      <div id="highlightList" class="flex flex-col gap-2"></div>
-
-      <div id="calCard" class="hidden bg-cardbg rounded-xl border border-panelborder p-2.5 shadow-md space-y-2">
-        <div class="flex justify-between items-center gap-2">
-          <div class="flex items-center gap-1">
-            <button onclick="calShift(-1)" class="text-[10px] px-2 py-0.5 rounded bg-darkbg border border-panelborder text-gray-300">◀</button>
-            <span id="calTitle" class="text-[10px] font-bold text-white min-w-[110px] text-center">--</span>
-            <button onclick="calShift(1)" class="text-[10px] px-2 py-0.5 rounded bg-darkbg border border-panelborder text-gray-300">▶</button>
-          </div>
-          <div class="text-right">
-            <p data-i18n="calMonthLbl" class="text-[7px] font-bold text-gray-500 tracking-wider"></p>
-            <p id="calMonthPnl" class="text-[11px] font-extrabold font-mono text-white">0 pip</p>
-          </div>
-        </div>
-        <div id="calWeekdays" class="grid grid-cols-7 gap-0.5 text-center"></div>
-        <div id="calGrid" class="grid grid-cols-7 gap-0.5"></div>
-        <div class="grid grid-cols-2 gap-1.5 text-center">
-          <div class="bg-darkbg/70 border border-emerald-500/30 rounded-lg p-1.5">
-            <p data-i18n="calWinLbl" class="text-[8px] font-bold text-emerald-400"></p>
-            <p id="calWin" class="text-[11px] font-extrabold text-emerald-400 font-mono">+0 pip</p>
-            <p id="calWinCount" class="text-[7px] text-gray-500 font-mono">0 W</p>
-          </div>
-          <div class="bg-darkbg/70 border border-red-500/30 rounded-lg p-1.5">
-            <p data-i18n="calLoseLbl" class="text-[8px] font-bold text-red-400"></p>
-            <p id="calLose" class="text-[11px] font-extrabold text-red-400 font-mono">-0 pip</p>
-            <p id="calLoseCount" class="text-[7px] text-gray-500 font-mono">0 L</p>
-          </div>
-          <div class="bg-darkbg/70 border border-panelborder rounded-lg p-1.5">
-            <p data-i18n="calNetLbl" class="text-[8px] font-bold text-gray-400"></p>
-            <p id="calNet" class="text-[11px] font-extrabold text-white font-mono">0 pip</p>
-            <p id="calOpen" class="text-[7px] text-gray-500 font-mono">0 berjalan</p>
-          </div>
-          <div class="bg-darkbg/70 border border-panelborder rounded-lg p-1.5">
-            <p data-i18n="calWRLbl" class="text-[8px] font-bold text-gray-400"></p>
-            <p id="calWR" class="text-[11px] font-extrabold text-accentblue font-mono">0%</p>
-            <p id="calWRSub" class="text-[7px] text-gray-500 font-mono">0W / 0L</p>
-          </div>
-        </div>
-        <div id="calByStyle" class="grid grid-cols-4 gap-1 text-center"></div>
-        <div class="flex justify-between items-center gap-2">
-          <p id="calAllTime" class="text-[7px] text-gray-500 font-mono leading-snug">Semua waktu: 0 pip</p>
-          <button onclick="calReset()" data-i18n="calResetBtn" class="text-[8px] font-bold px-2 py-1 rounded bg-red-500/20 text-red-400 border border-red-500/40 whitespace-nowrap"></button>
-        </div>
-      </div>
-
-      <div id="recapCard" class="bg-cardbg rounded-xl border border-panelborder p-2.5 shadow-md space-y-2">
-        <div class="flex justify-between items-center gap-2">
-          <span class="text-[9px] font-bold text-gray-400 flex items-center gap-1"><i class="fa-solid fa-chart-column text-accentblue"></i> <span data-i18n="rcTitle"></span></span>
-          <select id="recapRange" onchange="renderRecap()" class="bg-darkbg border border-panelborder text-[9px] font-bold text-white px-1.5 py-0.5 rounded focus:outline-none">
-            <option value="today" data-i18n="rcToday"></option>
-            <option value="month" data-i18n="rcMonth"></option>
-            <option value="all" data-i18n="rcAll"></option>
-          </select>
-        </div>
-        <div id="recapCards" class="grid grid-cols-2 gap-1.5"></div>
-        <p id="recapTotal" class="text-[7px] font-mono text-gray-400 break-words"></p>
-        <div class="relative w-full h-[150px]"><canvas id="recapChart" class="absolute inset-0 w-full h-full"></canvas></div>
-        <div id="recapLegend" class="flex flex-wrap gap-x-2.5 gap-y-0.5 text-[7px] font-mono text-gray-400"></div>
-      </div>
-
-      <!-- A. REKAP HARIAN / TRADING HISTORY -->
-      <div class="bg-cardbg rounded-xl border border-panelborder p-2.5 shadow-md space-y-2">
-        <div class="flex justify-between items-center">
-          <span class="text-[9px] font-bold text-gray-400 flex items-center gap-1"><i class="fa-solid fa-clock-rotate-left text-accentblue"></i> <span data-i18n="lblHistory"></span></span>
-          <div class="flex items-center gap-1.5">
-            <button id="calToggleBtn" onclick="calToggle()" class="text-[9px] font-bold px-2 py-0.5 rounded bg-accentblue/20 text-accentblue border border-accentblue/40">📅 PNL</button>
-            <select id="histFilter" onchange="renderHistory()" class="bg-darkbg border border-panelborder text-[9px] font-bold text-white px-1.5 py-0.5 rounded focus:outline-none">
-              <option value="today" data-i18n="histToday"></option>
-              <option value="all" data-i18n="histAll"></option>
+            <select id="tradingStyleSelect" onchange="pickStyleTab(this.value)" class="hidden">
+              <option value="Scalping" data-i18n="optScalp"></option>
+              <option value="Intraday" data-i18n="optIntra"></option>
+              <option value="Swing" data-i18n="optSwing"></option>
             </select>
-            <button onclick="clearHistory()" title="Hapus history" class="text-[10px] text-gray-500 hover:text-red-400 px-1"><i class="fa-solid fa-trash"></i></button>
+            <div id="styleInfoBox" class="hidden mt-2 bg-darkbg border border-panelborder rounded-lg p-2 text-[9px] text-gray-300 space-y-2 leading-relaxed">
+              <div><span class="font-bold text-accentblue">1. Scalping</span><br><span data-i18n="infoScalp"></span></div>
+              <div><span class="font-bold text-accentblue">2. Intraday</span><br><span data-i18n="infoIntra"></span></div>
+              <div><span class="font-bold text-accentblue">3. Swing</span><br><span data-i18n="infoSwing"></span></div>
+            </div>
           </div>
         </div>
-        <div class="grid grid-cols-2 gap-1.5 text-center">
-          <div class="bg-darkbg/70 border border-emerald-500/30 rounded-lg p-1.5">
-            <p data-i18n="winLbl" class="text-[8px] font-bold text-emerald-400"></p>
-            <p id="sumWin" class="text-[11px] font-extrabold text-emerald-400 font-mono">+0 pip</p>
-            <p id="sumWinCount" class="text-[7px] text-gray-500 font-mono">0 trade</p>
+
+        <div id="visionPanel" class="hidden bg-cardbg rounded-xl border border-panelborder p-3 shadow-md space-y-3 shrink-0">
+          <div class="text-center">
+            <label class="cursor-pointer inline-flex items-center gap-2 bg-panelborder hover:bg-gray-700 text-white font-bold py-2 px-4 rounded-lg transition text-xs">
+              <i class="fa-solid fa-cloud-arrow-up"></i> <span data-i18n="visionUpload"></span>
+              <input type="file" id="visionInput" accept="image/*" multiple class="hidden" onchange="handleImageUpload(event)">
+            </label>
+            <p data-i18n="visionFmt" class="text-[8px] text-gray-500 mt-1"></p>
           </div>
-          <div class="bg-darkbg/70 border border-red-500/30 rounded-lg p-1.5">
-            <p data-i18n="loseLbl" class="text-[8px] font-bold text-red-400"></p>
-            <p id="sumLose" class="text-[11px] font-extrabold text-red-400 font-mono">-0 pip</p>
-            <p id="sumLoseCount" class="text-[7px] text-gray-500 font-mono">0 trade</p>
+          <div id="visionPreview" class="grid grid-cols-3 gap-2"></div>
+        </div>
+
+        <!-- Tombol Analisa -->
+        <button id="signalBtn" onclick="generateSignal()" class="w-full bg-yellow-500 text-black font-black py-3 rounded-xl hover:bg-yellow-400 transition shadow-lg text-xs tracking-wide shrink-0 flex items-center justify-center gap-1.5">
+          <i class="fa-solid fa-wand-magic-sparkles"></i> <span id="btnText">ANALISA SIGNAL</span>
+        </button>
+
+        <!-- Card Thinking (Animasi AI) -->
+        <div id="signalThinkingCard" class="hidden bg-[#0a0c10] border border-purple-500/40 rounded-xl p-3 shadow-lg shrink-0">
+          <div class="flex items-center gap-2 border-b border-gray-800 pb-2 mb-2">
+            <i class="fa-solid fa-brain text-purple-400 text-[10px] animate-pulse"></i>
+            <span class="text-[10px] font-extrabold text-purple-400 tracking-wider">AI SEDANG BERPIKIR</span>
           </div>
-          <div class="bg-darkbg/70 border border-panelborder rounded-lg p-1.5">
-            <p data-i18n="totalLbl" class="text-[8px] font-bold text-gray-400"></p>
-            <p id="sumTotal" class="text-[11px] font-extrabold text-white font-mono">0 pip</p>
-            <p id="sumOpen" class="text-[7px] text-gray-500 font-mono">0 berjalan</p>
+          <div id="signalThinkingText" class="text-[10px] font-mono text-gray-300 leading-relaxed whitespace-pre-wrap max-h-48 overflow-y-auto"></div>
+        </div>
+
+        <!-- Card Signal Result (Hasil Akhir) -->
+        <div id="signalResultCard" class="bg-cardbg border border-emerald-500/40 rounded-xl p-3 shadow-lg shrink-0 space-y-2 relative">
+          <div id="standbyView" class="py-3 text-center text-xs text-gray-400" data-i18n="standby1"></div>
+          <div id="styleTabs" class="flex gap-1"></div>
+          <div class="flex justify-end -mb-1">
+            <button id="btnDelSig" onclick="deleteActiveSignal()" class="text-gray-500 hover:text-red-400 transition text-[10px] px-2 py-0.5 rounded border border-panelborder" title="Hapus sinyal aktif"><i class="fa-solid fa-trash"></i> Hapus</button>
           </div>
-          <div class="bg-darkbg/70 border border-panelborder rounded-lg p-1.5">
-            <p data-i18n="ratioLbl" class="text-[8px] font-bold text-gray-400"></p>
-            <p id="sumRatio" class="text-[11px] font-extrabold text-accentblue font-mono">0%</p>
-            <p id="sumRatioSub" class="text-[7px] text-gray-500 font-mono">0W / 0L</p>
+          <div id="activeCard" class="hidden space-y-3">
+            <div class="bg-darkbg/80 border border-panelborder rounded-xl p-3 text-center space-y-1">
+              <div class="flex justify-center items-center gap-2">
+                <span id="sigBadge" class="bg-sky-500 text-white px-4 py-1 rounded-full text-xs font-black tracking-wider shadow-lg">BUY</span>
+                <button onclick="copySignal()" class="text-gray-400 hover:text-white transition" title="Copy Signal"><i class="fa-solid fa-copy"></i></button>
+                <button onclick="deleteActiveSignal()" class="text-gray-400 hover:text-red-400 transition" title="Hapus sinyal"><i class="fa-solid fa-trash"></i></button>
+              </div>
+              <p id="cardSub" class="text-[9px] text-gray-400 pt-1">--</p>
+              <p data-i18n="entryZone" class="text-[9px] font-bold text-gray-400 tracking-widest pt-1"></p>
+              <h2 id="cardZone" class="text-xl font-black text-white font-mono tracking-tight">--</h2>
+              <p id="cardZoneNote" class="text-[8px] text-gray-400 font-mono"></p>
+              <div class="flex justify-center gap-1.5 flex-wrap pt-1">
+                <span id="badgeSetup" class="text-[8px] font-mono font-bold px-2 py-0.5 rounded border bg-darkbg text-gray-300 border-panelborder">--</span>
+                <span id="badgeConf" class="text-[8px] font-mono font-bold px-2 py-0.5 rounded border bg-darkbg text-gray-300 border-panelborder">CONFIDENCE --</span>
+                <span id="badgeRisk" class="text-[8px] font-mono font-bold px-2 py-0.5 rounded border bg-darkbg text-gray-300 border-panelborder">RISK --</span>
+              </div>
+              <div class="pt-1">
+                <span class="inline-flex items-center gap-1.5 bg-darkbg border border-panelborder px-2.5 py-0.5 rounded-full text-[9px] text-gray-300 font-mono">
+                  <span class="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span> LIVE <span id="cardLive" class="font-bold text-white">--.--</span>
+                </span>
+              </div>
+            </div>
+
+            <div class="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+              <div id="lb-sl" class="lvl-box bg-darkbg/70 border border-red-500/30 rounded-lg p-2 text-center">
+                <span id="chk-sl" class="hit-badge bg-red-400"><i class="fa-solid fa-xmark"></i></span>
+                <p class="text-[8px] font-bold text-red-400">SL</p><p id="lv-sl" class="text-[10px] font-extrabold text-red-400 font-mono">--</p><p id="pp-sl" class="text-[7px] text-red-400/80 font-mono">--</p>
+              </div>
+              <div id="lb-tp1" class="lvl-box bg-darkbg/70 border border-emerald-500/30 rounded-lg p-2 text-center">
+                <span id="chk-tp1" class="hit-badge bg-emerald-400"><i class="fa-solid fa-check"></i></span>
+                <p class="text-[8px] font-bold text-emerald-400">TP1</p><p id="lv-tp1" class="text-[10px] font-extrabold text-emerald-400 font-mono">--</p><p id="pp-tp1" class="text-[7px] text-emerald-400/80 font-mono">--</p>
+              </div>
+              <div id="lb-tp2" class="lvl-box bg-darkbg/70 border border-emerald-500/30 rounded-lg p-2 text-center">
+                <span id="chk-tp2" class="hit-badge bg-emerald-400"><i class="fa-solid fa-check"></i></span>
+                <p class="text-[8px] font-bold text-emerald-400">TP2</p><p id="lv-tp2" class="text-[10px] font-extrabold text-emerald-400 font-mono">--</p><p id="pp-tp2" class="text-[7px] text-emerald-400/80 font-mono">--</p>
+              </div>
+              <div id="lb-tp3" class="lvl-box bg-darkbg/70 border border-sky-500/30 rounded-lg p-2 text-center">
+                <span id="chk-tp3" class="hit-badge bg-emerald-400"><i class="fa-solid fa-check"></i></span>
+                <p class="text-[8px] font-bold text-sky-400">TP3</p><p id="lv-tp3" class="text-[10px] font-extrabold text-sky-400 font-mono">--</p><p id="pp-tp3" class="text-[7px] text-sky-400/80 font-mono">--</p>
+              </div>
+            </div>
+
+            <div class="bg-darkbg border border-panelborder rounded-lg p-2.5 text-[10px] text-gray-300 leading-relaxed">
+              <p data-i18n="lblReason" class="font-bold text-gray-400 mb-1"></p>
+              <span id="cardReason" class="whitespace-pre-line">---</span>
+            </div>
+          </div>
+
+          <div id="validationOverlay" class="validation-overlay hidden">
+            <div class="validation-box">
+              <div data-i18n="valTitle" class="validation-title"></div>
+              <div class="validation-steps" id="validationSteps"></div>
+              <div class="validation-progress"><div class="validation-progress-fill" id="validationProgress"></div></div>
+            </div>
           </div>
         </div>
-        <div id="historyList" class="space-y-1 max-h-[300px] overflow-y-auto pr-1"></div>
+
+        <!-- Bias Multi-Timeframe -->
+        <div id="biasPanel" class="bg-cardbg border border-panelborder rounded-xl p-3 shadow-lg shrink-0 mb-2 space-y-2">
+          <div class="flex justify-between items-center">
+            <span class="text-[10px] font-extrabold text-sky-400" data-i18n="lblBias">BIAS MULTI-TIMEFRAME</span>
+            <button onclick="refreshBias(true)" class="text-[9px] text-gray-400 hover:text-white transition"><i class="fa-solid fa-rotate"></i> Refresh</button>
+          </div>
+          <div id="biasGrid" class="grid grid-cols-3 gap-2 text-center"></div>
+          <p id="biasInfo" class="text-[8px] font-mono text-gray-500">memuat...</p>
+        </div>
       </div>
 
-      <!-- B. LIVE TRACKING SIGNAL RUNNING (Paling Bawah Kolom Kanan) -->
-      <div class="bg-[#0a0c10] border border-sky-500/30 rounded-xl p-3 shadow-lg">
-        <div class="flex justify-between items-center border-b border-gray-800 pb-2 mb-2">
-          <span class="text-[10px] font-extrabold text-sky-400 flex items-center gap-1.5 tracking-wider">
-            <span class="w-2 h-2 rounded-full bg-sky-400 animate-pulse"></span> LIVE TRACKING
-          </span>
-          <span id="liveTrackingState" class="text-[8px] font-mono font-bold text-gray-400">STANDBY</span>
-        </div>
-        <div id="signalLiveTrackingBox" class="text-[10px] font-mono">
-          <div class="flex justify-between mb-1">
-            <span class="text-gray-400">Floating Pips:</span>
-            <span id="floatingPips" class="text-emerald-400 font-bold text-xs">+0.0 pip</span>
-          </div>
-          <div id="liveTrackingDetail" class="text-[9px] text-gray-500 mt-2 bg-black/50 p-2 rounded border border-gray-800 whitespace-pre-line">
-            Belum ada signal aktif yang berjalan.
-          </div>
-        </div>
-      </div>
+      <!-- ═══════════════ KOLOM 3 (KANAN): REKAP & LIVE TRACKING ═══════════════ -->
+      <div class="w-full lg:col-span-3 order-3 flex flex-col gap-3 lg:h-full min-w-0">
 
+        <!-- REKAP HARIAN -->
+        <div class="bg-cardbg border border-panelborder rounded-xl p-3 flex flex-col flex-1 min-h-[250px] shadow-lg overflow-hidden space-y-2">
+          <div class="flex justify-between items-center border-b border-gray-800 pb-2 shrink-0">
+            <span class="text-[10px] font-extrabold text-white" data-i18n="lblHistory">REKAP HARIAN</span>
+            <div class="flex items-center gap-1.5">
+              <span id="rekapWinLoseBadge" class="text-[9px] font-mono text-emerald-400 bg-emerald-500/10 px-1.5 py-0.5 rounded">0W / 0L</span>
+              <button id="calToggleBtn" onclick="calToggle()" class="text-[9px] font-bold px-1.5 py-0.5 rounded bg-accentblue/20 text-accentblue border border-accentblue/40">📅</button>
+              <select id="histFilter" onchange="renderHistory()" class="bg-darkbg border border-panelborder text-[9px] font-bold text-white px-1 py-0.5 rounded focus:outline-none">
+                <option value="today" data-i18n="histToday"></option>
+                <option value="all" data-i18n="histAll"></option>
+              </select>
+              <button onclick="clearHistory()" title="Hapus history" class="text-[10px] text-gray-500 hover:text-red-400 px-1"><i class="fa-solid fa-trash"></i></button>
+            </div>
+          </div>
+
+          <div class="grid grid-cols-2 gap-1.5 text-center shrink-0">
+            <div class="bg-darkbg/70 border border-emerald-500/30 rounded-lg p-1.5">
+              <p data-i18n="winLbl" class="text-[8px] font-bold text-emerald-400"></p>
+              <p id="sumWin" class="text-[11px] font-extrabold text-emerald-400 font-mono">+0 pip</p>
+              <p id="sumWinCount" class="text-[7px] text-gray-500 font-mono">0 trade</p>
+            </div>
+            <div class="bg-darkbg/70 border border-red-500/30 rounded-lg p-1.5">
+              <p data-i18n="loseLbl" class="text-[8px] font-bold text-red-400"></p>
+              <p id="sumLose" class="text-[11px] font-extrabold text-red-400 font-mono">-0 pip</p>
+              <p id="sumLoseCount" class="text-[7px] text-gray-500 font-mono">0 trade</p>
+            </div>
+            <div class="bg-darkbg/70 border border-panelborder rounded-lg p-1.5">
+              <p data-i18n="totalLbl" class="text-[8px] font-bold text-gray-400"></p>
+              <p id="sumTotal" class="text-[11px] font-extrabold text-white font-mono">0 pip</p>
+              <p id="sumOpen" class="text-[7px] text-gray-500 font-mono">0 berjalan</p>
+            </div>
+            <div class="bg-darkbg/70 border border-panelborder rounded-lg p-1.5">
+              <p data-i18n="ratioLbl" class="text-[8px] font-bold text-gray-400"></p>
+              <p id="sumRatio" class="text-[11px] font-extrabold text-accentblue font-mono">0%</p>
+              <p id="sumRatioSub" class="text-[7px] text-gray-500 font-mono">0W / 0L</p>
+            </div>
+          </div>
+
+          <div id="historyList" class="overflow-y-auto flex-1 text-[10px] space-y-1 pr-1"></div>
+        </div>
+
+        <div id="highlightList" class="hidden flex-col gap-2"></div>
+
+        <div id="calCard" class="hidden bg-cardbg rounded-xl border border-panelborder p-2.5 shadow-md space-y-2 shrink-0">
+          <div class="flex justify-between items-center gap-2">
+            <div class="flex items-center gap-1">
+              <button onclick="calShift(-1)" class="text-[10px] px-2 py-0.5 rounded bg-darkbg border border-panelborder text-gray-300">◀</button>
+              <span id="calTitle" class="text-[10px] font-bold text-white min-w-[110px] text-center">--</span>
+              <button onclick="calShift(1)" class="text-[10px] px-2 py-0.5 rounded bg-darkbg border border-panelborder text-gray-300">▶</button>
+            </div>
+            <div class="text-right">
+              <p data-i18n="calMonthLbl" class="text-[7px] font-bold text-gray-500 tracking-wider"></p>
+              <p id="calMonthPnl" class="text-[11px] font-extrabold font-mono text-white">0 pip</p>
+            </div>
+          </div>
+          <div id="calWeekdays" class="grid grid-cols-7 gap-0.5 text-center"></div>
+          <div id="calGrid" class="grid grid-cols-7 gap-0.5"></div>
+          <div class="grid grid-cols-2 gap-1.5 text-center">
+            <div class="bg-darkbg/70 border border-emerald-500/30 rounded-lg p-1.5">
+              <p data-i18n="calWinLbl" class="text-[8px] font-bold text-emerald-400"></p>
+              <p id="calWin" class="text-[11px] font-extrabold text-emerald-400 font-mono">+0 pip</p>
+              <p id="calWinCount" class="text-[7px] text-gray-500 font-mono">0 W</p>
+            </div>
+            <div class="bg-darkbg/70 border border-red-500/30 rounded-lg p-1.5">
+              <p data-i18n="calLoseLbl" class="text-[8px] font-bold text-red-400"></p>
+              <p id="calLose" class="text-[11px] font-extrabold text-red-400 font-mono">-0 pip</p>
+              <p id="calLoseCount" class="text-[7px] text-gray-500 font-mono">0 L</p>
+            </div>
+            <div class="bg-darkbg/70 border border-panelborder rounded-lg p-1.5">
+              <p data-i18n="calNetLbl" class="text-[8px] font-bold text-gray-400"></p>
+              <p id="calNet" class="text-[11px] font-extrabold text-white font-mono">0 pip</p>
+              <p id="calOpen" class="text-[7px] text-gray-500 font-mono">0 berjalan</p>
+            </div>
+            <div class="bg-darkbg/70 border border-panelborder rounded-lg p-1.5">
+              <p data-i18n="calWRLbl" class="text-[8px] font-bold text-gray-400"></p>
+              <p id="calWR" class="text-[11px] font-extrabold text-accentblue font-mono">0%</p>
+              <p id="calWRSub" class="text-[7px] text-gray-500 font-mono">0W / 0L</p>
+            </div>
+          </div>
+          <div id="calByStyle" class="grid grid-cols-4 gap-1 text-center"></div>
+          <div class="flex justify-between items-center gap-2">
+            <p id="calAllTime" class="text-[7px] text-gray-500 font-mono leading-snug">Semua waktu: 0 pip</p>
+            <button onclick="calReset()" data-i18n="calResetBtn" class="text-[8px] font-bold px-2 py-1 rounded bg-red-500/20 text-red-400 border border-red-500/40 whitespace-nowrap"></button>
+          </div>
+        </div>
+
+        <div id="recapCard" class="hidden bg-cardbg rounded-xl border border-panelborder p-2.5 shadow-md space-y-2 shrink-0">
+          <div class="flex justify-between items-center gap-2">
+            <span class="text-[9px] font-bold text-gray-400 flex items-center gap-1"><i class="fa-solid fa-chart-column text-accentblue"></i> <span data-i18n="rcTitle"></span></span>
+            <select id="recapRange" onchange="renderRecap()" class="bg-darkbg border border-panelborder text-[9px] font-bold text-white px-1.5 py-0.5 rounded focus:outline-none">
+              <option value="today" data-i18n="rcToday"></option>
+              <option value="month" data-i18n="rcMonth"></option>
+              <option value="all" data-i18n="rcAll"></option>
+            </select>
+          </div>
+          <div id="recapCards" class="grid grid-cols-2 gap-1.5"></div>
+          <p id="recapTotal" class="text-[7px] font-mono text-gray-400 break-words"></p>
+          <div class="relative w-full h-[150px]"><canvas id="recapChart" class="absolute inset-0 w-full h-full"></canvas></div>
+          <div id="recapLegend" class="flex flex-wrap gap-x-2.5 gap-y-0.5 text-[7px] font-mono text-gray-400"></div>
+        </div>
+
+        <!-- SINYAL AKTIF / LIVE TRACKING (PALING BAWAH KOLOM KANAN) -->
+        <div class="bg-[#0a0c10] border border-sky-500/30 rounded-xl p-3 shadow-lg shrink-0">
+          <div class="flex justify-between items-center border-b border-gray-800 pb-2 mb-2">
+            <span class="text-[10px] font-extrabold text-sky-400 flex items-center gap-1.5">
+              <span class="w-2 h-2 rounded-full bg-sky-400 animate-pulse"></span> SINYAL AKTIF
+            </span>
+            <span id="liveTrackingState" class="text-[8px] font-mono font-bold text-gray-400">STANDBY</span>
+          </div>
+          <div id="signalLiveTrackingBox" class="text-[10px] font-mono">
+            <div class="flex justify-between mb-1">
+              <span class="text-gray-400">Floating:</span>
+              <span id="floatingPips" class="text-emerald-400 font-bold text-xs">+0.0 pip</span>
+            </div>
+            <div id="liveTrackingDetail" class="text-[9px] text-gray-500 mt-2 bg-black/50 p-2 rounded border border-gray-800 whitespace-pre-line">
+              Belum ada signal berjalan.
+            </div>
+          </div>
+        </div>
+
+      </div>
     </div>
-
   </main>
 
   <footer class="mt-6 pb-4 text-center">
@@ -2284,6 +2247,7 @@ function renderHistory() {
   setTxt('sumOpen', running + ' ' + T('running'));
   setTxt('sumRatio', ratio.toFixed(1) + '%');
   setTxt('sumRatioSub', wins.length + 'W / ' + losses.length + 'L');
+  setTxt('rekapWinLoseBadge', wins.length + 'W / ' + losses.length + 'L');
   const box = $('historyList');
   if (!box) return;
   if (!trades.length) { box.innerHTML = `<p class="text-center text-[10px] text-gray-500 py-3">${T('noHistory')}</p>`; return; }
@@ -2427,7 +2391,7 @@ function refreshCard() {
   const isVision = market === 'VISION';
   const p = prices[market];
   const priceTxt = isVision ? (t && t.last ? fmt(t.last) : '--') : (p ? fmt(p.price) : '--.--');
-  const thinkingOn = $('thinkingCardInline') && !$('thinkingCardInline').classList.contains('hidden');
+  const thinkingOn = $('signalThinkingCard') && !$('signalThinkingCard').classList.contains('hidden');
   if (!thinkingOn) {
     $('standbyView').classList.toggle('hidden', !!t);
     $('activeCard').classList.toggle('hidden', !t);
@@ -3812,7 +3776,7 @@ let __thinkingCancel = null;
 function startThinkingWaiting() {
   if (__thinkingCancel) { __thinkingCancel(); __thinkingCancel = null; }
   showValidationOverlay(false);
-  const sv = $('standbyView'), ac = $('activeCard'), box = $('thinkingCardInline'), body = $('thinkingInlineBody');
+  const sv = $('standbyView'), ac = $('activeCard'), box = $('signalThinkingCard'), body = $('signalThinkingText');
   if (!box || !body) return;
   if (sv) sv.classList.add('hidden');
   if (ac) ac.classList.add('hidden');
@@ -3835,7 +3799,7 @@ function startThinkingWaiting() {
 
 function playThinkingSteps(steps, onComplete) {
   if (__thinkingCancel) { __thinkingCancel(); __thinkingCancel = null; }
-  const sv = $('standbyView'), ac = $('activeCard'), box = $('thinkingCardInline'), body = $('thinkingInlineBody');
+  const sv = $('standbyView'), ac = $('activeCard'), box = $('signalThinkingCard'), body = $('signalThinkingText');
   if (!box || !body) { if (typeof onComplete === 'function') onComplete(); return; }
   if (sv) sv.classList.add('hidden');
   if (ac) ac.classList.add('hidden');
@@ -3883,7 +3847,7 @@ function playThinkingSteps(steps, onComplete) {
 
 function stopThinkingInline() {
   if (__thinkingCancel) { __thinkingCancel(); __thinkingCancel = null; }
-  const box = $('thinkingCardInline');
+  const box = $('signalThinkingCard');
   if (box) box.classList.add('hidden');
 }
 
@@ -4496,4 +4460,3 @@ window.addEventListener('load', async () => {
 <script src="./popup-ticker.js"></script>
 </body>
 </html>
-```
