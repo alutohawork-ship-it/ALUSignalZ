@@ -4447,128 +4447,205 @@ window.addEventListener('load', async () => {
 <script src="./popup-ticker.js"></script>
 
 <script>
-/* thinking-ui.js — Force AI Thinking Steps & Remove Old Vision Text */
+/* =========================================================================
+   INLINE THINKING CARD CONTROLLER (SEUKURAN REASONING + STRUKTUR NYATA)
+   ========================================================================= */
 (function() {
-  if (window.__aluThinkingUIActive) return;
-  window.__aluThinkingUIActive = true;
+  if (window.__aluThinkingWired) return;
+  window.__aluThinkingWired = true;
 
   const escH = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+  const cleanVisionText = s => String(s ?? '').replace(/analisa\s+vision\s*[:\-–]?\s*/gi, '').trim();
 
-  const style = document.createElement('style');
-  style.innerHTML = `
-    #ai-thinking-overlay { position: fixed; inset: 0; z-index: 99999; background: rgba(10, 12, 16, 0.95); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); display: flex; align-items: center; justify-content: center; opacity: 0; transition: opacity 0.3s ease; padding: 20px; }
-    #ai-thinking-overlay.active { opacity: 1; }
-    .ai-thinking-card { background: #0a0c10; border: 1px solid #8b5cf6; border-radius: 16px; width: 100%; max-width: 600px; padding: 24px; box-shadow: 0 10px 40px rgba(139, 92, 246, 0.2); transform: translateY(20px) scale(0.95); transition: all 0.3s ease; }
-    #ai-thinking-overlay.active .ai-thinking-card { transform: translateY(0) scale(1); }
-    .ai-thinking-header { display: flex; align-items: center; gap: 12px; margin-bottom: 16px; border-bottom: 1px solid #2a2f3d; padding-bottom: 12px; }
-    .ai-thinking-avatar { width: 36px; height: 36px; border-radius: 50%; background: linear-gradient(135deg, #a855f7, #6b21a8); display: flex; align-items: center; justify-content: center; font-size: 18px; animation: pulse-glow 2s infinite; }
-    @keyframes pulse-glow { 0% { box-shadow: 0 0 0 0 rgba(168, 85, 247, 0.4); } 70% { box-shadow: 0 0 0 10px rgba(168, 85, 247, 0); } 100% { box-shadow: 0 0 0 0 rgba(168, 85, 247, 0); } }
-    .ai-thinking-title { color: #e2e8f0; font-weight: bold; font-size: 14px; }
-    .ai-thinking-subtitle { color: #8b5cf6; font-size: 11px; font-family: monospace; }
-    .ai-thinking-content { color: #cbd5e1; font-size: 13px; line-height: 1.7; font-family: 'Courier New', monospace; max-height: 60vh; overflow-y: auto; white-space: pre-wrap; }
-    .ai-cursor { display: inline-block; width: 8px; height: 14px; background: #8b5cf6; margin-left: 2px; vertical-align: middle; animation: blink 1s step-end infinite; }
-    @keyframes blink { 0%, 100% { opacity: 1; } 50% { opacity: 0; } }
-  `;
-  document.head.appendChild(style);
+  if (!document.getElementById('alu-thinking-cursor-style')) {
+    const st = document.createElement('style');
+    st.id = 'alu-thinking-cursor-style';
+    st.textContent = `
+      .ai-cursor { display: inline-block; width: 7px; height: 12px; background: #a855f7; margin-left: 2px; vertical-align: middle; animation: aluBlink 1s step-end infinite; }
+      @keyframes aluBlink { 0%, 100% { opacity: 1; } 50% { opacity: 0; } }
+    `;
+    document.head.appendChild(st);
+  }
+
+  let cancelTyping = null;
+
+  function ensureThinkingCard() {
+    let card = document.getElementById('signalThinkingCard');
+    const anchor = document.getElementById('activeCard') || document.getElementById('standbyView');
+    const host = anchor ? anchor.parentElement : null;
+
+    if (!card) {
+      card = document.createElement('div');
+      card.id = 'signalThinkingCard';
+      card.className = 'hidden bg-[#0a0c10] border border-purple-500/40 rounded-xl p-3 shadow-lg shrink-0';
+      card.innerHTML = `
+        <div class="flex items-center gap-2 border-b border-gray-800 pb-2 mb-2">
+          <i class="fa-solid fa-brain text-purple-400 text-[10px] animate-pulse"></i>
+          <span class="text-[10px] font-extrabold text-purple-400 tracking-wider">AI SEDANG BERPIKIR</span>
+          <span class="text-[8px] font-mono text-gray-500 ml-auto">Top-Down · GPT-6-Astra</span>
+        </div>
+        <div id="signalThinkingText" class="text-[10px] font-mono text-gray-300 leading-relaxed whitespace-pre-wrap max-h-48 overflow-y-auto"></div>
+      `;
+    }
+    if (host && card.parentElement !== host) {
+      host.insertBefore(card, anchor);
+    }
+    return { card, textEl: document.getElementById('signalThinkingText') };
+  }
 
   function hideOldHourglass() {
     const ov = document.getElementById('validationOverlay');
     if (ov) { ov.classList.add('hidden'); ov.classList.remove('active'); }
+    const oldModal = document.getElementById('ai-thinking-overlay');
+    if (oldModal) oldModal.remove();
   }
 
-  function showThinkingCard(steps, onComplete) {
+  function showWaitingThinking() {
+    if (cancelTyping) { cancelTyping(); cancelTyping = null; }
     hideOldHourglass();
-    const existing = document.getElementById('ai-thinking-overlay');
-    if (existing) existing.remove();
+    const { card, textEl } = ensureThinkingCard();
+    if (!card || !textEl) return;
 
-    const overlay = document.createElement('div');
-    overlay.id = 'ai-thinking-overlay';
-    overlay.innerHTML = `<div class="ai-thinking-card"><div class="ai-thinking-header"><div class="ai-thinking-avatar">🤖</div><div><div class="ai-thinking-title">AI SEDANG BERPIKIR</div><div class="ai-thinking-subtitle">Top-Down Analysis · GPT-6-Astra</div></div></div><div class="ai-thinking-content" id="ai-typing-area"></div></div>`;
-    document.body.appendChild(overlay);
-    void overlay.offsetWidth;
-    overlay.classList.add('active');
+    const sv = document.getElementById('standbyView');
+    const ac = document.getElementById('activeCard');
+    if (sv) sv.classList.add('hidden');
+    if (ac) ac.classList.add('hidden');
+    card.classList.remove('hidden');
 
-    const typeArea = document.getElementById('ai-typing-area');
-    let currentText = '', stepIndex = 0;
+    const intro = 'Hallo Boss ayo kita cari profit.\n\nMemindai struktur market D1 → M1, likuiditas, dan zona setup...';
+    let i = 0, alive = true;
+    cancelTyping = () => { alive = false; };
+    textEl.innerHTML = '<span class="ai-cursor"></span>';
 
-    function typeNextStep() {
-      if (stepIndex >= steps.length) {
-        setTimeout(() => {
-          overlay.classList.remove('active');
-          setTimeout(() => {
-            overlay.remove();
-            if (typeof onComplete === 'function') onComplete();
-          }, 300);
-        }, 1000);
-        return;
+    (function tick() {
+      if (!alive) return;
+      if (i < intro.length) {
+        i++;
+        textEl.innerHTML = escH(intro.slice(0, i)) + '<span class="ai-cursor"></span>';
+        textEl.scrollTop = textEl.scrollHeight;
+        setTimeout(tick, 14);
       }
-      const stepText = String(steps[stepIndex] ?? '') + '\n\n';
-      let charIndex = 0;
-      function typeChar() {
-        if (charIndex < stepText.length) {
-          currentText += stepText[charIndex];
-          typeArea.innerHTML = escH(currentText) + '<span class="ai-cursor"></span>';
-          typeArea.scrollTop = typeArea.scrollHeight;
-          charIndex++;
-          setTimeout(typeChar, 10);
-        } else {
-          stepIndex++;
-          setTimeout(typeNextStep, 200);
-        }
-      }
-      typeChar();
-    }
-    typeNextStep();
+    })();
   }
 
-  // INTERCEPT FETCH UNTUK MEMBUANG TEKS VISION LAMA & MEMAKSA THINKING STEPS
-  const originalFetch = window.fetch.bind(window);
+  function hideThinking() {
+    if (cancelTyping) { cancelTyping(); cancelTyping = null; }
+    const card = document.getElementById('signalThinkingCard');
+    if (card) card.classList.add('hidden');
+  }
+
+  function playSteps(steps) {
+    return new Promise(resolve => {
+      if (cancelTyping) { cancelTyping(); cancelTyping = null; }
+      hideOldHourglass();
+      const { card, textEl } = ensureThinkingCard();
+      if (!card || !textEl) return resolve();
+
+      const sv = document.getElementById('standbyView');
+      const ac = document.getElementById('activeCard');
+      if (sv) sv.classList.add('hidden');
+      if (ac) ac.classList.add('hidden');
+      card.classList.remove('hidden');
+
+      let alive = true;
+      cancelTyping = () => { alive = false; resolve(); };
+      let cur = '', idx = 0;
+
+      function nextStep() {
+        if (!alive) return;
+        if (idx >= steps.length) {
+          setTimeout(() => {
+            if (!alive) return;
+            card.classList.add('hidden');
+            resolve();
+          }, 500);
+          return;
+        }
+        const line = cleanVisionText(steps[idx]) + '\n\n';
+        let c = 0;
+        function typeChar() {
+          if (!alive) return;
+          if (c < line.length) {
+            cur += line[c++];
+            textEl.innerHTML = escH(cur) + '<span class="ai-cursor"></span>';
+            textEl.scrollTop = textEl.scrollHeight;
+            setTimeout(typeChar, 10);
+          } else {
+            idx++;
+            setTimeout(nextStep, 180);
+          }
+        }
+        typeChar();
+      }
+      nextStep();
+    });
+  }
+
+  function getStepsFromResponse(data) {
+    if (!data || typeof data !== 'object') return [];
+    if (data.signal && Array.isArray(data.signal.thinking_steps) && data.signal.thinking_steps.length) {
+      return data.signal.thinking_steps;
+    }
+    if (data.facts && Array.isArray(data.facts.thinking_steps) && data.facts.thinking_steps.length) {
+      return data.facts.thinking_steps;
+    }
+    const s = data.signal;
+    if (s && (s.signal === 'BUY' || s.signal === 'SELL')) {
+      const out = ['Hallo Boss ayo kita cari profit.'];
+      if (s.setup) out.push('Setup & Struktur: ' + cleanVisionText(s.setup));
+      if (s.scenarioName) out.push('Skenario: ' + s.scenarioName + (s.scenarioWhy ? ' — ' + s.scenarioWhy : ''));
+      if (s.orderReason) out.push('Eksekusi: ' + s.signal + ' ' + (s.orderType === 'MARKET' ? 'NOW' : 'LIMIT') + ' @ ' + s.entry + ' — ' + s.orderReason);
+      if (s.reason) out.push(cleanVisionText(s.reason).slice(0, 420));
+      out.push('Kesimpulan: ' + s.signal + ' @ ' + s.entry + ' | SL ' + s.sl + ' | TP1 ' + s.tp1);
+      return out;
+    }
+    return [];
+  }
+
+  document.addEventListener('click', e => {
+    const btn = e.target && e.target.closest ? e.target.closest('#signalBtn, #btnAnalyzeSignal') : null;
+    if (!btn) return;
+    const ac = document.getElementById('activeCard');
+    const hasOpen = ac && !ac.classList.contains('hidden');
+    if (!hasOpen) showWaitingThinking();
+  }, true);
+
+  const prevFetch = window.fetch.bind(window);
   window.fetch = async function(...args) {
     const url = typeof args[0] === 'string' ? args[0] : (args[0] && args[0].url) || '';
-    if (typeof url !== 'string' || !url.includes('/api/generate')) {
-      return originalFetch(...args);
-    }
-
+    const isGen = typeof url === 'string' && url.includes('/api/generate');
     let isBotReq = false;
     try {
       const bodyStr = args[1] && typeof args[1].body === 'string' ? args[1].body : '';
       if (bodyStr && (bodyStr.includes('"auto":true') || bodyStr.includes('"source":"bot"'))) isBotReq = true;
     } catch (_) {}
 
-    const response = await originalFetch(...args);
-    if (isBotReq) return response;
+    const response = await prevFetch(...args);
+    if (!isGen || isBotReq) return response;
 
     try {
       const clone = response.clone();
       const data = await clone.json();
-      if (data && data.ok && data.signal && !data.signal.sticky && data.signal.status !== 'STANDBY' && data.signal.signal !== 'NONE') {
-        let steps = Array.isArray(data.signal.thinking_steps) && data.signal.thinking_steps.length
-          ? data.signal.thinking_steps
-          : (data.facts && Array.isArray(data.facts.thinking_steps) ? data.facts.thinking_steps : null);
-
-        // Jika AI gagal ngasih thinking_steps, buatkan fallback agar tidak error
-        if (!Array.isArray(steps) || steps.length === 0) {
-          steps = [
-            "Hallo Boss ayo kita cari profit.",
-            "D1: Menganalisa bias...",
-            "H4: Mencari zona...",
-            "H1: Konfirmasi...",
-            "M30: Menunggu trigger...",
-            "M15: Area eksekusi...",
-            "M5: Entry zone...",
-            "M1: Pemicu...",
-            "Kesimpulan: " + data.signal.signal
-          ];
-        }
-
-        await new Promise((resolve) => { showThinkingCard(steps, resolve); });
+      const isSticky = !!(data && data.signal && data.signal.sticky);
+      const isStandby = !data || !data.ok || !data.signal || data.signal.status === 'STANDBY' || data.signal.signal === 'NONE';
+      if (isSticky || isStandby) {
+        hideThinking();
+        return response;
       }
-    } catch (_) {}
+      const steps = getStepsFromResponse(data);
+      if (steps.length > 0) {
+        await playSteps(steps);
+      } else {
+        hideThinking();
+      }
+    } catch (_) {
+      hideThinking();
+    }
     return response;
   };
-  console.log("✅ Thinking UI Aktif - Memblokir Teks Vision Lama.");
 })();
 </script>
 
 </body>
 </html>
+```
