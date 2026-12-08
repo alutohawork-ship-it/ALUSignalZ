@@ -49,6 +49,12 @@ if (window.tailwind) tailwind.config = { darkMode: 'class', theme: { extend: { c
 .alu-dyn-ticker { overflow: hidden; white-space: nowrap; mask-image: linear-gradient(to right, transparent, black 4%, black 96%, transparent); -webkit-mask-image: linear-gradient(to right, transparent, black 4%, black 96%, transparent); }
 .alu-dyn-track { display: inline-flex; align-items: center; gap: 18px; width: max-content; animation: aluTickerSlide 20s linear infinite; }
 .alu-dyn-ticker:hover .alu-dyn-track { animation-play-state: paused; }
+
+.ai-thinking-inline{background:#0b0e14;border:1px solid #2a2f3d;border-radius:.5rem;padding:10px;text-align:left}
+.ai-thinking-inline-hdr{display:flex;align-items:center;gap:8px;margin-bottom:8px;padding-bottom:6px;border-bottom:1px solid #232936}
+.ai-thinking-inline-av{width:24px;height:24px;border-radius:9999px;background:linear-gradient(135deg,#00b4d8,#0077b6);display:flex;align-items:center;justify-content:center;font-size:12px;flex-shrink:0}
+.ai-thinking-inline-body{color:#cbd5e1;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:10px;line-height:1.6;max-height:190px;overflow-y:auto;white-space:pre-wrap;word-break:break-word}
+.ai-cursor{display:inline-block;width:6px;height:11px;background:#00b4d8;margin-left:2px;vertical-align:middle;animation:blink 1s step-end infinite}
 </style>
 </head>
 <body class="bg-darkbg text-gray-200 font-sans min-h-screen flex flex-col justify-between p-2 sm:p-4">
@@ -430,6 +436,16 @@ function setAdminTab(t) {
 
       <div class="bg-cardbg rounded-xl border border-panelborder p-2.5 shadow-md space-y-2 relative">
         <div id="standbyView" class="py-3 text-center text-xs text-gray-400" data-i18n="standby1"></div>
+        <div id="thinkingCardInline" class="hidden ai-thinking-inline">
+          <div class="ai-thinking-inline-hdr">
+            <div class="ai-thinking-inline-av">🤖</div>
+            <div class="min-w-0">
+              <div class="text-[10px] font-bold text-slate-200 tracking-wide">AI SEDANG BERPIKIR</div>
+              <div class="text-[8px] font-mono text-slate-400">Top-Down Analysis · GPT-6-Astra</div>
+            </div>
+          </div>
+          <div id="thinkingInlineBody" class="ai-thinking-inline-body"></div>
+        </div>
         <div id="styleTabs" class="flex gap-1"></div>
         <div class="flex justify-end -mb-1">
           <button id="btnDelSig" onclick="deleteActiveSignal()" class="text-gray-500 hover:text-red-400 transition text-[10px] px-2 py-0.5 rounded border border-panelborder" title="Hapus sinyal aktif"><i class="fa-solid fa-trash"></i> Hapus</button>
@@ -2309,8 +2325,11 @@ function refreshCard() {
   const isVision = market === 'VISION';
   const p = prices[market];
   const priceTxt = isVision ? (t && t.last ? fmt(t.last) : '--') : (p ? fmt(p.price) : '--.--');
-  $('standbyView').classList.toggle('hidden', !!t);
-  $('activeCard').classList.toggle('hidden', !t);
+  const thinkingOn = $('thinkingCardInline') && !$('thinkingCardInline').classList.contains('hidden');
+  if (!thinkingOn) {
+    $('standbyView').classList.toggle('hidden', !!t);
+    $('activeCard').classList.toggle('hidden', !t);
+  }
   $('tradeStatus').classList.toggle('hidden', !t);
 
   if (!t) { setTxt('tradePnl', ''); setTxt('tradeLive', ''); return; }
@@ -3687,32 +3706,102 @@ function showValidationOverlay(show) {
   overlay.classList.toggle('active', show);
 }
 
-async function runValidationSteps() {
-  const stepsBox = $('validationSteps');
-  const progFill = $('validationProgress');
-  if(!stepsBox || !progFill) return;
-
-  const stepsText = T('steps');
-  stepsBox.innerHTML = '';
-  progFill.style.width = '0%';
-
-  showValidationOverlay(true);
-
-  for (let i = 0; i < stepsText.length; i++) {
-    const stepEl = document.createElement('div');
-    stepEl.className = 'validation-step active';
-    stepEl.innerHTML = `<span class="validation-step-icon"><i class="fa-solid fa-spinner fa-spin"></i></span><span>${stepsText[i]}</span>`;
-    stepsBox.appendChild(stepEl);
-
-    progFill.style.width = `${((i + 1) / stepsText.length) * 100}%`;
-    await sleep(220 + Math.random() * 150);
-
-    stepEl.className = 'validation-step done';
-    stepEl.querySelector('.validation-step-icon').innerHTML = '<i class="fa-solid fa-check"></i>';
-  }
-
-  await sleep(180);
+let __thinkingCancel = null;
+function startThinkingWaiting() {
+  if (__thinkingCancel) { __thinkingCancel(); __thinkingCancel = null; }
   showValidationOverlay(false);
+  const sv = $('standbyView'), ac = $('activeCard'), box = $('thinkingCardInline'), body = $('thinkingInlineBody');
+  if (!box || !body) return;
+  if (sv) sv.classList.add('hidden');
+  if (ac) ac.classList.add('hidden');
+  box.classList.remove('hidden');
+
+  const intro = 'Hallo Boss ayo kita cari profit.\n\nMenganalisa struktur market & zona likuiditas (GPT-6-Astra)...';
+  let i = 0, alive = true;
+  __thinkingCancel = () => { alive = false; };
+  body.innerHTML = '<span class="ai-cursor"></span>';
+  (function tick() {
+    if (!alive) return;
+    if (i < intro.length) {
+      i++;
+      body.innerHTML = esc(intro.slice(0, i)) + '<span class="ai-cursor"></span>';
+      body.scrollTop = body.scrollHeight;
+      setTimeout(tick, 18);
+    }
+  })();
+}
+
+function playThinkingSteps(steps, onComplete) {
+  if (__thinkingCancel) { __thinkingCancel(); __thinkingCancel = null; }
+  const sv = $('standbyView'), ac = $('activeCard'), box = $('thinkingCardInline'), body = $('thinkingInlineBody');
+  if (!box || !body) { if (typeof onComplete === 'function') onComplete(); return; }
+  if (sv) sv.classList.add('hidden');
+  if (ac) ac.classList.add('hidden');
+  box.classList.remove('hidden');
+
+  const list = (Array.isArray(steps) && steps.length) ? steps : [
+    'Hallo Boss ayo kita cari profit.',
+    'Menganalisa struktur market dari HTF ke LTF...',
+    'Menghitung area likuiditas dan zona Order Block...',
+    'Menyiapkan setup entry terbaik...'
+  ];
+
+  let alive = true;
+  __thinkingCancel = () => { alive = false; };
+  let cur = '', idx = 0;
+
+  function nextStep() {
+    if (!alive) return;
+    if (idx >= list.length) {
+      setTimeout(() => {
+        if (!alive) return;
+        box.classList.add('hidden');
+        if (typeof onComplete === 'function') onComplete();
+      }, 500);
+      return;
+    }
+    const line = String(list[idx] ?? '') + '\n\n';
+    let c = 0;
+    function typeChar() {
+      if (!alive) return;
+      if (c < line.length) {
+        cur += line[c++];
+        body.innerHTML = esc(cur) + '<span class="ai-cursor"></span>';
+        body.scrollTop = body.scrollHeight;
+        setTimeout(typeChar, 12);
+      } else {
+        idx++;
+        setTimeout(nextStep, 220);
+      }
+    }
+    typeChar();
+  }
+  nextStep();
+}
+
+function stopThinkingInline() {
+  if (__thinkingCancel) { __thinkingCancel(); __thinkingCancel = null; }
+  const box = $('thinkingCardInline');
+  if (box) box.classList.add('hidden');
+}
+
+function extractThinkingSteps(data) {
+  if (!data || typeof data !== 'object') return [];
+  if (data.facts && Array.isArray(data.facts.thinking_steps) && data.facts.thinking_steps.length) return data.facts.thinking_steps;
+  if (data.signal && Array.isArray(data.signal.thinking_steps) && data.signal.thinking_steps.length) return data.signal.thinking_steps;
+  const s = data.signal;
+  if (s && (s.signal === 'BUY' || s.signal === 'SELL')) {
+    const out = ['Hallo Boss ayo kita cari profit.'];
+    if (s.scenarioName) out.push('Skenario: ' + s.scenarioName + (s.scenarioWhy ? ' — ' + s.scenarioWhy : ''));
+    if (s.orderReason) out.push('Entry: ' + s.signal + ' ' + (s.orderType === 'MARKET' ? 'NOW' : 'LIMIT') + ' @ ' + s.entry + ' — ' + s.orderReason);
+    if (s.reason) out.push(cleanReason(s.reason));
+    return out;
+  }
+  return [];
+}
+
+async function runValidationSteps() {
+  startThinkingWaiting();
 }
 
 function showManualStandby(sig) {
@@ -3749,7 +3838,7 @@ async function generateSignal() {
     const btn = $('signalBtn');
     btn.disabled = true;
     setTxt('btnText', T('btnGenBusy'));
-    await runValidationSteps();
+    startThinkingWaiting();
 
     const r = await post('/api/generate', {
       value: email,
@@ -3762,13 +3851,22 @@ async function generateSignal() {
     });
     btn.disabled = false;
     setTxt('btnText', T('btnGenVision'));
-    if (!r.ok || !r.data || !r.data.ok) return alert(errOf(r, 'Analisis vision gagal.'));
-    syncQuotaAfterGenerate(r.data);
-    visionTrade = r.data.signal;
-    if (visionTrade && visionTrade.card) {
-      visionTrade.card.reason = cleanReason(visionTrade.card.reason);
+    if (!r.ok || !r.data || !r.data.ok) {
+      stopThinkingInline();
+      refreshCard();
+      return alert(errOf(r, 'Analisis vision gagal.'));
     }
-    refreshCard();
+    syncQuotaAfterGenerate(r.data);
+    const applyVis = () => {
+      visionTrade = r.data.signal;
+      if (visionTrade && visionTrade.card) {
+        visionTrade.card.reason = cleanReason(visionTrade.card.reason);
+      }
+      refreshCard();
+    };
+    const vSteps = extractThinkingSteps(r.data);
+    if (vSteps.length) playThinkingSteps(vSteps, applyVis);
+    else { stopThinkingInline(); applyVis(); }
     return;
   }
 
@@ -3787,8 +3885,7 @@ async function generateSignal() {
 
   btnText.textContent = 'Menganalisa...';
   btn.disabled = true;
-  // Dengan trade aktif, overlay dilewati agar kartu tidak berkedip/tertutup
-  if (!activeTrade()) await runValidationSteps();
+  if (!activeTrade()) startThinkingWaiting();
 
   try {
     const style = $('tradingStyleSelect').value;
@@ -3818,6 +3915,8 @@ async function generateSignal() {
     const data = res.data;
 
     if (!res.ok || !data || !data.ok) {
+      stopThinkingInline();
+      refreshCard();
       alert(data?.reason || data?.error || data?.msg || 'Belum ada setup valid.');
       return;
     }
@@ -3826,10 +3925,11 @@ async function generateSignal() {
     fetchUserStatus();
     const sig = data.signal;
     standbyNote = null;
-    if (sig && sig.sticky && activeTrade()) { renderAll(); return; }
+    if (sig && sig.sticky && activeTrade()) { stopThinkingInline(); renderAll(); return; }
     if (sig && sig.reason) sig.reason = cleanReason(sig.reason);
 
     if (!sig || sig.status === 'STANDBY' || sig.signal === 'NONE' || sig.entry == null || !Number.isFinite(Number(sig.entry))) {
+      stopThinkingInline();
       monStartServer(style, market);
       showManualStandby(sig);
       return;
@@ -3863,31 +3963,43 @@ async function generateSignal() {
       };
     };
 
-    if (Array.isArray(sig.orders) && sig.orders.length) {
-      const ocoId = 'oco_' + Date.now();
-      const created = [];
-      sig.orders.forEach(o => {
-        const tr = mkTrade(o, true);
-        tr.ocoId = ocoId;
-        trades.push(tr);
-        created.push(tr);
-      });
-      const live = prices[market]?.price;
-      let focus = created[created.length - 1];
-      if (live != null) focus = created.slice().sort((a, b) => Math.abs(a.entry - live) - Math.abs(b.entry - live))[0];
-      activeId = focus.id;
+    const commitAndRender = () => {
+      if (Array.isArray(sig.orders) && sig.orders.length) {
+        const ocoId = 'oco_' + Date.now();
+        const created = [];
+        sig.orders.forEach(o => {
+          const tr = mkTrade(o, true);
+          tr.ocoId = ocoId;
+          trades.push(tr);
+          created.push(tr);
+        });
+        const live = prices[market]?.price;
+        let focus = created[created.length - 1];
+        if (live != null) focus = created.slice().sort((a, b) => Math.abs(a.entry - live) - Math.abs(b.entry - live))[0];
+        activeId = focus.id;
+        saveTrades();
+        renderAll();
+        return;
+      }
+
+      const tr = mkTrade(sig, false);
+      trades.push(tr);
+      activeId = tr.id;
       saveTrades();
       renderAll();
-      return;
+    };
+
+    const steps = extractThinkingSteps(data);
+    if (steps.length && !activeTrade()) {
+      playThinkingSteps(steps, commitAndRender);
+    } else {
+      stopThinkingInline();
+      commitAndRender();
     }
 
-    const tr = mkTrade(sig, false);
-    trades.push(tr);
-    activeId = tr.id;
-    saveTrades();
-    renderAll();
-
   } catch (e) {
+    stopThinkingInline();
+    refreshCard();
     console.error(e);
     alert('Gagal generate sinyal: ' + e.message);
   } finally {
@@ -4280,179 +4392,6 @@ window.addEventListener('load', async () => {
 <script src="./upgrade-fix.js"></script>
 <script src="./register-fix.js"></script>
 <script src="./popup-ticker.js"></script>
-
-<script>
-/* =========================================================================
-   THINKING UI INTERCEPTOR - v1.0
-   Letakkan script ini di baris PALING BAWAH index.html kamu.
-   Script ini akan mencegat response API dan menampilkan Card Thinking
-   sebelum Card Signal asli dirender oleh kode aslimu.
-   ========================================================================= */
-
-(function() {
-  // 1. SUNTIKKAN CSS UNTUK EFEK VISUAL CARD THINKING
-  const style = document.createElement('style');
-  style.innerHTML = `
-    #ai-thinking-overlay {
-      position: fixed; inset: 0; z-index: 99999;
-      background: rgba(10, 12, 16, 0.85);
-      backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
-      display: flex; align-items: center; justify-content: center;
-      opacity: 0; transition: opacity 0.3s ease;
-      padding: 20px;
-    }
-    #ai-thinking-overlay.active { opacity: 1; }
-    .ai-thinking-card {
-      background: #14171f; border: 1px solid #2a2f3d; border-radius: 16px;
-      width: 100%; max-width: 600px; padding: 24px;
-      box-shadow: 0 10px 40px rgba(0,0,0,0.5), inset 0 1px 0 rgba(255,255,255,0.05);
-      transform: translateY(20px) scale(0.95); transition: all 0.3s cubic-bezier(0.175, 0.885, 0.32, 1.275);
-    }
-    #ai-thinking-overlay.active .ai-thinking-card { transform: translateY(0) scale(1); }
-    .ai-thinking-header {
-      display: flex; align-items: center; gap: 12px; margin-bottom: 16px;
-      border-bottom: 1px solid #2a2f3d; padding-bottom: 12px;
-    }
-    .ai-thinking-avatar {
-      width: 36px; height: 36px; border-radius: 50%;
-      background: linear-gradient(135deg, #00b4d8, #0077b6);
-      display: flex; align-items: center; justify-content: center;
-      font-size: 18px; animation: pulse-glow 2s infinite;
-    }
-    @keyframes pulse-glow {
-      0% { box-shadow: 0 0 0 0 rgba(0, 180, 216, 0.4); }
-      70% { box-shadow: 0 0 0 10px rgba(0, 180, 216, 0); }
-      100% { box-shadow: 0 0 0 0 rgba(0, 180, 216, 0); }
-    }
-    .ai-thinking-title { color: #e2e8f0; font-weight: bold; font-size: 14px; letter-spacing: 0.5px; }
-    .ai-thinking-subtitle { color: #64748b; font-size: 11px; font-family: monospace; }
-    .ai-thinking-content {
-      color: #94a3b8; font-size: 13px; line-height: 1.7;
-      font-family: 'Courier New', Courier, monospace;
-      max-height: 50vh; overflow-y: auto; white-space: pre-wrap;
-      scrollbar-width: thin; scrollbar-color: #2a2f3d #14171f;
-    }
-    .ai-thinking-content::-webkit-scrollbar { width: 6px; }
-    .ai-thinking-content::-webkit-scrollbar-thumb { background: #2a2f3d; border-radius: 3px; }
-    .ai-cursor {
-      display: inline-block; width: 8px; height: 14px;
-      background: #00b4d8; margin-left: 2px; vertical-align: middle;
-      animation: blink 1s step-end infinite;
-    }
-    @keyframes blink { 0%, 100% { opacity: 1; } 50% { opacity: 0; } }
-  `;
-  document.head.appendChild(style);
-
-  const escHtml = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
-
-  // 2. BUAT FUNGSI UNTUK MENAMPILKAN CARD THINKING DENGAN ANIMASI KETIK
-  function showThinkingCard(steps, onComplete) {
-    const old = document.getElementById('ai-thinking-overlay');
-    if (old) old.remove();
-
-    const overlay = document.createElement('div');
-    overlay.id = 'ai-thinking-overlay';
-
-    if (!Array.isArray(steps) || steps.length === 0) {
-      steps = [
-        "Hallo Boss ayo kita cari profit.",
-        "Menganalisa struktur market dari HTF ke LTF...",
-        "Menghitung area likuiditas dan zona Order Block...",
-        "Menyiapkan setup entry terbaik..."
-      ];
-    }
-
-    overlay.innerHTML = `
-      <div class="ai-thinking-card">
-        <div class="ai-thinking-header">
-          <div class="ai-thinking-avatar">🤖</div>
-          <div>
-            <div class="ai-thinking-title">AI SEDANG BERPIKIR</div>
-            <div class="ai-thinking-subtitle">Top-Down Analysis · GPT-6-Astra</div>
-          </div>
-        </div>
-        <div class="ai-thinking-content" id="ai-typing-area"></div>
-      </div>
-    `;
-
-    document.body.appendChild(overlay);
-    void overlay.offsetWidth;
-    overlay.classList.add('active');
-
-    const typeArea = document.getElementById('ai-typing-area');
-    let currentText = '';
-    let stepIndex = 0;
-
-    function typeNextStep() {
-      if (stepIndex >= steps.length) {
-        setTimeout(() => {
-          overlay.classList.remove('active');
-          setTimeout(() => {
-            overlay.remove();
-            if (typeof onComplete === 'function') onComplete();
-          }, 300);
-        }, 1000);
-        return;
-      }
-
-      const stepText = String(steps[stepIndex] ?? '') + '\n\n';
-      let charIndex = 0;
-
-      function typeChar() {
-        if (charIndex < stepText.length) {
-          currentText += stepText[charIndex];
-          typeArea.innerHTML = escHtml(currentText) + '<span class="ai-cursor"></span>';
-          typeArea.scrollTop = typeArea.scrollHeight;
-          charIndex++;
-          setTimeout(typeChar, 10 + Math.random() * 20);
-        } else {
-          stepIndex++;
-          setTimeout(typeNextStep, 250);
-        }
-      }
-      typeChar();
-    }
-
-    typeNextStep();
-  }
-
-  // 3. INTERCEPT (Cegat) PROSES FETCH KE /api/generate
-  const originalFetch = window.fetch;
-  window.fetch = async function(...args) {
-    const url = typeof args[0] === 'string' ? args[0] : (args[0] && args[0].url) || '';
-
-    if (typeof url !== 'string' || !url.includes('/api/generate')) {
-      return originalFetch.apply(this, args);
-    }
-
-    const response = await originalFetch.apply(this, args);
-    const clone = response.clone();
-
-    try {
-      const data = await clone.json();
-      const steps = (data && data.facts && Array.isArray(data.facts.thinking_steps) && data.facts.thinking_steps.length)
-        ? data.facts.thinking_steps
-        : (data && data.signal && Array.isArray(data.signal.thinking_steps) && data.signal.thinking_steps.length
-          ? data.signal.thinking_steps
-          : []);
-
-      const isSticky = !!(data && data.signal && data.signal.sticky);
-      if (data && data.ok && !isSticky && steps.length > 0) {
-        await new Promise((resolve) => {
-          showThinkingCard(steps, resolve);
-        });
-      }
-    } catch (e) {
-      console.warn("Gagal membaca JSON untuk Thinking Card:", e);
-    }
-
-    return response;
-  };
-
-  console.log("✅ Thinking UI Interceptor Aktif.");
-})();
-</script>
-
 </body>
 </html>
 ```
