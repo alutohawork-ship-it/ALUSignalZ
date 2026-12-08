@@ -1,10 +1,12 @@
-// api/generate.js — v246 (Modular Framework)
+// api/generate.js — v249 (Manual, Vision, & Full Engine Bot)
 import { checkAccess, markTrialBotUsed, getClient } from '../lib/access.js';
 import { quotaCheck, quotaConsume } from '../lib/quota-v2.js';
-import { SYS_MANUAL, guardManualAI } from '../lib/framework-manual.js'; // <-- IMPORT FRAMEWORK
+import { SYS_MANUAL, guardManualAI } from '../lib/framework-manual.js';
+import { SYS_VIS, guardVisionAI } from '../lib/framework-vision.js';
+import { runScalperBot } from '../lib/framework-bot.js'; // <-- IMPORT BOT
 
 export const config = { maxDuration: 60 };
-const VERSION = 'v246';
+const VERSION = 'v249';
 
 const AI_BASE = (process.env.QWEN_BASE_URL || process.env.OPENAI_BASE_URL || 'https://api.gutsverse.com/v1').replace(/\/+$/, '');
 const AI_KEYS = [process.env.QWEN_MANUAL_API_KEY, process.env.QWEN_API_KEY, process.env.QWEN_API_KEY_2, process.env.OPENAI_API_KEY].filter(Boolean);
@@ -95,7 +97,53 @@ async function aiVisionImg(sys, text, dataUrl, ms) {
 }
 
 // ═══════════════════════════════════════════════════════════════════
-// 1. HANDLE MANUAL (SIGNAL Z)
+// 1. HANDLE BOT (LIVE ENTRY ENGINE)
+// ═══════════════════════════════════════════════════════════════════
+async function handleBot(body, res) {
+  const symbol = normSymbol(body.symbol || body.pair || 'XAUUSD');
+  const dec = DEC[symbol] ?? 2;
+  const pipVal = pipOf(symbol, dec);
+
+  const data = {};
+  for (const tf of ['m1', 'm5', 'm15']) {
+    let inc = (body.candles || {})[tf] || [];
+    inc = inc.map(c => ({ t: c.t||c.time, o: c.o||c.open, h: c.h||c.high, l: c.l||c.low, c: c.c||c.close }));
+    data[tf] = inc;
+  }
+
+  let price = Number(body.price ?? 0);
+  if (!(price > 0) && data.m1.length) price = data.m1[data.m1.length - 1].c;
+  if (!(price > 0)) return res.status(200).json({ ok: false, reason: 'Harga live tidak tersedia.' });
+
+  const ctx = { symbol, dec, price, pip: pipVal, f: v => Number(num(v, price).toFixed(dec)) };
+
+  // Panggil Engine Bot (Super Cepat, Tanpa AI)
+  const botResult = runScalperBot(ctx, data);
+  
+  if (!botResult.ok) {
+    return res.status(200).json({ ok: false, reason: botResult.reason });
+  }
+
+  // Susun Payload Sinyal (Semua Entry Bot adalah MARKET)
+  const signal = {
+    symbol, style: 'ScalperBot', 
+    status: 'RUNNING', state: 'CONFIRMED',
+    signal: botResult.signal, orderType: 'MARKET', 
+    entry: botResult.entry, sl: botResult.sl,
+    tp1: botResult.tp1, tp2: botResult.tp2, tp3: botResult.tp3, 
+    tpCount: 3, riskPips: Math.round(Math.abs(botResult.entry - botResult.sl) / pipVal),
+    setup: botResult.setup, conviction: botResult.conviction, 
+    convictionLevel: 'HIGH', probability: '85%', riskMultiplier: 1.0,
+    reason: botResult.reason, reasonEn: botResult.reasonEn, thinking_steps: botResult.thinking_steps,
+    createdAt: Date.now(), lastTickAt: Date.now(), filledAt: Date.now(), // LANGSUNG FILLED
+    expiresAt: Date.now() + (30 * 6e4), dec, pip: pipVal
+  };
+
+  return res.status(200).json({ ok: true, mode: 'bot', signal });
+}
+
+// ═══════════════════════════════════════════════════════════════════
+// 2. HANDLE MANUAL (SIGNAL Z)
 // ═══════════════════════════════════════════════════════════════════
 async function handleManual(body, res) {
   const symbol = normSymbol(body.symbol || body.pair || 'XAUUSD');
@@ -119,17 +167,14 @@ async function handleManual(body, res) {
   if (!(price > 0)) return res.status(200).json({ ok: false, reason: 'Harga live tidak tersedia.' });
 
   const ctx = { symbol, dec, price, pip: pipVal, f: v => Number(num(v, price).toFixed(dec)) };
-  const summarize = (rows) => (rows || []).slice(-10).map(c => ({ o: ctx.f(c.o), h: ctx.f(c.h), l: ctx.f(c.l), c: ctx.f(c.c) }));
+  const summarize = (rows) => (rows || []).slice(-15).map(c => ({ o: ctx.f(c.o), h: ctx.f(c.h), l: ctx.f(c.l), c: ctx.f(c.c) }));
   
   const payloadAI = {
     symbol, style, live_price: ctx.f(price),
     data: { D1: summarize(data.d1), H4: summarize(data.h4), H1: summarize(data.h1), M30: summarize(data.m30), M15: summarize(data.m15), M5: summarize(data.m5), M1: summarize(data.m1) }
   };
 
-  // Panggil AI dengan Prompt Framework
   const aiRaw = await aiJson(SYS_MANUAL, payloadAI, 25000);
-  
-  // Validasi dengan Guardrail
   const aiRes = guardManualAI(aiRaw, ctx, style, PROX, MAX_SL);
 
   const signal = {
@@ -150,28 +195,21 @@ async function handleManual(body, res) {
 }
 
 // ═══════════════════════════════════════════════════════════════════
-// 2. HANDLE VISION (VISION Z - GAMBAR)
+// 3. HANDLE VISION (VISION Z)
 // ═══════════════════════════════════════════════════════════════════
-const SYS_VIS = `Anda analis S&D/SMC dari gambar chart. WAJIB pilih BUY atau SELL. Prioritaskan LIMIT. SL di luar zona.
-Balas HANYA JSON:
-{
-  "thinking_steps": ["Melihat chart...", "Melihat struktur..."],
-  "signal": "BUY|SELL", "orderType": "LIMIT|MARKET",
-  "entry": 0, "sl": 0, "tp1": 0, "tp2": 0, "tp3": 0,
-  "zoneLow": 0, "zoneHigh": 0, "zone": "Demand",
-  "conviction": 65,
-  "reason": "Analisa lengkap...", "reasonEn": "Full analysis..."
-}`;
-
 async function handleVision(body, res) {
   const imgs = (Array.isArray(body.images) ? body.images : []).filter(s => typeof s === 'string' && s.startsWith('data:image/')).slice(0, 3);
   if (!imgs.length) return res.status(200).json({ ok: false, reason: 'Gambar tidak valid.' });
   
   const vPrice = Number(body.price ?? 0);
   const style = normStyle(body.style);
+  const symbol = normSymbol(body.symbol || 'XAUUSD');
+  const dec = DEC[symbol] ?? 2;
+  const pipVal = pipOf(symbol, dec);
+  const ctx = { symbol, dec, price: vPrice, pip: pipVal, f: v => Number(num(v, vPrice).toFixed(dec)) };
 
   const content = [
-    { type: 'text', text: `Jumlah gambar: ${imgs.length}. Style: ${style}. Harga live: ${vPrice}. Analisa Top-Down dari gambar.` },
+    { type: 'text', text: `Jumlah gambar: ${imgs.length}. Style: ${style}. Harga live: ${vPrice}.` },
     ...imgs.flatMap((u, i) => [{ type: 'text', text: `Gambar ${i + 1}:` }, { type: 'image_url', image_url: { url: u } }]),
   ];
 
@@ -182,15 +220,13 @@ async function handleVision(body, res) {
       if (j) break;
       try {
         const r = await fetch(VIS_BASE + '/chat/completions', {
-          method: 'POST',
-          headers: { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json' },
+          method: 'POST', headers: { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json' },
           body: JSON.stringify({ model, max_tokens: 2000, messages: [{ role: 'system', content: SYS_VIS }, { role: 'user', content }] }),
           signal: AbortSignal.timeout(30000)
         });
         if (r.ok) {
           const txt = await r.text();
-          const jsonStr = txt.substring(txt.indexOf('{'), txt.lastIndexOf('}') + 1);
-          j = JSON.parse(jsonStr);
+          j = JSON.parse(txt.substring(txt.indexOf('{'), txt.lastIndexOf('}') + 1));
         }
       } catch {}
     }
@@ -198,29 +234,28 @@ async function handleVision(body, res) {
 
   if (!j) return res.status(200).json({ ok: false, reason: 'AI Vision gagal merespons.' });
 
-  const dec = DEC[body.symbol || 'XAUUSD'] ?? 2;
-  const pip = pipOf(body.symbol || 'XAUUSD', dec);
-  const dir = j.signal === 'BUY' ? 1 : -1;
-  const slDist = Math.abs(Number(j.entry) - Number(j.sl)) || 20 * pip;
+  const aiRes = guardVisionAI(j, ctx, style, PROX, MAX_SL);
+  if (!aiRes) return res.status(200).json({ ok: false, reason: 'Sinyal Vision tidak valid.' });
 
-  const out = {
-    signal: j.signal, orderType: j.orderType || 'LIMIT',
-    entry: Number(j.entry), sl: Number(j.sl),
-    tp1: Number(j.entry) + dir * slDist * 1.0,
-    tp2: Number(j.entry) + dir * slDist * 1.5,
-    tp3: Number(j.entry) + dir * slDist * 2.0,
-    symbol: body.symbol || 'XAUUSD', style: style, dec: dec, pip: pip,
-    conviction: j.conviction || 65, setup: j.zone || 'Vision AI',
-    reason: j.reason, reasonEn: j.reasonEn || j.reason,
-    thinking_steps: j.thinking_steps || ["Menganalisa gambar...", "Menentukan zona entry..."],
-    createdAt: Date.now(), status: 'PENDING', expiresAt: Date.now() + (EXPMS[style] || 18e5)
+  const signal = {
+    symbol, style, status: aiRes.orderType === 'MARKET' ? 'RUNNING' : 'PENDING',
+    state: aiRes.orderType === 'MARKET' ? 'CONFIRMED' : 'LIMIT_PLACED',
+    signal: aiRes.signal, orderType: aiRes.orderType, entry: aiRes.entry, sl: aiRes.sl,
+    tp1: aiRes.tp1, tp2: aiRes.tp2, tp3: aiRes.tp3, tpCount: 3, riskPips: Math.round(Math.abs(aiRes.entry - aiRes.sl) / pipVal),
+    setup: aiRes.setup, conviction: aiRes.conviction, 
+    convictionLevel: aiRes.conviction >= 75 ? 'HIGH' : aiRes.conviction >= 55 ? 'MEDIUM' : 'LOW',
+    probability: aiRes.conviction >= 75 ? '68%' : aiRes.conviction >= 55 ? '57%' : '48%',
+    riskMultiplier: aiRes.conviction >= 75 ? 1.0 : aiRes.conviction >= 55 ? 0.65 : 0.25,
+    reason: aiRes.reason, reasonEn: aiRes.reasonEn, thinking_steps: aiRes.thinking_steps,
+    createdAt: Date.now(), lastTickAt: Date.now(), filledAt: aiRes.orderType === 'MARKET' ? Date.now() : null,
+    expiresAt: Date.now() + (EXPMS[style] || 18e5), dec, pip: pipVal
   };
 
-  return res.status(200).json({ ok: true, mode: 'vision', signal: out });
+  return res.status(200).json({ ok: true, mode: 'vision', signal });
 }
 
 // ═══════════════════════════════════════════════════════════════════
-// 3. ROUTER UTAMA
+// 4. ROUTER UTAMA
 // ═══════════════════════════════════════════════════════════════════
 export default async function handler(req, res) {
   res.setHeader('Access-Control-Allow-Origin', '*');
@@ -232,16 +267,13 @@ export default async function handler(req, res) {
     let body = req.body || {};
     if (typeof body === 'string') body = JSON.parse(body);
     
+    const isBot = !!(body.auto || body.bot || body.mode === 'bot');
     const hasImages = Array.isArray(body.images) && body.images.some(s => typeof s === 'string' && s.startsWith('data:image/'));
-    const isVisionMode = hasImages || body.symbol === 'VISION' || body.mode === 'vision';
-
-    if (isVisionMode) {
-      return await handleVision(body, res);
-    } else {
-      return await handleManual(body, res);
-    }
+    
+    if (isBot) return await handleBot(body, res);
+    if (hasImages || body.symbol === 'VISION') return await handleVision(body, res);
+    return await handleManual(body, res);
   } catch (err) {
-    console.error('[generate] fatal:', err?.message);
     if (!res.headersSent) return res.status(200).json({ ok: false, reason: 'Server error: ' + (err?.message || 'unknown') });
   }
 }
