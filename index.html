@@ -1,4 +1,3 @@
-```html
 <!DOCTYPE html>
 <html lang="id" class="dark">
 <head>
@@ -921,6 +920,7 @@ function renderQuotaBadge(used, limit) {
   elUsage.classList.remove('hidden');
   const u = Number(used) || 0;
   const l = Number(limit) || 2;
+  window.__lastQuota = { used: u, limit: l };
   elUsage.textContent = `${u}/${l} req`;
   elUsage.className = u >= l
     ? 'text-red-400 border-l border-panelborder pl-1.5 font-bold'
@@ -935,10 +935,26 @@ function syncQuotaAfterGenerate(j) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ value: localStorage.getItem(K.email) || '' })
     }).then(r => r.json()).then(u => {
-      if (u && u.ok && u.quota) renderQuotaBadge(u.quota.used, u.quota.limit);
+      if (u && u.ok && u.quota && u.quota.used != null) renderQuotaBadge(u.quota.used, u.quota.limit);
     }).catch(() => {});
   }
 }
+
+(function hookGenerateQuotaFetch() {
+  if (window.__quotaFetchHooked || typeof window.fetch !== 'function') return;
+  window.__quotaFetchHooked = true;
+  const origFetch = window.fetch.bind(window);
+  window.fetch = async function (input, init) {
+    const res = await origFetch(input, init);
+    try {
+      const url = typeof input === 'string' ? input : (input && input.url) || '';
+      if (url.includes('/api/generate')) {
+        res.clone().json().then(j => syncQuotaAfterGenerate(j)).catch(() => {});
+      }
+    } catch (_) {}
+    return res;
+  };
+})();
 
 async function fetchUserStatus() {
   const email = localStorage.getItem(K.email);
@@ -973,8 +989,9 @@ function startStatusTimer(data) {
   if (data.status === 'trial') {
     elType.textContent = 'TRIAL';
     elType.className = 'text-yellow-400';
-    const used = (data.quota && data.quota.used != null) ? data.quota.used : botTrades().length;
-    const limit = (data.quota && data.quota.limit != null) ? data.quota.limit : 2;
+    const q = (data.quota && data.quota.used != null) ? data.quota : window.__lastQuota;
+    const used = q ? q.used : botTrades().length;
+    const limit = (q && q.limit != null) ? q.limit : 2;
     renderQuotaBadge(used, limit);
   } else if (data.status === 'monthly') {
     elType.textContent = 'MONTHLY';
@@ -4182,4 +4199,3 @@ window.addEventListener('load', async () => {
 <script src="./popup-ticker.js"></script>
 </body>
 </html>
-```
