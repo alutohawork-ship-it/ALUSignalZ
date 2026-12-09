@@ -2415,15 +2415,19 @@ function refreshCard() {
 
   const oco = ocoPending(t);
   const sig = $('sigBadge');
-  if (oco) {
-    sig.textContent = 'WAITING';
-    sig.className = 'bg-yellow-500 text-darkbg px-4 py-1 rounded-full text-xs font-black tracking-wider shadow-lg';
-  } else {
-    sig.textContent = t.signal;
-    sig.className = `${t.signal === 'BUY' ? 'bg-sky-500' : 'bg-red-500'} text-white px-4 py-1 rounded-full text-xs font-black tracking-wider shadow-lg`;
+  if (sig) {
+    if (oco) {
+      sig.textContent = 'WAITING';
+      sig.className = 'bg-yellow-500 text-darkbg px-4 py-1 rounded-full text-xs font-black tracking-wider shadow-lg';
+    } else {
+      sig.textContent = t.signal;
+      sig.className = `${t.signal === 'BUY' ? 'bg-sky-500' : 'bg-red-500'} text-white px-4 py-1 rounded-full text-xs font-black tracking-wider shadow-lg`;
+    }
+  } else if (isVision && typeof window.__aluRenderVisionFallbackCard === 'function' && !thinkingOn) {
+    window.__aluRenderVisionFallbackCard(t);
   }
 
-  setTxt('cardSub', `${optOf(t.style)}${t.ocoId ? ' · OCO' : ''} · ${t.mode === 'LIMIT' ? T('modeLimit') : T('modeMarket')} / ${new Date(t.createdAt).toLocaleTimeString(lang === 'id' ? 'id-ID' : 'en-US', { hour12: false })}`);
+  setTxt('cardSub', `${optOf(t.style)}${t.ocoId ? ' · OCO' : ''} · ${t.mode === 'LIMIT' ? T('modeLimit') : T('modeMarket')} / ${new Date(t.createdAt || Date.now()).toLocaleTimeString(lang === 'id' ? 'id-ID' : 'en-US', { hour12: false })}`);
 
   if (oco) {
     setTxt('cardZone', `BUY ${lvTxt(oco.buy.entry)} · SELL ${lvTxt(oco.sell.entry)}`);
@@ -2434,14 +2438,20 @@ function refreshCard() {
   }
 
   const bs = $('badgeSetup');
-  bs.textContent = oco ? 'OCO Buy & Sell' : (t.setup || '--');
-  bs.className = BADGE + 'bg-darkbg text-gray-300 border-panelborder';
+  if (bs) {
+    bs.textContent = oco ? 'OCO Buy & Sell' : (t.setup || '--');
+    bs.className = BADGE + 'bg-darkbg text-gray-300 border-panelborder';
+  }
   const bc = $('badgeConf');
-  bc.textContent = 'CONFIDENCE ' + (t.confidence || '--');
-  bc.className = BADGE + (CONF_CLS[t.confidence] || 'bg-darkbg text-gray-300 border-panelborder');
+  if (bc) {
+    bc.textContent = 'CONFIDENCE ' + (t.confidence || '--');
+    bc.className = BADGE + (CONF_CLS[t.confidence] || 'bg-darkbg text-gray-300 border-panelborder');
+  }
   const br = $('badgeRisk');
-  br.textContent = 'RISK ' + (t.risk || '--');
-  br.className = BADGE + (RISK_CLS[t.risk] || 'bg-darkbg text-gray-300 border-panelborder');
+  if (br) {
+    br.textContent = 'RISK ' + (t.risk || '--');
+    br.className = BADGE + (RISK_CLS[t.risk] || 'bg-darkbg text-gray-300 border-panelborder');
+  }
   setTxt('cardLive', priceTxt);
   setTxt('cardReason', standbyNote ? standbyNote : cleanReason(reasonFor(t)));
 
@@ -2451,38 +2461,43 @@ function refreshCard() {
       const a = oco.buy[n], b = oco.sell[n];
       setTxt('lv-' + n, `${lvTxt(a)} / ${lvTxt(b)}`);
       setTxt('pp-' + n, `${pipTxt(oco.buy, a)} / ${pipTxt(oco.sell, b)}`);
-      $('lb-' + n).classList.remove('tp-hit', 'sl-hit');
-      $('chk-' + n).classList.remove('show');
+      const box = $('lb-' + n), chk = $('chk-' + n);
+      if (box) box.classList.remove('tp-hit', 'sl-hit');
+      if (chk) chk.classList.remove('show');
     }
   } else {
     const lv = { sl: t.sl, tp1: t.tp1, tp2: t.tp2, tp3: t.tp3 };
-    const hit = { sl: t.result === 'SL', tp1: !!t.hits.tp1, tp2: !!t.hits.tp2, tp3: !!t.hits.tp3 };
+    const hit = { sl: t.result === 'SL', tp1: !!(t.hits && t.hits.tp1), tp2: !!(t.hits && t.hits.tp2), tp3: !!(t.hits && t.hits.tp3) };
     for (const n of LV) {
       const has = lv[n] != null;
       setTxt('lv-' + n, has ? fmt(lv[n]) : '--');
       setTxt('pp-' + n, has ? fmtPips(pipsOf(t, lv[n])) : '--');
       const box = $('lb-' + n), chk = $('chk-' + n);
-      box.classList.remove('tp-hit', 'sl-hit');
-      chk.classList.remove('show');
-      if (hit[n]) { box.classList.add(n === 'sl' ? 'sl-hit' : 'tp-hit'); chk.classList.add('show'); }
+      if (box) box.classList.remove('tp-hit', 'sl-hit');
+      if (chk) chk.classList.remove('show');
+      if (hit[n]) { if (box) box.classList.add(n === 'sl' ? 'sl-hit' : 'tp-hit'); if (chk) chk.classList.add('show'); }
     }
   }
 
   const st = $('tradeStatus');
-  const s = oco ? { text: T('waitEntry'), color: 'yellow' } : statusOf(t);
-  st.textContent = s.text;
-  st.className = `text-[8px] font-mono font-bold px-2 py-0.5 rounded border whitespace-nowrap ${PILL[s.color]}`;
+  if (st) {
+    const s = oco ? { text: T('waitEntry'), color: 'yellow' } : statusOf(t);
+    st.textContent = s.text;
+    st.className = `text-[8px] font-mono font-bold px-2 py-0.5 rounded border whitespace-nowrap ${PILL[s.color]}`;
+  }
 
   const pnl = $('tradePnl');
-  if (oco) {
-    pnl.textContent = `BUY ${lvTxt(oco.buy.entry)} · SELL ${lvTxt(oco.sell.entry)}`;
-    pnl.className = 'text-[10px] font-mono font-bold text-gray-400';
-    setTxt('tradeLive', `live ${priceTxt}`);
-  } else {
-    const f = tradeFlow(t);
-    pnl.textContent = f.main;
-    pnl.className = `text-[10px] font-mono font-bold ${pipColor(f.pips)}`;
-    setTxt('tradeLive', f.sub);
+  if (pnl) {
+    if (oco) {
+      pnl.textContent = `BUY ${lvTxt(oco.buy.entry)} · SELL ${lvTxt(oco.sell.entry)}`;
+      pnl.className = 'text-[10px] font-mono font-bold text-gray-400';
+      setTxt('tradeLive', `live ${priceTxt}`);
+    } else {
+      const f = tradeFlow(t);
+      pnl.textContent = f.main;
+      pnl.className = `text-[10px] font-mono font-bold ${pipColor(f.pips)}`;
+      setTxt('tradeLive', f.sub);
+    }
   }
 }
 
@@ -4531,6 +4546,53 @@ window.addEventListener('load', async () => {
       }
     }
   }
+  window.__aluRenderVisionFallbackCard = function (t) {
+    const sigBtn = document.getElementById('signalBtn');
+    if (!sigBtn || !sigBtn.parentElement || !t) return;
+    let card = document.getElementById('aluVisionFallbackCard');
+    if (!card) {
+      card = document.createElement('div');
+      card.id = 'aluVisionFallbackCard';
+      card.className = 'bg-cardbg border border-emerald-500/40 rounded-xl p-3 shadow-lg shrink-0 space-y-2.5';
+    }
+    const thinkCard = document.getElementById('signalThinkingCard');
+    const targetAfter = (thinkCard && thinkCard.parentElement === sigBtn.parentElement) ? thinkCard : sigBtn;
+    if (card.previousElementSibling !== targetAfter || card.parentElement !== sigBtn.parentElement) {
+      targetAfter.insertAdjacentElement('afterend', card);
+    }
+    const isBuy = String(t.signal || '').toUpperCase().includes('BUY');
+    const isSell = String(t.signal || '').toUpperCase().includes('SELL');
+    const badgeCls = isBuy ? 'bg-sky-500' : isSell ? 'bg-red-500' : 'bg-yellow-500 text-darkbg';
+    const rsn = typeof reasonFor === 'function' ? cleanVisionText(reasonFor(t)) : cleanVisionText(t.reason || (t.card && t.card.reason) || '');
+    const f = (v) => (typeof fmt === 'function' && v != null ? fmt(v) : (v ?? '--'));
+    card.innerHTML = `
+      <div class="bg-darkbg/80 border border-panelborder rounded-xl p-3 text-center space-y-1">
+        <div class="flex justify-center items-center gap-2">
+          <span class="${badgeCls} text-white px-4 py-1 rounded-full text-xs font-black tracking-wider shadow-lg">${escH(t.signal || 'WAIT')}</span>
+        </div>
+        <p class="text-[9px] text-gray-400 pt-1">${escH(t.style || '')} · ${escH(t.mode || 'LIMIT')}</p>
+        <p class="text-[9px] font-bold text-gray-400 tracking-widest pt-1">ENTRY ZONE</p>
+        <h2 class="text-xl font-black text-white font-mono tracking-tight">${escH(f(t.entry))}</h2>
+        <div class="flex justify-center gap-1.5 flex-wrap pt-1">
+          <span class="text-[8px] font-mono font-bold px-2 py-0.5 rounded border bg-darkbg text-gray-300 border-panelborder">${escH(t.setup || '--')}</span>
+          <span class="text-[8px] font-mono font-bold px-2 py-0.5 rounded border bg-darkbg text-gray-300 border-panelborder">CONFIDENCE ${escH(t.confidence || '--')}</span>
+          <span class="text-[8px] font-mono font-bold px-2 py-0.5 rounded border bg-darkbg text-gray-300 border-panelborder">RISK ${escH(t.risk || '--')}</span>
+        </div>
+      </div>
+      <div class="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+        <div class="bg-darkbg/70 border border-red-500/30 rounded-lg p-2 text-center"><p class="text-[8px] font-bold text-red-400">SL</p><p class="text-[10px] font-extrabold text-red-400 font-mono">${escH(f(t.sl))}</p></div>
+        <div class="bg-darkbg/70 border border-emerald-500/30 rounded-lg p-2 text-center"><p class="text-[8px] font-bold text-emerald-400">TP1</p><p class="text-[10px] font-extrabold text-emerald-400 font-mono">${escH(f(t.tp1))}</p></div>
+        <div class="bg-darkbg/70 border border-emerald-500/30 rounded-lg p-2 text-center"><p class="text-[8px] font-bold text-emerald-400">TP2</p><p class="text-[10px] font-extrabold text-emerald-400 font-mono">${escH(f(t.tp2))}</p></div>
+        <div class="bg-darkbg/70 border border-sky-500/30 rounded-lg p-2 text-center"><p class="text-[8px] font-bold text-sky-400">TP3</p><p class="text-[10px] font-extrabold text-sky-400 font-mono">${escH(f(t.tp3))}</p></div>
+      </div>
+      <div class="bg-darkbg border border-panelborder rounded-lg p-2.5 text-[10px] text-gray-300 leading-relaxed">
+        <p class="font-bold text-gray-400 mb-1">Signal Reason:</p>
+        <span class="whitespace-pre-line">${escH(rsn || '--')}</span>
+      </div>
+    `;
+    card.classList.remove('hidden');
+  };
+
   window.__aluSyncResultCardPlacement = syncResultCardPlacement;
 
   function ensureThinkingCard() {
