@@ -4494,10 +4494,19 @@ window.addEventListener('load', async () => {
     }).observe(noteEl, { childList: true, characterData: true, subtree: true });
   }
 
+  function isVisionModeActive() {
+    const vp = document.getElementById('visionPanel');
+    const ms = document.getElementById('marketSelect');
+    const vpVisible = !!(vp && !vp.classList.contains('hidden') && vp.offsetParent !== null);
+    return vpVisible || (ms && ms.value === 'VISION');
+  }
+
   function ensureThinkingCard() {
     let card = document.getElementById('signalThinkingCard');
+    const isVis = isVisionModeActive();
+    const sigBtn = document.getElementById('signalBtn');
     const anchor = document.getElementById('activeCard') || document.getElementById('standbyView');
-    const host = anchor ? anchor.parentElement : null;
+    const sigHost = anchor ? anchor.parentElement : null;
 
     if (!card) {
       card = document.createElement('div');
@@ -4507,13 +4516,22 @@ window.addEventListener('load', async () => {
         <div class="flex items-center gap-2 border-b border-gray-800 pb-2 mb-2">
           <i class="fa-solid fa-brain text-purple-400 text-[10px] animate-pulse"></i>
           <span class="text-[10px] font-extrabold text-purple-400 tracking-wider">AI SEDANG BERPIKIR</span>
-          <span class="text-[8px] font-mono text-gray-500 ml-auto">Top-Down · GPT-6-Astra</span>
+          <span id="signalThinkingSub" class="text-[8px] font-mono text-gray-500 ml-auto">Top-Down · GPT-6-Astra</span>
         </div>
         <div id="signalThinkingText" class="text-[10px] font-mono text-gray-300 leading-relaxed whitespace-pre-wrap max-h-48 overflow-y-auto"></div>
       `;
     }
-    if (host && card.parentElement !== host) {
-      host.insertBefore(card, anchor);
+
+    const sub = card.querySelector('#signalThinkingSub') || card.querySelector('.ml-auto');
+    if (sub) sub.textContent = isVis ? 'Vision AI · GPT-6-Astra' : 'Top-Down · GPT-6-Astra';
+
+    // Saat di Vision Z, tampilkan card thinking tepat di bawah tombol Analisa (#signalBtn) agar tidak nyasar ke tab Signal Z
+    if (isVis && sigBtn && sigBtn.parentElement && sigBtn.offsetParent !== null) {
+      if (card.previousElementSibling !== sigBtn || card.parentElement !== sigBtn.parentElement) {
+        sigBtn.insertAdjacentElement('afterend', card);
+      }
+    } else if (sigHost && card.parentElement !== sigHost) {
+      sigHost.insertBefore(card, anchor);
     }
     return { card, textEl: document.getElementById('signalThinkingText') };
   }
@@ -4537,7 +4555,7 @@ window.addEventListener('load', async () => {
     if (ac) ac.classList.add('hidden');
     card.classList.remove('hidden');
 
-    const intro = 'Hallo Boss ayo kita cari profit.\n\nMemindai struktur market D1 → M1, likuiditas, dan zona setup...';
+    const intro = isVisionModeActive() ? 'Hallo Boss, ayo kita analisa gambar chart kamu.\n\nMembaca struktur candle, zona S&D, dan setup dari screenshot...' : 'Hallo Boss ayo kita cari profit.\n\nMemindai struktur market D1 → M1, likuiditas, dan zona setup...';
     let i = 0, alive = true;
     cancelTyping = () => { alive = false; };
     textEl.innerHTML = '<span class="ai-cursor"></span>';
