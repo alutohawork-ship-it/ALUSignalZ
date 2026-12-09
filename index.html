@@ -3305,13 +3305,20 @@ function syncLiveBtns() {
   document.querySelectorAll('[data-live-type]').forEach(b => mark(b, b.dataset.liveType === LIVE_TYPE));
 }
 
+function getLiveMapTf(t) {
+  const style = (t && t.style) || ($('tradingStyleSelect') && $('tradingStyleSelect').value) || 'Scalping';
+  if (style === 'Intraday') return '5m';
+  if (style === 'Swing') return '1h';
+  return '1m';
+}
+
 // Mode fokus: trade sudah terisi (RUNNING/BE) -> tampil dari sekitar candle fill sampai sekarang
-function liveViewRows(rows, t) {
+function liveViewRows(rows, t, tfMs = 60000) {
   if (!t || t.status === 'CLOSED' || t.status === 'PENDING') return rows;
   let start = rows.length - LIVE_FOCUS_N;
   if (t.filledAt) {
-    const fillMin = Math.floor(t.filledAt / 60000) * 60000;
-    const idx = rows.findIndex(c => c.t >= fillMin);
+    const fillBar = Math.floor(t.filledAt / tfMs) * tfMs;
+    const idx = rows.findIndex(c => c.t >= fillBar);
     if (idx >= 0) start = idx - 10;
   }
   start = Math.max(0, Math.min(start, rows.length - 30));
@@ -3325,9 +3332,22 @@ function drawLiveMap(cv, cx, t, k) {
   if (!d) return;
   const CW = d.w, CH = d.h;
 
-  const iv = '1m';
-  const tfMs = TF_MIN[iv] * 60000;
+  const iv = getLiveMapTf(t);
+  window.__aluLiveMapTf = iv;
+  const tfMs = (TF_MIN[iv] || 1) * 60000;
+  const cpEl = document.getElementById('chartPanel');
+  if (cpEl) {
+    const tfLbl = iv === '5m' ? 'M5' : iv === '1h' ? 'H1' : 'M1';
+    const secLeft = Math.max(0, Math.floor((tfMs - (Date.now() % tfMs)) / 1000));
+    const mm = Math.floor(secLeft / 60), ss = secLeft % 60;
+    cpEl.querySelectorAll('span, div, button').forEach(el => {
+      if (el.children.length === 0 && /^(M1|M5|H1):\s*/i.test(el.textContent.trim())) {
+        el.textContent = `${tfLbl}: ${mm > 0 ? mm + 'm ' : ''}${String(ss).padStart(2, '0')}s`;
+      }
+    });
+  }
   const allRows = displayRows(k, iv);
+  if (!allRows.length && typeof fetchSeries === 'function') fetchSeries(k, iv);
   const live = prices[k] ? prices[k].price : null;
   const liveDir = prices[k] ? prices[k].dir : 0;
   const plotL = 6, plotT = 20, plotB = CH - 14, plotR = CW - CHART_GUT;
@@ -3349,7 +3369,7 @@ function drawLiveMap(cv, cx, t, k) {
     return;
   }
 
-  const rows = liveViewRows(allRows, t);
+  const rows = liveViewRows(allRows, t, tfMs);
   const { vis, slot, xOfT } = layoutX(rows, plotL, plotR, tfMs);
   const smcData = getSmc(k, iv);
 
