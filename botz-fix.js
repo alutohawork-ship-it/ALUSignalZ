@@ -1,82 +1,97 @@
-// botz-fix.js — Dedicated Module for AutoBot XAUUSD Tab Only
-// Preserves native AUTOBOT Xauusd panel + adds (!) rule tooltip & Bot quota deduction
-(function () {
-  if (window.__SZ_BOTZ_MODULE_INIT__) return;
-  window.__SZ_BOTZ_MODULE_INIT__ = true;
+// botz-fix.js
+// Pure SMC/ICT M1 Scalper Bot enhancements:
+// 1. Voice Alerts: "BUY NOW" / "SELL NOW" (Market Execution) & "SET BUY LIMIT" / "SET SELL LIMIT" (Limit Order)
+// 2. Pair (XAUUSD / BTCUSD), Execution Mode & Risk:Reward persistence + desktop 2-column layout sync
+// 3. Clean canvas resize on tab/market switch
 
-  const INFO_COPY = {
-    id: 'Aturan AutoBot XAUUSD: Bot memindai M15 & M5 secara otomatis untuk mencari setup XAUUSD valid. Kuota Bot terpotong 1x saat scanner dijalankan. Reset otomatis pukul 00:00 WIB.',
-    en: 'AutoBot XAUUSD Rules: Bot scans M15 & M5 automatically to find valid XAUUSD setups. 1 Bot quota is deducted when starting the scanner. Auto-resets at 00:00 WIB.'
+(function () {
+  'use strict';
+
+  const BOT_KEY = 'alu_bot_state_v1';
+  let speechUnlocked = false;
+
+  window.__aluUnlockSpeech = function () {
+    if (speechUnlocked) return;
+    try {
+      if ('speechSynthesis' in window) {
+        const u = new SpeechSynthesisUtterance('');
+        u.volume = 0;
+        window.speechSynthesis.speak(u);
+        speechUnlocked = true;
+      }
+    } catch (e) {}
   };
 
-  function core() {
-    return window.SignalZCore;
-  }
+  window.__aluBotSpeak = function (phrase) {
+    if (!phrase) return;
+    try {
+      if (!('speechSynthesis' in window)) return;
+      window.speechSynthesis.cancel();
+      setTimeout(() => {
+        try {
+          const u = new SpeechSynthesisUtterance(String(phrase));
+          u.lang = 'en-US';
+          u.rate = 1.0;
+          u.pitch = 1.05;
+          u.volume = 1.0;
+          window.speechSynthesis.speak(u);
+        } catch (e) {}
+      }, 200);
+    } catch (e) {}
+  };
 
-  function enhanceNativeBotPanel() {
-    const c = core();
-    const botPanel = document.getElementById('botPanel');
-    if (!c || !botPanel) return;
-
-    if (!document.getElementById('szNativeBotInfoBtn')) {
-      const headerRow = Array.from(botPanel.querySelectorAll('div')).find((d) =>
-        /AUTOBOT\s*Xauusd/i.test(d.textContent || '') && d.children.length >= 2 && d.getBoundingClientRect().height < 60
-      );
-      if (headerRow) {
-        const rightSlot = headerRow.lastElementChild;
-        if (rightSlot) {
-          rightSlot.classList.add('flex', 'items-center', 'gap-1.5');
-          const info = c.createTinyInfoWidget('bot', '#c084fc', INFO_COPY);
-          info.btn.id = 'szNativeBotInfoBtn';
-          rightSlot.appendChild(info.btn);
-          headerRow.after(info.box);
-        }
-      }
+  function syncBotDesktopLayout() {
+    const sel = document.getElementById('marketSelect');
+    const isBot = !!sel && sel.value === 'AUTOBOT';
+    document.body.classList.toggle('bot-desktop-mode', isBot);
+    if (isBot && typeof drawBotChart === 'function') {
+      requestAnimationFrame(() => {
+        try { drawBotChart(); } catch (e) {}
+      });
     }
+  }
 
-    botPanel.querySelectorAll('button').forEach((btn) => {
-      if (btn.dataset.szBotQuotaHooked || btn.id === 'szNativeBotInfoBtn') return;
-      if (/START\s*SCANNER\s*BOT/i.test(btn.textContent || '')) {
-        btn.dataset.szBotQuotaHooked = '1';
-        btn.addEventListener(
-          'click',
-          (e) => {
-            const cRef = core();
-            if (!cRef) return;
-            const user = cRef.getCurrentUser();
-            if (user.plan === 'LIFETIME') return;
-            const lang = cRef.getLang();
-
-            if (Date.now() >= user.expiresAt) {
-              e.preventDefault();
-              e.stopImmediatePropagation();
-              alert(lang === 'en' ? 'Your package has expired.' : 'Masa aktif paket berakhir.');
-              return;
-            }
-            if (user.botRemaining <= 0) {
-              e.preventDefault();
-              e.stopImmediatePropagation();
-              alert(lang === 'en' ? 'Daily Bot quota reached (0/2).' : 'Kuota harian Bot habis (0/2).');
-              return;
-            }
-            user.botRemaining -= 1;
-            cRef.saveUser(user);
-            cRef.refreshHomeQuotaUI();
-          },
-          true
-        );
+  function restoreBotControls() {
+    try {
+      const saved = JSON.parse(localStorage.getItem(BOT_KEY) || 'null');
+      if (!saved) return;
+      const pairEl = document.getElementById('botPair');
+      const pairTitle = document.getElementById('botPairTitle');
+      const execEl = document.getElementById('botExecMode');
+      const rrEl = document.getElementById('botRR');
+      const modeEl = document.getElementById('botMode');
+      const sessEl = document.getElementById('botSess');
+      if (pairEl && saved.pair && ['XAUUSD', 'BTCUSD'].includes(saved.pair)) {
+        pairEl.value = saved.pair;
+        if (pairTitle) pairTitle.textContent = saved.pair;
       }
-    });
+      if (execEl && saved.execMode) execEl.value = saved.execMode;
+      if (rrEl && saved.rr) rrEl.value = String(saved.rr);
+      if (modeEl && saved.mode) modeEl.value = saved.mode;
+      if (sessEl && typeof saved.sess === 'boolean') sessEl.checked = saved.sess;
+    } catch (e) {}
   }
 
-  function bootBotZ() {
-    enhanceNativeBotPanel();
-    setInterval(enhanceNativeBotPanel, 1000);
-  }
+  document.addEventListener('DOMContentLoaded', () => {
+    restoreBotControls();
+    syncBotDesktopLayout();
+  });
 
-  if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', bootBotZ);
-  } else {
-    bootBotZ();
-  }
+  window.addEventListener('load', () => {
+    restoreBotControls();
+    syncBotDesktopLayout();
+  });
+
+  document.addEventListener('change', (e) => {
+    if (e.target && e.target.id === 'marketSelect') {
+      syncBotDesktopLayout();
+    }
+  });
+
+  window.addEventListener('resize', () => {
+    const sel = document.getElementById('marketSelect');
+    if (sel && sel.value === 'AUTOBOT' && typeof drawBotChart === 'function') {
+      drawBotChart();
+    }
+  });
 })();
