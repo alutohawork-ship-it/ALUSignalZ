@@ -88,10 +88,7 @@ if (window.tailwind) tailwind.config = { darkMode: 'class', theme: { extend: { c
 <div id="authScreen" class="fixed inset-0 z-50 bg-darkbg/95 backdrop-blur-md flex items-center justify-center p-4">
   <div class="relative bg-cardbg border border-panelborder rounded-2xl p-6 pb-16 max-w-sm w-full space-y-4 shadow-2xl">
     <div class="flex flex-col items-center mb-2">
-      <div class="w-20 h-20 bg-gradient-to-br from-yellow-400 to-amber-600 rounded-3xl flex items-center justify-center shadow-lg shadow-amber-500/20 mb-4">
-        <span class="text-4xl font-black text-black">Z</span>
-      </div>
-      <h1 class="text-xl font-bold text-white tracking-tight">Welcome, Alu Signal Z</h1>
+      <div id="aluLoginLogo" class="mb-1"></div>
       <p class="text-sm text-gray-400 mt-1" data-sz-id="Trading anywhere with AI" data-sz-en="Trading anywhere with AI">Trading anywhere with AI</p>
     </div>
 
@@ -271,12 +268,11 @@ function setAdminTab(t) {
 <div id="mainApp" class="hidden flex-col min-h-screen">
   <header class="flex flex-wrap items-center justify-between pb-2 border-b border-panelborder max-w-[1700px] mx-auto w-full gap-2">
     <div class="flex items-center gap-2 min-w-0">
-      <div class="flex items-center gap-1 bg-darkbg border border-panelborder rounded-lg px-1.5 py-1 shrink-0">
-        <svg class="w-6 h-6"><use href="#goldSym"/></svg>
-        <svg class="w-5 h-5"><use href="#btcSym"/></svg>
-      </div>
+      <div id="aluHeaderLogo" class="bg-darkbg/90 border border-panelborder rounded-lg px-1.5 py-0.5 shrink-0 flex items-center justify-center"></div>
       <div class="min-w-0">
-        <h1 class="font-bold text-xs text-white">Alu <span class="text-yellow-500">Signal Z</span></h1>
+        <h1 class="font-extrabold text-[11px] sm:text-xs tracking-[0.14em] uppercase leading-tight">
+          <span class="bg-gradient-to-br from-white via-slate-200 to-slate-400 bg-clip-text text-transparent">ALU SIGNAL </span><span class="bg-gradient-to-br from-yellow-200 via-amber-400 to-amber-600 bg-clip-text text-transparent">Z</span>
+        </h1>
         <p data-i18n="subHeader" class="text-[8px] text-gray-400 truncate"></p>
       </div>
     </div>
@@ -419,14 +415,14 @@ function setAdminTab(t) {
               <div class="lg:col-span-5 space-y-2.5 min-w-0">
                 <div class="grid grid-cols-2 gap-1.5">
                   <div>
-                    <label class="block text-[8px] font-bold text-gray-500 uppercase mb-0.5">Pair Bot</label>
+                    <label data-i18n="botPairLbl" class="block text-[8px] font-bold text-gray-500 uppercase mb-0.5">Pair Bot</label>
                     <select id="botPair" class="w-full bg-cardbg border border-panelborder text-[10px] font-bold text-amber-300 p-1.5 rounded-lg focus:outline-none focus:border-accentblue">
                       <option value="XAUUSD">XAUUSD / Gold</option>
                       <option value="BTCUSD">BTCUSD / Bitcoin</option>
                     </select>
                   </div>
                   <div>
-                    <label class="block text-[8px] font-bold text-gray-500 uppercase mb-0.5">Eksekusi</label>
+                    <label data-i18n="botExecLbl" class="block text-[8px] font-bold text-gray-500 uppercase mb-0.5">Eksekusi</label>
                     <select id="botExecMode" class="w-full bg-cardbg border border-panelborder text-[10px] font-bold text-white p-1.5 rounded-lg focus:outline-none focus:border-accentblue">
                       <option value="NOW">Market Execution (NOW)</option>
                       <option value="LIMIT">Limit Order (LIMIT)</option>
@@ -442,16 +438,16 @@ function setAdminTab(t) {
                     </select>
                   </div>
                   <div>
-                    <label class="block text-[8px] font-bold text-gray-500 uppercase mb-0.5">Mode Siklus</label>
+                    <label data-i18n="botCycleLbl" class="block text-[8px] font-bold text-gray-500 uppercase mb-0.5">Mode Siklus</label>
                     <select id="botMode" class="w-full bg-cardbg border border-panelborder text-[10px] font-bold text-white p-1.5 rounded-lg focus:outline-none focus:border-accentblue">
-                      <option value="loop">Auto-loop</option>
-                      <option value="once">Sekali (lanjut manual)</option>
+                      <option value="loop" data-i18n="botOptLoop">Auto-loop</option>
+                      <option value="once" data-i18n="botOptOnce">Sekali (lanjut manual)</option>
                     </select>
                   </div>
                 </div>
 
                 <div class="flex flex-wrap items-center justify-between gap-2">
-                  <label class="flex items-center gap-1.5 text-[9px] text-gray-400 cursor-pointer"><input type="checkbox" id="botSess" class="rounded bg-cardbg border-panelborder"> Hanya sesi London/NY (07–21 UTC)</label>
+                  <label class="flex items-center gap-1.5 text-[9px] text-gray-400 cursor-pointer"><input type="checkbox" id="botSess" class="rounded bg-cardbg border-panelborder"> <span data-i18n="botSessLbl">Hanya sesi London/NY (07–21 UTC)</span></label>
                   <span id="botCloseTimer" class="text-[9px] font-mono font-bold text-amber-300"></span>
                 </div>
 
@@ -460,7 +456,7 @@ function setAdminTab(t) {
                 <!-- 1 TAB LEBAR KHUSUS INFORMASI BOT (TANPA AI) -->
                 <div class="bg-cardbg border border-panelborder rounded-xl p-2.5 space-y-2 min-w-0">
                   <div class="flex items-center justify-between border-b border-panelborder/70 pb-1.5">
-                    <p class="text-[9px] font-extrabold text-accentblue uppercase tracking-wider flex items-center gap-1.5"><i class="fa-solid fa-satellite-dish"></i> Informasi &amp; Analisa Bot</p>
+                    <p class="text-[9px] font-extrabold text-accentblue uppercase tracking-wider flex items-center gap-1.5"><i class="fa-solid fa-satellite-dish"></i> <span data-i18n="botInfoTitle">Informasi &amp; Analisa Bot</span></p>
                     <span id="botStats" class="text-[8px] font-mono text-gray-400">Total: 0 | Win: 0 | Loss: 0</span>
                   </div>
                   <div id="botStructBadges" class="flex flex-wrap gap-1 text-[8px] font-mono">
@@ -473,7 +469,7 @@ function setAdminTab(t) {
                 </div>
 
                 <div class="bg-cardbg/50 border border-panelborder rounded-xl p-2 space-y-1.5">
-                  <p class="text-[8px] font-bold text-gray-400 tracking-wider uppercase">Riwayat Scanner</p>
+                  <p data-i18n="botHistTitle" class="text-[8px] font-bold text-gray-400 tracking-wider uppercase">Riwayat Scanner</p>
                   <div id="botHistory" class="space-y-1 max-h-[160px] lg:max-h-[210px] overflow-y-auto pr-1"></div>
                 </div>
               </div>
@@ -874,6 +870,141 @@ Object.assign(I18N.en, {
   rcTitle: 'RECAP BY STYLE', rcToday: 'Today', rcMonth: 'This month', rcAll: 'All',
 });
 
+Object.assign(I18N.id, {
+  botPairLbl: 'Pair Bot', botExecLbl: 'Eksekusi', botCycleLbl: 'Mode Siklus',
+  botOptLoop: 'Auto-loop', botOptOnce: 'Sekali (lanjut manual)',
+  botSessLbl: 'Hanya sesi London/NY (07–21 UTC)',
+  botInfoTitle: 'Informasi & Analisa Bot', botHistTitle: 'Riwayat Scanner',
+  botStartBtn: 'START SCANNER BOT', botStopBtn: 'STOP SCANNER BOT',
+  botNoHist: 'Belum ada riwayat scanner bot.', botOffMsg: 'Scanner bot nonaktif.',
+  waitSignalTitle: '⌛ TUNGGU SIGNAL',
+  tickerUnlim: 'Kuota Unlimited ∞', tickerSync: 'Menunggu sinkronisasi kuota server',
+  tickerLife: 'Akses Selamanya ∞', tickerActive: 'Aktif:',
+  thinkWaitVis: 'Hallo Boss, ayo kita analisa gambar chart kamu.\n\nMembaca struktur candle, zona S&D, dan setup dari screenshot...',
+  thinkWaitSig: 'Hallo Boss ayo kita cari profit.\n\nMemindai struktur market D1 → M1, likuiditas, dan zona setup...'
+});
+Object.assign(I18N.en, {
+  botPairLbl: 'Bot Pair', botExecLbl: 'Execution', botCycleLbl: 'Cycle Mode',
+  botOptLoop: 'Auto-loop', botOptOnce: 'Once (manual resume)',
+  botSessLbl: 'London/NY session only (07–21 UTC)',
+  botInfoTitle: 'Bot Info & Analysis', botHistTitle: 'Scanner History',
+  botStartBtn: 'START SCANNER BOT', botStopBtn: 'STOP SCANNER BOT',
+  botNoHist: 'No bot scanner history yet.', botOffMsg: 'Scanner bot is inactive.',
+  waitSignalTitle: '⌛ WAITING FOR SIGNAL',
+  tickerUnlim: 'Unlimited Quota ∞', tickerSync: 'Syncing server quota',
+  tickerLife: 'Lifetime Access ∞', tickerActive: 'Active:',
+  thinkWaitVis: 'Hello Boss, let\'s analyze your chart image.\n\nReading candle structure, S&D zones, and setups from your screenshot...',
+  thinkWaitSig: 'Hello Boss, let\'s find profit.\n\nScanning D1 → M1 market structure, liquidity, and setup zones...'
+});
+
+// Bilingual translator for AI Reason, Thinking Steps, Bot Reasoning, and News
+window.__aluTranslateText = function (text, targetLang) {
+  if (!text || typeof text !== 'string') return text;
+  const toEn = targetLang === 'en';
+  const pairs = [
+    ['Hallo Boss ayo kita cari profit.', 'Hello Boss, let\'s find profit.'],
+    ['Hallo Boss, ayo kita analisa gambar chart kamu.', 'Hello Boss, let\'s analyze your chart image.'],
+    ['Membaca struktur candle, zona S&D, dan setup dari screenshot...', 'Reading candle structure, S&D zones, and setups from your screenshot...'],
+    ['Memindai struktur market D1 → M1, likuiditas, dan zona setup...', 'Scanning D1 → M1 market structure, liquidity, and setup zones...'],
+    ['Setup valid terdeteksi berdasarkan konfluensi struktur SMC/ICT.', 'Valid setup detected based on SMC/ICT structure confluence.'],
+    ['Setup valid terdeteksi.', 'Valid setup detected.'],
+    ['Setup & Struktur:', 'Setup & Structure:'],
+    ['Skenario:', 'Scenario:'],
+    ['Eksekusi:', 'Execution:'],
+    ['Kesimpulan:', 'Conclusion:'],
+    ['Menunggu konfirmasi struktur M1 (OB, FVG, Liquidity Grab / CISD)...', 'Waiting for M1 structure confirmation (OB, FVG, Liquidity Grab / CISD)...'],
+    ['Scanner bot siap memindai struktur SMC/ICT', 'Scanner bot ready to scan SMC/ICT structure'],
+    ['Scanner bot nonaktif.', 'Scanner bot is inactive.'],
+    ['Belum ada riwayat scanner bot.', 'No bot scanner history yet.'],
+    ['Menunggu data candle SMC M1', 'Waiting for M1 SMC candle data'],
+    ['Mengumpulkan minimal 25 candle M1', 'Collecting at least 25 M1 candles'],
+    ['untuk pemetaan OB, FVG, dan Liquidity.', 'for OB, FVG, and Liquidity mapping.'],
+    ['Struktur M1:', 'M1 Structure:'],
+    ['Konsolidasi / Range', 'Consolidation / Range'],
+    ['Berita Pasar', 'Market News'],
+    ['Berita Terkini', 'Latest News'],
+    ['Kalender Ekonomi', 'Economic Calendar'],
+    ['Sentimen Pasar', 'Market Sentiment'],
+    ['Dampak Tinggi', 'High Impact'],
+    ['Dampak Sedang', 'Medium Impact'],
+    ['Dampak Rendah', 'Low Impact'],
+    ['Memuat berita...', 'Loading news...'],
+    ['Tidak ada berita', 'No news available'],
+    ['Baca selengkapnya', 'Read more'],
+    ['menit lalu', 'minutes ago'],
+    ['jam lalu', 'hours ago'],
+    ['hari lalu', 'days ago'],
+    ['Baru saja', 'Just now'],
+    ['Hari ini', 'Today'],
+    ['Kemarin', 'Yesterday'],
+    ['Besok', 'Tomorrow'],
+    ['Perkiraan', 'Forecast'],
+    ['Sebelumnya', 'Previous'],
+    ['Aktual', 'Actual'],
+    ['baru tersusun searah', 'newly stacked in alignment'],
+    ['konfirmasi +CISD dekat EMA9', '+CISD confirmation near EMA9'],
+    ['konfirmasi -CISD dekat EMA9', '-CISD confirmation near EMA9'],
+    ['Pullback sentuh pita EMA12 + memantul dengan konfirmasi CISD', 'Pullback touched EMA12 ribbon + bounced with CISD confirmation'],
+    ['menunggu konfirmasi', 'waiting for confirmation'],
+    ['terkonfirmasi', 'confirmed'],
+    ['menembus', 'broke through'],
+    ['memantul', 'bounced'],
+    ['pantulan', 'bounce'],
+    ['zona demand', 'demand zone'],
+    ['zona supply', 'supply zone'],
+    ['zona', 'zone'],
+    ['likuiditas', 'liquidity'],
+    ['struktur', 'structure'],
+    ['keseimbangan', 'equilibrium'],
+    ['searah tren', 'in trend direction'],
+    ['tren', 'trend'],
+    ['harga', 'price'],
+    ['sinyal', 'signal'],
+    ['risiko', 'risk'],
+    ['tinggi', 'high'],
+    ['sedang', 'medium'],
+    ['rendah', 'low'],
+    ['kuat', 'strong'],
+    ['lemah', 'weak']
+  ];
+  let out = text;
+  for (const [idStr, enStr] of pairs) {
+    const src = toEn ? idStr : enStr;
+    const dst = toEn ? enStr : idStr;
+    if (out.includes(src)) {
+      out = out.split(src).join(dst);
+    }
+  }
+  return out;
+};
+
+window.__aluOrigTextMap = new WeakMap();
+window.__aluTranslateDom = function (root, targetLang) {
+  if (!root) return;
+  const skipSel = '#userStatusBadge, #dynPlan, #dynQuotaPill, #selectedPairBadge, #aluHeaderLogo, #aluLoginLogo, .alu-logo-svg, #wsStatus, script, style, svg, canvas, input, textarea, select, option, [data-i18n], [data-sz-id]';
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
+    acceptNode(node) {
+      if (!node.nodeValue || !node.nodeValue.trim()) return NodeFilter.FILTER_REJECT;
+      const p = node.parentElement;
+      if (!p || p.closest(skipSel)) return NodeFilter.FILTER_REJECT;
+      if (p.tagName === 'H1' && p.textContent.includes('ALU SIGNAL')) return NodeFilter.FILTER_REJECT;
+      return NodeFilter.FILTER_ACCEPT;
+    }
+  });
+  const nodes = [];
+  let n;
+  while ((n = walker.nextNode())) nodes.push(n);
+  for (const tn of nodes) {
+    let orig = window.__aluOrigTextMap.get(tn);
+    if (orig === undefined) {
+      orig = tn.nodeValue;
+      window.__aluOrigTextMap.set(tn, orig);
+    }
+    const translated = window.__aluTranslateText(orig, targetLang);
+    if (tn.nodeValue !== translated) tn.nodeValue = translated;
+  }
+};
+
 const $ = id => document.getElementById(id);
 const setTxt = (id, v) => { const e = $(id); if (e) e.textContent = v; };
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -978,13 +1109,12 @@ function pickReasons(s, curLang) {
 }
 function reasonFor(t) {
   const c = t && t.card;
-  if (!c) return 'Setup valid terdeteksi berdasarkan konfluensi struktur SMC/ICT.';
+  if (!c) return window.__aluTranslateText('Setup valid terdeteksi berdasarkan konfluensi struktur SMC/ICT.', lang);
   const r = c.reasons || {};
   if (r[lang]) return cleanReason(r[lang]);
   const any = r.id || r.en || c.reason;
-  if (!any) return 'Setup valid terdeteksi.';
-  const from = c.reasonLang || (r.id ? 'id' : r.en ? 'en' : null);
-  return from && from !== lang ? cleanReason(any) + '\n\n' + T('reasonOtherLang') : cleanReason(any);
+  if (!any) return window.__aluTranslateText('Setup valid terdeteksi.', lang);
+  return cleanReason(window.__aluTranslateText(any, lang));
 }
 
 let lang = 'id', market = 'XAUUSD', ws = null, connId = 0, reconT = null, pingT = null, authFailed = false, streamStarted = false;
@@ -1035,9 +1165,11 @@ function updateDynamicTicker(timerText) {
   }
   const q = window.__lastQuota;
   const qText = q
-    ? (q.limit == null ? 'Kuota Unlimited ∞' : `Sisa Kuota: ${Math.max(0, q.limit - q.used)}/${q.limit} (${q.used} terpakai)`)
-    : 'Menunggu sinkronisasi kuota server';
-  const tText = timerText ? `Aktif: ${timerText}` : (st === 'LIFETIME' || st === 'ADMIN' ? 'Akses Selamanya ∞' : '');
+    ? (q.limit == null ? T('tickerUnlim') : (lang === 'en'
+      ? `Remaining Quota: ${Math.max(0, q.limit - q.used)}/${q.limit} (${q.used} used)`
+      : `Sisa Kuota: ${Math.max(0, q.limit - q.used)}/${q.limit} (${q.used} terpakai)`))
+    : T('tickerSync');
+  const tText = timerText ? `${T('tickerActive')} ${timerText}` : (st === 'LIFETIME' || st === 'ADMIN' ? T('tickerLife') : '');
   const full = st === 'TRIAL' && q && q.limit != null && q.used >= q.limit;
   if (dotEl) {
     dotEl.className = 'w-2 h-2 rounded-full ' + (full ? 'bg-red-500 animate-ping' : 'bg-emerald-400 animate-pulse');
@@ -1163,11 +1295,18 @@ function startStatusTimer(data) {
     const m = Math.floor((diff / 1000 / 60) % 60);
     const s = Math.floor((diff / 1000) % 60);
     let parts = [];
-    if (d > 0) parts.push(`${d}d`);
-    if (h > 0) parts.push(`${h}h`);
-    if (d === 0 && m > 0) parts.push(`${m}m`);
-    if (d === 0 && h === 0) parts.push(`${s}s`);
-    const txtLeft = parts.join(' ') + ' left';
+    if (lang === 'id') {
+      if (d > 0) parts.push(`${d}h`);
+      if (h > 0) parts.push(`${h}j`);
+      if (d === 0 && m > 0) parts.push(`${m}m`);
+      if (d === 0 && h === 0) parts.push(`${s}d`);
+    } else {
+      if (d > 0) parts.push(`${d}d`);
+      if (h > 0) parts.push(`${h}h`);
+      if (d === 0 && m > 0) parts.push(`${m}m`);
+      if (d === 0 && h === 0) parts.push(`${s}s`);
+    }
+    const txtLeft = parts.join(' ') + (lang === 'id' ? ' lagi' : ' left');
     elTimer.textContent = txtLeft;
     elTimer.className = 'text-yellow-400';
     if (window.__lastTimerText !== txtLeft) {
@@ -1175,6 +1314,7 @@ function startStatusTimer(data) {
       updateDynamicTicker(txtLeft);
     }
   };
+  window.__aluTickStatusTimer = tick;
   tick();
   statusInterval = setInterval(tick, 1000);
 }
@@ -1586,11 +1726,34 @@ function applyLang() {
     const v = I18N[lang][el.dataset.i18n];
     if (typeof v === 'string') el.textContent = v;
   });
+  document.querySelectorAll('[data-sz-id]').forEach(el => {
+    const v = el.getAttribute('data-sz-' + lang);
+    if (typeof v === 'string' && v.length) el.textContent = v;
+  });
   document.documentElement.lang = lang;
+  try { localStorage.setItem('alu_lang', lang); } catch (_) {}
   setTxt('langBtn', lang.toUpperCase() + ' 🌐');
   setTxt('btnText', market === 'VISION' ? T('btnGenVision') : T('btnGen'));
+  if (typeof window.__aluTickStatusTimer === 'function') window.__aluTickStatusTimer();
+  updateDynamicTicker(window.__lastTimerText || '');
   renderAll();
-  if (market === 'VISION') refreshCard();
+  refreshCard();
+  if (typeof refreshBotPanel === 'function') refreshBotPanel();
+  if (typeof updateBotInteractiveReason === 'function') updateBotInteractiveReason();
+  const thEl = $('signalThinkingText');
+  if (thEl && thEl.dataset && thEl.dataset.rawText) {
+    thEl.textContent = window.__aluTranslateText(thEl.dataset.rawText, lang);
+  }
+  if (typeof window.__aluTranslateDom === 'function') {
+    window.__aluTranslateDom(document.body, lang);
+  }
+  if (typeof window.applyLiveI18n === 'function') {
+    try { window.applyLiveI18n(lang); } catch (_) {}
+  }
+  if (typeof window.renderNews === 'function') {
+    try { window.renderNews(); } catch (_) {}
+  }
+  try { window.dispatchEvent(new CustomEvent('alu:langchange', { detail: { lang } })); } catch (_) {}
 }
 function toggleStyleInfo() { $('styleInfoBox').classList.toggle('hidden'); }
 function wsBadge(text, color) {
@@ -3931,6 +4094,7 @@ function playThinkingSteps(steps, onComplete) {
   let alive = true;
   __thinkingCancel = () => { alive = false; };
   let cur = '', idx = 0;
+      textEl.dataset.rawText = '';
 
   function nextStep() {
     if (!alive) return;
@@ -4235,12 +4399,12 @@ function renderBotUI() {
   const btn = $('botBtn'), badge = $('botBadge'), stats = $('botStats');
   if (!btn || !badge) return;
   if (botRunning) {
-    btn.textContent = 'STOP SCANNER BOT';
+    btn.textContent = T('botStopBtn');
     btn.className = 'w-full bg-red-600 hover:bg-red-500 text-white font-bold py-2 rounded-lg text-xs transition shadow-lg shadow-red-600/20';
     badge.textContent = 'RUNNING';
     badge.className = 'text-[8px] font-mono font-bold px-2 py-0.5 rounded border bg-emerald-500/20 text-emerald-400 border-emerald-500/40';
   } else {
-    btn.textContent = 'START SCANNER BOT';
+    btn.textContent = T('botStartBtn');
     btn.className = 'w-full bg-emerald-600 hover:bg-emerald-500 text-white font-bold py-2 rounded-lg text-xs transition shadow-lg shadow-emerald-600/20';
     badge.textContent = 'OFF';
     badge.className = 'text-[8px] font-mono font-bold px-2 py-0.5 rounded border bg-red-500/20 text-red-400 border-red-500/40';
@@ -4788,7 +4952,7 @@ function refreshBotPanel() {
     if (botRunning) {
       updateBotInteractiveReason();
     } else {
-      setTxt('botMsg', 'Scanner bot nonaktif.');
+      setTxt('botMsg', T('botOffMsg'));
     }
   } else {
     const s = statusOf(t), f = tradeFlow(t);
@@ -4816,7 +4980,7 @@ function refreshBotPanel() {
       return `<div data-tap="${esc(x.id)}" class="bg-darkbg border ${t && x.id === t.id ? 'border-accentblue' : 'border-panelborder'} px-2 py-1 rounded cursor-pointer select-none">
         <div class="flex justify-between text-[9px] font-bold"><span class="text-white">${x.no}. ${esc(x.signal)} · ${esc(optOf(x.style))}</span><span class="font-mono ${TXT[s.color]}">${esc(s.text)}</span></div>
         <div class="font-mono text-[9px] ${pipColor(f.pips)}">${esc(f.main)}</div></div>`;
-    }).join('') : '<p class="text-center text-[9px] text-gray-500 py-2">Belum ada riwayat scanner bot.</p>';
+    }).join('') : `<p class="text-center text-[9px] text-gray-500 py-2">${esc(T('botNoHist'))}</p>`;
   }
   renderBotUI();
 }
@@ -5018,7 +5182,8 @@ window.addEventListener('load', async () => {
     if (ac) ac.classList.add('hidden');
     card.classList.remove('hidden');
 
-    const intro = isVisionModeActive() ? 'Hallo Boss, ayo kita analisa gambar chart kamu.\n\nMembaca struktur candle, zona S&D, dan setup dari screenshot...' : 'Hallo Boss ayo kita cari profit.\n\nMemindai struktur market D1 → M1, likuiditas, dan zona setup...';
+    const intro = isVisionModeActive() ? T('thinkWaitVis') : T('thinkWaitSig');
+    textEl.dataset.rawText = intro;
     let i = 0, alive = true;
     cancelTyping = () => { alive = false; };
     textEl.innerHTML = '<span class="ai-cursor"></span>';
@@ -5072,7 +5237,8 @@ window.addEventListener('load', async () => {
           }, 550);
           return;
         }
-        const line = cleanVisionText(steps[idx]) + '\n\n';
+        const line = window.__aluTranslateText(cleanVisionText(steps[idx]), lang) + '\n\n';
+        textEl.dataset.rawText = (textEl.dataset.rawText || '') + line;
         let c = 0;
         function typeChar() {
           if (!alive) return;
@@ -5191,5 +5357,128 @@ setInterval(window.hideVisionDrawings, 700);
 <script src="./register-fix.js"></script>
 <script src="./popup-ticker.js"></script>
 
+<script>
+function mountAluSignalZLogo(target, options = {}) {
+  const container = typeof target === 'string' ? document.querySelector(target) : target;
+  if (!container) return;
+
+  const {
+    width = 220,
+    showText = true,
+    animate = true,
+    background = 'transparent'
+  } = options;
+
+  if (animate && !document.getElementById('alu-logo-styles')) {
+    const style = document.createElement('style');
+    style.id = 'alu-logo-styles';
+    style.textContent = `
+      @keyframes aluSlashPulse {
+        0%, 100% { opacity: 0.85; filter: drop-shadow(0 0 4px rgba(250, 204, 21, 0.45)); }
+        50% { opacity: 1; filter: drop-shadow(0 0 12px rgba(255, 255, 255, 0.9)); }
+      }
+      @keyframes aluFloatGlow {
+        0%, 100% { transform: translateY(0px); }
+        50% { transform: translateY(-2px); }
+      }
+      .alu-logo-svg .alu-slash {
+        animation: aluSlashPulse 2.8s ease-in-out infinite;
+      }
+      .alu-logo-svg.is-animated .alu-emblem {
+        animation: aluFloatGlow 4s ease-in-out infinite;
+      }
+    `;
+    document.head.appendChild(style);
+  }
+
+  const viewBoxHeight = showText ? 215 : 160;
+  const uid = 'alu_' + Math.random().toString(36).slice(2, 7);
+
+  container.innerHTML = `
+    <svg
+      class="alu-logo-svg ${animate ? 'is-animated' : ''}"
+      width="${width}"
+      viewBox="0 0 320 ${viewBoxHeight}"
+      xmlns="http://www.w3.org/2000/svg"
+      style="display:block; margin:0 auto; background:${background}; overflow:visible;"
+      aria-label="Alu Signal Z Logo"
+    >
+      <defs>
+        <linearGradient id="${uid}_silver" x1="0%" y1="0%" x2="100%" y2="100%">
+          <stop offset="0%" stop-color="#ffffff" />
+          <stop offset="35%" stop-color="#e2e8f0" />
+          <stop offset="65%" stop-color="#94a3b8" />
+          <stop offset="100%" stop-color="#f8fafc" />
+        </linearGradient>
+        <linearGradient id="${uid}_gold" x1="0%" y1="0%" x2="100%" y2="100%">
+          <stop offset="0%" stop-color="#fef08a" />
+          <stop offset="38%" stop-color="#f5b400" />
+          <stop offset="72%" stop-color="#b45309" />
+          <stop offset="100%" stop-color="#fde047" />
+        </linearGradient>
+        <linearGradient id="${uid}_slash" x1="0%" y1="100%" x2="100%" y2="0%">
+          <stop offset="0%" stop-color="#cbd5e1" stop-opacity="0.2" />
+          <stop offset="50%" stop-color="#ffffff" stop-opacity="1" />
+          <stop offset="100%" stop-color="#fde047" stop-opacity="0.9" />
+        </linearGradient>
+        <filter id="${uid}_shadow" x="-20%" y="-20%" width="140%" height="140%">
+          <feDropShadow dx="0" dy="4" stdDeviation="4" flood-color="#000000" flood-opacity="0.6" />
+        </filter>
+      </defs>
+
+      <g class="alu-emblem" filter="url(#${uid}_shadow)">
+        <path
+          d="M 86 138 L 138 28 L 154 28 L 176 76 L 158 92 L 146 62 L 122 112 L 152 112 L 142 126 L 114 126 L 108 138 Z"
+          fill="url(#${uid}_silver)"
+        />
+        <path
+          d="M 156 32 L 228 32 L 218 48 L 176 48 L 166 32 Z
+             M 228 32 L 174 122 L 230 122 L 220 138 L 148 138 L 204 48 Z"
+          fill="url(#${uid}_gold)"
+        />
+        <polygon
+          class="alu-slash"
+          points="116,148 228,16 232,16 126,148"
+          fill="url(#${uid}_slash)"
+        />
+      </g>
+
+      ${showText ? `
+      <text
+        x="160"
+        y="192"
+        text-anchor="middle"
+        font-family="Inter, 'Segoe UI', Roboto, sans-serif"
+        font-size="25"
+        font-weight="800"
+        letter-spacing="4"
+      >
+        <tspan fill="url(#${uid}_silver)">ALU SIGNAL </tspan>
+        <tspan fill="url(#${uid}_gold)">Z</tspan>
+      </text>
+      ` : ''}
+    </svg>
+  `;
+}
+
+mountAluSignalZLogo('#aluLoginLogo', { showText: true, width: 220 });
+mountAluSignalZLogo('#aluHeaderLogo', { showText: false, width: 42 });
+(function initAluLangObserver() {
+  if (window.__aluLangObs) return;
+  let timer = null;
+  window.__aluLangObs = new MutationObserver(() => {
+    if (lang !== 'en') return;
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(() => {
+      if (typeof window.__aluTranslateDom === 'function') {
+        window.__aluTranslateDom(document.body, lang);
+      }
+    }, 120);
+  });
+  if (document.body) {
+    window.__aluLangObs.observe(document.body, { childList: true, subtree: true });
+  }
+})();
+</script>
 </body>
 </html>
