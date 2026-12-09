@@ -166,9 +166,13 @@ ATURAN WAJIB OUTPUT TAMBAHAN:
     tp3: aiRes.tp3,
     tpCount: 3,
     riskPips: Math.round(Math.abs(aiRes.entry - aiRes.sl) / pipVal),
-    setup: aiRes.setup,
+    setup: aiRes.setup || 'SMC Structure Setup',
+    zoneLabel: aiRes.setup || 'SMC Structure',
+    zoneNote: (lang === 'en' ? reasonEn : reasonId).slice(0, 140),
     conviction: aiRes.conviction,
     convictionLevel: aiRes.conviction >= 75 ? 'HIGH' : aiRes.conviction >= 55 ? 'MEDIUM' : 'LOW',
+    confidence: aiRes.conviction >= 75 ? 'HIGH' : aiRes.conviction >= 55 ? 'MEDIUM' : 'LOW',
+    risk: aiRes.conviction >= 75 ? 'LOW' : aiRes.conviction >= 55 ? 'MEDIUM' : 'HIGH',
     probability: aiRes.conviction >= 75 ? '68%' : aiRes.conviction >= 55 ? '57%' : '48%',
     riskMultiplier: aiRes.conviction >= 75 ? 1.0 : aiRes.conviction >= 55 ? 0.65 : 0.25,
     reason: lang === 'en' ? reasonEn : reasonId,
@@ -251,4 +255,3 @@ export default async function handler(req, res) {
     if (!res.headersSent) return res.status(200).json({ ok: false, reason: 'Server error: ' + (err?.message || 'unknown'), version: VERSION });
   }
 }
-```
