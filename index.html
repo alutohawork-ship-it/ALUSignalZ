@@ -3206,7 +3206,8 @@ function drawBotMap(cv, cx, t, k) {
     cx.beginPath();
     cx.rect(plotL, plotT, plotR - plotL, plotH);
     cx.clip();
-    window.__aluRenderBotVipIndicators(cx, botBars, { startIdx, endIdx }, vipHelpers);
+    const botExec = ($('botExecMode') && $('botExecMode').value) || 'NOW';
+    window.__aluRenderBotVipIndicators(cx, botBars, { startIdx, endIdx }, vipHelpers, botExec);
     cx.restore();
   } else if (smcData.status === 'ok') {
     smcData.fvgs.forEach(z => {
@@ -4507,198 +4508,135 @@ function runPureSmcBotScan(sym, livePx, execMode, rr) {
   const allZones = [...allZones5, ...allZones1];
 
   if (execMode === 'NOW') {
-    const c1Range = Math.max(0.01, c1.h - c1.l);
-    const c1Body = Math.abs(c1.c - c1.o);
+    if (m1.length < 40) {
+      return {
+        status: 'WAIT',
+        msg: `Menunggu data EMA Ribbon M1 ${sym} (${m1.length}/40)...`,
+        reason: `Alu Algo Ribbon membutuhkan minimal 40 candle M1 untuk menghitung 8-EMA Stack (EMA 9–30).`
+      };
+    }
 
+    const c1Range = Math.max(0.01, c1.h - c1.l);
     if (c1Range > atrM1 * 2.2) {
       return {
         status: 'WAIT',
         msg: `Anti-FOMO (${sym}): Candle M1 spike (${fmt(c1Range)}), menunggu tenang...`,
-        reason: `Filter Anti-FOMO aktif: Candle M1 terakhir spike (> 2.2x ATR M1). Bot menahan entry.`
+        reason: `Filter Anti-FOMO aktif: Candle M1 terakhir spike (> 2.2x ATR M1). Bot menahan entry agar tidak mengejar harga.`
       };
     }
 
-    const bullWick = Math.min(c1.o, c1.c) - c1.l;
-    const bearWick = c1.h - Math.max(c1.o, c1.c);
-    const bullRej = c1.c > c1.o && (bullWick >= c1Range * 0.35 || c1Body >= c1Range * 0.5);
-    const bearRej = c1.c < c1.o && (bearWick >= c1Range * 0.35 || c1Body >= c1Range * 0.5);
-    const bullBounceNow = (c1.c > c1.o && c0.c >= c0.o) || (c0.c > c0.o && c1.c >= c1.o);
-    const bearBounceNow = (c1.c < c1.o && c0.c <= c0.o) || (c0.c < c0.o && c1.c <= c1.o);
-
-    const fvgs1 = (smc1.fvgs || []).map(z => ({ ...z, kind: 'FVG M1' }));
-    const fvgs5 = smc5.status === 'ok' ? (smc5.fvgs || []).map(z => ({ ...z, kind: 'FVG M5' })) : [];
-    const obs1 = (smc1.obs || []).map(z => ({ ...z, kind: 'OB M1' }));
-    const obs5 = smc5.status === 'ok' ? (smc5.obs || []).map(z => ({ ...z, kind: 'OB M5' })) : [];
-
-    // ── SKENARIO 1: CHoCH + Sentuh FVG / OB + Konfirmasi Bounce (Anti-Falling-Knife) ──
-    const chochEv = [
-      ...(smc5.status === 'ok' && smc5.ev ? smc5.ev.filter(ev => ev.type === 'CHoCH').map(ev => ({ ...ev, tf: 'M5' })) : []),
-      ...(smc1.ev || []).filter(ev => ev.type === 'CHoCH').map(ev => ({ ...ev, tf: 'M1' }))
-    ].filter(ev => (c0.t - ev.toT) <= 15 * 60000).pop();
-
-    if (chochEv) {
-      const cDir = chochEv.dir;
-      if (true) {
-        const chochZones = [...fvgs5, ...fvgs1, ...obs5, ...obs1].filter(z => z.dir === cDir);
-        for (const z of chochZones) {
-          const zk = zoneKeyOf(cDir, z);
-          if (usedZones.has(zk)) continue;
-          const touchNow = cDir === 1
-            ? (livePx <= z.top + buf * 0.35 && livePx >= z.bottom && c0.l <= z.top + buf * 0.35 && bullBounceNow && (cisd.bull || bullRej))
-            : (livePx >= z.bottom - buf * 0.35 && livePx <= z.top && c0.h >= z.bottom - buf * 0.35 && bearBounceNow && (cisd.bear || bearRej));
-          if (touchNow) {
-            const entry = livePx;
-            const rawSl = cDir === 1 ? Math.min(z.bottom, c0.l, c1.l) - buf : Math.max(z.top, c0.h, c1.h) + buf;
-            const lv = buildLevels(cDir, entry, rawSl);
-            if (!hasCleanRoom(cDir, entry, lv.risk)) continue;
-            return {
-              status: 'SIGNAL', signal: cDir === 1 ? 'BUY' : 'SELL', mode: 'NOW', entry, ...lv,
-              zoneKey: zk, barT: c0.t,
-              setup: `S1: CHoCH (${chochEv.tf}) + ${z.kind}`,
-              zoneLabel: `CHoCH + ${z.kind}`,
-              reason: `S1 (CHoCH + FVG/OB Konfirmasi): CHoCH ${chochEv.tf} ${cDir === 1 ? '▲' : '▼'} | Retest ${z.kind} (${fmt(z.bottom)}–${fmt(z.top)}) + Bounce ${cDir === 1 ? '+CISD' : '-CISD'} | Ruang >= 1.15R. SL (${fmt(lv.sl)}), TP (${fmt(lv.tp1)}).`
-            };
-          }
+    const calcEmaArr = (arr, len) => {
+      const k = 2 / (len + 1);
+      const out = new Array(arr.length).fill(null);
+      let prev = null;
+      for (let i = 0; i < arr.length; i++) {
+        if (i < len - 1) continue;
+        if (prev === null) {
+          let sum = 0;
+          for (let j = i - len + 1; j <= i; j++) sum += arr[j];
+          prev = sum / len;
+        } else {
+          prev = arr[i] * k + prev * (1 - k);
         }
+        out[i] = prev;
       }
+      return out;
+    };
+
+    const closes = m1.map(c => c.c);
+    const emas = [];
+    for (let k = 0; k < 8; k++) emas.push(calcEmaArr(closes, 9 + 3 * k)); // EMA 9,12,15,18,21,24,27,30
+    const ema20 = calcEmaArr(closes, 20);
+    const ema55 = calcEmaArr(closes, 55);
+
+    const idx1 = m1.length - 2; // candle M1 terakhir yang sudah tutup
+    const idx2 = m1.length - 3;
+
+    const isStackAt = (idx, dir) => {
+      for (let k = 0; k < 7; k++) {
+        const a = emas[k][idx], b = emas[k + 1][idx];
+        if (a == null || b == null) return false;
+        if (dir === 1 ? !(a > b) : !(a < b)) return false;
+      }
+      return true;
+    };
+
+    const bull1 = isStackAt(idx1, 1), bull2 = isStackAt(idx2, 1);
+    const bear1 = isStackAt(idx1, -1), bear2 = isStackAt(idx2, -1);
+    const bullStreak = bull1 && bull2 && isStackAt(idx1 - 2, 1);
+    const bearStreak = bear1 && bear2 && isStackAt(idx1 - 2, -1);
+
+    const eFast = emas[0][idx1], eMid = emas[1][idx1], eSlow = emas[7][idx1];
+    const swBars = m1.slice(Math.max(0, idx1 - 4), idx1 + 1);
+    const swL = Math.min(...swBars.map(x => x.l));
+    const swH = Math.max(...swBars.map(x => x.h));
+
+    const trend20_55 = (ema20[idx1] != null && ema55[idx1] != null)
+      ? (ema20[idx1] > ema55[idx1] ? 'BULL ▲' : 'BEAR ▼')
+      : 'NETRAL';
+
+    // Skenario R1: Fresh 8-EMA Ribbon Stack Flip (Anti-FOMO: dekat EMA 9)
+    if (bull1 && !bull2 && c1.c > c1.o && cisd.bull && Math.abs(livePx - eFast) <= atrM1 * 1.4) {
+      const entry = livePx;
+      const rawSl = Math.min(swL, eSlow) - atrM1 * 0.2;
+      const lv = buildLevels(1, entry, rawSl);
+      return {
+        status: 'SIGNAL', signal: 'BUY', mode: 'NOW', entry, ...lv,
+        zoneKey: `${sym}_1_RIB_FLIP_${c0.t}`, barT: c0.t,
+        setup: 'Alu Ribbon + +CISD (Flip)',
+        zoneLabel: '8-EMA Stack ▲',
+        reason: `Alu Algo Ribbon BUY NOW (R1 Stack Flip): 8-EMA M1 (9–30) baru tersusun Bullish penuh + close bullish dekat EMA9 (${fmt(eFast)}). SL (${fmt(lv.sl)}), TP RR 1:${rr} (${fmt(lv.tp1)}).`
+      };
+    }
+    if (bear1 && !bear2 && c1.c < c1.o && cisd.bear && Math.abs(livePx - eFast) <= atrM1 * 1.4) {
+      const entry = livePx;
+      const rawSl = Math.max(swH, eSlow) + atrM1 * 0.2;
+      const lv = buildLevels(-1, entry, rawSl);
+      return {
+        status: 'SIGNAL', signal: 'SELL', mode: 'NOW', entry, ...lv,
+        zoneKey: `${sym}_-1_RIB_FLIP_${c0.t}`, barT: c0.t,
+        setup: 'Alu Ribbon + -CISD (Flip)',
+        zoneLabel: '8-EMA Stack ▼',
+        reason: `Alu Algo Ribbon SELL NOW (R1 Stack Flip): 8-EMA M1 (9–30) baru tersusun Bearish penuh + close bearish dekat EMA9 (${fmt(eFast)}). SL (${fmt(lv.sl)}), TP RR 1:${rr} (${fmt(lv.tp1)}).`
+      };
     }
 
-    // ── SKENARIO 2: Turtle Soup / Liquidity Grab ($$$) + Close Reclaim + CISD ──
-    const sweeps = [
-      ...(smc5.status === 'ok' && smc5.liq && smc5.liq.sweeps ? smc5.liq.sweeps.map(sw => ({ ...sw, tf: 'M5' })) : []),
-      ...(smc1.liq && smc1.liq.sweeps ? smc1.liq.sweeps.map(sw => ({ ...sw, tf: 'M1' })) : [])
-    ].filter(sw => sw.hitT && (c0.t - sw.hitT) <= 7 * 60000);
-
-    for (const sw of sweeps.reverse()) {
-      const nearSweep = Math.abs(livePx - sw.p) <= atrM1 * 1.15;
-      if (!nearSweep) continue;
-      if (!sw.high && c1.c > sw.p && livePx > sw.p && cisd.bull && c1.c > c1.o) {
-        const zk = `${sym}_1_SW_${Math.round(sw.p * 10)}`;
-        if (usedZones.has(zk)) continue;
-        const entry = livePx;
-        const lv = buildLevels(1, entry, Math.min(c1.l, c0.l, sw.p) - buf);
-        if (!hasCleanRoom(1, entry, lv.risk)) continue;
-        return {
-          status: 'SIGNAL', signal: 'BUY', mode: 'NOW', entry, ...lv,
-          zoneKey: zk, barT: c0.t,
-          setup: `S2: Turtle Soup (${sw.tf}) + +CISD`,
-          zoneLabel: 'SSL Sweep + +CISD',
-          reason: `S2 (Turtle Soup BUY): Sweep SSL @ ${fmt(sw.p)} (${sw.tf}) + Close Reclaim + +CISD terkonfirmasi. SL (${fmt(lv.sl)}), TP (${fmt(lv.tp1)}).`
-        };
-      }
-      if (sw.high && c1.c < sw.p && livePx < sw.p && cisd.bear && c1.c < c1.o) {
-        const zk = `${sym}_-1_SW_${Math.round(sw.p * 10)}`;
-        if (usedZones.has(zk)) continue;
-        const entry = livePx;
-        const lv = buildLevels(-1, entry, Math.max(c1.h, c0.h, sw.p) + buf);
-        if (!hasCleanRoom(-1, entry, lv.risk)) continue;
-        return {
-          status: 'SIGNAL', signal: 'SELL', mode: 'NOW', entry, ...lv,
-          zoneKey: zk, barT: c0.t,
-          setup: `S2: Turtle Soup (${sw.tf}) + -CISD`,
-          zoneLabel: 'BSL Sweep + -CISD',
-          reason: `S2 (Turtle Soup SELL): Sweep BSL @ ${fmt(sw.p)} (${sw.tf}) + Close Reclaim + -CISD terkonfirmasi. SL (${fmt(lv.sl)}), TP (${fmt(lv.tp1)}).`
-        };
-      }
+    // Skenario R2: Ribbon Pullback & Bounce (harga menyentuh pita EMA12 lalu close memantul)
+    if (bullStreak && c1.l <= eMid + buf * 0.3 && c1.c > eFast && c1.c > c1.o && cisd.bull && livePx >= eFast && Math.abs(livePx - eFast) <= atrM1 * 1.2) {
+      const entry = livePx;
+      const rawSl = Math.min(swL, eSlow) - atrM1 * 0.2;
+      const lv = buildLevels(1, entry, rawSl);
+      return {
+        status: 'SIGNAL', signal: 'BUY', mode: 'NOW', entry, ...lv,
+        zoneKey: `${sym}_1_RIB_PB_${Math.round(eFast * 10)}`, barT: c0.t,
+        setup: 'Alu Ribbon + +CISD (Pullback)',
+        zoneLabel: 'Ribbon Pullback ▲',
+        reason: `Alu Algo Ribbon BUY NOW (R2 Pullback): 8-EMA Bullish Stack aktif, harga pullback menyentuh pita EMA12 (${fmt(eMid)}) lalu close bullish di atas EMA9. SL (${fmt(lv.sl)}), TP RR 1:${rr} (${fmt(lv.tp1)}).`
+      };
+    }
+    if (bearStreak && c1.h >= eMid - buf * 0.3 && c1.c < eFast && c1.c < c1.o && cisd.bear && livePx <= eFast && Math.abs(livePx - eFast) <= atrM1 * 1.2) {
+      const entry = livePx;
+      const rawSl = Math.max(swH, eSlow) + atrM1 * 0.2;
+      const lv = buildLevels(-1, entry, rawSl);
+      return {
+        status: 'SIGNAL', signal: 'SELL', mode: 'NOW', entry, ...lv,
+        zoneKey: `${sym}_-1_RIB_PB_${Math.round(eFast * 10)}`, barT: c0.t,
+        setup: 'Alu Ribbon + -CISD (Pullback)',
+        zoneLabel: 'Ribbon Pullback ▼',
+        reason: `Alu Algo Ribbon SELL NOW (R2 Pullback): 8-EMA Bearish Stack aktif, harga pullback menyentuh pita EMA12 (${fmt(eMid)}) lalu close bearish di bawah EMA9. SL (${fmt(lv.sl)}), TP RR 1:${rr} (${fmt(lv.tp1)}).`
+      };
     }
 
-    // ── SKENARIO 3: M1 BOS + Retest FVG/OB M1 (Anti-FOMO) ──
-    if (lastEv1 && lastEv1.type === 'BOS' && (dir5 === 0 || dir5 === lastEv1.dir) && (c0.t - lastEv1.toT) <= 10 * 60000) {
-      const dir = lastEv1.dir;
-      const retestZone = [...fvgs1, ...obs1].find(z =>
-        z.dir === dir &&
-        !usedZones.has(zoneKeyOf(dir, z)) &&
-        (dir === 1
-          ? (c1.l <= z.top + buf * 0.3 && c1.c >= z.bottom && c1.c > c1.o && livePx <= z.top + atrM1 * 0.75 && (cisd.bull || bullRej))
-          : (c1.h >= z.bottom - buf * 0.3 && c1.c <= z.top && c1.c < c1.o && livePx >= z.bottom - atrM1 * 0.75 && (cisd.bear || bearRej)))
-      );
-      if (retestZone) {
-        const entry = livePx;
-        const rawSl = dir === 1 ? Math.min(retestZone.bottom, c1.l) - buf : Math.max(retestZone.top, c1.h) + buf;
-        const lv = buildLevels(dir, entry, rawSl);
-        if (hasCleanRoom(dir, entry, lv.risk)) {
-          return {
-            status: 'SIGNAL', signal: dir === 1 ? 'BUY' : 'SELL', mode: 'NOW', entry, ...lv,
-            zoneKey: zoneKeyOf(dir, retestZone), barT: c0.t,
-            setup: `S3: BOS + Retest ${retestZone.kind}`,
-            zoneLabel: `BOS Retest ${dir === 1 ? '▲' : '▼'}`,
-            reason: `S3 (BOS + Retest Searah HTF): M15 & M5 searah ${dir === 1 ? '▲' : '▼'} | Retest ${retestZone.kind} (${fmt(retestZone.bottom)}–${fmt(retestZone.top)}) + Close konfirmasi. SL (${fmt(lv.sl)}), TP (${fmt(lv.tp1)}).`
-          };
-        }
-      }
-    }
-
-    // ── SKENARIO 4: Confluence M5 + M1 Overlap + CISD (Wajib Searah HTF jika M15/M5 sejalan) ──
-    for (const z1 of [...fvgs1, ...obs1]) {
-      const overlap5 = [...fvgs5, ...obs5].find(z5 =>
-        z5.dir === z1.dir && Math.max(z1.bottom, z5.bottom) <= Math.min(z1.top, z5.top) + buf
-      );
-      if (!overlap5) continue;
-      if (dir5 !== 0 && dir5 !== z1.dir) continue;
-      const zk = zoneKeyOf(z1.dir, z1);
-      if (usedZones.has(zk)) continue;
-
-      const dir = z1.dir;
-      const inOverlap = dir === 1
-        ? (livePx <= z1.top + buf * 0.3 && livePx >= z1.bottom && c1.c > c1.o && cisd.bull)
-        : (livePx >= z1.bottom - buf * 0.3 && livePx <= z1.top && c1.c < c1.o && cisd.bear);
-      if (inOverlap) {
-        const entry = livePx;
-        const rawSl = dir === 1 ? Math.min(z1.bottom, overlap5.bottom, c1.l) - buf : Math.max(z1.top, overlap5.top, c1.h) + buf;
-        const lv = buildLevels(dir, entry, rawSl);
-        if (!hasCleanRoom(dir, entry, lv.risk)) continue;
-        return {
-          status: 'SIGNAL', signal: dir === 1 ? 'BUY' : 'SELL', mode: 'NOW', entry, ...lv,
-          zoneKey: zk, barT: c0.t,
-          setup: `S4: Confluence ${z1.kind} + ${overlap5.kind}`,
-          zoneLabel: 'MTF Confluence',
-          reason: `S4 (Confluence MTF + CISD): ${z1.kind} overlap ${overlap5.kind} di area ${zonePos} + ${dir === 1 ? '+CISD' : '-CISD'}. SL (${fmt(lv.sl)}), TP (${fmt(lv.tp1)}).`
-        };
-      }
-    }
-
-    // ── SKENARIO 5: M1/M5 OB/FVG + Discount/Premium + Wajib CISD ──
-    if (scalpDir !== 0) {
-      const needZonePos = scalpDir === 1 ? 'DISCOUNT' : 'PREMIUM';
-      if (zonePos === needZonePos) {
-        for (const z of allZones) {
-          if (z.dir !== scalpDir) continue;
-          const zk = zoneKeyOf(scalpDir, z);
-          if (usedZones.has(zk)) continue;
-          const ok = scalpDir === 1
-            ? (c1.l <= z.top + buf * 0.35 && c1.c >= z.bottom && c1.c > c1.o && livePx >= z.bottom && livePx <= z.top + atrM1 * 0.75 && cisd.bull)
-            : (c1.h >= z.bottom - buf * 0.35 && c1.c <= z.top && c1.c < c1.o && livePx <= z.top && livePx >= z.bottom - atrM1 * 0.75 && cisd.bear);
-          if (ok) {
-            const entry = livePx;
-            const rawSl = scalpDir === 1 ? Math.min(z.bottom, c1.l) - buf : Math.max(z.top, c1.h) + buf;
-            const lv = buildLevels(scalpDir, entry, rawSl);
-            if (!hasCleanRoom(scalpDir, entry, lv.risk)) continue;
-            return {
-              status: 'SIGNAL', signal: scalpDir === 1 ? 'BUY' : 'SELL', mode: 'NOW', entry, ...lv,
-              zoneKey: zk, barT: c0.t,
-              setup: `S5: M1 ${needZonePos} + ${z.kind} + CISD`,
-              zoneLabel: z.kind,
-              reason: `S5 (Scalp M1 + ${needZonePos} + CISD): Struktur ${dir5 !== 0 ? 'M5' : 'M1'} ${scalpDir === 1 ? '▲' : '▼'} | Retest ${z.kind} + ${scalpDir === 1 ? '+CISD' : '-CISD'}. SL (${fmt(lv.sl)}), TP (${fmt(lv.tp1)}).`
-            };
-          }
-        }
-      }
-    }
-
-    const nearZone = allZones
-      .map(z => ({ z, d: Math.min(Math.abs(livePx - z.top), Math.abs(livePx - z.bottom)) }))
-      .sort((a, b) => a.d - b.d)[0];
-    const zoneHint = nearZone ? `${nearZone.z.kind} @ ${fmt(nearZone.z.bottom)}–${fmt(nearZone.z.top)}` : 'belum ada zona fresh';
-    const htfLabel = scalpDir === 1 ? 'BULLISH ▲' : scalpDir === -1 ? 'BEARISH ▼' : 'NETRAL';
-
+    const stackTxt = bull1 ? 'BULL STACK ▲' : bear1 ? 'BEAR STACK ▼' : 'TRANSISI / FLAT';
+    const cisdTxt = cisd.bull ? '+CISD ▲' : cisd.bear ? '-CISD ▼' : 'MENUNGGU';
     return {
       status: 'WAIT',
-      msg: `Scanning M1 (${sym} · Bias: ${htfLabel} · ${zonePos}) · Terdekat: ${zoneHint}`,
+      msg: `Ribbon + CISD (${sym}) · ${stackTxt} · CISD: ${cisdTxt}`,
       reason: [
-        `Mode NOW M1 (Anti-FOMO) | Bias M1/M5: ${htfLabel} | Area: ${zonePos}`,
-        `1. CHoCH + FVG/OB + Bounce: ${chochEv ? `CHoCH ${chochEv.tf} ${chochEv.dir > 0 ? '▲' : '▼'} (tunggu bounce+CISD)` : 'Menunggu CHoCH'}`,
-        `2. Turtle Soup + Reclaim + CISD: ${sweeps.length ? 'Sweep aktif (tunggu close reclaim+CISD)' : 'Menunggu sweep'}`,
-        `3. BOS + Retest FVG/OB | 4. MTF Overlap + CISD | 5. HTF + ${zonePos} + CISD`
+        `Mode NOW: Alu Algo Ribbon (8-EMA 9–30) + CISD M1:`,
+        `• Ribbon: ${stackTxt} | EMA 20/55: ${trend20_55} | CISD: ${cisdTxt}`,
+        `• R1: 8-EMA baru tersusun searah + konfirmasi ${bull1 ? '+CISD' : bear1 ? '-CISD' : '+/-CISD'} dekat EMA9`,
+        `• R2: Pullback sentuh pita EMA12 + memantul dengan konfirmasi CISD`
       ].join('\n')
     };
   }
