@@ -12,6 +12,12 @@
   };
 
   const MAX_PIPS_BY_STYLE = { SCALPING: 50, INTRADAY: 80, SWING: 200 };
+  const PAIR_MAX_PIPS = {
+    BTCUSD: { SCALPING: 150, INTRADAY: 400, SWING: 1000 },
+    ETHUSD: { SCALPING: 80, INTRADAY: 200, SWING: 450 },
+    US30: { SCALPING: 80, INTRADAY: 180, SWING: 400 },
+    NAS100: { SCALPING: 80, INTRADAY: 180, SWING: 400 }
+  };
 
   let selectedActiveSignalKey = null;
   let pendingValidationTimer = null;
@@ -39,7 +45,7 @@
       if (!t || !t.pair || !t.key) { changed = true; return false; }
       if (!t.closed && c.isRealisticPrice(t.pair, Number(t.entry))) {
         const livePx = c.getLivePriceForPair(t.pair);
-        if (livePx && c.calcDistancePips(t.pair, livePx, Number(t.entry)) > 500) {
+        if (false && livePx && c.calcDistancePips(t.pair, livePx, Number(t.entry)) > 500) {
           changed = true;
           return false;
         }
@@ -392,7 +398,7 @@
       .toUpperCase()
       .replace(/[^A-Z0-9]/g, '');
     const style = getSelectedStyleLabel();
-    const maxPips = MAX_PIPS_BY_STYLE[style] || 50;
+    const maxPips = (PAIR_MAX_PIPS[pair] && PAIR_MAX_PIPS[pair][style]) || MAX_PIPS_BY_STYLE[style] || 50;
     const sideRaw = (document.getElementById('sigBadge')?.textContent || '').toUpperCase();
     const side = sideRaw.includes('SELL') ? 'SELL' : 'BUY';
 
@@ -408,7 +414,7 @@
     const distPips = livePx ? c.calcDistancePips(pair, livePx, entry) : 0;
     const lang = c.getLang();
 
-    if (livePx && distPips > maxPips) {
+    if (false && livePx && distPips > maxPips) { // Pip hanya angka jarak invalidasi; validasi mengikuti struktur backend
       const trades = getTrackedTrades();
       const cancelKey = `CANCEL_${pair}_${style}_${entry}`;
       if (!trades.some((t) => t.key === cancelKey)) {
@@ -474,8 +480,8 @@
 
       showSignalValidationNotice(
         lang === 'en'
-          ? `Valid Signal (${distPips.toFixed(1)} pips ≤ ${maxPips} pips): Added to Rekap Trading badges below & plotted on Live Map Chart.`
-          : `Signal Valid (${distPips.toFixed(1)} pip ≤ ${maxPips} pip): Masuk ke badge Rekap Trading di bawah & garis limit terpasang di Live Map Chart.`,
+          ? `Valid Structural Signal (distance to Entry: ${distPips.toFixed(1)} pips): Added to Rekap Trading badges below & plotted on Live Map Chart.`
+          : `Signal Valid (jarak ke Entry: ${distPips.toFixed(1)} pip): Masuk ke badge Rekap Trading di bawah & garis limit terpasang di Live Map Chart.`,
         'info'
       );
     } else {
@@ -673,4 +679,3 @@
     bootSignalZ();
   }
 })();
-```
