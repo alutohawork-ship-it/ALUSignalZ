@@ -3194,6 +3194,7 @@ function drawBotMap(cv, cx, t, k) {
     const startIdx = Math.max(0, botBars.length - vis.length);
     const endIdx = botBars.length - 1;
     const vipHelpers = {
+      isBotChart: true,
       w: plotR,
       indexToX: idx => {
         const i = Math.max(0, Math.min(botBars.length - 1, idx));
@@ -4414,16 +4415,26 @@ function updateBotInteractiveReason() {
 }
 
 function detectBotCisd(rows) {
-  if (!rows || rows.length < 6) return { bull: false, bear: false };
+  if (!rows || rows.length < 6) return { bull: false, bear: false, bullFresh: false, bearFresh: false, bullLevel: null, bearLevel: null };
   const c0 = rows[rows.length - 1];
   const c1 = rows[rows.length - 2];
-  let bull = false, bear = false;
-  for (let i = rows.length - 3; i >= Math.max(0, rows.length - 6); i--) {
+  const c2 = rows[rows.length - 3];
+  let bull = false, bear = false, bullFresh = false, bearFresh = false;
+  let bullLevel = null, bearLevel = null;
+  for (let i = rows.length - 3; i >= Math.max(0, rows.length - 7); i--) {
     const b = rows[i];
-    if (!bull && b.c < b.o && (c1.c > b.o || (c0.c > b.o && c0.c > c0.o))) bull = true;
-    if (!bear && b.c > b.o && (c1.c < b.o || (c0.c < b.o && c0.c < c0.o))) bear = true;
+    if (!bull && b.c < b.o && (c1.c > b.o || (c0.c > b.o && c0.c > c0.o))) {
+      bull = true;
+      bullLevel = b.o;
+      if (c2.c <= b.o) bullFresh = true;
+    }
+    if (!bear && b.c > b.o && (c1.c < b.o || (c0.c < b.o && c0.c < c0.o))) {
+      bear = true;
+      bearLevel = b.o;
+      if (c2.c >= b.o) bearFresh = true;
+    }
   }
-  return { bull, bear };
+  return { bull, bear, bullFresh, bearFresh, bullLevel, bearLevel };
 }
 
 function runPureSmcBotScan(sym, livePx, execMode, rr) {
@@ -4575,56 +4586,39 @@ function runPureSmcBotScan(sym, livePx, execMode, rr) {
       ? (ema20[idx1] > ema55[idx1] ? 'BULL ▲' : 'BEAR ▼')
       : 'NETRAL';
 
-    // Skenario R1: Fresh 8-EMA Ribbon Stack Flip (Anti-FOMO: dekat EMA 9)
-    if (bull1 && !bull2 && c1.c > c1.o && cisd.bull && Math.abs(livePx - eFast) <= atrM1 * 1.4) {
-      const entry = livePx;
-      const rawSl = Math.min(swL, eSlow) - atrM1 * 0.2;
-      const lv = buildLevels(1, entry, rawSl);
-      return {
-        status: 'SIGNAL', signal: 'BUY', mode: 'NOW', entry, ...lv,
-        zoneKey: `${sym}_1_RIB_FLIP_${c0.t}`, barT: c0.t,
-        setup: 'Alu Ribbon + +CISD (Flip)',
-        zoneLabel: '8-EMA Stack ▲',
-        reason: `Alu Algo Ribbon BUY NOW (R1 Stack Flip): 8-EMA M1 (9–30) baru tersusun Bullish penuh + close bullish dekat EMA9 (${fmt(eFast)}). SL (${fmt(lv.sl)}), TP RR 1:${rr} (${fmt(lv.tp1)}).`
-      };
-    }
-    if (bear1 && !bear2 && c1.c < c1.o && cisd.bear && Math.abs(livePx - eFast) <= atrM1 * 1.4) {
-      const entry = livePx;
-      const rawSl = Math.max(swH, eSlow) + atrM1 * 0.2;
-      const lv = buildLevels(-1, entry, rawSl);
-      return {
-        status: 'SIGNAL', signal: 'SELL', mode: 'NOW', entry, ...lv,
-        zoneKey: `${sym}_-1_RIB_FLIP_${c0.t}`, barT: c0.t,
-        setup: 'Alu Ribbon + -CISD (Flip)',
-        zoneLabel: '8-EMA Stack ▼',
-        reason: `Alu Algo Ribbon SELL NOW (R1 Stack Flip): 8-EMA M1 (9–30) baru tersusun Bearish penuh + close bearish dekat EMA9 (${fmt(eFast)}). SL (${fmt(lv.sl)}), TP RR 1:${rr} (${fmt(lv.tp1)}).`
-      };
-    }
+    const bullEmaTrend = bull1 || (ema20[idx1] != null && ema55[idx1] != null && ema20[idx1] > ema55[idx1] && eFast > eSlow);
+    const bearEmaTrend = bear1 || (ema20[idx1] != null && ema55[idx1] != null && ema20[idx1] < ema55[idx1] && eFast < eSlow);
 
-    // Skenario R2: Ribbon Pullback & Bounce (harga menyentuh pita EMA12 lalu close memantul)
-    if (bullStreak && c1.l <= eMid + buf * 0.3 && c1.c > eFast && c1.c > c1.o && cisd.bull && livePx >= eFast && Math.abs(livePx - eFast) <= atrM1 * 1.2) {
-      const entry = livePx;
-      const rawSl = Math.min(swL, eSlow) - atrM1 * 0.2;
-      const lv = buildLevels(1, entry, rawSl);
-      return {
-        status: 'SIGNAL', signal: 'BUY', mode: 'NOW', entry, ...lv,
-        zoneKey: `${sym}_1_RIB_PB_${Math.round(eFast * 10)}`, barT: c0.t,
-        setup: 'Alu Ribbon + +CISD (Pullback)',
-        zoneLabel: 'Ribbon Pullback ▲',
-        reason: `Alu Algo Ribbon BUY NOW (R2 Pullback): 8-EMA Bullish Stack aktif, harga pullback menyentuh pita EMA12 (${fmt(eMid)}) lalu close bullish di atas EMA9. SL (${fmt(lv.sl)}), TP RR 1:${rr} (${fmt(lv.tp1)}).`
-      };
+    // Fokus Utama: Entry saat +CISD / -CISD terkonfirmasi searah EMA Ribbon (Anti-FOMO jarak EMA9)
+    if (bullEmaTrend && cisd.bull && (cisd.bullFresh || !bull2 || c1.l <= eMid + buf * 0.4) && Math.abs(livePx - eFast) <= atrM1 * 1.6) {
+      const zk = `${sym}_1_CISD_${Math.round((cisd.bullLevel || eFast) * 10)}`;
+      if (!usedZones.has(zk)) {
+        const entry = livePx;
+        const rawSl = Math.min(swL, eSlow) - atrM1 * 0.2;
+        const lv = buildLevels(1, entry, rawSl);
+        return {
+          status: 'SIGNAL', signal: 'BUY', mode: 'NOW', entry, ...lv,
+          zoneKey: zk, barT: c0.t,
+          setup: 'EMA Ribbon + +CISD',
+          zoneLabel: '+CISD ▲',
+          reason: `BUY NOW (+CISD + EMA Ribbon): Konfirmasi +CISD @ ${fmt(cisd.bullLevel || eFast)} searah EMA Ribbon Bullish (${bull1 ? '8-EMA Stack ▲' : 'EMA20/55 ▲'}). SL (${fmt(lv.sl)}), TP RR 1:${rr} (${fmt(lv.tp1)}).`
+        };
+      }
     }
-    if (bearStreak && c1.h >= eMid - buf * 0.3 && c1.c < eFast && c1.c < c1.o && cisd.bear && livePx <= eFast && Math.abs(livePx - eFast) <= atrM1 * 1.2) {
-      const entry = livePx;
-      const rawSl = Math.max(swH, eSlow) + atrM1 * 0.2;
-      const lv = buildLevels(-1, entry, rawSl);
-      return {
-        status: 'SIGNAL', signal: 'SELL', mode: 'NOW', entry, ...lv,
-        zoneKey: `${sym}_-1_RIB_PB_${Math.round(eFast * 10)}`, barT: c0.t,
-        setup: 'Alu Ribbon + -CISD (Pullback)',
-        zoneLabel: 'Ribbon Pullback ▼',
-        reason: `Alu Algo Ribbon SELL NOW (R2 Pullback): 8-EMA Bearish Stack aktif, harga pullback menyentuh pita EMA12 (${fmt(eMid)}) lalu close bearish di bawah EMA9. SL (${fmt(lv.sl)}), TP RR 1:${rr} (${fmt(lv.tp1)}).`
-      };
+    if (bearEmaTrend && cisd.bear && (cisd.bearFresh || !bear2 || c1.h >= eMid - buf * 0.4) && Math.abs(livePx - eFast) <= atrM1 * 1.6) {
+      const zk = `${sym}_-1_CISD_${Math.round((cisd.bearLevel || eFast) * 10)}`;
+      if (!usedZones.has(zk)) {
+        const entry = livePx;
+        const rawSl = Math.max(swH, eSlow) + atrM1 * 0.2;
+        const lv = buildLevels(-1, entry, rawSl);
+        return {
+          status: 'SIGNAL', signal: 'SELL', mode: 'NOW', entry, ...lv,
+          zoneKey: zk, barT: c0.t,
+          setup: 'EMA Ribbon + -CISD',
+          zoneLabel: '-CISD ▼',
+          reason: `SELL NOW (-CISD + EMA Ribbon): Konfirmasi -CISD @ ${fmt(cisd.bearLevel || eFast)} searah EMA Ribbon Bearish (${bear1 ? '8-EMA Stack ▼' : 'EMA20/55 ▼'}). SL (${fmt(lv.sl)}), TP RR 1:${rr} (${fmt(lv.tp1)}).`
+        };
+      }
     }
 
     const stackTxt = bull1 ? 'BULL STACK ▲' : bear1 ? 'BEAR STACK ▼' : 'TRANSISI / FLAT';
