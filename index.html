@@ -4513,9 +4513,7 @@ window.addEventListener('load', async () => {
 
   function isVisionModeActive() {
     const vp = document.getElementById('visionPanel');
-    const ms = document.getElementById('marketSelect');
-    const vpVisible = !!(vp && !vp.classList.contains('hidden') && vp.offsetParent !== null);
-    return vpVisible || (ms && ms.value === 'VISION');
+    return !!(vp && !vp.classList.contains('hidden') && vp.offsetParent !== null);
   }
 
   let __sigResHomeParent = null;
@@ -4538,11 +4536,15 @@ window.addEventListener('load', async () => {
       }
       srcCard.classList.remove('hidden');
       srcCard.style.display = '';
-    } else if (!isVis && __sigResHomeParent && srcCard.parentElement !== __sigResHomeParent) {
-      if (__sigResHomeNext && __sigResHomeNext.parentElement === __sigResHomeParent) {
-        __sigResHomeParent.insertBefore(srcCard, __sigResHomeNext);
-      } else {
-        __sigResHomeParent.appendChild(srcCard);
+    } else if (!isVis) {
+      const fb = document.getElementById('aluVisionFallbackCard');
+      if (fb) fb.classList.add('hidden');
+      if (__sigResHomeParent && srcCard.parentElement !== __sigResHomeParent) {
+        if (__sigResHomeNext && __sigResHomeNext.parentElement === __sigResHomeParent) {
+          __sigResHomeParent.insertBefore(srcCard, __sigResHomeNext);
+        } else {
+          __sigResHomeParent.appendChild(srcCard);
+        }
       }
     }
   }
