@@ -493,11 +493,11 @@ function setAdminTab(t) {
                   <canvas id="botCanvas" class="absolute inset-0 w-full h-full"></canvas>
                 </div>
                 <div class="flex flex-wrap justify-center gap-3 pt-1 text-[8px] font-mono text-gray-400 border-t border-panelborder/60">
-                  <span><span class="text-sky-400">■</span> FVG</span>
-                  <span><span class="text-emerald-400">■</span> Demand OB</span>
-                  <span><span class="text-red-400">■</span> Supply OB</span>
-                  <span><span class="text-amber-400">--</span> BSL/SSL ($$$)</span>
-                  <span><span class="text-white">■</span> BOS/CHoCH</span>
+                  <span><span class="text-sky-400">■</span> OB/FVG</span>
+                  <span><span class="text-emerald-400">■</span> +CISD/BOS</span>
+                  <span><span class="text-red-400">■</span> -CISD/CHoCH</span>
+                  <span><span class="text-amber-400">$$$</span> Sweep/IDM</span>
+                  <span><span class="text-blue-400">--</span> PDH/PDL · EQH/EQL</span>
                 </div>
               </div>
             </div>
@@ -3167,7 +3167,7 @@ function drawBotMap(cv, cx, t, k) {
   const L = showLv ? [
     { label: 'ENTRY', main: true, v: t.entry, c: '#93c5fd', bg: 'rgba(147,197,253,.14)', dash: [] },
     { label: slLabel(t), v: effSL(t), c: '#f87171', bg: 'rgba(248,113,113,.14)', dash: [4, 4], hit: t.result === 'SL' },
-    { label: 'TP1', v: t.tp1, c: '#34d399', bg: 'rgba(52,211,153,.14)', dash: [4, 4], hit: !!t.hits.tp1 },
+    { label: (t.tp2 == null && t.tp3 == null) ? 'TP' : 'TP1', v: t.tp1, c: '#34d399', bg: 'rgba(52,211,153,.14)', dash: [4, 4], hit: !!t.hits.tp1 },
     { label: 'TP2', v: t.tp2, c: '#34d399', bg: 'rgba(52,211,153,.14)', dash: [4, 4], hit: !!t.hits.tp2 },
     { label: 'TP3', v: t.tp3, c: '#38bdf8', bg: 'rgba(56,189,248,.14)', dash: [4, 4], hit: !!t.hits.tp3 }
   ].filter(l => Number.isFinite(l.v)) : [];
@@ -3189,7 +3189,25 @@ function drawBotMap(cv, cx, t, k) {
 
   const yOf = p => plotT + (1 - (p - lo) / (hi - lo)) * plotH;
 
-  if (smcData.status === 'ok') {
+  if (typeof window.__aluRenderBotVipIndicators === 'function' && rows.length >= 20) {
+    const startIdx = Math.max(0, rows.length - vis.length);
+    const endIdx = rows.length - 1;
+    const vipHelpers = {
+      w: plotR,
+      indexToX: idx => {
+        const i = Math.max(0, Math.min(rows.length - 1, idx));
+        return xOfT(rows[i].t);
+      },
+      priceToY: yOf,
+      fmtPrice: fmt
+    };
+    cx.save();
+    cx.beginPath();
+    cx.rect(plotL, plotT, plotR - plotL, plotH);
+    cx.clip();
+    window.__aluRenderBotVipIndicators(cx, rows, { startIdx, endIdx }, vipHelpers);
+    cx.restore();
+  } else if (smcData.status === 'ok') {
     smcData.fvgs.forEach(z => {
       const x0 = clampX(xOfT(z.t), plotL, plotR);
       if (plotR - x0 < 2) return;
@@ -4450,13 +4468,11 @@ function runPureSmcBotScan(sym, livePx, execMode, rr) {
     let sl = dir === 1 ? Math.min(rawSl, entry - minRisk) : Math.max(rawSl, entry + minRisk);
     if (Math.abs(entry - sl) > maxRisk) sl = entry - dir * maxRisk;
     const risk = Math.abs(entry - sl);
-    const tp1Mult = rr >= 2 ? 1.0 : Number((rr * 0.5).toFixed(2));
-    const tp2Mult = Number((rr * 0.75).toFixed(2));
     return {
       sl: Number(sl.toFixed(2)),
-      tp1: Number((entry + dir * risk * tp1Mult).toFixed(2)),
-      tp2: Number((entry + dir * risk * tp2Mult).toFixed(2)),
-      tp3: Number((entry + dir * risk * rr).toFixed(2)),
+      tp1: Number((entry + dir * risk * rr).toFixed(2)),
+      tp2: null,
+      tp3: null,
       risk: Number(risk.toFixed(2))
     };
   };
@@ -4474,94 +4490,182 @@ function runPureSmcBotScan(sym, livePx, execMode, rr) {
   if (execMode === 'NOW') {
     const c1Range = Math.max(0.01, c1.h - c1.l);
     const c1Body = Math.abs(c1.c - c1.o);
-    const bullRej = (c1.c >= c1.o && (Math.min(c1.o, c1.c) - c1.l) >= c1Range * 0.35) || (c1.c > c1.o && c1Body >= c1Range * 0.5);
-    const bearRej = (c1.c <= c1.o && (c1.h - Math.max(c1.o, c1.c)) >= c1Range * 0.35) || (c1.c < c1.o && c1Body >= c1Range * 0.5);
 
-    // Skenario B: Turtle Soup / Liquidity Grab ($$$) + Reclaim + CISD
+    // Filter Anti-FOMO: hindari entry saat candle M1 spike terlalu panjang (> 2.4x ATR M1)
+    if (c1Range > atrM1 * 2.4) {
+      return {
+        status: 'WAIT',
+        msg: `Anti-FOMO (${sym}): Candle M1 spike (${fmt(c1Range)}), menunggu tenang...`,
+        reason: `Filter Anti-FOMO aktif: Candle M1 terakhir mengalami lonjakan ekstrem (> 2.4x ATR M1). Bot menahan entry agar tidak mengejar harga.`
+      };
+    }
+
+    const bullWick = Math.min(c1.o, c1.c) - c1.l;
+    const bearWick = c1.h - Math.max(c1.o, c1.c);
+    const bullRej = c1.c > c1.o && (bullWick >= c1Range * 0.35 || c1Body >= c1Range * 0.45);
+    const bearRej = c1.c < c1.o && (bearWick >= c1Range * 0.35 || c1Body >= c1Range * 0.45);
+
+    const fvgs1 = (smc1.fvgs || []).map(z => ({ ...z, kind: 'FVG M1' }));
+    const fvgs5 = smc5.status === 'ok' ? (smc5.fvgs || []).map(z => ({ ...z, kind: 'FVG M5' })) : [];
+    const obs1 = (smc1.obs || []).map(z => ({ ...z, kind: 'OB M1' }));
+    const obs5 = smc5.status === 'ok' ? (smc5.obs || []).map(z => ({ ...z, kind: 'OB M5' })) : [];
+
+    // ── SKENARIO 1: CHoCH + Sentuh FVG / OB (Reversal Entry Langsung Saat Touch) ──
+    const chochEv = [
+      ...(smc1.ev || []).filter(ev => ev.type === 'CHoCH').map(ev => ({ ...ev, tf: 'M1' })),
+      ...(smc5.status === 'ok' && smc5.ev ? smc5.ev.filter(ev => ev.type === 'CHoCH').map(ev => ({ ...ev, tf: 'M5' })) : [])
+    ].filter(ev => (c0.t - ev.toT) <= 15 * 60000).pop();
+
+    if (chochEv) {
+      const cDir = chochEv.dir;
+      const chochZones = [...fvgs1, ...fvgs5, ...obs1].filter(z => z.dir === cDir);
+      for (const z of chochZones) {
+        const touchNow = cDir === 1
+          ? (livePx <= z.top + buf * 0.35 && livePx >= z.bottom - buf * 0.35 && c0.l <= z.top + buf * 0.35 && c0.c >= z.bottom - buf * 0.5)
+          : (livePx >= z.bottom - buf * 0.35 && livePx <= z.top + buf * 0.35 && c0.h >= z.bottom - buf * 0.35 && c0.c <= z.top + buf * 0.5);
+        if (touchNow) {
+          const entry = livePx;
+          const rawSl = cDir === 1 ? Math.min(z.bottom, c0.l, c1.l) - buf : Math.max(z.top, c0.h, c1.h) + buf;
+          const lv = buildLevels(cDir, entry, rawSl);
+          return {
+            status: 'SIGNAL', signal: cDir === 1 ? 'BUY' : 'SELL', mode: 'NOW', entry, ...lv,
+            setup: `S1: CHoCH (${chochEv.tf}) + Sentuh ${z.kind}`,
+            zoneLabel: `CHoCH + ${z.kind}`,
+            reason: `Skenario 1 (CHoCH + FVG/OB Touch): Terdeteksi CHoCH ${cDir === 1 ? 'Bullish ▲' : 'Bearish ▼'} di ${chochEv.tf} dan harga baru menyentuh ${z.kind} (${fmt(z.bottom)}–${fmt(z.top)}). Eksekusi ${cDir === 1 ? 'BUY' : 'SELL'} NOW. SL (${fmt(lv.sl)}), TP RR 1:${rr} (${fmt(lv.tp1)}).`
+          };
+        }
+      }
+    }
+
+    // ── SKENARIO 2: Turtle Soup / Liquidity Grab ($$$) + Close Reclaim + CISD ──
     const sweeps = [
-      ...(smc1.liq && smc1.liq.sweeps ? smc1.liq.sweeps.map(s => ({ ...s, tf: 'M1' })) : []),
-      ...(smc5.status === 'ok' && smc5.liq && smc5.liq.sweeps ? smc5.liq.sweeps.map(s => ({ ...s, tf: 'M5' })) : [])
-    ].filter(s => s.hitT && (c0.t - s.hitT) <= 7 * 60000);
+      ...(smc1.liq && smc1.liq.sweeps ? smc1.liq.sweeps.map(sw => ({ ...sw, tf: 'M1' })) : []),
+      ...(smc5.status === 'ok' && smc5.liq && smc5.liq.sweeps ? smc5.liq.sweeps.map(sw => ({ ...sw, tf: 'M5' })) : [])
+    ].filter(sw => sw.hitT && (c0.t - sw.hitT) <= 7 * 60000);
 
     for (const sw of sweeps.reverse()) {
-      if (!sw.high && livePx > sw.p && (cisd.bull || (c1.c > sw.p && bullRej))) {
+      const nearSweep = Math.abs(livePx - sw.p) <= atrM1 * 1.25;
+      if (!nearSweep) continue;
+      if (!sw.high && c1.c > sw.p && livePx > sw.p && (cisd.bull || bullRej)) {
         const entry = livePx;
         const lv = buildLevels(1, entry, Math.min(c1.l, c0.l, sw.p) - buf);
         return {
           status: 'SIGNAL', signal: 'BUY', mode: 'NOW', entry, ...lv,
-          setup: `Turtle Soup Reclaim (${sw.tf})`,
+          setup: `S2: Turtle Soup Reclaim (${sw.tf})`,
           zoneLabel: 'SSL Sweep + +CISD',
-          reason: `Skenario Turtle Soup BUY NOW: Liquidity SSL @ ${fmt(sw.p)} (${sw.tf}) tersapu lalu direclaim di atas level sweep dengan konfirmasi +CISD/Rejection M1. SL struktural di bawah sweep low (${fmt(lv.sl)}), target RR 1:${rr} (${fmt(lv.tp3)}).`
+          reason: `Skenario 2 (Turtle Soup BUY NOW): Liquidity SSL @ ${fmt(sw.p)} (${sw.tf}) tersapu lalu candle M1 close reclaim di atas sweep dengan konfirmasi ${cisd.bull ? '+CISD' : 'Rejection'}. SL (${fmt(lv.sl)}), TP RR 1:${rr} (${fmt(lv.tp1)}).`
         };
       }
-      if (sw.high && livePx < sw.p && (cisd.bear || (c1.c < sw.p && bearRej))) {
+      if (sw.high && c1.c < sw.p && livePx < sw.p && (cisd.bear || bearRej)) {
         const entry = livePx;
         const lv = buildLevels(-1, entry, Math.max(c1.h, c0.h, sw.p) + buf);
         return {
           status: 'SIGNAL', signal: 'SELL', mode: 'NOW', entry, ...lv,
-          setup: `Turtle Soup Reclaim (${sw.tf})`,
+          setup: `S2: Turtle Soup Reclaim (${sw.tf})`,
           zoneLabel: 'BSL Sweep + -CISD',
-          reason: `Skenario Turtle Soup SELL NOW: Liquidity BSL @ ${fmt(sw.p)} (${sw.tf}) tersapu lalu direclaim di bawah level sweep dengan konfirmasi -CISD/Rejection M1. SL struktural di atas sweep high (${fmt(lv.sl)}), target RR 1:${rr} (${fmt(lv.tp3)}).`
+          reason: `Skenario 2 (Turtle Soup SELL NOW): Liquidity BSL @ ${fmt(sw.p)} (${sw.tf}) tersapu lalu candle M1 close reclaim di bawah sweep dengan konfirmasi ${cisd.bear ? '-CISD' : 'Rejection'}. SL (${fmt(lv.sl)}), TP RR 1:${rr} (${fmt(lv.tp1)}).`
         };
       }
     }
 
-    // Skenario A: Rebound OB / FVG + M1 Rejection / CHoCH / CISD
-    for (const z of allZones) {
-      const touched = z.dir === 1
-        ? (c1.l <= z.top + buf && c1.h >= z.bottom - buf && livePx >= z.bottom - buf && livePx <= z.top + atrM1 * 1.5)
-        : (c1.h >= z.bottom - buf && c1.l <= z.top + buf && livePx <= z.top + buf && livePx >= z.bottom - atrM1 * 1.5);
-      if (!touched) continue;
-
-      if (z.dir === 1 && (biasDir >= 0 || (lastEv1 && lastEv1.type === 'CHoCH' && lastEv1.dir === 1)) && (cisd.bull || bullRej)) {
+    // ── SKENARIO 3: BOS + Retest FVG/OB (Wajib Pullback, Dilarang Breakout Langsung) ──
+    if (dir15 !== 0 && dir5 === dir15 && lastEv1 && lastEv1.type === 'BOS' && lastEv1.dir === dir15 && (c0.t - lastEv1.toT) <= 10 * 60000) {
+      const dir = dir15;
+      const retestZone = [...fvgs1, ...obs1].find(z =>
+        z.dir === dir &&
+        (dir === 1
+          ? (c1.l <= z.top + buf * 0.3 && c1.c >= z.bottom && c1.c > c1.o && livePx <= z.top + atrM1 * 0.8)
+          : (c1.h >= z.bottom - buf * 0.3 && c1.c <= z.top && c1.c < c1.o && livePx >= z.bottom - atrM1 * 0.8))
+      );
+      if (retestZone) {
         const entry = livePx;
-        const lv = buildLevels(1, entry, Math.min(z.bottom, c1.l) - buf);
-        return {
-          status: 'SIGNAL', signal: 'BUY', mode: 'NOW', entry, ...lv,
-          setup: `Rebound ${z.kind} + ${cisd.bull ? '+CISD' : 'Rejection'}`,
-          zoneLabel: z.kind,
-          reason: `Skenario Rebound BUY NOW: Harga masuk ${z.kind} (${fmt(z.bottom)}–${fmt(z.top)}) di area ${zonePos}, terkonfirmasi ${cisd.bull ? '+CISD' : 'Rejection candle M1'}. SL di bawah zona (${fmt(lv.sl)}), TP RR 1:${rr} (${fmt(lv.tp3)}).`
-        };
-      }
-      if (z.dir === -1 && (biasDir <= 0 || (lastEv1 && lastEv1.type === 'CHoCH' && lastEv1.dir === -1)) && (cisd.bear || bearRej)) {
-        const entry = livePx;
-        const lv = buildLevels(-1, entry, Math.max(z.top, c1.h) + buf);
-        return {
-          status: 'SIGNAL', signal: 'SELL', mode: 'NOW', entry, ...lv,
-          setup: `Rebound ${z.kind} + ${cisd.bear ? '-CISD' : 'Rejection'}`,
-          zoneLabel: z.kind,
-          reason: `Skenario Rebound SELL NOW: Harga masuk ${z.kind} (${fmt(z.bottom)}–${fmt(z.top)}) di area ${zonePos}, terkonfirmasi ${cisd.bear ? '-CISD' : 'Rejection candle M1'}. SL di atas zona (${fmt(lv.sl)}), TP RR 1:${rr} (${fmt(lv.tp3)}).`
-        };
-      }
-    }
-
-    // Skenario C: Pro-Trend M1 BOS Continuation
-    if (dir15 !== 0 && dir5 === dir15 && lastEv1 && lastEv1.type === 'BOS' && lastEv1.dir === dir15 && (c0.t - lastEv1.toT) <= 4 * 60000) {
-      const solidBull = dir15 === 1 && c1.c > c1.o && c1Body >= c1Range * 0.52;
-      const solidBear = dir15 === -1 && c1.c < c1.o && c1Body >= c1Range * 0.52;
-      if (solidBull || solidBear) {
-        const dir = dir15;
-        const entry = livePx;
-        const c2 = m1[m1.length - 3];
-        const rawSl = dir === 1 ? Math.min(c1.l, c2.l) - buf : Math.max(c1.h, c2.h) + buf;
+        const rawSl = dir === 1 ? Math.min(retestZone.bottom, c1.l) - buf : Math.max(retestZone.top, c1.h) + buf;
         const lv = buildLevels(dir, entry, rawSl);
         const oppWall = (smc1.obs || []).find(o => o.dir === -dir && (dir === 1 ? o.bottom > entry : o.top < entry));
         const room = oppWall ? (dir === 1 ? oppWall.bottom - entry : entry - oppWall.top) : Infinity;
         if (room >= lv.risk) {
           return {
             status: 'SIGNAL', signal: dir === 1 ? 'BUY' : 'SELL', mode: 'NOW', entry, ...lv,
-            setup: `Pro-Trend M1 BOS Continuation`,
-            zoneLabel: `BOS M1 ${dir === 1 ? '▲' : '▼'}`,
-            reason: `Skenario Continuation ${dir === 1 ? 'BUY' : 'SELL'} NOW: M15 & M5 searah, M1 mencetak BOS dengan body solid dan ruang bersih >= 1R ke zona lawan. SL (${fmt(lv.sl)}), TP RR 1:${rr} (${fmt(lv.tp3)}).`
+            setup: `S3: BOS + Retest ${retestZone.kind}`,
+            zoneLabel: `BOS Retest ${dir === 1 ? '▲' : '▼'}`,
+            reason: `Skenario 3 (BOS + Retest Anti-FOMO): M15 & M5 searah, setelah BOS M1 harga pullback menyentuh ${retestZone.kind} (${fmt(retestZone.bottom)}–${fmt(retestZone.top)}) & close konfirmasi. SL (${fmt(lv.sl)}), TP RR 1:${rr} (${fmt(lv.tp1)}).`
           };
         }
       }
     }
 
+    // ── SKENARIO 4: Confluence M5 + M1 (Overlap FVG/OB M5 & M1) ──
+    for (const z1 of [...fvgs1, ...obs1]) {
+      const overlap5 = [...fvgs5, ...obs5].find(z5 =>
+        z5.dir === z1.dir && Math.max(z1.bottom, z5.bottom) <= Math.min(z1.top, z5.top) + buf
+      );
+      if (!overlap5) continue;
+      const inOverlap = z1.dir === 1
+        ? (livePx <= z1.top + buf * 0.35 && livePx >= z1.bottom - buf * 0.35 && c1.c >= z1.bottom && (cisd.bull || bullRej))
+        : (livePx >= z1.bottom - buf * 0.35 && livePx <= z1.top + buf * 0.35 && c1.c <= z1.top && (cisd.bear || bearRej));
+      if (inOverlap && (biasDir === 0 || biasDir === z1.dir)) {
+        const dir = z1.dir;
+        const entry = livePx;
+        const rawSl = dir === 1 ? Math.min(z1.bottom, overlap5.bottom, c1.l) - buf : Math.max(z1.top, overlap5.top, c1.h) + buf;
+        const lv = buildLevels(dir, entry, rawSl);
+        return {
+          status: 'SIGNAL', signal: dir === 1 ? 'BUY' : 'SELL', mode: 'NOW', entry, ...lv,
+          setup: `S4: Confluence ${z1.kind} + ${overlap5.kind}`,
+          zoneLabel: 'MTF Confluence',
+          reason: `Skenario 4 (Confluence MTF): ${z1.kind} bertumpuk dengan ${overlap5.kind} di area ${zonePos}, harga bereaksi dengan ${dir === 1 ? '+CISD/Bullish Rejection' : '-CISD/Bearish Rejection'}. SL (${fmt(lv.sl)}), TP RR 1:${rr} (${fmt(lv.tp1)}).`
+        };
+      }
+    }
+
+    // ── SKENARIO 5: Rebound Demand/Supply OB atau FVG + Close Konfirmasi M1 ──
+    for (const z of allZones) {
+      if (z.dir === 1) {
+        const retestOk = c1.l <= z.top + buf * 0.4 && c1.c >= z.bottom && c1.c > c1.o;
+        const notChasing = livePx >= z.bottom && livePx <= z.top + atrM1 * 0.85;
+        const biasOk = biasDir >= 0 || (lastEv1 && lastEv1.type === 'CHoCH' && lastEv1.dir === 1);
+        if (retestOk && notChasing && biasOk && (cisd.bull || bullRej)) {
+          const entry = livePx;
+          const lv = buildLevels(1, entry, Math.min(z.bottom, c1.l) - buf);
+          return {
+            status: 'SIGNAL', signal: 'BUY', mode: 'NOW', entry, ...lv,
+            setup: `S5: Rebound ${z.kind} + ${cisd.bull ? '+CISD' : 'Rejection'}`,
+            zoneLabel: z.kind,
+            reason: `Skenario 5 (Rebound OB/FVG BUY NOW): Candle M1 retest bersih ${z.kind} (${fmt(z.bottom)}–${fmt(z.top)}) di area ${zonePos} lalu close bullish (${cisd.bull ? '+CISD' : 'Rejection'}). SL (${fmt(lv.sl)}), TP RR 1:${rr} (${fmt(lv.tp1)}).`
+          };
+        }
+      }
+      if (z.dir === -1) {
+        const retestOk = c1.h >= z.bottom - buf * 0.4 && c1.c <= z.top && c1.c < c1.o;
+        const notChasing = livePx <= z.top && livePx >= z.bottom - atrM1 * 0.85;
+        const biasOk = biasDir <= 0 || (lastEv1 && lastEv1.type === 'CHoCH' && lastEv1.dir === -1);
+        if (retestOk && notChasing && biasOk && (cisd.bear || bearRej)) {
+          const entry = livePx;
+          const lv = buildLevels(-1, entry, Math.max(z.top, c1.h) + buf);
+          return {
+            status: 'SIGNAL', signal: 'SELL', mode: 'NOW', entry, ...lv,
+            setup: `S5: Rebound ${z.kind} + ${cisd.bear ? '-CISD' : 'Rejection'}`,
+            zoneLabel: z.kind,
+            reason: `Skenario 5 (Rebound OB/FVG SELL NOW): Candle M1 retest bersih ${z.kind} (${fmt(z.bottom)}–${fmt(z.top)}) di area ${zonePos} lalu close bearish (${cisd.bear ? '-CISD' : 'Rejection'}). SL (${fmt(lv.sl)}), TP RR 1:${rr} (${fmt(lv.tp1)}).`
+          };
+        }
+      }
+    }
+
+    const nearZone = allZones
+      .map(z => ({ z, d: Math.min(Math.abs(livePx - z.top), Math.abs(livePx - z.bottom)) }))
+      .sort((a, b) => a.d - b.d)[0];
+    const zoneHint = nearZone ? `${nearZone.z.kind} @ ${fmt(nearZone.z.bottom)}–${fmt(nearZone.z.top)}` : 'belum ada zona fresh';
+
     return {
       status: 'WAIT',
-      msg: `Scanning NOW (${zonePos}) · M15:${dir15 > 0 ? '▲' : dir15 < 0 ? '▼' : '•'} M5:${dir5 > 0 ? '▲' : dir5 < 0 ? '▼' : '•'} M1:${dir1 > 0 ? '▲' : dir1 < 0 ? '▼' : '•'}`,
-      reason: `Mode Market Execution (NOW): Menunggu konfirmasi candle M1 di zona OB/FVG (${allZones.length} zona aktif), sweep Turtle Soup ($$$), atau BOS M1 solid searah tren.`
+      msg: `Scanning 5 Skenario (${sym} · ${zonePos}) · Terdekat: ${zoneHint}`,
+      reason: [
+        `Mode NOW (Anti-FOMO) memantau 5 Skenario:`,
+        `1. CHoCH + Sentuh FVG/OB: ${chochEv ? `CHoCH ${chochEv.tf} ${chochEv.dir > 0 ? '▲' : '▼'} aktif — tunggu sentuh FVG/OB` : 'Menunggu CHoCH'}`,
+        `2. Turtle Soup ($$$): ${sweeps.length ? 'Sweep terdeteksi — tunggu reclaim + CISD' : 'Menunggu sweep BSL/SSL'}`,
+        `3. BOS + Retest FVG/OB: ${lastEv1 && lastEv1.type === 'BOS' ? `BOS M1 ${lastEv1.dir > 0 ? '▲' : '▼'} — tunggu retest` : 'Menunggu BOS + retest'}`,
+        `4. Confluence M5+M1 | 5. Rebound OB/FVG (${allZones.length} zona aktif)`
+      ].join('\n')
     };
   }
 
@@ -4605,7 +4709,7 @@ function runPureSmcBotScan(sym, livePx, execMode, rr) {
     ...lv,
     setup: `${limitDir === 1 ? 'BUY' : 'SELL'} LIMIT @ ${best.z.kind}`,
     zoneLabel: best.z.kind,
-    reason: `Setup ${limitDir === 1 ? 'BUY' : 'SELL'} LIMIT pada ${best.z.kind} (${fmt(best.z.bottom)}–${fmt(best.z.top)}) searah struktur ${dir15 !== 0 ? 'M15/M5' : 'M1'}. SL struktural di luar zona (${fmt(lv.sl)}), TP RR 1:${rr} (${fmt(lv.tp3)}).`
+    reason: `Setup ${limitDir === 1 ? 'BUY' : 'SELL'} LIMIT pada ${best.z.kind} (${fmt(best.z.bottom)}–${fmt(best.z.top)}) searah struktur ${dir15 !== 0 ? 'M15/M5' : 'M1'}. SL struktural di luar zona (${fmt(lv.sl)}), TP RR 1:${rr} (${fmt(lv.tp1)}).`
   };
 }
 
@@ -4716,7 +4820,7 @@ function refreshBotPanel() {
     lv.innerHTML = [
       `<span class="text-sky-300 font-bold">${esc(t.signal)} ${t.mode === 'LIMIT' ? 'LIMIT' : 'NOW'} ${fmt(t.entry)}</span>`,
       part('SL', t.sl, TXT.red, t.result === 'SL'),
-      part('TP1', t.tp1, TXT.green, !!t.hits.tp1),
+      part((t.tp2 == null && t.tp3 == null) ? 'TP' : 'TP1', t.tp1, TXT.green, !!t.hits.tp1),
       part('TP2', t.tp2, TXT.green, !!t.hits.tp2),
       part('TP3', t.tp3, 'text-sky-400', !!t.hits.tp3)
     ].filter(Boolean).join(' · ');
