@@ -429,6 +429,39 @@
     }
   }
 
+  function calcAtrSeries(bars, len) {
+    const n = bars.length;
+    const out = new Array(n).fill(0);
+    if (n < 2) return out;
+    const p = Math.max(1, len || 14);
+    const tr = new Array(n).fill(0);
+    tr[0] = bars[0].h - bars[0].l;
+    let sum = 0;
+    for (let i = 1; i < n; i++) {
+      tr[i] = Math.max(bars[i].h - bars[i].l, Math.abs(bars[i].h - bars[i - 1].c), Math.abs(bars[i].l - bars[i - 1].c));
+      sum += tr[i];
+      if (i > p) sum -= tr[i - p];
+      out[i] = sum / Math.min(i, p);
+    }
+    return out;
+  }
+
+  function calcSuffixExtremes(bars) {
+    const n = bars.length;
+    const maxH = new Array(n).fill(-Infinity);
+    const minL = new Array(n).fill(Infinity);
+    const maxC = new Array(n).fill(-Infinity);
+    const minC = new Array(n).fill(Infinity);
+    for (let i = n - 1; i >= 0; i--) {
+      const b = bars[i];
+      maxH[i] = i === n - 1 ? b.h : Math.max(b.h, maxH[i + 1]);
+      minL[i] = i === n - 1 ? b.l : Math.min(b.l, minL[i + 1]);
+      maxC[i] = i === n - 1 ? b.c : Math.max(b.c, maxC[i + 1]);
+      minC[i] = i === n - 1 ? b.c : Math.min(b.c, minC[i + 1]);
+    }
+    return { maxH, minL, maxC, minC };
+  }
+
   function vipAtr(bars, len) {
     if (bars.length < 2) return 0;
     let sum = 0, cnt = 0;
@@ -788,20 +821,21 @@
       const fvgAlpha = Math.max(0.02, Math.min(0.8, (Number(cfg.fvgOpacity ?? 16)) / 100));
       const tdoCol = cfg.tdoColor || '#e2e8f0';
 
+      const sfx = calcSuffixExtremes(bars);
       let lastA = null, lastV = null;
       const mA = [], mV = [];
       if (cfg.showMsnr !== false) {
         for (let idx = pLen; idx < n - pLen; idx++) {
           const a = vipPivotHigh(bars, idx, pLen, pLen, 'c');
           if (a !== null) {
-            const broken = bars.slice(idx + 1).some(r => r.c > a);
+            const broken = idx + 1 < n && sfx.maxC[idx + 1] > a;
             const tag = lastA === null ? 'H' : (a > lastA ? 'HH' : 'LH');
             lastA = a;
             if (!broken) mA.push({ price: a, hi: Math.max(a, bars[idx].h), tag, i: idx });
           }
           const v = vipPivotLow(bars, idx, pLen, pLen, 'c');
           if (v !== null) {
-            const broken = bars.slice(idx + 1).some(r => r.c < v);
+            const broken = idx + 1 < n && sfx.minC[idx + 1] < v;
             const tag = lastV === null ? 'L' : (v > lastV ? 'HL' : 'LL');
             lastV = v;
             if (!broken) mV.push({ price: v, lo: Math.min(v, bars[idx].l), tag, i: idx });
@@ -918,10 +952,10 @@
 
       const fvgs = [];
       for (let i = 2; i < n; i++) {
-        if (bars[i].l > bars[i - 2].h && !bars.slice(i + 1).some(r => r.c < bars[i - 2].h)) {
+        if (bars[i].l > bars[i - 2].h && !(i + 1 < n && sfx.minC[i + 1] < bars[i - 2].h)) {
           fvgs.push({ dir: 1, lo: bars[i - 2].h, hi: bars[i].l, i: i - 1 });
         }
-        if (bars[i].h < bars[i - 2].l && !bars.slice(i + 1).some(r => r.c > bars[i - 2].l)) {
+        if (bars[i].h < bars[i - 2].l && !(i + 1 < n && sfx.maxC[i + 1] > bars[i - 2].l)) {
           fvgs.push({ dir: -1, lo: bars[i].h, hi: bars[i - 2].l, i: i - 1 });
         }
       }
@@ -971,13 +1005,14 @@
       const gBearCol = cfg.grabBearColor || '#f87171';
       const idmCol = cfg.idmColor || '#c084fc';
 
+      const sfxLiq = calcSuffixExtremes(bars);
       const bsls = [], ssls = [];
       if (cfg.showBslSsl !== false) {
         for (let idx = lLen; idx < n - lLen; idx++) {
           const bh = vipPivotHigh(bars, idx, lLen, lLen, 'h');
-          if (bh !== null && !bars.slice(idx + 1).some(r => r.h > bh)) bsls.push({ p: bh, i: idx });
+          if (bh !== null && !(idx + 1 < n && sfxLiq.maxH[idx + 1] > bh)) bsls.push({ p: bh, i: idx });
           const sl = vipPivotLow(bars, idx, lLen, lLen, 'l');
-          if (sl !== null && !bars.slice(idx + 1).some(r => r.l < sl)) ssls.push({ p: sl, i: idx });
+          if (sl !== null && !(idx + 1 < n && sfxLiq.minL[idx + 1] < sl)) ssls.push({ p: sl, i: idx });
         }
       }
       bsls.slice(-4).forEach(b => {
@@ -1030,8 +1065,8 @@
           const h1 = vipPivotHigh(bars, idx, 1, 1, 'h'); if (h1 !== null) p1H.push({ p: h1, i: idx });
           const l1 = vipPivotLow(bars, idx, 1, 1, 'l'); if (l1 !== null) p1L.push({ p: l1, i: idx });
         }
-        const idmH = [...p1H].reverse().find(x => !bars.slice(x.i + 1).some(r => r.h >= x.p));
-        const idmL = [...p1L].reverse().find(x => !bars.slice(x.i + 1).some(r => r.l <= x.p));
+        const idmH = [...p1H].reverse().find(x => !(x.i + 1 < n && sfxLiq.maxH[x.i + 1] >= x.p));
+        const idmL = [...p1L].reverse().find(x => !(x.i + 1 < n && sfxLiq.minL[x.i + 1] <= x.p));
         [idmH && { ...idmH, lbl: 'IDM ↑' }, idmL && { ...idmL, lbl: 'IDM ↓' }].filter(Boolean).forEach(idm => {
           const x1 = indexToX(idm.i), y = priceToY(idm.p);
           ctx.save(); ctx.strokeStyle = idmCol; ctx.setLineDash([2, 3]);
@@ -1066,6 +1101,7 @@
       const ema200 = calcEMA(closes, Math.min(emaLen, Math.max(10, Math.floor(n * 0.85))));
       const vols = bars.map(b => Math.max(1, b.v || ((b.h - b.l) * 1000)));
       const volMa = calcSMA(vols, 20);
+      const atrSeriesSnd = calcAtrSeries(bars, atrLen);
       const zones = [];
       const markers = [];
       let totalTrades = 0, wins = 0, losses = 0, lastTrade = null;
@@ -1073,7 +1109,7 @@
       for (let i = 1; i < n; i++) {
         const b = bars[i], prev = bars[i - 1];
         const tr = Math.max(b.h - b.l, Math.abs(b.h - prev.c), Math.abs(b.l - prev.c));
-        const curAtr = i >= atrLen ? vipAtr(bars.slice(0, i + 1), atrLen) : tr;
+        const curAtr = i >= atrLen ? atrSeriesSnd[i] : tr;
         const body = Math.abs(b.c - b.o);
         const vRatio = volMa[i] ? vols[i] / volMa[i] : 1;
         if (curAtr > 0 && body > curAtr * dispMult && vRatio >= minVol) {
@@ -1247,6 +1283,7 @@
 
       const swLb = Math.max(2, Number(cfg.swingLookback) || 5);
       const rrRat = Math.max(0.5, Number(cfg.rrRatio) || 1.5);
+      const atrSeriesRib = calcAtrSeries(bars, 14);
       const tpCnt = Math.max(1, Math.min(10, Number(cfg.tpSteps) || 7));
       let activeSig = null;
       if (cfg.showSignal !== false) for (let i = 1; i < n; i++) {
@@ -1255,7 +1292,7 @@
         if (buy || sell) {
           let swL = Infinity, swH = -Infinity;
           for (let j = Math.max(0, i - swLb + 1); j <= i; j++) { swL = Math.min(swL, bars[j].l); swH = Math.max(swH, bars[j].h); }
-          const curAtr = vipAtr(bars.slice(0, i + 1), 14) || (bars[i].h - bars[i].l);
+          const curAtr = atrSeriesRib[i] || (bars[i].h - bars[i].l);
           const e1 = emas[0][i] ?? bars[i].c, e8 = emas[7][i] ?? bars[i].c;
           const entry = bars[i].c;
           const sl = buy ? (Math.min(swL, Math.min(e1, e8)) - curAtr * 0.2) : (Math.max(swH, Math.max(e1, e8)) + curAtr * 0.2);
