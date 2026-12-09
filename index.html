@@ -4523,12 +4523,12 @@ window.addEventListener('load', async () => {
     const srcCard = document.getElementById('signalResultCard');
     const sigBtn = document.getElementById('signalBtn');
     if (!srcCard) return;
-    if (!__sigResHomeParent && srcCard.parentElement) {
-      __sigResHomeParent = srcCard.parentElement;
-      __sigResHomeNext = srcCard.nextElementSibling;
-    }
     const isVis = isVisionModeActive();
-    if (isVis && sigBtn && sigBtn.parentElement && sigBtn.offsetParent !== null) {
+    if (!isVis) {
+      const fb = document.getElementById('aluVisionFallbackCard');
+      if (fb) fb.classList.add('hidden');
+    }
+    if (sigBtn && sigBtn.parentElement && sigBtn.offsetParent !== null) {
       const thinkCard = document.getElementById('signalThinkingCard');
       const targetAfter = (thinkCard && thinkCard.parentElement === sigBtn.parentElement) ? thinkCard : sigBtn;
       if (srcCard.previousElementSibling !== targetAfter || srcCard.parentElement !== sigBtn.parentElement) {
@@ -4536,16 +4536,6 @@ window.addEventListener('load', async () => {
       }
       srcCard.classList.remove('hidden');
       srcCard.style.display = '';
-    } else if (!isVis) {
-      const fb = document.getElementById('aluVisionFallbackCard');
-      if (fb) fb.classList.add('hidden');
-      if (__sigResHomeParent && srcCard.parentElement !== __sigResHomeParent) {
-        if (__sigResHomeNext && __sigResHomeNext.parentElement === __sigResHomeParent) {
-          __sigResHomeParent.insertBefore(srcCard, __sigResHomeNext);
-        } else {
-          __sigResHomeParent.appendChild(srcCard);
-        }
-      }
     }
   }
   window.__aluRenderVisionFallbackCard = function (t) {
@@ -4621,8 +4611,8 @@ window.addEventListener('load', async () => {
     const sub = card.querySelector('#signalThinkingSub') || card.querySelector('.ml-auto');
     if (sub) sub.textContent = isVis ? 'Vision AI · GPT-6-Astra' : 'Top-Down · GPT-6-Astra';
 
-    // Saat di Vision Z, tampilkan card thinking tepat di bawah tombol Analisa (#signalBtn) agar tidak nyasar ke tab Signal Z
-    if (isVis && sigBtn && sigBtn.parentElement && sigBtn.offsetParent !== null) {
+    // Selalu tampilkan card thinking tepat di bawah tombol Analisa (#signalBtn) baik di Signal Z maupun Vision Z
+    if (sigBtn && sigBtn.parentElement && sigBtn.offsetParent !== null) {
       if (card.previousElementSibling !== sigBtn || card.parentElement !== sigBtn.parentElement) {
         sigBtn.insertAdjacentElement('afterend', card);
       }
@@ -4753,9 +4743,8 @@ window.addEventListener('load', async () => {
   document.addEventListener('click', e => {
     const btn = e.target && e.target.closest ? e.target.closest('#signalBtn, #btnAnalyzeSignal') : null;
     if (!btn) return;
-    const ac = document.getElementById('activeCard');
-    const hasOpen = ac && !ac.classList.contains('hidden');
-    if (!hasOpen) showWaitingThinking();
+    if (isVisionModeActive() && (!Array.isArray(window.visionImages) && typeof visionImages !== 'undefined' && !visionImages.length)) return;
+    showWaitingThinking();
   }, true);
 
   const prevFetch = window.fetch.bind(window);
