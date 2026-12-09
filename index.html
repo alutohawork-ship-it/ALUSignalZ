@@ -4576,6 +4576,7 @@ window.addEventListener('load', async () => {
     if (cancelTyping) { cancelTyping(); cancelTyping = null; }
     const card = document.getElementById('signalThinkingCard');
     if (card) card.classList.add('hidden');
+    setTimeout(() => { if (typeof refreshCard === 'function') refreshCard(); }, 0);
   }
 
   function playSteps(steps) {
@@ -4603,6 +4604,7 @@ window.addEventListener('load', async () => {
             if (!alive) return;
             window.__aluThinkingPlaying = false;
             card.classList.add('hidden');
+            setTimeout(() => { if (typeof refreshCard === 'function') refreshCard(); }, 0);
             resolve();
           }, 550);
           return;
