@@ -1286,7 +1286,7 @@
       const atrSeriesRib = calcAtrSeries(bars, 14);
       const tpCnt = Math.max(1, Math.min(10, Number(cfg.tpSteps) || 7));
       let activeSig = null;
-      if (cfg.showSignal !== false) for (let i = 1; i < n; i++) {
+      if (!helpers.isBotChart && cfg.showSignal !== false) for (let i = 1; i < n; i++) {
         const buy = !bullStack[i - 1] && bullStack[i];
         const sell = !bearStack[i - 1] && bearStack[i];
         if (buy || sell) {
@@ -1334,7 +1334,7 @@
         });
       }
 
-      if (cfg.showMtfDash !== false) {
+      if (!helpers.isBotChart && cfg.showMtfDash !== false) {
         const ema20 = calcEMA(closes, 20);
         const ema55 = calcEMA(closes, 55);
         const lastC = closes[n - 1];
