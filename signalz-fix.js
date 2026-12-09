@@ -1,4 +1,3 @@
-```javascript
 // signalz-fix.js — Dedicated Module for Signal Z Tab Only (v250-compatible)
 // Keeps BIAS MULTI-TIMEFRAME visible, keeps Analisa Signal touchable,
 // enables clickable active badges (Standby & Bottom Rekap) without skeleton freeze,
