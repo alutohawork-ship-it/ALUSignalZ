@@ -777,15 +777,16 @@
       });
     } else if (vipType === 'msnr_cisd') {
       const cfg = getVipCfg('vip-msnr-cisd');
+      if (!isVipVisibleOnTf(cfg, bars)) return;
       const pLen = Math.max(2, Number(cfg.pivotLen) || 5);
       const hiCol = cfg.msnrHighColor || '#f87171';
       const loCol = cfg.msnrLowColor || '#34d399';
-      const pCisdCol = cfg.plusCisdColor || '#38bdf8';
-      const mCisdCol = cfg.minusCisdColor || '#fb923c';
+      const pCisdCol = cfg.plusCisdColor || '#2962ff';
+      const mCisdCol = cfg.minusCisdColor || '#f59e0b';
       const fvgBCol = cfg.fvgBullColor || '#38bdf8';
       const fvgSCol = cfg.fvgBearColor || '#f43f5e';
       const fvgAlpha = Math.max(0.02, Math.min(0.8, (Number(cfg.fvgOpacity ?? 16)) / 100));
-      const tdoCol = cfg.tdoColor || '#fde047';
+      const tdoCol = cfg.tdoColor || '#e2e8f0';
 
       let lastA = null, lastV = null;
       const mA = [], mV = [];
@@ -796,53 +797,123 @@
             const broken = bars.slice(idx + 1).some(r => r.c > a);
             const tag = lastA === null ? 'H' : (a > lastA ? 'HH' : 'LH');
             lastA = a;
-            if (!broken) mA.push({ price: a, tag, i: idx });
+            if (!broken) mA.push({ price: a, hi: Math.max(a, bars[idx].h), tag, i: idx });
           }
           const v = vipPivotLow(bars, idx, pLen, pLen, 'c');
           if (v !== null) {
             const broken = bars.slice(idx + 1).some(r => r.c < v);
             const tag = lastV === null ? 'L' : (v > lastV ? 'HL' : 'LL');
             lastV = v;
-            if (!broken) mV.push({ price: v, tag, i: idx });
+            if (!broken) mV.push({ price: v, lo: Math.min(v, bars[idx].l), tag, i: idx });
           }
         }
       }
       mA.slice(-4).forEach(m => {
-        const x1 = indexToX(m.i), y = priceToY(m.price);
-        ctx.save(); ctx.strokeStyle = hiCol; ctx.setLineDash([3, 3]);
+        const x1 = indexToX(m.i), y = priceToY(m.price), yTop = priceToY(m.hi);
+        ctx.save();
+        ctx.fillStyle = hexToRgba(hiCol, 0.08);
+        ctx.fillRect(x1, Math.min(yTop, y), w - x1, Math.max(2, Math.abs(y - yTop)));
+        ctx.strokeStyle = hiCol; ctx.lineWidth = 1; ctx.setLineDash([3, 3]);
         ctx.beginPath(); ctx.moveTo(x1, y); ctx.lineTo(w, y); ctx.stroke();
-        ctx.fillStyle = hiCol; ctx.font = 'bold 8px monospace'; ctx.fillText(`A:${m.tag}`, w - 42, y - 3); ctx.restore();
+        ctx.fillStyle = hiCol; ctx.font = 'bold 8px monospace'; ctx.fillText(`A:${m.tag}`, w - 42, y - 3);
+        ctx.restore();
       });
       mV.slice(-4).forEach(m => {
-        const x1 = indexToX(m.i), y = priceToY(m.price);
-        ctx.save(); ctx.strokeStyle = loCol; ctx.setLineDash([3, 3]);
+        const x1 = indexToX(m.i), y = priceToY(m.price), yBot = priceToY(m.lo);
+        ctx.save();
+        ctx.fillStyle = hexToRgba(loCol, 0.08);
+        ctx.fillRect(x1, Math.min(y, yBot), w - x1, Math.max(2, Math.abs(yBot - y)));
+        ctx.strokeStyle = loCol; ctx.lineWidth = 1; ctx.setLineDash([3, 3]);
         ctx.beginPath(); ctx.moveTo(x1, y); ctx.lineTo(w, y); ctx.stroke();
-        ctx.fillStyle = loCol; ctx.font = 'bold 8px monospace'; ctx.fillText(`V:${m.tag}`, w - 42, y + 9); ctx.restore();
+        ctx.fillStyle = loCol; ctx.font = 'bold 8px monospace'; ctx.fillText(`V:${m.tag}`, w - 42, y + 9);
+        ctx.restore();
       });
 
-      let curTop = 0, curBot = 0, isBullPB = false, isBearPB = false, potTop = null, potBot = null;
-      let plusCisd = null, minusCisd = null;
+      // ── +CISD / -CISD (Change in State of Delivery) ──
+      let curTop = bars[0].h, curBot = bars[0].l;
+      let bearLegOpen = null, bearLegIdx = 0;
+      let bullLegOpen = null, bullLegIdx = 0;
+      const plusList = [], minusList = [];
+      let activePlus = null, activeMinus = null;
+
       for (let i = 1; i < n; i++) {
-        if (bars[i - 1].c > bars[i - 1].o && !isBearPB) { isBearPB = true; potTop = bars[i - 1].o; }
-        if (bars[i - 1].c < bars[i - 1].o && !isBullPB) { isBullPB = true; potBot = bars[i - 1].o; }
-        if (isBullPB && (bars[i].o < potBot || (bars[i].c < bars[i].o && bars[i].o > potBot))) potBot = bars[i].o;
-        if (isBearPB && (bars[i].o > potTop || (bars[i].c > bars[i].o && bars[i].o < potTop))) potTop = bars[i].o;
-        if (bars[i].l < curBot) { curBot = bars[i].l; if (isBearPB && potTop !== null) { isBearPB = false; plusCisd = { level: potTop, i, completed: false }; } }
-        if (bars[i].h > curTop) { curTop = bars[i].h; if (isBullPB && potBot !== null) { isBullPB = false; minusCisd = { level: potBot, i, completed: false }; } }
-        if (plusCisd && !plusCisd.completed && i > plusCisd.i && bars[i].c > plusCisd.level) plusCisd.completed = true;
-        if (minusCisd && !minusCisd.completed && i > minusCisd.i && bars[i].c < minusCisd.level) minusCisd.completed = true;
+        const b = bars[i], prev = bars[i - 1];
+        if (b.c < b.o) {
+          if (prev.c >= prev.o || bearLegOpen === null) { bearLegOpen = b.o; bearLegIdx = i; }
+        }
+        if (b.c > b.o) {
+          if (prev.c <= prev.o || bullLegOpen === null) { bullLegOpen = b.o; bullLegIdx = i; }
+        }
+
+        if (b.l <= curBot) {
+          curBot = b.l;
+          if (bearLegOpen !== null) {
+            activePlus = { level: bearLegOpen, startIdx: bearLegIdx, i, completed: false };
+            plusList.push(activePlus);
+          }
+        }
+        if (b.h >= curTop) {
+          curTop = b.h;
+          if (bullLegOpen !== null) {
+            activeMinus = { level: bullLegOpen, startIdx: bullLegIdx, i, completed: false };
+            minusList.push(activeMinus);
+          }
+        }
+
+        // Juga deteksi CISD lokal terbaru pada 25 bar terakhir agar selalu responsif di M1
+        if (i >= Math.max(2, n - 25)) {
+          if (b.c > b.o && bearLegOpen !== null && b.c > bearLegOpen && (!activePlus || activePlus.startIdx !== bearLegIdx)) {
+            activePlus = { level: bearLegOpen, startIdx: bearLegIdx, i, completed: true };
+            plusList.push(activePlus);
+          }
+          if (b.c < b.o && bullLegOpen !== null && b.c < bullLegOpen && (!activeMinus || activeMinus.startIdx !== bullLegIdx)) {
+            activeMinus = { level: bullLegOpen, startIdx: bullLegIdx, i, completed: true };
+            minusList.push(activeMinus);
+          }
+        }
+
+        if (activePlus && !activePlus.completed && i > activePlus.startIdx && b.c > activePlus.level) {
+          activePlus.completed = true;
+          activePlus.confirmIdx = i;
+        }
+        if (activeMinus && !activeMinus.completed && i > activeMinus.startIdx && b.c < activeMinus.level) {
+          activeMinus.completed = true;
+          activeMinus.confirmIdx = i;
+        }
       }
-      if (cfg.showCisd !== false && plusCisd) {
-        const x1 = indexToX(plusCisd.i), y = priceToY(plusCisd.level);
-        ctx.save(); ctx.strokeStyle = pCisdCol; if (!plusCisd.completed) ctx.setLineDash([4, 3]);
-        ctx.beginPath(); ctx.moveTo(x1, y); ctx.lineTo(w, y); ctx.stroke();
-        ctx.fillStyle = pCisdCol; ctx.font = 'bold 8.5px monospace'; ctx.fillText('+CISD', x1 + 4, y - 3); ctx.restore();
-      }
-      if (cfg.showCisd !== false && minusCisd) {
-        const x1 = indexToX(minusCisd.i), y = priceToY(minusCisd.level);
-        ctx.save(); ctx.strokeStyle = mCisdCol; if (!minusCisd.completed) ctx.setLineDash([4, 3]);
-        ctx.beginPath(); ctx.moveTo(x1, y); ctx.lineTo(w, y); ctx.stroke();
-        ctx.fillStyle = mCisdCol; ctx.font = 'bold 8.5px monospace'; ctx.fillText('-CISD', x1 + 4, y + 9); ctx.restore();
+
+      if (cfg.showCisd !== false) {
+        const lastPlus = plusList.filter(x => x.completed).pop() || activePlus;
+        const lastMinus = minusList.filter(x => x.completed).pop() || activeMinus;
+
+        if (lastPlus) {
+          const x1 = indexToX(lastPlus.startIdx), x2 = Math.min(w - 4, Math.max(x1 + 55, indexToX(lastPlus.confirmIdx || lastPlus.i) + 45));
+          const y = priceToY(lastPlus.level);
+          ctx.save();
+          ctx.strokeStyle = pCisdCol;
+          ctx.lineWidth = 2.2;
+          if (!lastPlus.completed) ctx.setLineDash([4, 3]);
+          ctx.beginPath(); ctx.moveTo(x1, y); ctx.lineTo(x2, y); ctx.stroke();
+          ctx.setLineDash([]);
+          ctx.fillStyle = pCisdCol;
+          ctx.font = 'italic bold 9px monospace';
+          ctx.fillText('+CISD', x2 + 4, y + 3);
+          ctx.restore();
+        }
+        if (lastMinus) {
+          const x1 = indexToX(lastMinus.startIdx), x2 = Math.min(w - 4, Math.max(x1 + 55, indexToX(lastMinus.confirmIdx || lastMinus.i) + 45));
+          const y = priceToY(lastMinus.level);
+          ctx.save();
+          ctx.strokeStyle = mCisdCol;
+          ctx.lineWidth = 2.2;
+          if (!lastMinus.completed) ctx.setLineDash([4, 3]);
+          ctx.beginPath(); ctx.moveTo(x1, y); ctx.lineTo(x2, y); ctx.stroke();
+          ctx.setLineDash([]);
+          ctx.fillStyle = mCisdCol;
+          ctx.font = 'italic bold 9px monospace';
+          ctx.fillText('-CISD', x2 + 4, y + 3);
+          ctx.restore();
+        }
       }
 
       const fvgs = [];
@@ -866,21 +937,32 @@
       });
 
       if (cfg.showTdo !== false) {
-        const WIB = 7 * 3600000;
         const th = Number(cfg.tdoHour ?? 11);
+        const targetMin = th * 60;
+        const localDayKey = d => `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
+        let tdoIdx = -1;
         for (let i = n - 1; i >= 0; i--) {
-          const dt = new Date(bars[i].t + WIB);
-          if (dt.getUTCHours() === th && dt.getUTCMinutes() === 0) {
-            const x1 = indexToX(i), y = priceToY(bars[i].o);
-            ctx.save(); ctx.strokeStyle = tdoCol; ctx.setLineDash([5, 3]);
-            ctx.beginPath(); ctx.moveTo(x1, y); ctx.lineTo(w, y); ctx.stroke();
-            ctx.fillStyle = tdoCol; ctx.font = 'bold 8px monospace'; ctx.fillText(`TDO ${String(th).padStart(2, '0')}:00`, x1 + 4, y - 3); ctx.restore();
+          const dt = new Date(bars[i].t);
+          const mins = dt.getHours() * 60 + dt.getMinutes();
+          const prevDt = i > 0 ? new Date(bars[i - 1].t) : null;
+          const prevMins = prevDt ? (prevDt.getHours() * 60 + prevDt.getMinutes()) : -1;
+          const sameDay = prevDt && localDayKey(prevDt) === localDayKey(dt);
+          if (mins === targetMin || (mins > targetMin && (!sameDay || prevMins < targetMin))) {
+            tdoIdx = i;
             break;
           }
+        }
+        if (tdoIdx >= 0) {
+          const x1 = indexToX(tdoIdx), y = priceToY(bars[tdoIdx].o);
+          ctx.save(); ctx.strokeStyle = tdoCol; ctx.lineWidth = 1.2; ctx.setLineDash([2, 4]);
+          ctx.beginPath(); ctx.moveTo(x1, y); ctx.lineTo(w, y); ctx.stroke();
+          ctx.fillStyle = tdoCol; ctx.font = 'bold 8px monospace'; ctx.fillText(`${String(th).padStart(2, '0')}:00 Open`, x1 + 4, y - 4);
+          ctx.restore();
         }
       }
     } else if (vipType === 'liq_idm') {
       const cfg = getVipCfg('vip-liq-idm');
+      if (!isVipVisibleOnTf(cfg, bars)) return;
       const lLen = Math.max(2, Number(cfg.liqPivotLen) || 5);
       const gLen = Math.max(2, Number(cfg.grabPivotLen) || 3);
       const bslCol = cfg.bslColor || '#fbbf24';
@@ -914,9 +996,9 @@
       if (cfg.showGrabs !== false) for (let idx = gLen; idx < n - gLen - 1; idx++) {
         const ph = vipPivotHigh(bars, idx, gLen, gLen, 'h');
         if (ph !== null) {
-          for (let k = idx + 4; k < n; k++) {
+          for (let k = idx + gLen + 1; k < n; k++) {
             if (bars[k - 1].h >= ph) {
-              if (k >= n - 25) {
+              if (k >= vr.startIdx && k <= vr.endIdx) {
                 const isGrab = bars[k].c <= ph;
                 const x = indexToX(k), y = priceToY(bars[k].h) - 6;
                 ctx.save(); ctx.fillStyle = isGrab ? gBearCol : bslCol; ctx.font = 'bold 8px monospace';
@@ -928,9 +1010,9 @@
         }
         const pl = vipPivotLow(bars, idx, gLen, gLen, 'l');
         if (pl !== null) {
-          for (let k = idx + 4; k < n; k++) {
+          for (let k = idx + gLen + 1; k < n; k++) {
             if (bars[k - 1].l <= pl) {
-              if (k >= n - 25) {
+              if (k >= vr.startIdx && k <= vr.endIdx) {
                 const isGrab = bars[k].c >= pl;
                 const x = indexToX(k), y = priceToY(bars[k].l) + 10;
                 ctx.save(); ctx.fillStyle = isGrab ? gBullCol : sslCol; ctx.font = 'bold 8px monospace';
@@ -959,6 +1041,7 @@
       }
     } else if (vipType === 'aplus_snd') {
       const cfg = getVipCfg('vip-aplus-snd');
+      if (!isVipVisibleOnTf(cfg, bars)) return;
       const atrLen = Math.max(1, Number(cfg.atrLen) || 14);
       const dispMult = Math.max(0.5, Number(cfg.dispMult) || 3.0);
       const minVol = Math.max(0.1, Number(cfg.minVol) || 1.5);
@@ -1110,6 +1193,7 @@
       }
     } else if (vipType === 'alu_ribbon') {
       const cfg = getVipCfg('vip-alu-ribbon');
+      if (!isVipVisibleOnTf(cfg, bars)) return;
       const bullCol = cfg.bullColor || '#10b981';
       const bearCol = cfg.bearColor || '#ef4444';
       const entCol = cfg.entryColor || '#38bdf8';
