@@ -1,5 +1,6 @@
 // live-map-smc-fix.js
 // 1. Live Map Chart: hapus semua indikator, tambah jenis candle (Candle, Heikin Ashi, Hollow, Bar, Line, Area)
+//    + Timeframe otomatis: Scalping = M1 (1m), Intraday = M5 (5m), Swing = H1 (1h)
 // 2. SMC Map: geser bebas X/Y, pinch zoom 2 jari, scroll zoom, & drag skala harga seperti Chart-Z
 // 3. Signal Badge & Card: harga tunggal disamakan dengan LIMIT / NOW tanpa range
 
@@ -23,11 +24,44 @@
     if (saved && VALID_TYPES.includes(saved)) currentLiveType = saved;
   } catch (e) {}
 
+  function resolveLiveMapTf(t) {
+    if (typeof window.getLiveMapTf === 'function') return window.getLiveMapTf(t);
+    let style = (t && t.style) || (document.getElementById('tradingStyleSelect') && document.getElementById('tradingStyleSelect').value) || '';
+    if (!style) {
+      const actBtn = document.querySelector('#styleTabs button.bg-accentblue, #signalStyleBtns button.bg-sky-500\\/20');
+      if (actBtn) style = actBtn.dataset.styleTab || actBtn.dataset.style || '';
+    }
+    if (/intraday/i.test(style)) return '5m';
+    if (/swing/i.test(style)) return '1h';
+    return '1m';
+  }
+
+  function syncChartPanelTimerBadge(iv, tfMs) {
+    const cpEl = document.getElementById('chartPanel');
+    if (!cpEl) return;
+    const tfLbl = iv === '5m' ? 'M5' : iv === '1h' ? 'H1' : 'M1';
+    const secLeft = Math.max(0, Math.floor((tfMs - (Date.now() % tfMs)) / 1000));
+    const mm = Math.floor(secLeft / 60), ss = secLeft % 60;
+    const labelTxt = `${tfLbl}: ${mm > 0 ? mm + 'm ' : ''}${String(ss).padStart(2, '0')}s`;
+    cpEl.querySelectorAll('span, div, button').forEach(el => {
+      const txt = el.textContent.trim();
+      if (/^(M1|M5|H1):\s*\d+/i.test(txt) && el.children.length <= 1) {
+        const icon = el.querySelector('i');
+        if (icon) {
+          el.innerHTML = '';
+          el.appendChild(icon);
+          el.appendChild(document.createTextNode(' ' + labelTxt));
+        } else {
+          el.textContent = labelTxt;
+        }
+      }
+    });
+  }
+
   // ── 1. LIVE MAP CHART (TANPA INDIKATOR + JENIS CANDLE) ──────────────────
   function ensureLiveTypeButtons() {
     const panel = document.getElementById('chartPanel');
     if (!panel) return;
-    // Hapus semua tombol indikator lama jika masih ada di DOM
     panel.querySelectorAll('[data-live-ind]').forEach(btn => btn.remove());
 
     const bar = document.getElementById('liveTypeBar') || panel.querySelector('[data-live-type]')?.parentElement;
@@ -79,7 +113,6 @@
   };
 
   window.toggleLiveInd = function () {
-    // Seluruh indikator pada Live Map Chart dinonaktifkan sesuai permintaan
     window.syncLiveBtns();
   };
 
@@ -90,9 +123,14 @@
     if (!d) return;
     const CW = d.w, CH = d.h;
 
-    const iv = '1m';
-    const tfMs = (typeof TF_MIN !== 'undefined' && TF_MIN[iv] ? TF_MIN[iv] : 1) * 60000;
+    const iv = resolveLiveMapTf(t);
+    window.__aluLiveMapTf = iv;
+    const tfMin = (typeof TF_MIN !== 'undefined' && TF_MIN[iv]) ? TF_MIN[iv] : (iv === '5m' ? 5 : iv === '1h' ? 60 : 1);
+    const tfMs = tfMin * 60000;
+    syncChartPanelTimerBadge(iv, tfMs);
+
     const rawRows = typeof displayRows === 'function' ? displayRows(k, iv) : [];
+    if (!rawRows.length && typeof fetchSeries === 'function') fetchSeries(k, iv);
     const preparedRows = currentLiveType === 'heikin' ? toHeikinAshi(rawRows) : rawRows;
 
     const live = (typeof prices !== 'undefined' && prices[k]) ? prices[k].price : null;
@@ -118,10 +156,9 @@
       return;
     }
 
-    const rows = typeof liveViewRows === 'function' ? liveViewRows(preparedRows, t) : preparedRows.slice(-60);
+    const rows = typeof liveViewRows === 'function' ? liveViewRows(preparedRows, t, tfMs) : preparedRows.slice(-60);
     const { vis, slot, xOfT } = layoutX(rows, plotL, plotR, tfMs);
 
-    // Level order trade (Entry, SL/BE/Trail, TP1-TP3) tetap ditampilkan tanpa indikator SMC/SMA
     const showLv = !!t && t.status !== 'CLOSED';
     const pre = t && t.ocoId ? (t.signal === 'BUY' ? 'B ' : 'S ') : '';
     const L = showLv ? [
@@ -159,7 +196,6 @@
     hi += pad;
     const yOf = p => plotT + (1 - (p - lo) / (hi - lo)) * plotH;
 
-    // Grid horizontal halus
     ctx.lineWidth = 1;
     ctx.strokeStyle = 'rgba(148,163,184,.08)';
     for (let i = 1; i < 4; i++) {
@@ -170,7 +206,6 @@
       ctx.stroke();
     }
 
-    // Clip area plot agar chart bersih
     ctx.save();
     ctx.beginPath();
     ctx.rect(plotL, plotT, plotR - plotL, plotH);
@@ -222,7 +257,6 @@
         ctx.stroke();
       }
     } else {
-      // 'candle', 'heikin', atau 'hollow'
       const bodyW = Math.max(1.8, slot * 0.62);
       const isHollow = currentLiveType === 'hollow';
       ctx.lineWidth = 1;
@@ -255,7 +289,6 @@
 
     ctx.restore();
 
-    // Garis order (Entry, SL, TP1-TP3)
     L.forEach(l => {
       const y = yOf(l.v);
       ctx.save();
@@ -264,7 +297,7 @@
       ctx.lineWidth = l.main ? 1.4 : 1;
       ctx.setLineDash(l.dash);
       const lx = (t && t.status !== 'CLOSED' && t.status !== 'PENDING' && t.filledAt)
-        ? clampX(xOfT(Math.floor(t.filledAt / 60000) * 60000), plotL, plotR)
+        ? clampX(xOfT(Math.floor(t.filledAt / tfMs) * tfMs), plotL, plotR)
         : plotL;
       ctx.beginPath();
       ctx.moveTo(lx, y);
@@ -325,8 +358,8 @@
   const smcView = {
     zoomX: 1,
     zoomY: 1,
-    panX: 0,      // jumlah candle digeser ke masa lalu
-    panY: 0,      // offset harga vertikal
+    panX: 0,
+    panY: 0,
     slot: 5,
     spanY: 10,
     plotH: 300,
@@ -375,13 +408,12 @@
     canvas.dataset.chartzBound = '1';
     canvas.style.touchAction = 'none';
 
-    let mode = null; // 'pan' | 'axisY' | 'pinch'
+    let mode = null;
     let startX = 0, startY = 0;
     let startPanX = 0, startPanY = 0, startZoomY = 1, startZoomX = 1;
     let pinchDist0 = 0, pinchZoom0 = 1, pinchPanX0 = 0, pinchMidX0 = 0;
     let lastTapAt = 0;
 
-    // Nonaktifkan listener lama dari index.html yang hanya geser dx/5 tanpa Y-pan & pinch
     ['pointerdown', 'pointermove', 'pointerup', 'pointercancel'].forEach(evt => {
       canvas.addEventListener(evt, e => { e.stopImmediatePropagation(); }, true);
     });
@@ -459,7 +491,6 @@
       if (e.touches.length === 0) mode = null;
     });
 
-    // Mouse drag & wheel untuk browser desktop / mode desktop Android
     let mouseMode = null;
     canvas.addEventListener('mousedown', e => {
       if (typeof market !== 'undefined' && market === 'VISION') return;
@@ -608,7 +639,6 @@
 
     const yOf = p => plotT + (1 - (p - lo) / (hi - lo)) * plotH;
 
-    // Grid horizontal + label harga sumbu Y kanan agar nyaman saat di-zoom
     ctx.lineWidth = 1;
     ctx.strokeStyle = 'rgba(148,163,184,.08)';
     ctx.font = '7.5px ui-monospace, monospace';
@@ -625,7 +655,6 @@
       ctx.fillText(fmt(pv), plotR + 8, y);
     }
 
-    // Clip area plot agar tidak keluar batas saat pan/zoom
     ctx.save();
     ctx.beginPath();
     ctx.rect(plotL, plotT, plotR - plotL, plotH);
@@ -783,9 +812,8 @@
       }
     }
 
-    ctx.restore(); // tutup clip plot area
+    ctx.restore();
 
-    // Tag harga LIVE di sumbu kanan
     if (live != null) {
       const ly = yOf(live);
       const liveDirS = prices[k] ? prices[k].dir : 0;
@@ -826,13 +854,11 @@
       }
     }
 
-    // Jika ada catatan zona yang mengandung range angka (misal 3,664.00 - 3,666.00), bersihkan
     const czn = document.getElementById('cardZoneNote');
     if (czn && /\d[\d,.]*\s*[-–—]\s*\d[\d,.]*/.test(czn.textContent)) {
       czn.textContent = czn.textContent.replace(/\s*\(?\d[\d,.]*\s*[-–—]\s*\d[\d,.]*\)?/g, '').trim();
     }
 
-    // Pastikan badge sinyal aktif (termasuk badge dock/bawah dari script tambahan) pakai harga tunggal entry
     if (t && Number.isFinite(Number(t.entry))) {
       const singleEntry = fmt(t.entry);
       const orderTag = t.mode === 'LIMIT' ? 'LIMIT' : 'NOW';
