@@ -1391,9 +1391,11 @@
     }
   };
 
-  window.__aluRenderBotVipIndicators = function (ctx, bars, vr, helpers) {
+  window.__aluRenderBotVipIndicators = function (ctx, bars, vr, helpers, execMode) {
     if (!ctx || !Array.isArray(bars) || bars.length < 20 || !vr || !helpers) return;
-    const types = ['lux_smc', 'msnr_cisd', 'liq_idm'];
+    const types = execMode === 'LIMIT'
+      ? ['lux_smc', 'msnr_cisd', 'liq_idm']
+      : ['alu_ribbon', 'msnr_cisd'];
     for (const tp of types) {
       try {
         renderVipIndicator(ctx, tp, bars, vr, helpers);
