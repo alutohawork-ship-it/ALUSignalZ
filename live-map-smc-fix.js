@@ -36,27 +36,58 @@
     return '1m';
   }
 
-  function syncChartPanelTimerBadge(iv, tfMs) {
-    const cpEl = document.getElementById('chartPanel');
-    if (!cpEl) return;
+  let __guardingBadge = false;
+  function formatLiveTimerLabel(iv, tfMs) {
     const tfLbl = iv === '5m' ? 'M5' : iv === '1h' ? 'H1' : 'M1';
     const secLeft = Math.max(0, Math.floor((tfMs - (Date.now() % tfMs)) / 1000));
     const mm = Math.floor(secLeft / 60), ss = secLeft % 60;
-    const labelTxt = `${tfLbl}: ${mm > 0 ? mm + 'm ' : ''}${String(ss).padStart(2, '0')}s`;
+    return `${tfLbl}: ${mm > 0 ? mm + 'm ' : ''}${String(ss).padStart(2, '0')}s`;
+  }
+
+  function applyBadgeText(el, iv, tfMs) {
+    const labelTxt = formatLiveTimerLabel(iv, tfMs);
+    if (el.textContent.trim() === labelTxt) return;
+    __guardingBadge = true;
+    try {
+      const icon = el.querySelector('i');
+      if (icon) {
+        el.innerHTML = '';
+        el.appendChild(icon);
+        el.appendChild(document.createTextNode(' ' + labelTxt));
+      } else {
+        el.textContent = labelTxt;
+      }
+    } finally {
+      __guardingBadge = false;
+    }
+  }
+
+  function syncChartPanelTimerBadge(iv, tfMs) {
+    const cpEl = document.getElementById('chartPanel');
+    if (!cpEl) return;
     cpEl.querySelectorAll('span, div, button').forEach(el => {
       const txt = el.textContent.trim();
-      if (/^(M1|M5|H1):\s*\d+/i.test(txt) && el.children.length <= 1) {
-        const icon = el.querySelector('i');
-        if (icon) {
-          el.innerHTML = '';
-          el.appendChild(icon);
-          el.appendChild(document.createTextNode(' ' + labelTxt));
-        } else {
-          el.textContent = labelTxt;
+      if ((el.dataset.aluTimerBadge === '1' || /^(M1|M5|H1):\s*\d+/i.test(txt)) && el.children.length <= 1) {
+        el.dataset.aluTimerBadge = '1';
+        if (!el.dataset.aluTimerObserved && typeof MutationObserver !== 'undefined') {
+          el.dataset.aluTimerObserved = '1';
+          new MutationObserver(() => {
+            if (__guardingBadge) return;
+            const curIv = window.__aluLiveMapTf || '1m';
+            const curMs = (curIv === '5m' ? 5 : curIv === '1h' ? 60 : 1) * 60000;
+            applyBadgeText(el, curIv, curMs);
+          }).observe(el, { childList: true, characterData: true, subtree: true });
         }
+        applyBadgeText(el, iv, tfMs);
       }
     });
   }
+
+  setInterval(() => {
+    const curIv = window.__aluLiveMapTf || resolveLiveMapTf(typeof activeTrade === 'function' ? activeTrade() : null);
+    const curMs = (curIv === '5m' ? 5 : curIv === '1h' ? 60 : 1) * 60000;
+    syncChartPanelTimerBadge(curIv, curMs);
+  }, 1000);
 
   // ── 1. LIVE MAP CHART (TANPA INDIKATOR + JENIS CANDLE) ──────────────────
   function ensureLiveTypeButtons() {
