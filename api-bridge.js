@@ -1,3 +1,4 @@
+```javascript
 /* api-bridge.js (v4, hemat request): semua polling harga live (api-bridge, biquote-feed, ws-auth-sync, Chart-Z)
    digabung jadi SATU request ke server per ~2,5 dtk lewat cache di browser; tab tersembunyi memakai cache 30 dtk.
    (v3): jembatan frontend (GitHub Pages) ke API Netlify.
@@ -126,7 +127,7 @@
         if (bd.mode === 'drawings-get' && em) {
           p = p.then(function (r) {
             return r.clone().json().then(function (j) {
-              if (j && j.ok && hasKeys(j.bySymbol)) { saveLocalDrawings(em, j.bySymbol); return j; }
+              if (j && j.ok && hasKeys(j.bySymbol)) { saveLocalDrawings(em, j.bySymbol); return r; }
               var loc = localDrawings(em);
               if (hasKeys(loc)) { j = j || { ok: true }; j.bySymbol = loc; j.source = 'local'; }
               return new Response(JSON.stringify(j), { status: r.status, headers: { 'content-type': 'application/json' } });
@@ -275,7 +276,6 @@
     if (typeof ALIAS_MAP !== 'undefined') ALIAS_MAP.set(k.replace(/[^A-Z0-9]/g, ''), k);
     if (typeof KEYS !== 'undefined' && KEYS.indexOf(k) < 0) KEYS.push(k);
   });
-  var sel = document.getElementById('marketSelect');
   function addOpts() {
     var sel = document.getElementById('marketSelect');
     if (!sel) return;
@@ -285,3 +285,4 @@
   window.addEventListener('load', addOpts);
   addOpts();
 })();
+```
