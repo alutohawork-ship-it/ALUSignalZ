@@ -35,6 +35,30 @@
     { type: 'macd', name: 'MACD (12, 26, 9)', pane: 'sub' },
   ];
 
+  // Kavling VIP Indikator (siap diisi dari Pine Script TradingView VIP)
+  const VIP_INDICATOR_CATALOG = window.VIP_INDICATOR_CATALOG || [];
+
+  function getTrialDayClient() {
+    if (window.__userTrialDay != null && Number.isFinite(Number(window.__userTrialDay))) {
+      return Number(window.__userTrialDay);
+    }
+    if (window.__userExpiresAt) {
+      const start = new Date(window.__userExpiresAt).getTime() - 30 * 86400000;
+      const wibMs = 7 * 3600000;
+      const dNow = new Date(Date.now() + wibMs).toISOString().slice(0, 10);
+      const dStart = new Date(start + wibMs).toISOString().slice(0, 10);
+      return Math.floor((Date.parse(dNow) - Date.parse(dStart)) / 86400000) + 1;
+    }
+    return 1;
+  }
+
+  function isVipTrialAllowed() {
+    const uStat = String(window.__userStatus || '').toLowerCase();
+    if (uStat === 'admin' || uStat === 'lifetime' || uStat === 'monthly' || uStat === 'vip') return true;
+    return getTrialDayClient() <= 10;
+  }
+  window.__aluIsChartVipAllowed = isVipTrialAllowed;
+
   const DRAWING_TOOLS_CATALOG = [
     // 1. Peralatan Tren
     { id: 'trend', name: 'Garis Tren', cat: 'Peralatan Tren', icon: '╱' },
@@ -799,8 +823,19 @@
   const PAD_RIGHT = 68;
   const PAD_BOTTOM = 24;
 
+  function getCustomActiveList() {
+    const out = [];
+    if (typeof window.__aluGetActiveCustomIndicators === 'function') {
+      const arr = window.__aluGetActiveCustomIndicators();
+      if (Array.isArray(arr)) out.push(...arr);
+    }
+    return out;
+  }
+
   function getActiveSubIndicators() {
-    return st.activeIndicators.filter(x => x.visible !== false && (x.type === 'rsi' || x.type === 'stoch' || x.type === 'macd'));
+    const regSubs = st.activeIndicators.filter(x => x.visible !== false && (x.type === 'rsi' || x.type === 'stoch' || x.type === 'macd'));
+    const custSubs = getCustomActiveList().filter(x => x.spec && x.spec.pane === 'sub').map(x => ({ uid: x.id, type: 'custom_sub', custom: x, color: (x.spec.lines && x.spec.lines[0] && x.spec.lines[0].color) || '#a855f7' }));
+    return [...regSubs, ...custSubs];
   }
 
   function getLayoutMetrics() {
@@ -1518,6 +1553,13 @@
       });
     }
 
+    // Custom / My Indicator & VIP Overlay Renderer
+    if (typeof window.__aluRenderCustomOverlays === 'function' && dispBars.length) {
+      window.__aluRenderCustomOverlays(ctx, dispBars, vr, {
+        w, mainH, indexToX: (idx) => indexToX(idx, vr), priceToY: (p) => priceToY(p, vr), fmtPrice,
+      });
+    }
+
     ctx.restore();
 
     // Drawings Layer
@@ -1786,6 +1828,13 @@
       ctx.fillStyle = ind.color || '#38bdf8';
       ctx.font = 'bold 9px monospace';
       ctx.fillText(`MACD(${fast},${slow},${sig}): ${lm != null ? lm.toFixed(meta().digits) : '-'} ⚙`, 6, topY + 11);
+    } else if (ind.type === 'custom_sub' && ind.custom && typeof window.__aluRenderCustomSubPane === 'function') {
+      ctx.restore();
+      window.__aluRenderCustomSubPane(ctx, ind.custom, topY, subH, w, vr, bars, {
+        indexToX: (idx) => indexToX(idx, vr),
+        yVal,
+      });
+      return;
     }
   }
 
@@ -3177,7 +3226,8 @@
   function renderIndicatorLegend() {
     const box = document.getElementById('alu-ct-indlegend');
     if (!box) return;
-    const count = st.activeIndicators.length;
+    const customList = getCustomActiveList();
+    const count = st.activeIndicators.length + customList.length;
 
     box.innerHTML = `
       <div style="display:flex;flex-direction:column;align-items:flex-start;gap:4px;">
@@ -3326,38 +3376,165 @@
     pop.id = 'alu-ct-ind-pop';
     pop.style.cssText = 'position:absolute;top:40px;left:12px;z-index:60;background:#0f172a;border:1px solid #334155;border-radius:12px;padding:8px;display:flex;flex-direction:column;gap:6px;width:255px;max-height:72vh;overflow-y:auto;box-shadow:0 12px 28px rgba(0,0,0,0.75);';
 
+    let activeIndTab = 'regular';
     const renderPopContent = () => {
+      const vipAllowed = isVipTrialAllowed();
+      const myInds = typeof window.__aluGetMyIndicators === 'function' ? window.__aluGetMyIndicators() : [];
+      const vipList = Array.isArray(window.VIP_INDICATOR_CATALOG) ? window.VIP_INDICATOR_CATALOG : VIP_INDICATOR_CATALOG;
+      const activeCustom = getCustomActiveList();
+
       pop.innerHTML = `
-        <div style="font-size:10px;font-weight:800;color:#38bdf8;padding-bottom:3px;border-bottom:1px solid #1e293b;">
-          + TAMBAH INDIKATOR KE CHART
-        </div>
-        <div style="display:flex;flex-direction:column;gap:4px;">
-          ${INDICATOR_CATALOG.map(cat => `
-            <button type="button" data-add-ind="${cat.type}" style="display:flex;align-items:center;justify-content:space-between;padding:7px 9px;border-radius:8px;border:1px solid #1e293b;background:#090d16;color:#f1f5f9;font-size:11px;font-weight:600;text-align:left;cursor:pointer;">
-              <span>${cat.name}</span>
-              <span style="color:#38bdf8;font-weight:900;font-size:13px;">+</span>
-            </button>
-          `).join('')}
+        <div style="display:flex;justify-content:space-between;align-items:center;padding-bottom:4px;border-bottom:1px solid #1e293b;">
+          <span style="font-size:10px;font-weight:800;color:#38bdf8;">+ PILIH INDIKATOR CHART-Z</span>
+          <button type="button" id="alu-indpop-close" style="background:none;border:none;color:#94a3b8;font-weight:700;cursor:pointer;">✕</button>
         </div>
 
+        <!-- 3 Kavling Tab: Regular | VIP | My Indicator -->
+        <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:4px;background:#090d16;padding:3px;border-radius:9px;border:1px solid #1e293b;">
+          <button type="button" data-ind-tab="regular" style="padding:5px 2px;border-radius:6px;border:none;font-size:9.5px;font-weight:800;cursor:pointer;background:${activeIndTab === 'regular' ? '#38bdf8' : 'transparent'};color:${activeIndTab === 'regular' ? '#090d16' : '#94a3b8'};">Regular</button>
+          <button type="button" data-ind-tab="vip" style="padding:5px 2px;border-radius:6px;border:none;font-size:9.5px;font-weight:800;cursor:pointer;background:${activeIndTab === 'vip' ? '#fbbf24' : 'transparent'};color:${activeIndTab === 'vip' ? '#090d16' : '#fbbf24'};">${vipAllowed ? '👑 VIP' : '🔒 VIP'}</button>
+          <button type="button" data-ind-tab="my" style="padding:5px 2px;border-radius:6px;border:none;font-size:9.5px;font-weight:800;cursor:pointer;background:${activeIndTab === 'my' ? '#a855f7' : 'transparent'};color:${activeIndTab === 'my' ? '#ffffff' : '#c084fc'};">✨ My Indi</button>
+        </div>
+
+        ${activeIndTab === 'regular' ? `
+          <div style="font-size:9px;color:#64748b;">Aktif selama masa akses berlaku.</div>
+          <div style="display:flex;flex-direction:column;gap:4px;">
+            ${INDICATOR_CATALOG.map(cat => `
+              <button type="button" data-add-ind="${cat.type}" style="display:flex;align-items:center;justify-content:space-between;padding:7px 9px;border-radius:8px;border:1px solid #1e293b;background:#090d16;color:#f1f5f9;font-size:11px;font-weight:600;text-align:left;cursor:pointer;">
+                <span>${cat.name}</span>
+                <span style="color:#38bdf8;font-weight:900;font-size:13px;">+</span>
+              </button>
+            `).join('')}
+          </div>
+        ` : activeIndTab === 'vip' ? `
+          <div style="display:flex;flex-direction:column;gap:6px;">
+            ${!vipAllowed ? `
+              <div style="padding:10px;border-radius:9px;background:rgba(239,68,68,0.12);border:1px solid rgba(239,68,68,0.4);color:#fca5a5;font-size:10px;line-height:1.45;">
+                🔒 <b>Akses Trial 10 Hari Habis</b><br>Indikator VIP hanya bisa dipakai selama 10 hari pertama masa Trial. Upgrade ke VIP untuk membuka kembali.
+              </div>
+            ` : `
+              <div style="padding:6px 8px;border-radius:8px;background:rgba(251,191,36,0.12);border:1px solid rgba(251,191,36,0.35);color:#fde68a;font-size:9.5px;">
+                👑 Kavling Indikator VIP ${String(window.__userStatus || '').toLowerCase() === 'trial' ? '(Trial Maks 10 Hari)' : '(Aktif)'}
+              </div>
+              ${vipList.length ? vipList.map(v => `
+                <div style="display:flex;align-items:center;gap:4px;">
+                  <button type="button" data-add-vip="${v.id}" style="flex:1;display:flex;align-items:center;justify-content:space-between;padding:7px 9px;border-radius:8px;border:1px solid ${v.active ? '#fbbf24' : '#334155'};background:#090d16;color:#fef3c7;font-size:10.5px;font-weight:700;text-align:left;cursor:pointer;min-width:0;">
+                    <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">👑 ${v.name}</span>
+                    <span style="color:#fbbf24;font-weight:900;font-size:12px;margin-left:6px;">${v.active ? '✓' : '+'}</span>
+                  </button>
+                  <button type="button" data-cfg-vip="${v.id}" title="Setting" style="padding:7px 8px;border-radius:8px;border:1px solid #334155;background:#0f172a;color:#38bdf8;font-size:11px;font-weight:700;cursor:pointer;">⚙</button>
+                </div>
+              `).join('') : `
+                <div style="padding:12px 8px;border-radius:8px;border:1px dashed #475569;background:#090d16;color:#94a3b8;font-size:10px;text-align:center;line-height:1.4;">
+                  Kavling VIP siap digunakan.<br>Indikator Pine Script VIP akan tampil di sini setelah ditambahkan.
+                </div>
+              `}
+            `}
+          </div>
+        ` : `
+          <div style="display:flex;flex-direction:column;gap:6px;">
+            <button type="button" id="alu-open-create-my-ind" style="width:100%;padding:8px 10px;border-radius:9px;border:1px solid ${vipAllowed ? '#a855f7' : '#7f1d1d'};background:${vipAllowed ? 'linear-gradient(90deg, rgba(168,85,247,0.28), rgba(56,189,248,0.22))' : 'rgba(69,10,10,0.45)'};color:${vipAllowed ? '#f3e8ff' : '#fca5a5'};font-size:11px;font-weight:800;cursor:pointer;display:flex;align-items:center;justify-content:center;gap:6px;">
+              <span>${vipAllowed ? '✨ Create My Indicator' : '🔒 Create My Indicator (Trial 10 Hari Habis)'}</span>
+            </button>
+            ${myInds.length ? myInds.map(mi => `
+              <div style="display:flex;align-items:center;justify-content:space-between;padding:6px 8px;border-radius:8px;border:1px solid ${mi.active ? '#a855f7' : '#1e293b'};background:#090d16;font-size:10.5px;">
+                <span style="color:${mi.active ? '#e9d5ff' : '#cbd5e1'};font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:145px;">${mi.name}</span>
+                <div style="display:flex;gap:4px;">
+                  <button type="button" data-toggle-my="${mi.id}" style="padding:3px 7px;border-radius:6px;border:none;background:${mi.active ? '#10b981' : '#1e293b'};color:${mi.active ? '#052e16' : '#38bdf8'};font-size:10px;font-weight:800;cursor:pointer;">${mi.active ? 'ON' : '+'}</button>
+                  <button type="button" data-del-my="${mi.id}" style="padding:3px 6px;border-radius:6px;border:none;background:#450a0a;color:#fca5a5;font-size:10px;font-weight:700;cursor:pointer;">✕</button>
+                </div>
+              </div>
+            `).join('') : '<div style="font-size:10px;color:#64748b;text-align:center;padding:8px;">Belum ada My Indicator. Klik tombol di atas untuk membuat.</div>'}
+          </div>
+        `}
+
         <div style="font-size:10px;font-weight:800;color:#94a3b8;padding-top:4px;border-top:1px solid #1e293b;">
-          TERPASANG (${st.activeIndicators.length})
+          TERPASANG (${st.activeIndicators.length + activeCustom.length})
         </div>
         <div style="display:flex;flex-direction:column;gap:4px;">
-          ${st.activeIndicators.length ? st.activeIndicators.map(ind => `
-            <div style="display:flex;align-items:center;justify-content:space-between;padding:5px 8px;border-radius:8px;background:#1e293b;font-size:10.5px;">
-              <span style="color:${ind.color || '#38bdf8'};font-weight:700;font-family:monospace;">${formatIndicatorTitle(ind)}</span>
-              <div style="display:flex;gap:4px;">
-                <button type="button" data-cfg-ind="${ind.uid}" style="padding:3px 7px;border-radius:6px;border:none;background:#0f172a;color:#38bdf8;font-size:10px;font-weight:700;">⚙</button>
-                <button type="button" data-del-ind="${ind.uid}" style="padding:3px 7px;border-radius:6px;border:none;background:#450a0a;color:#fca5a5;font-size:10px;font-weight:700;">✕</button>
+          ${(st.activeIndicators.length || activeCustom.length) ? `
+            ${st.activeIndicators.map(ind => `
+              <div style="display:flex;align-items:center;justify-content:space-between;padding:5px 8px;border-radius:8px;background:#1e293b;font-size:10.5px;">
+                <span style="color:${ind.color || '#38bdf8'};font-weight:700;font-family:monospace;">${formatIndicatorTitle(ind)}</span>
+                <div style="display:flex;gap:4px;">
+                  <button type="button" data-cfg-ind="${ind.uid}" style="padding:3px 7px;border-radius:6px;border:none;background:#0f172a;color:#38bdf8;font-size:10px;font-weight:700;">⚙</button>
+                  <button type="button" data-del-ind="${ind.uid}" style="padding:3px 7px;border-radius:6px;border:none;background:#450a0a;color:#fca5a5;font-size:10px;font-weight:700;">✕</button>
+                </div>
               </div>
-            </div>
-          `).join('') : '<div style="font-size:10px;color:#64748b;text-align:center;padding:6px;">Belum ada indikator aktif</div>'}
+            `).join('')}
+            ${activeCustom.map(ci => `
+              <div style="display:flex;align-items:center;justify-content:space-between;padding:5px 8px;border-radius:8px;background:${ci.isVip ? '#231c0d' : '#1e1b2e'};border:1px solid ${ci.isVip ? 'rgba(251,191,36,0.4)' : 'rgba(168,85,247,0.35)'};font-size:10.5px;">
+                <span style="color:${ci.isVip ? '#fde68a' : '#e9d5ff'};font-weight:700;font-family:monospace;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:135px;">${ci.isVip ? '👑' : '✨'} ${ci.name}</span>
+                <div style="display:flex;gap:4px;">
+                  ${ci.isVip ? `<button type="button" data-cfg-vip="${ci.id}" style="padding:3px 7px;border-radius:6px;border:none;background:#0f172a;color:#38bdf8;font-size:10px;font-weight:700;cursor:pointer;">⚙</button>` : ''}
+                  <button type="button" data-rem-custom="${ci.id}" data-is-vip="${ci.isVip ? '1' : '0'}" style="padding:3px 7px;border-radius:6px;border:none;background:#450a0a;color:#fca5a5;font-size:10px;font-weight:700;cursor:pointer;">✕</button>
+                </div>
+              </div>
+            `).join('')}
+          ` : '<div style="font-size:10px;color:#64748b;text-align:center;padding:6px;">Belum ada indikator aktif</div>'}
         </div>
       `;
 
+      const closeBtn = pop.querySelector('#alu-indpop-close');
+      if (closeBtn) closeBtn.onclick = () => closeAllPopovers();
+      pop.querySelectorAll('[data-ind-tab]').forEach(b => {
+        b.onclick = () => { activeIndTab = b.dataset.indTab; renderPopContent(); };
+      });
       pop.querySelectorAll('[data-add-ind]').forEach(btn => {
         btn.onclick = () => { addIndicatorInstance(btn.dataset.addInd); renderPopContent(); };
+      });
+      pop.querySelectorAll('[data-cfg-vip]').forEach(btn => {
+        btn.onclick = () => {
+          const vid = btn.dataset.cfgVip;
+          closeAllPopovers();
+          if (typeof window.__aluOpenVipSettingsModal === 'function') window.__aluOpenVipSettingsModal(vid);
+        };
+      });
+      pop.querySelectorAll('[data-add-vip]').forEach(btn => {
+        btn.onclick = () => {
+          if (typeof window.__aluToggleVipIndicator === 'function') {
+            window.__aluToggleVipIndicator(btn.dataset.addVip);
+            renderPopContent();
+          }
+        };
+      });
+      const createMyBtn = pop.querySelector('#alu-open-create-my-ind');
+      if (createMyBtn) {
+        createMyBtn.onclick = () => {
+          closeAllPopovers();
+          if (typeof window.__aluOpenCreateIndicatorModal === 'function') {
+            window.__aluOpenCreateIndicatorModal();
+          }
+        };
+      }
+      pop.querySelectorAll('[data-rem-custom]').forEach(btn => {
+        btn.onclick = () => {
+          if (btn.dataset.isVip === '1' && typeof window.__aluToggleVipIndicator === 'function') {
+            window.__aluToggleVipIndicator(btn.dataset.remCustom);
+          } else if (typeof window.__aluToggleMyIndicator === 'function') {
+            window.__aluToggleMyIndicator(btn.dataset.remCustom);
+          }
+          renderPopContent();
+          resizeCanvas();
+        };
+      });
+      pop.querySelectorAll('[data-toggle-my]').forEach(btn => {
+        btn.onclick = () => {
+          if (typeof window.__aluToggleMyIndicator === 'function') {
+            window.__aluToggleMyIndicator(btn.dataset.toggleMy);
+            renderPopContent();
+            resizeCanvas();
+          }
+        };
+      });
+      pop.querySelectorAll('[data-del-my]').forEach(btn => {
+        btn.onclick = () => {
+          if (typeof window.__aluDeleteMyIndicator === 'function') {
+            window.__aluDeleteMyIndicator(btn.dataset.delMy);
+            renderPopContent();
+            resizeCanvas();
+          }
+        };
       });
       pop.querySelectorAll('[data-cfg-ind]').forEach(btn => {
         btn.onclick = () => { const uid = btn.dataset.cfgInd; closeAllPopovers(); openIndicatorSettingsModal(uid); };
@@ -3628,6 +3805,7 @@
 
   window.__aluChartTab = {
     mount: mountChartTab,
+    redraw: () => { renderIndicatorLegend(); resizeCanvas(); },
     onShow() {
       mountChartTab();
       syncChartChromeState();
