@@ -1,154 +1,111 @@
-// chart-indicators-ai.js — Unified Indicator Grouping (+ fx / Indikator N) + Precision FXOpen Chart & Overlay
+// chart-indicators-ai.js — Create My Indicator (AI Agent + Image Upload + Pine Script Converter) & Custom Renderer
 (function () {
-  if (window.__CZ_INDICATORS_AI_INIT__) return;
-  window.__CZ_INDICATORS_AI_INIT__ = true;
+  if (window.__CZ_MY_INDICATOR_INIT__) return;
+  window.__CZ_MY_INDICATOR_INIT__ = true;
 
-  const MIDDLEWARE_URL = '/api/qwen-strategy';
-  const KEY_SMC_CFG = 'cz_builtin_smc_cfg_v1';
-  const KEY_SND_CFG = 'cz_builtin_snd_cfg_v1';
-  const KEY_SR_CFG = 'cz_builtin_autosr_cfg_v1';
-  const KEY_AI_SCRIPTS = 'cz_saved_ai_scripts_v1';
+  const STORAGE_KEY = 'cz_my_indicators_v1';
+  const VIP_STORAGE_KEY = 'cz_vip_indicators_v1';
+  let previewIndicator = null;
 
-  const DEFAULT_SMC_CFG = {
-    enabled: false,
-    fvgBull: true,
-    fvgBear: true,
-    hideMitigatedFvg: true,
-    obBull: true,
-    obBear: true,
-    bos: true,
-    choch: true,
-    eqh: true,
-    eql: true,
-    inducement: true,
-    premiumDiscount: true,
-    swingLen: 5
+  const VIP_SETTINGS_KEY = 'cz_vip_settings_v1';
+  const VIP_DEFS = [
+    { id: 'vip-lux-smc', name: 'Smart Money Concepts (BOS / CHoCH / OB)', vipType: 'lux_smc', isVip: true },
+    { id: 'vip-msnr-cisd', name: 'MSNR + CISD + FVG + TDO 11:00', vipType: 'msnr_cisd', isVip: true },
+    { id: 'vip-liq-idm', name: 'Liquidity & Inducements', vipType: 'liq_idm', isVip: true },
+    { id: 'vip-aplus-snd', name: 'A+ Supply & Demand (Refined)', vipType: 'aplus_snd', isVip: true },
+    { id: 'vip-alu-ribbon', name: 'Alu Algo Ribbon Strategy', vipType: 'alu_ribbon', isVip: true },
+  ];
+
+  const VIP_DEFAULTS = {
+    'vip-lux-smc': { swingLen: 50, internalLen: 5, showSwingStruct: true, showIntStruct: true, showSwingOB: true, showIntOB: true, showPD: true, bullColor: '#10b981', bearColor: '#ef4444' },
+    'vip-msnr-cisd': { pivotLen: 5, showMsnr: true, showCisd: true, showFvg: true, showTdo: true, tdoHour: 11 },
+    'vip-liq-idm': { liqPivotLen: 5, grabPivotLen: 3, showBslSsl: true, showGrabs: true, showIdm: true },
+    'vip-aplus-snd': { atrLen: 14, dispMult: 3.0, minVol: 1.5, emaFilter: 200, minRR: 2.0, slAtrMult: 1.0, entryOffset: 0, hideMitigated: true, showDash: true, showLevels: true },
+    'vip-alu-ribbon': { showRibbon: true, autoRibbon: true, manualStart: 20, manualStep: 5, showSignal: true, rrRatio: 1.5, tpSteps: 7, swingLookback: 5 },
   };
 
-  const DEFAULT_SND_CFG = {
-    enabled: false,
-    rbs: true,
-    sbr: true,
-    rbr: true,
-    dbd: true,
-    dbr: true,
-    rbd: true,
-    maxZones: 6
-  };
-
-  const DEFAULT_SR_CFG = {
-    enabled: false,
-    timeframe: 'AUTO',
-    maxLevels: 4,
-    pivotLen: 4
-  };
-
-  // =========================================================================
-  // 1. PASIF Y-AXIS TRACKER (MEMBACA SKALA HARGA ASLI DARI CANVAS CHART-Z)
-  // =========================================================================
-  const capturedAxisTicks = new Map();
-
-  (function hookNativeCanvasAxisReader() {
-    const origFillText = CanvasRenderingContext2D.prototype.fillText;
-    CanvasRenderingContext2D.prototype.fillText = function (text, x, y, ...rest) {
-      try {
-        const cvs = this.canvas;
-        if (cvs && cvs.id !== 'czBuiltInIndicatorsCanvas' && cvs.closest('#pane-chart')) {
-          const w = cvs.clientWidth || cvs.width;
-          if (x > w - 85) {
-            const num = Number(String(text || '').replace(/,/g, '').trim());
-            // Abaikan skala default kosong [0.17 - 0.89]
-            if (Number.isFinite(num) && num > 0 && !(num > 0.1 && num < 0.95)) {
-              let tickMap = capturedAxisTicks.get(cvs);
-              if (!tickMap) {
-                tickMap = new Map();
-                capturedAxisTicks.set(cvs, tickMap);
-              }
-              if (tickMap.size > 24) tickMap.clear();
-              tickMap.set(Math.round(y), num);
-            }
-          }
-        }
-      } catch (e) {}
-      return origFillText.call(this, text, x, y, ...rest);
-    };
-  })();
-
-  function hasValidNativePriceAxis(nativeCanvas) {
-    if (!nativeCanvas) return false;
-    const tickMap = capturedAxisTicks.get(nativeCanvas);
-    return Boolean(tickMap && tickMap.size >= 2);
-  }
-
-  function getNativeYMapper(nativeCanvas, fallbackTopP, fallbackBotP, h) {
-    const fallbackMapper = (price) => 34 + ((fallbackTopP - price) / Math.max(0.000001, fallbackTopP - fallbackBotP)) * (h - 54);
-    if (!hasValidNativePriceAxis(nativeCanvas)) return fallbackMapper;
-
-    const tickMap = capturedAxisTicks.get(nativeCanvas);
-    const pts = Array.from(tickMap.entries())
-      .map(([y, price]) => ({ y, price }))
-      .sort((a, b) => a.y - b.y);
-
-    const first = pts[0];
-    const last = pts[pts.length - 1];
-    if (Math.abs(last.y - first.y) < 30 || Math.abs(first.price - last.price) < 0.000001) {
-      return fallbackMapper;
-    }
-
-    const slope = (last.y - first.y) / (last.price - first.price);
-    return (price) => first.y + (price - first.price) * slope;
-  }
-
-  // =========================================================================
-  // 2. STORAGE & HELPERS
-  // =========================================================================
-  function loadJson(key, fallback) {
+  function getVipCfg(vipId) {
     try {
-      const val = JSON.parse(localStorage.getItem(key) || 'null');
-      return val && typeof val === 'object' ? Object.assign({}, fallback, val) : Object.assign({}, fallback);
+      const all = JSON.parse(localStorage.getItem(VIP_SETTINGS_KEY) || '{}');
+      return Object.assign({}, VIP_DEFAULTS[vipId] || {}, all[vipId] || {});
     } catch (e) {
-      return Object.assign({}, fallback);
+      return Object.assign({}, VIP_DEFAULTS[vipId] || {});
     }
   }
 
-  function saveJson(key, obj) {
-    localStorage.setItem(key, JSON.stringify(obj));
-    injectIntoNativeIndicatorPopup();
-    syncTopIndicatorBadgeCount();
-    redrawAllIndicators();
+  function saveVipCfg(vipId, cfg) {
+    try {
+      const all = JSON.parse(localStorage.getItem(VIP_SETTINGS_KEY) || '{}');
+      all[vipId] = cfg;
+      localStorage.setItem(VIP_SETTINGS_KEY, JSON.stringify(all));
+    } catch (e) {}
+    if (window.__aluChartTab && typeof window.__aluChartTab.redraw === 'function') {
+      window.__aluChartTab.redraw();
+    }
   }
 
-  function getSmcCfg() { return loadJson(KEY_SMC_CFG, DEFAULT_SMC_CFG); }
-  function getSndCfg() { return loadJson(KEY_SND_CFG, DEFAULT_SND_CFG); }
-  function getSrCfg()  { return loadJson(KEY_SR_CFG, DEFAULT_SR_CFG); }
-
-  function getSavedAiScripts() {
+  function loadVipActiveMap() {
     try {
-      const list = JSON.parse(localStorage.getItem(KEY_AI_SCRIPTS) || '[]');
-      return Array.isArray(list) ? list : [];
+      const o = JSON.parse(localStorage.getItem(VIP_STORAGE_KEY) || '{}');
+      return o && typeof o === 'object' ? o : {};
+    } catch (e) { return {}; }
+  }
+
+  function syncVipCatalog() {
+    const map = loadVipActiveMap();
+    window.VIP_INDICATOR_CATALOG = VIP_DEFS.map(v => Object.assign({}, v, { active: !!map[v.id] }));
+  }
+  syncVipCatalog();
+
+  window.__aluToggleVipIndicator = function (id) {
+    if (!isTrialAllowed()) {
+      alert('Akses Trial 10 Hari Habis. Upgrade ke VIP untuk memakai indikator VIP.');
+      return;
+    }
+    const map = loadVipActiveMap();
+    map[id] = !map[id];
+    try { localStorage.setItem(VIP_STORAGE_KEY, JSON.stringify(map)); } catch (e) {}
+    syncVipCatalog();
+    if (window.__aluChartTab && typeof window.__aluChartTab.redraw === 'function') {
+      window.__aluChartTab.redraw();
+    }
+  };
+  let pendingDraft = null;
+  let uploadedImageData = null;
+  let activeModalTab = 'ai'; // 'ai' | 'pine' | 'folder'
+
+  function getEmail() {
+    try {
+      return localStorage.getItem('alu_user_email') || '';
+    } catch (e) {
+      return '';
+    }
+  }
+
+  function loadMyIndicators() {
+    try {
+      const arr = JSON.parse(localStorage.getItem(STORAGE_KEY) || '[]');
+      return Array.isArray(arr) ? arr : [];
     } catch (e) {
       return [];
     }
   }
 
-  function saveAiScripts(list) {
-    localStorage.setItem(KEY_AI_SCRIPTS, JSON.stringify(list));
-    injectIntoNativeIndicatorPopup();
-    syncTopIndicatorBadgeCount();
-    renderSavedScriptsFolder();
-    redrawAllIndicators();
+  function saveMyIndicators(list) {
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(list));
+    } catch (e) {}
+    if (window.__aluChartTab && typeof window.__aluChartTab.redraw === 'function') {
+      window.__aluChartTab.redraw();
+    }
   }
 
-  function getCustomActiveCount() {
-    let count = 0;
-    if (getSmcCfg().enabled) count++;
-    if (getSndCfg().enabled) count++;
-    if (getSrCfg().enabled) count++;
-    count += getSavedAiScripts().filter((s) => s.active).length;
-    return count;
+  function isTrialAllowed() {
+    if (typeof window.__aluIsChartVipAllowed === 'function') return window.__aluIsChartVipAllowed();
+    return true;
   }
 
-  function escapeHtml(str) {
+  function esc(str) {
     return String(str || '')
       .replace(/&/g, '&amp;')
       .replace(/</g, '&lt;')
@@ -156,1529 +113,1255 @@
       .replace(/"/g, '&quot;');
   }
 
-  function makeScriptId() {
-    return 'SCR-' + Date.now().toString(36).toUpperCase().slice(-4) + '-' + Math.random().toString(36).toUpperCase().slice(2, 6);
+  // ---- Expose hooks for chart-tab-fix.js ----
+  window.__aluGetMyIndicators = loadMyIndicators;
+
+  window.__aluGetActiveCustomIndicators = function () {
+    const active = loadMyIndicators().filter((x) => x.active);
+    if (isTrialAllowed()) {
+      syncVipCatalog();
+      (window.VIP_INDICATOR_CATALOG || []).filter((v) => v.active).forEach((v) => active.push(v));
+    }
+    if (previewIndicator) active.push(previewIndicator);
+    return active;
+  };
+
+  window.__aluToggleMyIndicator = function (id) {
+    const list = loadMyIndicators();
+    const item = list.find((x) => x.id === id);
+    if (item) {
+      item.active = !item.active;
+      saveMyIndicators(list);
+    }
+  };
+
+  window.__aluDeleteMyIndicator = function (id) {
+    const list = loadMyIndicators().filter((x) => x.id !== id);
+    saveMyIndicators(list);
+  };
+
+  // ---- Math Engine for Custom Indicator Spec ----
+  function calcSMA(vals, p) {
+    const n = Math.max(1, Math.round(p || 20));
+    const out = new Array(vals.length).fill(null);
+    let sum = 0;
+    for (let i = 0; i < vals.length; i++) {
+      sum += vals[i];
+      if (i >= n) sum -= vals[i - n];
+      if (i >= n - 1) out[i] = sum / n;
+    }
+    return out;
   }
 
-  function formatPriceByPair(pair, val) {
-    if (!Number.isFinite(val)) return '--.--';
-    const p = String(pair || '').toUpperCase();
-    if (p.includes('XAU')) return String(Math.round(val));
-    if (p.includes('BTC')) return val.toFixed(1);
-    if (p.includes('JPY') || p.includes('XAG') || p.includes('ETH')) return val.toFixed(2);
-    return val.toFixed(5);
+  function calcEMA(vals, p) {
+    const n = Math.max(1, Math.round(p || 20));
+    const out = new Array(vals.length).fill(null);
+    if (vals.length < n) return out;
+    let sum = 0;
+    for (let i = 0; i < n; i++) sum += vals[i];
+    let prev = sum / n;
+    out[n - 1] = prev;
+    const k = 2 / (n + 1);
+    for (let i = n; i < vals.length; i++) {
+      prev = vals[i] * k + prev * (1 - k);
+      out[i] = prev;
+    }
+    return out;
   }
 
-  // =========================================================================
-  // 3. BACA PAIR, TIMEFRAME, & DATA CANDLE ASLI FXOPEN
-  // =========================================================================
-  function getActiveChartPairAndTf() {
-    const paneChart = document.getElementById('pane-chart');
-    let pair = 'XAUUSD';
-    let tfMin = 15;
+  function calcWMA(vals, p) {
+    const n = Math.max(1, Math.round(p || 20));
+    const out = new Array(vals.length).fill(null);
+    const den = (n * (n + 1)) / 2;
+    for (let i = n - 1; i < vals.length; i++) {
+      let s = 0;
+      for (let j = 0; j < n; j++) s += vals[i - j] * (n - j);
+      out[i] = s / den;
+    }
+    return out;
+  }
 
-    if (paneChart) {
-      const headerBtns = paneChart.querySelectorAll('button, select');
-      headerBtns.forEach((el) => {
-        const txt = (el.value || el.textContent || '').toUpperCase().trim();
-        const pairMatch = txt.match(/\b(XAUUSD|BTCUSD|ETHUSD|GBPJPY|USDJPY|EURUSD|XAGUSD|GBPUSD)\b/);
-        if (pairMatch) pair = pairMatch[1];
+  function calcRSI(closes, p) {
+    const n = Math.max(2, Math.round(p || 14));
+    const out = new Array(closes.length).fill(null);
+    if (closes.length <= n) return out;
+    let gSum = 0, lSum = 0;
+    for (let i = 1; i <= n; i++) {
+      const d = closes[i] - closes[i - 1];
+      if (d >= 0) gSum += d;
+      else lSum -= d;
+    }
+    let ag = gSum / n, al = lSum / n;
+    out[n] = al === 0 ? 100 : 100 - 100 / (1 + ag / al);
+    for (let i = n + 1; i < closes.length; i++) {
+      const d = closes[i] - closes[i - 1];
+      ag = (ag * (n - 1) + (d > 0 ? d : 0)) / n;
+      al = (al * (n - 1) + (d < 0 ? -d : 0)) / n;
+      out[i] = al === 0 ? 100 : 100 - 100 / (1 + ag / al);
+    }
+    return out;
+  }
 
-        if (/^(M1|1M)$/.test(txt)) tfMin = 1;
-        else if (/^(M5|5M)$/.test(txt)) tfMin = 5;
-        else if (/^(M15|15M)$/.test(txt)) tfMin = 15;
-        else if (/^(M30|30M)$/.test(txt)) tfMin = 30;
-        else if (/^(H1|1H)$/.test(txt)) tfMin = 60;
-        else if (/^(H4|4H)$/.test(txt)) tfMin = 240;
-        else if (/^(D1|1D)$/.test(txt)) tfMin = 1440;
+  function calcStoch(bars, kp) {
+    const n = Math.max(2, Math.round(kp || 14));
+    const raw = new Array(bars.length).fill(50);
+    for (let i = 0; i < bars.length; i++) {
+      const s = Math.max(0, i - n + 1);
+      let hh = -Infinity, ll = Infinity;
+      for (let j = s; j <= i; j++) {
+        if (bars[j].h > hh) hh = bars[j].h;
+        if (bars[j].l < ll) ll = bars[j].l;
+      }
+      raw[i] = hh === ll ? 50 : ((bars[i].c - ll) / (hh - ll)) * 100;
+    }
+    const kLine = calcSMA(raw, 3);
+    const dLine = calcSMA(kLine.map((v) => v ?? 50), 3);
+    return { kLine, dLine };
+  }
+
+  function calcMACD(closes) {
+    const f = calcEMA(closes, 12);
+    const s = calcEMA(closes, 26);
+    const m = closes.map((_, i) => (f[i] != null && s[i] != null ? f[i] - s[i] : null));
+    const sig = calcEMA(m.map((v) => v ?? 0), 9);
+    return { macdLine: m, sigLine: m.map((v, i) => (v != null ? sig[i] : null)) };
+  }
+
+  function computeLineSeries(bars, lineCfg) {
+    const closes = bars.map((b) => b.c);
+    const t = String(lineCfg.type || 'EMA').toUpperCase();
+    const p = Number(lineCfg.period) || 20;
+    const mult = Number(lineCfg.mult) || 2;
+
+    if (t === 'SMA') return calcSMA(closes, p);
+    if (t === 'WMA') return calcWMA(closes, p);
+    if (t === 'EMA') return calcEMA(closes, p);
+    if (t === 'VWAP') {
+      let cpv = 0, cv = 0, lastD = -1;
+      return bars.map((b) => {
+        const d = Math.floor((b.t || 0) / 86400000);
+        if (d !== lastD) { cpv = 0; cv = 0; lastD = d; }
+        const tp = (b.h + b.l + b.c) / 3;
+        const v = Math.max(1, b.v || 1);
+        cpv += tp * v; cv += v;
+        return cpv / cv;
       });
     }
-    return { pair, tfMin };
-  }
-
-  function normalizeCandleObj(c) {
-    if (!c) return null;
-    const open = Number(c.open ?? c.o);
-    const high = Number(c.high ?? c.h);
-    const low = Number(c.low ?? c.l);
-    const close = Number(c.close ?? c.c);
-    if (![open, high, low, close].every((v) => Number.isFinite(v) && v > 0)) return null;
-    return { open, high, low, close, time: c.time || c.t || 0 };
-  }
-
-  function resampleBars(bars, targetTfMin) {
-    if (!Array.isArray(bars) || bars.length === 0) return [];
-    if (targetTfMin <= 1) return bars;
-    const bucketMs = targetTfMin * 60000;
-    const grouped = new Map();
-    bars.forEach((b) => {
-      const t = Number(b.time || 0);
-      const key = t > 0 ? Math.floor(t / bucketMs) * bucketMs : 0;
-      if (!key) return;
-      const ex = grouped.get(key);
-      if (!ex) {
-        grouped.set(key, { time: key, open: b.open, high: b.high, low: b.low, close: b.close });
-      } else {
-        ex.high = Math.max(ex.high, b.high);
-        ex.low = Math.min(ex.low, b.low);
-        ex.close = b.close;
-      }
-    });
-    const out = Array.from(grouped.values());
-    return out.length >= 6 ? out : bars;
-  }
-
-  function getRealCandlesForPair(pair, targetTfMin = 15, limit = 80) {
-    const cleanPair = String(pair || 'XAUUSD').toUpperCase().replace(/[^A-Z0-9]/g, '');
-    const store = window.candles || {};
-    const raw = Array.isArray(store[cleanPair]) ? store[cleanPair].map(normalizeCandleObj).filter(Boolean) : [];
-    if (raw.length === 0) return [];
-    const resampled = targetTfMin > 1 ? resampleBars(raw, targetTfMin) : raw;
-    return resampled.slice(-limit);
-  }
-
-  // =========================================================================
-  // 4. ENGINE INDIKATOR: SMC, SUPPLY & DEMAND, AUTO S&R
-  // =========================================================================
-  function computeSmcAnalysis(bars, cfg) {
-    const n = bars.length;
-    const len = Math.max(2, Math.min(15, Number(cfg.swingLen) || 5));
-    const result = { fvgs: [], obs: [], structures: [], eqLevels: [], inducements: [], dealingRange: null };
-    if (n < len * 2 + 3) return result;
-
-    const swingHighs = [];
-    const swingLows = [];
-    for (let i = len; i < n - len; i++) {
-      let isHigh = true;
-      let isLow = true;
-      for (let j = i - len; j <= i + len; j++) {
-        if (j === i) continue;
-        if (bars[j].high >= bars[i].high) isHigh = false;
-        if (bars[j].low <= bars[i].low) isLow = false;
-      }
-      if (isHigh) swingHighs.push({ idx: i, price: bars[i].high });
-      if (isLow) swingLows.push({ idx: i, price: bars[i].low });
+    if (t === 'BB_BASIS' || t === 'BB_UPPER' || t === 'BB_LOWER') {
+      const basis = calcSMA(closes, p);
+      if (t === 'BB_BASIS') return basis;
+      return basis.map((m, i) => {
+        if (m == null) return null;
+        let sq = 0;
+        for (let j = 0; j < p; j++) { const d = closes[i - j] - m; sq += d * d; }
+        const sd = Math.sqrt(sq / p);
+        return t === 'BB_UPPER' ? m + mult * sd : m - mult * sd;
+      });
     }
-
-    let trend = 0;
-    let lastSH = swingHighs[0] || null;
-    let lastSL = swingLows[0] || null;
-    const events = [
-      ...swingHighs.map((s) => ({ type: 'SH', idx: s.idx, price: s.price })),
-      ...swingLows.map((s) => ({ type: 'SL', idx: s.idx, price: s.price }))
-    ].sort((a, b) => a.idx - b.idx);
-
-    events.forEach((ev) => {
-      if (ev.type === 'SH') {
-        if (lastSH && ev.price > lastSH.price) {
-          let breakIdx = ev.idx;
-          for (let k = lastSH.idx + 1; k <= ev.idx; k++) if (bars[k].close > lastSH.price) { breakIdx = k; break; }
-          result.structures.push({ kind: trend === -1 ? 'CHoCH' : 'BOS', dir: 'BULL', fromIdx: lastSH.idx, toIdx: breakIdx, price: lastSH.price });
-          trend = 1;
+    if (t === 'DONCHIAN_HI' || t === 'DONCHIAN_LO') {
+      return bars.map((_, i) => {
+        if (i < p - 1) return null;
+        let val = t === 'DONCHIAN_HI' ? -Infinity : Infinity;
+        for (let j = i - p + 1; j <= i; j++) {
+          val = t === 'DONCHIAN_HI' ? Math.max(val, bars[j].h) : Math.min(val, bars[j].l);
         }
-        lastSH = ev;
-      } else {
-        if (lastSL && ev.price < lastSL.price) {
-          let breakIdx = ev.idx;
-          for (let k = lastSL.idx + 1; k <= ev.idx; k++) if (bars[k].close < lastSL.price) { breakIdx = k; break; }
-          result.structures.push({ kind: trend === 1 ? 'CHoCH' : 'BOS', dir: 'BEAR', fromIdx: lastSL.idx, toIdx: breakIdx, price: lastSL.price });
-          trend = -1;
-        }
-        lastSL = ev;
-      }
-    });
-
-    const avgRange = bars.slice(-30).reduce((acc, b) => acc + (b.high - b.low), 0) / Math.min(30, n);
-    const eqTol = avgRange * 0.25;
-    for (let i = 1; i < swingHighs.length; i++) {
-      if (Math.abs(swingHighs[i - 1].price - swingHighs[i].price) <= eqTol) {
-        result.eqLevels.push({ kind: 'EQH', fromIdx: swingHighs[i - 1].idx, toIdx: swingHighs[i].idx, price: Math.max(swingHighs[i - 1].price, swingHighs[i].price) });
-      }
+        return val;
+      });
     }
-    for (let i = 1; i < swingLows.length; i++) {
-      if (Math.abs(swingLows[i - 1].price - swingLows[i].price) <= eqTol) {
-        result.eqLevels.push({ kind: 'EQL', fromIdx: swingLows[i - 1].idx, toIdx: swingLows[i].idx, price: Math.min(swingLows[i - 1].price, swingLows[i].price) });
-      }
+    if (t === 'RSI') return calcRSI(closes, p);
+    if (t === 'STOCH_K') return calcStoch(bars, p).kLine;
+    if (t === 'STOCH_D') return calcStoch(bars, p).dLine;
+    if (t === 'MACD_LINE') return calcMACD(closes).macdLine;
+    if (t === 'MACD_SIG') return calcMACD(closes).sigLine;
+    if (t === 'MOM') return closes.map((c, i) => (i >= p ? c - closes[i - p] : null));
+    if (t === 'ATR') {
+      const tr = bars.map((b, i) => i === 0 ? b.h - b.l : Math.max(b.h - b.l, Math.abs(b.h - bars[i - 1].c), Math.abs(b.l - bars[i - 1].c)));
+      return calcEMA(tr, p);
     }
-
-    if (swingHighs.length >= 2) result.inducements.push({ dir: 'BEAR', idx: swingHighs[swingHighs.length - 2].idx, price: swingHighs[swingHighs.length - 2].price });
-    if (swingLows.length >= 2) result.inducements.push({ dir: 'BULL', idx: swingLows[swingLows.length - 2].idx, price: swingLows[swingLows.length - 2].price });
-
-    for (let i = 2; i < n; i++) {
-      if (bars[i].low > bars[i - 2].high) {
-        let mitigated = false;
-        for (let k = i + 1; k < n; k++) if (bars[k].low <= bars[i - 2].high) { mitigated = true; break; }
-        if (!cfg.hideMitigatedFvg || !mitigated) result.fvgs.push({ dir: 'BULL', idx: i - 1, top: bars[i].low, bot: bars[i - 2].high });
-      }
-      if (bars[i].high < bars[i - 2].low) {
-        let mitigated = false;
-        for (let k = i + 1; k < n; k++) if (bars[k].high >= bars[i - 2].low) { mitigated = true; break; }
-        if (!cfg.hideMitigatedFvg || !mitigated) result.fvgs.push({ dir: 'BEAR', idx: i - 1, top: bars[i - 2].low, bot: bars[i].high });
-      }
-    }
-
-    for (let i = 2; i < n - 1; i++) {
-      const bodyCur = Math.abs(bars[i].close - bars[i].open);
-      const bodyNext = Math.abs(bars[i + 1].close - bars[i + 1].open);
-      if (bars[i].close < bars[i].open && bars[i + 1].close > bars[i + 1].open && bodyNext > bodyCur * 1.35 && bars[i + 1].close > bars[i].high) {
-        result.obs.push({ dir: 'BULL', idx: i, top: bars[i].high, bot: bars[i].low });
-      }
-      if (bars[i].close > bars[i].open && bars[i + 1].close < bars[i + 1].open && bodyNext > bodyCur * 1.35 && bars[i + 1].close < bars[i].low) {
-        result.obs.push({ dir: 'BEAR', idx: i, top: bars[i].high, bot: bars[i].low });
-      }
-    }
-
-    const rangeBars = bars.slice(-60);
-    const rangeHigh = Math.max(...rangeBars.map((b) => b.high));
-    const rangeLow = Math.min(...rangeBars.map((b) => b.low));
-    result.dealingRange = { startIdx: Math.max(0, n - 60), high: rangeHigh, low: rangeLow, eq: (rangeHigh + rangeLow) / 2 };
-    return result;
+    return calcEMA(closes, p);
   }
 
-  function computeSupplyDemandZones(bars, cfg) {
-    const n = bars.length;
-    if (n < 8) return [];
-    const avgBody = bars.slice(-40).reduce((acc, b) => acc + Math.abs(b.close - b.open), 0) / Math.min(40, n);
-    const zones = [];
+  function applyDash(ctx, style) {
+    if (style === 'dashed') ctx.setLineDash([6, 4]);
+    else if (style === 'dotted') ctx.setLineDash([2, 3]);
+    else ctx.setLineDash([]);
+  }
 
-    for (let i = 2; i < n - 2; i++) {
-      const inMove = bars[i - 1].close - bars[i - 1].open;
-      const outMove = bars[i + 1].close - bars[i + 1].open;
-      const base = bars[i];
-      const baseBody = Math.abs(base.close - base.open);
-      const baseRange = Math.max(0.00001, base.high - base.low);
+  function drawSignals(ctx, bars, vr, seriesMap, signals, xFn, yFn, isSub) {
+    if (!Array.isArray(signals) || !signals.length) return;
+    for (const sig of signals) {
+      const arrA = sig.a === 'close' ? bars.map((b) => b.c) : seriesMap[sig.a];
+      const numB = Number(sig.b);
+      const arrB = Number.isFinite(numB) && sig.b !== '' ? bars.map(() => numB) : (sig.b === 'close' ? bars.map((b) => b.c) : seriesMap[sig.b]);
+      if (!arrA || !arrB) continue;
 
-      if ((baseBody <= baseRange * 0.6 || baseBody <= avgBody * 0.95) && Math.abs(inMove) >= avgBody * 0.8 && Math.abs(outMove) >= avgBody * 1.1) {
-        if (inMove > 0 && outMove < 0 && cfg.rbd) zones.push({ side: 'SUPPLY', pattern: 'RBD', idx: i, top: Math.max(base.high, bars[i + 1].open), bot: Math.min(base.low, base.close) });
-        else if (inMove < 0 && outMove < 0 && cfg.dbd) zones.push({ side: 'SUPPLY', pattern: 'DBD', idx: i, top: base.high, bot: Math.min(base.open, base.close) });
-        else if (inMove < 0 && outMove > 0 && cfg.dbr) zones.push({ side: 'DEMAND', pattern: 'DBR', idx: i, top: Math.max(base.open, base.close), bot: Math.min(base.low, bars[i + 1].open) });
-        else if (inMove > 0 && outMove > 0 && cfg.rbr) zones.push({ side: 'DEMAND', pattern: 'RBR', idx: i, top: Math.max(base.open, base.close), bot: base.low });
+      for (let i = Math.max(1, vr.startIdx); i <= vr.endIdx; i++) {
+        const a0 = arrA[i - 1], a1 = arrA[i];
+        const b0 = arrB[i - 1], b1 = arrB[i];
+        if (a0 == null || a1 == null || b0 == null || b1 == null) continue;
+        let hit = false;
+        if (sig.cond === 'CROSS_OVER') hit = a0 <= b0 && a1 > b1;
+        else if (sig.cond === 'CROSS_UNDER') hit = a0 >= b0 && a1 < b1;
+        else if (sig.cond === 'ABOVE') hit = a1 > b1 && a0 <= b0;
+        else if (sig.cond === 'BELOW') hit = a1 < b1 && a0 >= b0;
+        if (!hit) continue;
+
+        const x = xFn(i);
+        const y = isSub ? yFn(a1) : (sig.shape === 'up' ? yFn(bars[i].l) + 12 : yFn(bars[i].h) - 6);
+        ctx.fillStyle = sig.color || (sig.shape === 'up' ? '#10b981' : '#ef4444');
+        ctx.font = 'bold 8.5px monospace';
+        ctx.fillText((sig.shape === 'up' ? '▲ ' : '▼ ') + (sig.label || ''), x - 12, y);
       }
     }
+  }
 
-    const swingLen = 4;
-    for (let i = swingLen; i < n - swingLen - 3; i++) {
-      let isH = true;
-      let isL = true;
-      for (let j = i - swingLen; j <= i + swingLen; j++) {
-        if (j === i) continue;
-        if (bars[j].high >= bars[i].high) isH = false;
-        if (bars[j].low <= bars[i].low) isL = false;
+  function vipAtr(bars, len) {
+    if (bars.length < 2) return 0;
+    let sum = 0, cnt = 0;
+    const start = Math.max(1, bars.length - len);
+    for (let i = start; i < bars.length; i++) {
+      const tr = Math.max(bars[i].h - bars[i].l, Math.abs(bars[i].h - bars[i - 1].c), Math.abs(bars[i].l - bars[i - 1].c));
+      sum += tr; cnt++;
+    }
+    return cnt ? sum / cnt : 0;
+  }
+
+  function vipPivotHigh(bars, idx, l, r, key) {
+    if (idx - l < 0 || idx + r >= bars.length) return null;
+    const v = bars[idx][key];
+    for (let j = idx - l; j <= idx + r; j++) {
+      if (j !== idx && bars[j][key] >= v) return null;
+    }
+    return v;
+  }
+
+  function vipPivotLow(bars, idx, l, r, key) {
+    if (idx - l < 0 || idx + r >= bars.length) return null;
+    const v = bars[idx][key];
+    for (let j = idx - l; j <= idx + r; j++) {
+      if (j !== idx && bars[j][key] <= v) return null;
+    }
+    return v;
+  }
+
+  function renderVipIndicator(ctx, vipType, bars, vr, helpers) {
+    const n = bars.length;
+    if (n < 15) return;
+    const { w, indexToX, priceToY, fmtPrice } = helpers;
+    const atr200 = vipAtr(bars, Math.min(200, n - 1));
+    const atr14 = vipAtr(bars, 14) || atr200;
+
+    if (vipType === 'lux_smc') {
+      const pHigh = bars.map(c => (atr200 > 0 && (c.h - c.l) >= 2 * atr200) ? c.l : c.h);
+      const pLow  = bars.map(c => (atr200 > 0 && (c.h - c.l) >= 2 * atr200) ? c.h : c.l);
+      const runLux = (size) => {
+        let leg = 0, trend = 0, lastHigh = null, lastLow = null;
+        let trailHigh = -Infinity, trailLow = Infinity;
+        const events = [], bullOBs = [], bearOBs = [];
+        for (let i = size; i < n; i++) {
+          const idx = i - size;
+          let isH = true, isL = true;
+          for (let j = i - size + 1; j <= i; j++) {
+            if (bars[j].h >= bars[idx].h) isH = false;
+            if (bars[j].l <= bars[idx].l) isL = false;
+          }
+          if (isH && leg !== 0) { leg = 0; lastHigh = { p: bars[idx].h, i: idx, crossed: false }; if (lastHigh.p > trailHigh) trailHigh = lastHigh.p; }
+          if (isL && leg !== 1) { leg = 1; lastLow = { p: bars[idx].l, i: idx, crossed: false }; if (lastLow.p < trailLow) trailLow = lastLow.p; }
+          const c = bars[i];
+          if (c.h > trailHigh) trailHigh = c.h;
+          if (c.l < trailLow) trailLow = c.l;
+          if (lastHigh && !lastHigh.crossed && c.c > lastHigh.p) {
+            lastHigh.crossed = true;
+            const tag = trend === -1 ? 'CHoCH' : 'BOS';
+            trend = 1;
+            events.push({ type: tag, dir: 1, level: lastHigh.p, fromI: lastHigh.i, toI: i });
+            let minIdx = lastHigh.i;
+            for (let k = lastHigh.i; k <= i; k++) if (pLow[k] < pLow[minIdx]) minIdx = k;
+            bullOBs.push({ lo: pLow[minIdx], hi: pHigh[minIdx], i: minIdx });
+            trailHigh = c.h;
+          }
+          if (lastLow && !lastLow.crossed && c.c < lastLow.p) {
+            lastLow.crossed = true;
+            const tag = trend === 1 ? 'CHoCH' : 'BOS';
+            trend = -1;
+            events.push({ type: tag, dir: -1, level: lastLow.p, fromI: lastLow.i, toI: i });
+            let maxIdx = lastLow.i;
+            for (let k = lastLow.i; k <= i; k++) if (pHigh[k] > pHigh[maxIdx]) maxIdx = k;
+            bearOBs.push({ lo: pLow[maxIdx], hi: pHigh[maxIdx], i: maxIdx });
+            trailLow = c.l;
+          }
+        }
+        const fBull = bullOBs.filter(ob => !bars.slice(ob.i + 1).some(r => r.l < ob.lo)).slice(-4);
+        const fBear = bearOBs.filter(ob => !bars.slice(ob.i + 1).some(r => r.h > ob.hi)).slice(-4);
+        return { events, fBull, fBear, trailHigh, trailLow };
+      };
+      const cfg = getVipCfg('vip-lux-smc');
+      const sw = runLux(Math.min(Number(cfg.swingLen) || 50, Math.max(10, Math.floor(n / 4))));
+      const intl = runLux(Math.max(2, Number(cfg.internalLen) || 5));
+
+      // Premium / Equilibrium / Discount
+      if (cfg.showPD !== false && Number.isFinite(sw.trailHigh) && Number.isFinite(sw.trailLow) && sw.trailHigh > sw.trailLow) {
+        const yH = priceToY(sw.trailHigh), yL = priceToY(sw.trailLow), yEq = priceToY((sw.trailHigh + sw.trailLow) / 2);
+        const x0 = Math.max(0, indexToX(Math.max(0, n - 80)));
+        ctx.save();
+        ctx.fillStyle = 'rgba(239,68,68,0.05)'; ctx.fillRect(x0, yH, w - x0, Math.max(2, yEq - yH));
+        ctx.fillStyle = 'rgba(16,185,129,0.05)'; ctx.fillRect(x0, yEq, w - x0, Math.max(2, yL - yEq));
+        ctx.strokeStyle = 'rgba(251,191,36,0.55)'; ctx.setLineDash([5, 4]);
+        ctx.beginPath(); ctx.moveTo(x0, yEq); ctx.lineTo(w, yEq); ctx.stroke();
+        ctx.fillStyle = '#fbbf24'; ctx.font = 'bold 8px monospace'; ctx.fillText('EQ 50%', x0 + 4, yEq - 3);
+        ctx.restore();
       }
-      if (isH && cfg.rbs) {
-        const res = bars[i].high;
-        for (let k = i + 2; k < n - 1; k++) {
-          if (bars[k].close > res && bars[k - 1].close <= res) {
-            zones.push({ side: 'DEMAND', pattern: 'RBS', idx: k, top: res + avgBody * 0.25, bot: res - avgBody * 0.35 });
+      // Fresh OBs
+      const drawOBs = (arr, isBull, prefix) => {
+        arr.forEach(ob => {
+          const x1 = indexToX(ob.i), y1 = priceToY(ob.hi), y2 = priceToY(ob.lo);
+          if (x1 > w) return;
+          ctx.save();
+          ctx.fillStyle = isBull ? 'rgba(16,185,129,0.16)' : 'rgba(239,68,68,0.16)';
+          ctx.strokeStyle = isBull ? 'rgba(52,211,153,0.65)' : 'rgba(248,113,113,0.65)';
+          ctx.fillRect(x1, y1, w - x1, Math.max(4, y2 - y1));
+          ctx.strokeRect(x1, y1, w - x1, Math.max(4, y2 - y1));
+          ctx.fillStyle = isBull ? '#6ee7b7' : '#fca5a5';
+          ctx.font = 'bold 8px monospace';
+          ctx.fillText(prefix, Math.max(4, x1 + 4), y1 + 9);
+          ctx.restore();
+        });
+      };
+      if (cfg.showIntOB !== false) { drawOBs(intl.fBull, true, 'iOB+'); drawOBs(intl.fBear, false, 'iOB-'); }
+      if (cfg.showSwingOB !== false) { drawOBs(sw.fBull, true, 'sOB+'); drawOBs(sw.fBear, false, 'sOB-'); }
+
+      // BOS / CHoCH
+      const evList = [
+        ...(cfg.showIntStruct !== false ? intl.events.slice(-6) : []),
+        ...(cfg.showSwingStruct !== false ? sw.events.slice(-4) : [])
+      ];
+      evList.forEach(ev => {
+        const x1 = indexToX(ev.fromI), x2 = indexToX(ev.toI), y = priceToY(ev.level);
+        if (x2 < 0 || x1 > w) return;
+        ctx.save();
+        ctx.strokeStyle = ev.dir === 1 ? '#34d399' : '#f87171';
+        if (ev.type === 'BOS') ctx.setLineDash([4, 3]);
+        ctx.beginPath(); ctx.moveTo(x1, y); ctx.lineTo(x2, y); ctx.stroke();
+        ctx.fillStyle = ev.dir === 1 ? '#34d399' : '#f87171';
+        ctx.font = 'bold 8px monospace';
+        ctx.fillText(ev.type, (x1 + x2) / 2 - 10, ev.dir === 1 ? y - 3 : y + 9);
+        ctx.restore();
+      });
+    } else if (vipType === 'msnr_cisd') {
+      const cfg = getVipCfg('vip-msnr-cisd');
+      const pLen = Math.max(2, Number(cfg.pivotLen) || 5);
+      // 1. MSNR A/V Shape
+      let lastA = null, lastV = null;
+      const mA = [], mV = [];
+      if (cfg.showMsnr !== false) {
+        for (let idx = pLen; idx < n - pLen; idx++) {
+          const a = vipPivotHigh(bars, idx, pLen, pLen, 'c');
+        if (a !== null) {
+          const broken = bars.slice(idx + 1).some(r => r.c > a);
+          const tag = lastA === null ? 'H' : (a > lastA ? 'HH' : 'LH');
+          lastA = a;
+          if (!broken) mA.push({ price: a, tag, i: idx });
+        }
+          const v = vipPivotLow(bars, idx, pLen, pLen, 'c');
+          if (v !== null) {
+            const broken = bars.slice(idx + 1).some(r => r.c < v);
+            const tag = lastV === null ? 'L' : (v > lastV ? 'HL' : 'LL');
+            lastV = v;
+            if (!broken) mV.push({ price: v, tag, i: idx });
+          }
+        }
+      }
+      mA.slice(-4).forEach(m => {
+        const x1 = indexToX(m.i), y = priceToY(m.price);
+        ctx.save(); ctx.strokeStyle = '#f87171'; ctx.setLineDash([3, 3]);
+        ctx.beginPath(); ctx.moveTo(x1, y); ctx.lineTo(w, y); ctx.stroke();
+        ctx.fillStyle = '#fca5a5'; ctx.font = 'bold 8px monospace'; ctx.fillText(`A:${m.tag}`, w - 42, y - 3); ctx.restore();
+      });
+      mV.slice(-4).forEach(m => {
+        const x1 = indexToX(m.i), y = priceToY(m.price);
+        ctx.save(); ctx.strokeStyle = '#34d399'; ctx.setLineDash([3, 3]);
+        ctx.beginPath(); ctx.moveTo(x1, y); ctx.lineTo(w, y); ctx.stroke();
+        ctx.fillStyle = '#6ee7b7'; ctx.font = 'bold 8px monospace'; ctx.fillText(`V:${m.tag}`, w - 42, y + 9); ctx.restore();
+      });
+
+      // 2. CISD (+CISD / -CISD)
+      let curTop = 0, curBot = 0, isBullPB = false, isBearPB = false, potTop = null, potBot = null, bullBrkIdx = 0, bearBrkIdx = 0;
+      let plusCisd = null, minusCisd = null;
+      for (let i = 1; i < n; i++) {
+        if (bars[i - 1].c > bars[i - 1].o && !isBearPB) { isBearPB = true; potTop = bars[i - 1].o; bullBrkIdx = i - 1; }
+        if (bars[i - 1].c < bars[i - 1].o && !isBullPB) { isBullPB = true; potBot = bars[i - 1].o; bearBrkIdx = i - 1; }
+        if (isBullPB && (bars[i].o < potBot || (bars[i].c < bars[i].o && bars[i].o > potBot))) { potBot = bars[i].o; bearBrkIdx = i; }
+        if (isBearPB && (bars[i].o > potTop || (bars[i].c > bars[i].o && bars[i].o < potTop))) { potTop = bars[i].o; bullBrkIdx = i; }
+        if (bars[i].l < curBot) { curBot = bars[i].l; if (isBearPB && potTop !== null) { isBearPB = false; plusCisd = { level: potTop, i, completed: false }; } }
+        if (bars[i].h > curTop) { curTop = bars[i].h; if (isBullPB && potBot !== null) { isBullPB = false; minusCisd = { level: potBot, i, completed: false }; } }
+        if (plusCisd && !plusCisd.completed && i > plusCisd.i && bars[i].c > plusCisd.level) plusCisd.completed = true;
+        if (minusCisd && !minusCisd.completed && i > minusCisd.i && bars[i].c < minusCisd.level) minusCisd.completed = true;
+      }
+      if (cfg.showCisd !== false && plusCisd) {
+        const x1 = indexToX(plusCisd.i), y = priceToY(plusCisd.level);
+        ctx.save(); ctx.strokeStyle = '#38bdf8'; if (!plusCisd.completed) ctx.setLineDash([4, 3]);
+        ctx.beginPath(); ctx.moveTo(x1, y); ctx.lineTo(w, y); ctx.stroke();
+        ctx.fillStyle = '#38bdf8'; ctx.font = 'bold 8.5px monospace'; ctx.fillText('+CISD', x1 + 4, y - 3); ctx.restore();
+      }
+      if (cfg.showCisd !== false && minusCisd) {
+        const x1 = indexToX(minusCisd.i), y = priceToY(minusCisd.level);
+        ctx.save(); ctx.strokeStyle = '#fb923c'; if (!minusCisd.completed) ctx.setLineDash([4, 3]);
+        ctx.beginPath(); ctx.moveTo(x1, y); ctx.lineTo(w, y); ctx.stroke();
+        ctx.fillStyle = '#fb923c'; ctx.font = 'bold 8.5px monospace'; ctx.fillText('-CISD', x1 + 4, y + 9); ctx.restore();
+      }
+
+      // 3. MSNR FVG
+      const fvgs = [];
+      for (let i = 2; i < n; i++) {
+        if (bars[i].l > bars[i - 2].h && !bars.slice(i + 1).some(r => r.c < bars[i - 2].h)) {
+          fvgs.push({ dir: 1, lo: bars[i - 2].h, hi: bars[i].l, i: i - 1 });
+        }
+        if (bars[i].h < bars[i - 2].l && !bars.slice(i + 1).some(r => r.c > bars[i - 2].l)) {
+          fvgs.push({ dir: -1, lo: bars[i].h, hi: bars[i - 2].l, i: i - 1 });
+        }
+      }
+      if (cfg.showFvg !== false) fvgs.slice(-6).forEach(f => {
+        const x1 = indexToX(f.i), x2 = Math.min(w, x1 + 90), y1 = priceToY(f.hi), y2 = priceToY(f.lo);
+        ctx.save();
+        ctx.fillStyle = f.dir === 1 ? 'rgba(56,189,248,0.16)' : 'rgba(244,63,94,0.16)';
+        ctx.strokeStyle = f.dir === 1 ? 'rgba(56,189,248,0.5)' : 'rgba(244,63,94,0.5)';
+        ctx.fillRect(x1, y1, x2 - x1, Math.max(3, y2 - y1));
+        ctx.strokeRect(x1, y1, x2 - x1, Math.max(3, y2 - y1));
+        ctx.restore();
+      });
+
+      // 4. TDO WIB
+      if (cfg.showTdo !== false) {
+        const WIB = 7 * 3600000;
+        const th = Number(cfg.tdoHour ?? 11);
+        for (let i = n - 1; i >= 0; i--) {
+          const dt = new Date(bars[i].t + WIB);
+          if (dt.getUTCHours() === th && dt.getUTCMinutes() === 0) {
+            const x1 = indexToX(i), y = priceToY(bars[i].o);
+            ctx.save(); ctx.strokeStyle = '#fde047'; ctx.setLineDash([5, 3]);
+            ctx.beginPath(); ctx.moveTo(x1, y); ctx.lineTo(w, y); ctx.stroke();
+            ctx.fillStyle = '#fde047'; ctx.font = 'bold 8px monospace'; ctx.fillText(`TDO ${String(th).padStart(2, '0')}:00`, x1 + 4, y - 3); ctx.restore();
             break;
           }
         }
       }
-      if (isL && cfg.sbr) {
-        const sup = bars[i].low;
-        for (let k = i + 2; k < n - 1; k++) {
-          if (bars[k].close < sup && bars[k - 1].close >= sup) {
-            zones.push({ side: 'SUPPLY', pattern: 'SBR', idx: k, top: sup + avgBody * 0.35, bot: sup - avgBody * 0.25 });
-            break;
+    } else if (vipType === 'liq_idm') {
+      const cfg = getVipCfg('vip-liq-idm');
+      const lLen = Math.max(2, Number(cfg.liqPivotLen) || 5);
+      const gLen = Math.max(2, Number(cfg.grabPivotLen) || 3);
+      // BSL & SSL
+      const bsls = [], ssls = [];
+      if (cfg.showBslSsl !== false) {
+        for (let idx = lLen; idx < n - lLen; idx++) {
+          const bh = vipPivotHigh(bars, idx, lLen, lLen, 'h');
+          if (bh !== null && !bars.slice(idx + 1).some(r => r.h > bh)) bsls.push({ p: bh, i: idx });
+          const sl = vipPivotLow(bars, idx, lLen, lLen, 'l');
+          if (sl !== null && !bars.slice(idx + 1).some(r => r.l < sl)) ssls.push({ p: sl, i: idx });
+        }
+      }
+      bsls.slice(-4).forEach(b => {
+        const x1 = indexToX(b.i), y = priceToY(b.p);
+        ctx.save(); ctx.strokeStyle = '#fbbf24'; ctx.setLineDash([4, 3]);
+        ctx.beginPath(); ctx.moveTo(x1, y); ctx.lineTo(w, y); ctx.stroke();
+        ctx.fillStyle = '#fde047'; ctx.font = 'bold 8px monospace'; ctx.fillText('BSL $$$', x1 + 4, y - 3); ctx.restore();
+      });
+      ssls.slice(-4).forEach(s => {
+        const x1 = indexToX(s.i), y = priceToY(s.p);
+        ctx.save(); ctx.strokeStyle = '#38bdf8'; ctx.setLineDash([4, 3]);
+        ctx.beginPath(); ctx.moveTo(x1, y); ctx.lineTo(w, y); ctx.stroke();
+        ctx.fillStyle = '#7dd3fc'; ctx.font = 'bold 8px monospace'; ctx.fillText('SSL $$$', x1 + 4, y + 9); ctx.restore();
+      });
+
+      // Recent Grabs $$$ & Sweeps $
+      if (cfg.showGrabs !== false) for (let idx = gLen; idx < n - gLen - 1; idx++) {
+        const ph = vipPivotHigh(bars, idx, gLen, gLen, 'h');
+        if (ph !== null) {
+          for (let k = idx + 4; k < n; k++) {
+            if (bars[k - 1].h >= ph) {
+              if (k >= n - 25) {
+                const isGrab = bars[k].c <= ph;
+                const x = indexToX(k), y = priceToY(bars[k].h) - 6;
+                ctx.save(); ctx.fillStyle = isGrab ? '#f87171' : '#fbbf24'; ctx.font = 'bold 8px monospace';
+                ctx.fillText(isGrab ? '$$$' : '$', x - 6, y); ctx.restore();
+              }
+              break;
+            }
+          }
+        }
+        const pl = vipPivotLow(bars, idx, gLen, gLen, 'l');
+        if (pl !== null) {
+          for (let k = idx + 4; k < n; k++) {
+            if (bars[k - 1].l <= pl) {
+              if (k >= n - 25) {
+                const isGrab = bars[k].c >= pl;
+                const x = indexToX(k), y = priceToY(bars[k].l) + 10;
+                ctx.save(); ctx.fillStyle = isGrab ? '#34d399' : '#38bdf8'; ctx.font = 'bold 8px monospace';
+                ctx.fillText(isGrab ? '$$$' : '$', x - 6, y); ctx.restore();
+              }
+              break;
+            }
           }
         }
       }
-    }
-    return zones.slice(-(Number(cfg.maxZones) || 6));
-  }
 
-  function tfStringToMinutes(tfStr, curMin) {
-    const c = String(tfStr || 'AUTO').toUpperCase();
-    if (c === 'AUTO') return curMin;
-    if (c === '1M' || c === 'M1') return 1;
-    if (c === '5M' || c === 'M5') return 5;
-    if (c === '15M' || c === 'M15') return 15;
-    if (c === '1H' || c === 'H1') return 60;
-    if (c === '4H' || c === 'H4') return 240;
-    if (c === '1D' || c === 'D1') return 1440;
-    return curMin;
-  }
-
-  function tfMinutesToLabel(min) {
-    return ({ 1: 'M1', 5: 'M5', 15: 'M15', 30: 'M30', 60: 'H1', 240: 'H4', 1440: 'D1' })[min] || `${min}M`;
-  }
-
-  function computeAutoSupportResistance(pair, currentChartTfMin, cfg) {
-    const targetMin = tfStringToMinutes(cfg.timeframe, currentChartTfMin);
-    const tfLabel = tfMinutesToLabel(targetMin);
-    const bars = getRealCandlesForPair(pair, targetMin, 120);
-    if (!bars || bars.length < 8) return { levels: [], tfLabel };
-
-    const pLen = Math.max(2, Number(cfg.pivotLen) || 4);
-    const rawLevels = [];
-    const avgRange = bars.slice(-30).reduce((a, b) => a + (b.high - b.low), 0) / Math.min(30, bars.length);
-    const clusterTol = Math.max(0.00001, avgRange * 0.45);
-
-    for (let i = pLen; i < bars.length - pLen; i++) {
-      let isH = true;
-      let isL = true;
-      for (let j = i - pLen; j <= i + pLen; j++) {
-        if (j === i) continue;
-        if (bars[j].high >= bars[i].high) isH = false;
-        if (bars[j].low <= bars[i].low) isL = false;
+      // Retracement IDM (latest 1,1 pivot unbroken)
+      if (cfg.showIdm !== false) {
+      const p1H = [], p1L = [];
+      for (let idx = 1; idx < n - 1; idx++) {
+        const h1 = vipPivotHigh(bars, idx, 1, 1, 'h'); if (h1 !== null) p1H.push({ p: h1, i: idx });
+        const l1 = vipPivotLow(bars, idx, 1, 1, 'l'); if (l1 !== null) p1L.push({ p: l1, i: idx });
       }
-      if (isH) rawLevels.push({ price: bars[i].high, touches: 1 });
-      if (isL) rawLevels.push({ price: bars[i].low, touches: 1 });
-    }
-
-    const merged = [];
-    rawLevels.forEach((lv) => {
-      const existing = merged.find((m) => Math.abs(m.price - lv.price) <= clusterTol);
-      if (existing) {
-        existing.price = (existing.price * existing.touches + lv.price) / (existing.touches + 1);
-        existing.touches += 1;
-      } else {
-        merged.push({ ...lv });
-      }
-    });
-
-    const curClose = bars[bars.length - 1].close;
-    merged.forEach((m) => { m.role = m.price >= curClose ? 'RES' : 'SUP'; });
-    merged.sort((a, b) => b.touches - a.touches || Math.abs(a.price - curClose) - Math.abs(b.price - curClose));
-    return { levels: merged.slice(0, Number(cfg.maxLevels) || 4), tfLabel };
-  }
-
-  function calcEMA(closes, period) {
-    const k = 2 / (period + 1);
-    let prev = closes[0];
-    return closes.map((c, i) => { prev = i === 0 ? c : c * k + prev * (1 - k); return prev; });
-  }
-
-  function calcSMA(closes, period) {
-    return closes.map((_, idx) => {
-      const slice = closes.slice(Math.max(0, idx - period + 1), idx + 1);
-      return slice.reduce((a, b) => a + b, 0) / slice.length;
-    });
-  }
-
-  // =========================================================================
-  // 5. RENDERER CANDLESTICK FXOPEN (JIKA CANVAS BAWAAN BELUM RENDER) + OVERLAY INDIKATOR
-  // =========================================================================
-  function redrawAllIndicators() {
-    const paneChart = document.getElementById('pane-chart');
-    if (!paneChart) return;
-
-    // Bersihkan toolbar terpisah lama jika ada
-    const oldTopBar = document.getElementById('czBuiltInIndicatorToolbar');
-    if (oldTopBar) oldTopBar.remove();
-    const oldBotBar = document.getElementById('szBuildStrategyBottomBar');
-    if (oldBotBar) oldBotBar.remove();
-
-    // Rapikan header bar Chart-Z agar tombol dapat digeser horizontal di layar HP
-    const fxBtn = Array.from(paneChart.querySelectorAll('button')).find((b) => /\+\s*fx/i.test((b.textContent || '').trim()));
-    if (fxBtn && fxBtn.parentElement) {
-      fxBtn.parentElement.style.overflowX = 'auto';
-      fxBtn.parentElement.style.flexWrap = 'nowrap';
-      fxBtn.parentElement.style.scrollbarWidth = 'none';
-    }
-
-    const nativeCanvases = Array.from(paneChart.querySelectorAll('canvas')).filter(
-      (c) => c.id !== 'czBuiltInIndicatorsCanvas' && c.offsetParent !== null
-    );
-    const nativeCanvas = nativeCanvases[0] || null;
-    const host = nativeCanvas ? nativeCanvas.parentElement : paneChart;
-    if (!host) return;
-    if (getComputedStyle(host).position === 'static') host.style.position = 'relative';
-
-    let overlay = document.getElementById('czBuiltInIndicatorsCanvas');
-    if (!overlay) {
-      overlay = document.createElement('canvas');
-      overlay.id = 'czBuiltInIndicatorsCanvas';
-      overlay.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:12;';
-      host.appendChild(overlay);
-    }
-
-    const rect = host.getBoundingClientRect();
-    const w = Math.max(280, Math.floor(rect.width || host.clientWidth || 360));
-    const h = Math.max(260, Math.floor(rect.height || host.clientHeight || 380));
-    const dpr = window.devicePixelRatio || 1;
-    overlay.width = w * dpr;
-    overlay.height = h * dpr;
-
-    const ctx = overlay.getContext('2d');
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.clearRect(0, 0, w, h);
-
-    const { pair, tfMin } = getActiveChartPairAndTf();
-    const bars = getRealCandlesForPair(pair, tfMin, 75);
-    if (!bars || bars.length === 0) return;
-
-    const smcCfg = getSmcCfg();
-    const sndCfg = getSndCfg();
-    const srCfg = getSrCfg();
-    const activeAiScripts = getSavedAiScripts().filter((s) => s.active);
-
-    const highs = bars.map((b) => b.high);
-    const lows = bars.map((b) => b.low);
-    const closes = bars.map((b) => b.close);
-
-    const maxP = Math.max(...highs);
-    const minP = Math.min(...lows);
-    const padP = (maxP - minP) * 0.1 || (maxP * 0.002) || 1;
-    const topP = maxP + padP;
-    const botP = minP - padP;
-
-    const padLeft = 10;
-    const padRight = 62;
-    const plotW = Math.max(80, w - padLeft - padRight);
-    const stepX = plotW / Math.max(1, bars.length - 1);
-
-    const nativeRendered = hasValidNativePriceAxis(nativeCanvas);
-    const xOf = (idx) => padLeft + Math.max(0, Math.min(bars.length - 1, idx)) * stepX;
-    const yOf = getNativeYMapper(nativeCanvas, topP, botP, h);
-
-    // Jika canvas Chart-Z bawaan masih menampilkan sumbu kosong (0.17 - 0.83),
-    // gambar candlestick asli lokal (FXOpen) dan skala harga kanannya di sini
-    if (!nativeRendered) {
-      ctx.fillStyle = '#070a10';
-      ctx.fillRect(0, 0, w, h);
-
-      ctx.strokeStyle = 'rgba(148, 163, 184, 0.14)';
-      ctx.lineWidth = 1;
-      ctx.beginPath();
-      ctx.moveTo(w - padRight, 0);
-      ctx.lineTo(w - padRight, h);
-      ctx.stroke();
-
-      for (let g = 0; g <= 5; g++) {
-        const py = 34 + (g / 5) * (h - 54);
-        const pVal = topP - (g / 5) * (topP - botP);
-        ctx.strokeStyle = 'rgba(255, 255, 255, 0.05)';
-        ctx.beginPath();
-        ctx.moveTo(padLeft, py);
-        ctx.lineTo(w - padRight, py);
-        ctx.stroke();
-
-        ctx.fillStyle = '#94a3b8';
-        ctx.font = '10px monospace';
-        ctx.fillText(formatPriceByPair(pair, pVal), w - padRight + 5, py + 3);
-      }
-
-      const candleW = Math.max(3, Math.min(8, stepX * 0.65));
-      bars.forEach((b, idx) => {
-        const cx = xOf(idx);
-        const yO = yOf(b.open);
-        const yC = yOf(b.close);
-        const yH = yOf(b.high);
-        const yL = yOf(b.low);
-        const isBull = b.close >= b.open;
-        const col = isBull ? '#10b981' : '#ef4444';
-
-        ctx.strokeStyle = col;
-        ctx.lineWidth = 1;
-        ctx.beginPath();
-        ctx.moveTo(cx, yH);
-        ctx.lineTo(cx, yL);
-        ctx.stroke();
-
-        ctx.fillStyle = col;
-        ctx.fillRect(cx - candleW / 2, Math.min(yO, yC), candleW, Math.max(1.5, Math.abs(yC - yO)));
+      const idmH = [...p1H].reverse().find(x => !bars.slice(x.i + 1).some(r => r.h >= x.p));
+      const idmL = [...p1L].reverse().find(x => !bars.slice(x.i + 1).some(r => r.l <= x.p));
+      [idmH && { ...idmH, lbl: 'IDM ↑' }, idmL && { ...idmL, lbl: 'IDM ↓' }].filter(Boolean).forEach(idm => {
+        const x1 = indexToX(idm.i), y = priceToY(idm.p);
+        ctx.save(); ctx.strokeStyle = '#c084fc'; ctx.setLineDash([2, 3]);
+        ctx.beginPath(); ctx.moveTo(x1, y); ctx.lineTo(Math.min(w, x1 + 80), y); ctx.stroke();
+        ctx.fillStyle = '#d8b4fe'; ctx.font = 'bold 8px monospace'; ctx.fillText(idm.lbl, x1 + 3, y - 3); ctx.restore();
       });
+      }
+    } else if (vipType === 'aplus_snd') {
+      // A+ Supply & Demand (Refined): EMA 200 + Displacement > 3*ATR & Vol >= 1.5*SMA(20) + Entry/SL/TP + Stats
+      const cfg = getVipCfg('vip-aplus-snd');
+      const atrLen = Math.max(1, Number(cfg.atrLen) || 14);
+      const dispMult = Math.max(0.5, Number(cfg.dispMult) || 3.0);
+      const minVol = Math.max(0.1, Number(cfg.minVol) || 1.5);
+      const emaLen = Math.max(2, Number(cfg.emaFilter) || 200);
+      const minRR = Math.max(0.5, Number(cfg.minRR) || 2.0);
+      const slMult = Math.max(0, Number(cfg.slAtrMult ?? 1.0));
+      const entryOff = Math.max(0, Math.min(100, Number(cfg.entryOffset) || 0)) / 100;
 
-      const lastBar = bars[bars.length - 1];
-      const liveY = yOf(lastBar.close);
-      const liveCol = lastBar.close >= lastBar.open ? '#10b981' : '#ef4444';
+      const closes = bars.map(b => b.c);
+      const ema200 = calcEMA(closes, Math.min(emaLen, Math.max(10, Math.floor(n * 0.85))));
+      const vols = bars.map(b => Math.max(1, b.v || ((b.h - b.l) * 1000)));
+      const volMa = calcSMA(vols, 20);
+      const zones = [];
+      let totalTrades = 0, wins = 0, losses = 0, lastTrade = null;
+
+      for (let i = 1; i < n; i++) {
+        const b = bars[i], prev = bars[i - 1];
+        const tr = Math.max(b.h - b.l, Math.abs(b.h - prev.c), Math.abs(b.l - prev.c));
+        const curAtr = i >= atrLen ? vipAtr(bars.slice(0, i + 1), atrLen) : tr;
+        const body = Math.abs(b.c - b.o);
+        const vRatio = volMa[i] ? vols[i] / volMa[i] : 1;
+        if (curAtr > 0 && body > curAtr * dispMult && vRatio >= minVol) {
+          zones.push({
+            i: i - 1, top: prev.h, bot: prev.l, isSupply: b.c <= b.o,
+            mitigated: false, touchCount: 0, endI: n - 1, vol: vols[i]
+          });
+        }
+        for (let zIdx = zones.length - 1; zIdx >= 0; zIdx--) {
+          const z = zones[zIdx];
+          if (z.mitigated) continue;
+          const breach = z.isSupply ? b.h > z.top : b.l < z.bot;
+          const inZone = b.l <= z.top && b.h >= z.bot;
+          if (breach) {
+            z.mitigated = true; z.endI = i;
+          } else if (inZone) {
+            z.touchCount += 1;
+            if (z.touchCount === 1 && (!lastTrade || !lastTrade.active) && ema200[i] != null) {
+              const zh = z.top - z.bot;
+              if (!z.isSupply && b.c > ema200[i]) {
+                const entry = z.top - zh * entryOff, sl = z.bot - curAtr * slMult, tp = entry + (entry - sl) * minRR;
+                totalTrades++;
+                lastTrade = { entry, sl, tp, isLong: true, active: true, i };
+              } else if (z.isSupply && b.c < ema200[i]) {
+                const entry = z.bot + zh * entryOff, sl = z.top + curAtr * slMult, tp = entry - (sl - entry) * minRR;
+                totalTrades++;
+                lastTrade = { entry, sl, tp, isLong: false, active: true, i };
+              }
+            }
+          }
+        }
+        if (lastTrade && lastTrade.active && i > lastTrade.i) {
+          if (lastTrade.isLong) {
+            if (b.h >= lastTrade.tp) { wins++; lastTrade.active = false; }
+            else if (b.l <= lastTrade.sl) { losses++; lastTrade.active = false; }
+          } else {
+            if (b.l <= lastTrade.tp) { wins++; lastTrade.active = false; }
+            else if (b.h >= lastTrade.sl) { losses++; lastTrade.active = false; }
+          }
+        }
+      }
+
+      // Draw EMA 200
       ctx.save();
-      ctx.strokeStyle = liveCol;
-      ctx.setLineDash([3, 3]);
+      ctx.strokeStyle = 'rgba(120,123,134,0.65)';
+      ctx.lineWidth = 1.3;
       ctx.beginPath();
-      ctx.moveTo(padLeft, liveY);
-      ctx.lineTo(w - padRight, liveY);
+      let started = false;
+      for (let i = vr.startIdx; i <= vr.endIdx; i++) {
+        if (ema200[i] == null) continue;
+        const x = indexToX(i), y = priceToY(ema200[i]);
+        if (!started) { ctx.moveTo(x, y); started = true; } else ctx.lineTo(x, y);
+      }
       ctx.stroke();
       ctx.restore();
 
-      ctx.fillStyle = liveCol;
-      ctx.fillRect(w - padRight + 1, liveY - 8, padRight - 2, 16);
-      ctx.fillStyle = '#ffffff';
-      ctx.font = 'bold 9.5px monospace';
-      ctx.fillText(formatPriceByPair(pair, lastBar.close), w - padRight + 4, liveY + 3);
-    }
+      // Draw Active Unmitigated Zones
+      zones.filter(z => cfg.hideMitigated === false || !z.mitigated).slice(-8).forEach(z => {
+        const x1 = indexToX(z.i), y1 = priceToY(z.top), y2 = priceToY(z.bot);
+        if (x1 > w) return;
+        ctx.save();
+        ctx.fillStyle = z.isSupply ? 'rgba(242,54,69,0.16)' : 'rgba(8,153,129,0.16)';
+        ctx.strokeStyle = z.isSupply ? 'rgba(242,54,69,0.55)' : 'rgba(8,153,129,0.55)';
+        ctx.fillRect(x1, y1, w - x1, Math.max(4, y2 - y1));
+        ctx.strokeRect(x1, y1, w - x1, Math.max(4, y2 - y1));
+        ctx.fillStyle = z.isSupply ? '#fda4af' : '#6ee7b7';
+        ctx.font = 'bold 7.5px monospace';
+        ctx.fillText(z.isSupply ? 'A+ SUP' : 'A+ DEM', Math.max(4, x1 + 4), y1 + 8);
+        ctx.restore();
+      });
 
-    if (!smcCfg.enabled && !sndCfg.enabled && !srCfg.enabled && activeAiScripts.length === 0) {
-      return;
+      // Draw Active Trade Levels (Entry / SL / TP)
+      if (cfg.showLevels !== false && lastTrade) {
+        const xStart = Math.max(0, indexToX(lastTrade.i));
+        const drawLvl = (px, col, lbl, dash) => {
+          const y = priceToY(px);
+          ctx.save(); ctx.strokeStyle = col; ctx.lineWidth = 1.4;
+          if (dash) ctx.setLineDash([4, 3]);
+          ctx.beginPath(); ctx.moveTo(xStart, y); ctx.lineTo(w, y); ctx.stroke();
+          ctx.fillStyle = col; ctx.font = 'bold 8px monospace'; ctx.fillText(`${lbl} ${fmtPrice(px)}`, xStart + 4, y - 3);
+          ctx.restore();
+        };
+        drawLvl(lastTrade.entry, '#ffffff', 'ENTRY', false);
+        drawLvl(lastTrade.sl, '#f23645', 'SL', true);
+        drawLvl(lastTrade.tp, '#089981', 'TP', true);
+      }
+
+      // Compact Performance Badge
+      if (cfg.showDash !== false) {
+      const wr = totalTrades > 0 ? ((wins / totalTrades) * 100).toFixed(1) : '0.0';
+      ctx.save();
+      ctx.fillStyle = 'rgba(15,23,42,0.85)';
+      ctx.fillRect(w - 134, 8, 126, 28);
+      ctx.strokeStyle = '#334155';
+      ctx.strokeRect(w - 134, 8, 126, 28);
+      ctx.fillStyle = '#e2e8f0'; ctx.font = 'bold 8px monospace';
+      ctx.fillText(`A+ S&D: ${totalTrades} sig | ${wins}W-${losses}L`, w - 129, 19);
+      ctx.fillStyle = Number(wr) >= 50 ? '#34d399' : '#f87171';
+      ctx.fillText(`WinRate: ${wr}%`, w - 129, 30);
+      ctx.restore();
+      }
+    } else if (vipType === 'alu_ribbon') {
+      const cfg = getVipCfg('vip-alu-ribbon');
+      const closes = bars.map(b => b.c);
+      const tfMsEst = n >= 2 ? Math.abs(bars[n - 1].t - bars[n - 2].t) : 900000;
+      let startLen = Number(cfg.manualStart) || 20, stepLen = Number(cfg.manualStep) || 5;
+      if (cfg.autoRibbon !== false) {
+        if (tfMsEst <= 60000) { startLen = 9; stepLen = 3; }
+        else if (tfMsEst <= 300000) { startLen = 12; stepLen = 4; }
+        else if (tfMsEst <= 900000) { startLen = 20; stepLen = 5; }
+        else if (tfMsEst <= 1800000) { startLen = 20; stepLen = 6; }
+        else if (tfMsEst <= 3600000) { startLen = 25; stepLen = 5; }
+        else if (tfMsEst <= 14400000) { startLen = 30; stepLen = 6; }
+        else { startLen = 20; stepLen = 10; }
+      }
+
+      const emas = [];
+      for (let k = 0; k < 8; k++) emas.push(calcEMA(closes, startLen + stepLen * k));
+
+      const bullStack = new Array(n).fill(false);
+      const bearStack = new Array(n).fill(false);
+      for (let i = 0; i < n; i++) {
+        let isB = true, isS = true;
+        for (let k = 0; k < 7; k++) {
+          if (emas[k][i] == null || emas[k + 1][i] == null) { isB = false; isS = false; break; }
+          if (!(emas[k][i] > emas[k + 1][i])) isB = false;
+          if (!(emas[k][i] < emas[k + 1][i])) isS = false;
+        }
+        bullStack[i] = isB;
+        bearStack[i] = isS;
+      }
+
+      // Ribbon Fill & 8 EMA Lines
+      if (cfg.showRibbon !== false) for (let k = 0; k < 8; k++) {
+        ctx.save();
+        ctx.strokeStyle = k === 0 ? 'rgba(16,185,129,0.75)' : k === 7 ? 'rgba(239,68,68,0.75)' : 'rgba(148,163,184,0.45)';
+        ctx.lineWidth = (k === 0 || k === 7) ? 1.5 : 0.9;
+        ctx.beginPath();
+        let started = false;
+        for (let i = vr.startIdx; i <= vr.endIdx; i++) {
+          const v = emas[k][i];
+          if (v == null) continue;
+          const x = indexToX(i), y = priceToY(v);
+          if (!started) { ctx.moveTo(x, y); started = true; } else ctx.lineTo(x, y);
+        }
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      // Signals & Entry/SL/TP
+      const swLb = Math.max(2, Number(cfg.swingLookback) || 5);
+      const rrRat = Math.max(0.5, Number(cfg.rrRatio) || 1.5);
+      const tpCnt = Math.max(1, Math.min(10, Number(cfg.tpSteps) || 7));
+      let activeSig = null;
+      if (cfg.showSignal !== false) for (let i = 1; i < n; i++) {
+        const buy = !bullStack[i - 1] && bullStack[i];
+        const sell = !bearStack[i - 1] && bearStack[i];
+        if (buy || sell) {
+          let swL = Infinity, swH = -Infinity;
+          for (let j = Math.max(0, i - swLb + 1); j <= i; j++) { swL = Math.min(swL, bars[j].l); swH = Math.max(swH, bars[j].h); }
+          const curAtr = vipAtr(bars.slice(0, i + 1), 14) || (bars[i].h - bars[i].l);
+          const e1 = emas[0][i] ?? bars[i].c, e8 = emas[7][i] ?? bars[i].c;
+          const entry = bars[i].c;
+          const sl = buy ? (Math.min(swL, Math.min(e1, e8)) - curAtr * 0.2) : (Math.max(swH, Math.max(e1, e8)) + curAtr * 0.2);
+          const risk = Math.abs(entry - sl);
+          const tps = [];
+          for (let s = 1; s <= tpCnt; s++) tps.push({ px: buy ? entry + risk * rrRat * s : entry - risk * rrRat * s, hit: false });
+          activeSig = { dir: buy ? 1 : -1, i, entry, sl, tps };
+
+          if (i >= vr.startIdx && i <= vr.endIdx) {
+            const x = indexToX(i), y = buy ? priceToY(bars[i].l) + 12 : priceToY(bars[i].h) - 6;
+            ctx.save();
+            ctx.fillStyle = buy ? '#10b981' : '#ef4444';
+            ctx.font = 'bold 8.5px monospace';
+            ctx.fillText(buy ? '▲ BUY' : '▼ SELL', x - 12, y);
+            ctx.restore();
+          }
+        } else if (activeSig) {
+          activeSig.tps.forEach(t => {
+            if (!t.hit && ((activeSig.dir === 1 && bars[i].h >= t.px) || (activeSig.dir === -1 && bars[i].l <= t.px))) t.hit = true;
+          });
+        }
+      }
+
+      if (activeSig) {
+        const xStart = Math.max(0, indexToX(activeSig.i));
+        const drawRLine = (px, col, txt, dash) => {
+          const y = priceToY(px);
+          ctx.save(); ctx.strokeStyle = col; ctx.lineWidth = 1.2;
+          if (dash) ctx.setLineDash(dash);
+          ctx.beginPath(); ctx.moveTo(xStart, y); ctx.lineTo(w, y); ctx.stroke();
+          ctx.fillStyle = col; ctx.font = 'bold 7.5px monospace';
+          ctx.fillText(txt, w - 76, y - 2);
+          ctx.restore();
+        };
+        drawRLine(activeSig.entry, '#38bdf8', `Entry ${fmtPrice(activeSig.entry)}`, [4, 3]);
+        drawRLine(activeSig.sl, '#ef4444', `Stop ${fmtPrice(activeSig.sl)}`, null);
+        activeSig.tps.forEach((tp, idx) => {
+          drawRLine(tp.px, '#10b981', `TP${idx + 1} ${fmtPrice(tp.px)}${tp.hit ? ' ✔' : ''}`, [2, 2]);
+        });
+      }
     }
+  }
+
+  window.__aluRenderCustomOverlays = function (ctx, bars, vr, helpers) {
+    const items = window.__aluGetActiveCustomIndicators().filter((x) => !x.spec || x.spec.pane !== 'sub');
+    if (!items.length) return;
+
+    for (const item of items) {
+      if (item.vipType) {
+        renderVipIndicator(ctx, item.vipType, bars, vr, helpers);
+        continue;
+      }
+      const spec = item.spec || {};
+      const seriesMap = {};
+      (spec.lines || []).forEach((ln) => {
+        const series = computeLineSeries(bars, ln);
+        seriesMap[ln.id] = series;
+        ctx.save();
+        ctx.strokeStyle = ln.color || '#a855f7';
+        ctx.lineWidth = Number(ln.width) || 1.7;
+        applyDash(ctx, ln.style);
+        ctx.beginPath();
+        let started = false;
+        for (let i = vr.startIdx; i <= vr.endIdx; i++) {
+          const v = series[i];
+          if (v == null || !Number.isFinite(v)) continue;
+          const x = helpers.indexToX(i);
+          const y = helpers.priceToY(v);
+          if (!started) { ctx.moveTo(x, y); started = true; } else ctx.lineTo(x, y);
+        }
+        ctx.stroke();
+        ctx.restore();
+      });
+      drawSignals(ctx, bars, vr, seriesMap, spec.signals, helpers.indexToX, helpers.priceToY, false);
+    }
+  };
+
+  window.__aluRenderCustomSubPane = function (ctx, item, topY, subH, w, vr, bars, helpers) {
+    const spec = item.spec || {};
+    const seriesMap = {};
+    let minV = Infinity, maxV = -Infinity;
+    (spec.lines || []).forEach((ln) => {
+      const s = computeLineSeries(bars, ln);
+      seriesMap[ln.id] = s;
+      for (let i = vr.startIdx; i <= vr.endIdx; i++) {
+        if (s[i] != null && Number.isFinite(s[i])) {
+          if (s[i] < minV) minV = s[i];
+          if (s[i] > maxV) maxV = s[i];
+        }
+      }
+    });
+    if (Array.isArray(spec.bands)) {
+      spec.bands.forEach((b) => {
+        if (Number.isFinite(Number(b))) {
+          minV = Math.min(minV, Number(b));
+          maxV = Math.max(maxV, Number(b));
+        }
+      });
+    }
+    if (!Number.isFinite(minV) || minV === maxV) { minV = 0; maxV = 100; }
 
     ctx.save();
     ctx.beginPath();
-    ctx.rect(0, 0, w - padRight, h);
+    ctx.rect(0, topY, w, subH);
     ctx.clip();
 
-    // -----------------------------------------------------------------------
-    // LAYER 1: SMART MONEY CONCEPT (SMC)
-    // -----------------------------------------------------------------------
-    if (smcCfg.enabled) {
-      const smc = computeSmcAnalysis(bars, smcCfg);
-
-      if (smcCfg.premiumDiscount && smc.dealingRange) {
-        const dr = smc.dealingRange;
-        const xStart = xOf(dr.startIdx);
-        const xEnd = w - padRight;
-        const yHigh = yOf(dr.high);
-        const yEq = yOf(dr.eq);
-        const yLow = yOf(dr.low);
-
-        ctx.fillStyle = 'rgba(239, 68, 68, 0.06)';
-        ctx.fillRect(xStart, yHigh, xEnd - xStart, Math.max(2, yEq - yHigh));
-        ctx.fillStyle = 'rgba(16, 185, 129, 0.06)';
-        ctx.fillRect(xStart, yEq, xEnd - xStart, Math.max(2, yLow - yEq));
-
-        ctx.save();
-        ctx.strokeStyle = 'rgba(251, 191, 36, 0.65)';
-        ctx.setLineDash([5, 4]);
+    if (Array.isArray(spec.bands)) {
+      spec.bands.forEach((b) => {
+        const y = helpers.yVal(Number(b), minV, maxV);
+        ctx.strokeStyle = 'rgba(148,163,184,0.35)';
+        ctx.setLineDash([3, 3]);
         ctx.beginPath();
-        ctx.moveTo(xStart, yEq);
-        ctx.lineTo(xEnd, yEq);
+        ctx.moveTo(0, y); ctx.lineTo(w, y);
         ctx.stroke();
-        ctx.restore();
-
-        ctx.font = 'bold 8px monospace';
-        ctx.fillStyle = '#fbbf24';
-        ctx.fillText('EQ 50%', xStart + 4, yEq - 3);
-      }
-
-      smc.fvgs.slice(-8).forEach((fvg) => {
-        if (fvg.dir === 'BULL' && !smcCfg.fvgBull) return;
-        if (fvg.dir === 'BEAR' && !smcCfg.fvgBear) return;
-        const x1 = xOf(fvg.idx);
-        const x2 = Math.min(w - padRight, x1 + 85);
-        const y1 = yOf(fvg.top);
-        const y2 = yOf(fvg.bot);
-        const boxH = Math.max(4, y2 - y1);
-
-        ctx.fillStyle = fvg.dir === 'BULL' ? 'rgba(56, 189, 248, 0.16)' : 'rgba(244, 63, 94, 0.16)';
-        ctx.strokeStyle = fvg.dir === 'BULL' ? 'rgba(56, 189, 248, 0.5)' : 'rgba(244, 63, 94, 0.5)';
-        ctx.fillRect(x1, y1, x2 - x1, boxH);
-        ctx.strokeRect(x1, y1, x2 - x1, boxH);
-        ctx.fillStyle = fvg.dir === 'BULL' ? '#7dd3fc' : '#fda4af';
-        ctx.font = 'bold 7.5px monospace';
-        ctx.fillText(fvg.dir === 'BULL' ? 'FVG+' : 'FVG-', x1 + 3, y1 + 8);
       });
-
-      smc.obs.slice(-6).forEach((ob) => {
-        if (ob.dir === 'BULL' && !smcCfg.obBull) return;
-        if (ob.dir === 'BEAR' && !smcCfg.obBear) return;
-        const x1 = xOf(ob.idx);
-        const x2 = w - padRight;
-        const y1 = yOf(ob.top);
-        const y2 = yOf(ob.bot);
-        const boxH = Math.max(7, y2 - y1);
-
-        ctx.fillStyle = ob.dir === 'BULL' ? 'rgba(16, 185, 129, 0.17)' : 'rgba(239, 68, 68, 0.17)';
-        ctx.strokeStyle = ob.dir === 'BULL' ? 'rgba(52, 211, 153, 0.65)' : 'rgba(248, 113, 113, 0.65)';
-        ctx.fillRect(x1, y1, x2 - x1, boxH);
-        ctx.strokeRect(x1, y1, x2 - x1, boxH);
-        ctx.fillStyle = ob.dir === 'BULL' ? '#6ee7b7' : '#fca5a5';
-        ctx.font = 'bold 8px monospace';
-        ctx.fillText(ob.dir === 'BULL' ? 'OB+' : 'OB-', x1 + 4, y1 + 9);
-      });
-
-      smc.structures.slice(-8).forEach((st) => {
-        if (st.kind === 'BOS' && !smcCfg.bos) return;
-        if (st.kind === 'CHoCH' && !smcCfg.choch) return;
-        const x1 = xOf(st.fromIdx);
-        const x2 = xOf(st.toIdx);
-        const y = yOf(st.price);
-        const isBull = st.dir === 'BULL';
-
-        ctx.save();
-        ctx.strokeStyle = isBull ? '#34d399' : '#f87171';
-        if (st.kind === 'BOS') ctx.setLineDash([4, 3]);
-        ctx.beginPath();
-        ctx.moveTo(x1, y);
-        ctx.lineTo(x2, y);
-        ctx.stroke();
-        ctx.restore();
-
-        ctx.fillStyle = isBull ? '#34d399' : '#f87171';
-        ctx.font = 'bold 8px monospace';
-        ctx.fillText(st.kind, (x1 + x2) / 2 - 10, isBull ? y - 3 : y + 9);
-      });
-
-      smc.eqLevels.slice(-6).forEach((eq) => {
-        if (eq.kind === 'EQH' && !smcCfg.eqh) return;
-        if (eq.kind === 'EQL' && !smcCfg.eql) return;
-        const x1 = xOf(eq.fromIdx);
-        const x2 = xOf(eq.toIdx);
-        const y = yOf(eq.price);
-        ctx.save();
-        ctx.strokeStyle = '#fbbf24';
-        ctx.setLineDash([2, 2]);
-        ctx.beginPath();
-        ctx.moveTo(x1, y);
-        ctx.lineTo(x2, y);
-        ctx.stroke();
-        ctx.restore();
-        ctx.fillStyle = '#fde047';
-        ctx.font = 'bold 8px monospace';
-        ctx.fillText(`${eq.kind} $$$`, (x1 + x2) / 2 - 14, eq.kind === 'EQH' ? y - 3 : y + 9);
-      });
-
-      if (smcCfg.inducement) {
-        smc.inducements.forEach((idm) => {
-          const x1 = xOf(idm.idx);
-          const x2 = Math.min(w - padRight, x1 + 42);
-          const y = yOf(idm.price);
-          ctx.save();
-          ctx.strokeStyle = '#c084fc';
-          ctx.setLineDash([3, 3]);
-          ctx.beginPath();
-          ctx.moveTo(x1, y);
-          ctx.lineTo(x2, y);
-          ctx.stroke();
-          ctx.restore();
-          ctx.fillStyle = '#d8b4fe';
-          ctx.font = 'bold 8px monospace';
-          ctx.fillText('IDM', x1 + 2, idm.dir === 'BEAR' ? y - 3 : y + 9);
-        });
-      }
+      ctx.setLineDash([]);
     }
 
-    // -----------------------------------------------------------------------
-    // LAYER 2: SUPPLY (MERAH) & DEMAND (HIJAU)
-    // -----------------------------------------------------------------------
-    if (sndCfg.enabled) {
-      computeSupplyDemandZones(bars, sndCfg).forEach((z) => {
-        const isSupply = z.side === 'SUPPLY';
-        const x1 = xOf(z.idx);
-        const x2 = w - padRight;
-        const y1 = yOf(z.top);
-        const y2 = yOf(z.bot);
-        const boxH = Math.max(8, y2 - y1);
-
-        ctx.fillStyle = isSupply ? 'rgba(239, 68, 68, 0.22)' : 'rgba(16, 185, 129, 0.22)';
-        ctx.strokeStyle = isSupply ? '#ef4444' : '#10b981';
-        ctx.lineWidth = 1.2;
-        ctx.fillRect(x1, y1, x2 - x1, boxH);
-        ctx.strokeRect(x1, y1, x2 - x1, boxH);
-
-        const badgeText = `${isSupply ? 'SUPPLY' : 'DEMAND'} • ${z.pattern}`;
-        ctx.fillStyle = isSupply ? '#ef4444' : '#10b981';
-        ctx.fillRect(x2 - 86, y1, 86, 12);
-        ctx.fillStyle = '#ffffff';
-        ctx.font = 'bold 7.5px monospace';
-        ctx.fillText(badgeText, x2 - 83, y1 + 9);
-      });
-    }
-
-    // -----------------------------------------------------------------------
-    // LAYER 3: AUTO SUPPORT & RESISTANCE (MULTI-TIMEFRAME)
-    // -----------------------------------------------------------------------
-    if (srCfg.enabled) {
-      const autoSrData = computeAutoSupportResistance(pair, tfMin, srCfg);
-      autoSrData.levels.forEach((lv) => {
-        const y = yOf(lv.price);
-        if (y < 12 || y > h - 12) return;
-        const lineCol = lv.role === 'RES' ? '#f97316' : '#06b6d4';
-        ctx.save();
-        ctx.strokeStyle = lineCol;
-        ctx.lineWidth = 1.3;
-        ctx.setLineDash([6, 4]);
-        ctx.beginPath();
-        ctx.moveTo(padLeft, y);
-        ctx.lineTo(w - padRight, y);
-        ctx.stroke();
-        ctx.restore();
-
-        const labelStr = `${lv.role} (${autoSrData.tfLabel}) ${formatPriceByPair(pair, lv.price)}`;
-        ctx.fillStyle = lineCol;
-        ctx.fillRect(padLeft + 2, y - 11, ctx.measureText(labelStr).width + 10, 11);
-        ctx.fillStyle = '#05070a';
-        ctx.font = 'bold 7.5px monospace';
-        ctx.fillText(labelStr, padLeft + 6, y - 3);
-      });
-    }
-
-    // -----------------------------------------------------------------------
-    // LAYER 4: CUSTOM AI SCRIPTS AKTIF
-    // -----------------------------------------------------------------------
-    activeAiScripts.forEach((script) => {
-      const spec = script.spec || {};
-      const computedLines = [];
-      (spec.lines || []).forEach((lineCfg) => {
-        const series = lineCfg.type === 'SMA' ? calcSMA(closes, lineCfg.period) : calcEMA(closes, lineCfg.period);
-        computedLines.push(series);
-        ctx.beginPath();
-        ctx.strokeStyle = lineCfg.color || '#38bdf8';
-        ctx.lineWidth = 1.6;
-        series.forEach((val, idx) => {
-          if (idx === 0) ctx.moveTo(xOf(idx), yOf(val));
-          else ctx.lineTo(xOf(idx), yOf(val));
-        });
-        ctx.stroke();
-      });
-
-      if (spec.useSignals !== false && computedLines.length >= 2) {
-        const fast = computedLines[0];
-        const slow = computedLines[1];
-        for (let i = 2; i < bars.length; i++) {
-          if (fast[i - 1] <= slow[i - 1] && fast[i] > slow[i]) {
-            ctx.fillStyle = '#10b981';
-            ctx.font = 'bold 8px monospace';
-            ctx.fillText('▲ BUY', xOf(i) - 10, yOf(lows[i]) + 12);
-          } else if (fast[i - 1] >= slow[i - 1] && fast[i] < slow[i]) {
-            ctx.fillStyle = '#ef4444';
-            ctx.font = 'bold 8px monospace';
-            ctx.fillText('▼ SELL', xOf(i) - 12, yOf(highs[i]) - 6);
-          }
-        }
+    (spec.lines || []).forEach((ln) => {
+      const s = seriesMap[ln.id];
+      ctx.strokeStyle = ln.color || '#a855f7';
+      ctx.lineWidth = Number(ln.width) || 1.5;
+      applyDash(ctx, ln.style);
+      ctx.beginPath();
+      let started = false;
+      for (let i = vr.startIdx; i <= vr.endIdx; i++) {
+        if (s[i] == null || !Number.isFinite(s[i])) continue;
+        const x = helpers.indexToX(i);
+        const y = helpers.yVal(s[i], minV, maxV);
+        if (!started) { ctx.moveTo(x, y); started = true; } else ctx.lineTo(x, y);
       }
+      ctx.stroke();
     });
 
+    drawSignals(ctx, bars, vr, seriesMap, spec.signals, helpers.indexToX, (v) => helpers.yVal(v, minV, maxV), true);
     ctx.restore();
-  }
 
-  window.__czIndicatorsRedraw = redrawAllIndicators;
+    ctx.fillStyle = (spec.lines && spec.lines[0] && spec.lines[0].color) || '#c084fc';
+    ctx.font = 'bold 9px monospace';
+    ctx.fillText(`✨ ${item.name}`, 6, topY + 11);
+  };
 
-  // =========================================================================
-  // 6. SINKRONISASI BADGE "Indikator N ▾" & POPUP "+ TAMBAH INDIKATOR KE CHART"
-  // =========================================================================
-  function syncTopIndicatorBadgeCount() {
-    const paneChart = document.getElementById('pane-chart');
-    if (!paneChart) return;
-    const indBtn = Array.from(paneChart.querySelectorAll('button')).find((b) => /Indikator/i.test(b.textContent || ''));
-    if (!indBtn) return;
-
-    const badgeSpan = Array.from(indBtn.querySelectorAll('span')).find((s) => /^\d+$/.test((s.textContent || '').trim()));
-    if (!badgeSpan) return;
-
-    if (!badgeSpan.dataset.nativeBaseCount) {
-      badgeSpan.dataset.nativeBaseCount = badgeSpan.textContent.trim();
-    }
-    const nativeCount = Number(badgeSpan.dataset.nativeBaseCount || 1);
-    const totalCount = nativeCount + getCustomActiveCount();
-    if (badgeSpan.textContent.trim() !== String(totalCount)) {
-      badgeSpan.textContent = String(totalCount);
-    }
-  }
-
-  function injectIntoNativeIndicatorPopup() {
-    const allEls = Array.from(document.querySelectorAll('div, p, span, h3, h4'));
-    const headerTitle = allEls.find(
-      (el) => el.children.length === 0 && /TAMBAH INDIKATOR KE CHART/i.test((el.textContent || '').trim())
-    );
-    if (!headerTitle) return;
-
-    const popupContainer = headerTitle.parentElement;
-    if (!popupContainer) return;
-
-    popupContainer.style.maxHeight = '76vh';
-    popupContainer.style.overflowY = 'auto';
-    popupContainer.style.webkitOverflowScrolling = 'touch';
-
-    const terpasangLabel = Array.from(popupContainer.querySelectorAll('div, p, span')).find(
-      (el) => el.children.length === 0 && /^TERPASANG/i.test((el.textContent || '').trim())
-    );
-
-    const smc = getSmcCfg();
-    const snd = getSndCfg();
-    const sr = getSrCfg();
-    const scripts = getSavedAiScripts();
-    const activeScripts = scripts.filter((s) => s.active);
-
-    // 1. Grup "+ TAMBAH INDIKATOR KE CHART" (SMC, SnD, Auto S&R, dan Build Strategy menyatu dengan RSI/MACD/BB)
-    let customAddGroup = popupContainer.querySelector('#czUnifiedAddIndicatorsGroup');
-    if (!customAddGroup) {
-      customAddGroup = document.createElement('div');
-      customAddGroup.id = 'czUnifiedAddIndicatorsGroup';
-      customAddGroup.className = 'space-y-2 mt-2';
-      if (terpasangLabel) {
-        popupContainer.insertBefore(customAddGroup, terpasangLabel);
-      } else {
-        popupContainer.appendChild(customAddGroup);
-      }
-    }
-
-    const availableRows = [];
-    if (!smc.enabled || !snd.enabled || !sr.enabled) {
-      availableRows.push(`<div class="pt-1.5 text-[10px] font-mono font-extrabold text-amber-400 tracking-wider">SMC &amp; PRICE ACTION</div>`);
-    }
-    if (!smc.enabled) {
-      availableRows.push(`
-        <div data-cz-add="smc" class="flex items-center justify-between px-3.5 py-2.5 rounded-xl bg-[#0d131f] border border-slate-800 hover:border-sky-500/50 cursor-pointer transition">
-          <span class="text-xs font-mono text-gray-200 font-semibold">Smart Money Concept (SMC)</span>
-          <span class="text-sky-400 font-bold text-sm">+</span>
-        </div>
-      `);
-    }
-    if (!snd.enabled) {
-      availableRows.push(`
-        <div data-cz-add="snd" class="flex items-center justify-between px-3.5 py-2.5 rounded-xl bg-[#0d131f] border border-slate-800 hover:border-emerald-500/50 cursor-pointer transition">
-          <span class="text-xs font-mono text-gray-200 font-semibold">Supply &amp; Demand (SnD)</span>
-          <span class="text-sky-400 font-bold text-sm">+</span>
-        </div>
-      `);
-    }
-    if (!sr.enabled) {
-      availableRows.push(`
-        <div data-cz-add="sr" class="flex items-center justify-between px-3.5 py-2.5 rounded-xl bg-[#0d131f] border border-slate-800 hover:border-amber-500/50 cursor-pointer transition">
-          <span class="text-xs font-mono text-gray-200 font-semibold">Auto Support &amp; Resistance (S&amp;R)</span>
-          <span class="text-sky-400 font-bold text-sm">+</span>
-        </div>
-      `);
-    }
-
-    availableRows.push(`<div class="pt-1.5 text-[10px] font-mono font-extrabold text-sky-400 tracking-wider">AI STRATEGY BUILDER</div>`);
-
-    scripts.filter((s) => !s.active).forEach((s) => {
-      availableRows.push(`
-        <div data-cz-add-script="${escapeHtml(s.id)}" class="flex items-center justify-between px-3.5 py-2.5 rounded-xl bg-[#0d131f] border border-slate-800 hover:border-sky-500/50 cursor-pointer transition">
-          <span class="text-xs font-mono text-gray-200 font-semibold truncate pr-2">AI Script: ${escapeHtml(s.name)}</span>
-          <span class="text-sky-400 font-bold text-sm">+</span>
-        </div>
-      `);
-    });
-
-    availableRows.push(`
-      <div class="space-y-2">
-        <div data-cz-open-ai="builder" class="flex items-center justify-between px-3.5 py-2.5 rounded-xl bg-gradient-to-r from-sky-500/15 to-indigo-500/15 border border-sky-500/40 hover:border-sky-400 cursor-pointer transition">
-          <div class="flex items-center gap-2">
-            <i class="fa-solid fa-wand-magic-sparkles text-sky-400 text-xs"></i>
-            <span class="text-xs font-mono text-sky-300 font-extrabold">Build Strategy (AI Script • Qwen 4 Max)</span>
-          </div>
-          <span class="text-sky-300 font-bold text-sm">+</span>
-        </div>
-        <div data-cz-open-ai="folder" class="flex items-center justify-between px-3.5 py-2 rounded-xl bg-[#0d131f] border border-amber-500/35 hover:border-amber-400 cursor-pointer transition">
-          <div class="flex items-center gap-2">
-            <i class="fa-solid fa-folder-open text-amber-400 text-xs"></i>
-            <span class="text-[11px] font-mono text-amber-300 font-bold">Folder Badge Script (${scripts.length})</span>
-          </div>
-          <span class="text-[10px] font-mono text-amber-300 font-bold">BUKA</span>
-        </div>
-      </div>
-    `);
-
-    customAddGroup.innerHTML = availableRows.join('');
-
-    customAddGroup.querySelectorAll('[data-cz-add]').forEach((row) => {
-      row.onclick = (e) => {
-        e.stopPropagation();
-        const type = row.getAttribute('data-cz-add');
-        if (type === 'smc') { const c = getSmcCfg(); c.enabled = true; saveJson(KEY_SMC_CFG, c); }
-        if (type === 'snd') { const c = getSndCfg(); c.enabled = true; saveJson(KEY_SND_CFG, c); }
-        if (type === 'sr')  { const c = getSrCfg();  c.enabled = true; saveJson(KEY_SR_CFG, c); }
+  // ---- Image Compression for TradingView Screenshot Upload ----
+  function compressUploadImage(file, maxSide = 1280, quality = 0.72) {
+    return new Promise((resolve, reject) => {
+      const fr = new FileReader();
+      fr.onerror = () => reject(new Error('read'));
+      fr.onload = () => {
+        const img = new Image();
+        img.onerror = () => reject(new Error('decode'));
+        img.onload = () => {
+          const sc = Math.min(1, maxSide / Math.max(img.width, img.height));
+          const c = document.createElement('canvas');
+          c.width = Math.round(img.width * sc);
+          c.height = Math.round(img.height * sc);
+          const g = c.getContext('2d');
+          g.fillStyle = '#000';
+          g.fillRect(0, 0, c.width, c.height);
+          g.drawImage(img, 0, 0, c.width, c.height);
+          resolve(c.toDataURL('image/jpeg', quality));
+        };
+        img.src = fr.result;
       };
-    });
-
-    customAddGroup.querySelectorAll('[data-cz-add-script]').forEach((row) => {
-      row.onclick = (e) => {
-        e.stopPropagation();
-        const id = row.getAttribute('data-cz-add-script');
-        const list = getSavedAiScripts();
-        const target = list.find((s) => s.id === id);
-        if (target) { target.active = true; saveAiScripts(list); }
-      };
-    });
-
-    customAddGroup.querySelectorAll('[data-cz-open-ai]').forEach((row) => {
-      row.onclick = (e) => {
-        e.stopPropagation();
-        openAiScriptModal(row.getAttribute('data-cz-open-ai'));
-      };
-    });
-
-    // 2. Grup "TERPASANG (N)"
-    let activeGroup = popupContainer.querySelector('#czUnifiedActiveIndicatorsGroup');
-    if (!activeGroup) {
-      activeGroup = document.createElement('div');
-      activeGroup.id = 'czUnifiedActiveIndicatorsGroup';
-      activeGroup.className = 'space-y-2 mt-2';
-      popupContainer.appendChild(activeGroup);
-    }
-
-    const activeRows = [];
-    if (smc.enabled) {
-      activeRows.push(`
-        <div class="flex items-center justify-between px-3.5 py-2.5 rounded-xl bg-[#0d131f] border border-slate-800">
-          <span class="text-xs font-mono text-sky-400 font-bold">SMC (FVG • OB • BOS/CHoCH)</span>
-          <div class="flex items-center gap-1.5">
-            <button type="button" data-cz-cfg="smc" class="w-7 h-7 rounded-lg bg-sky-500/15 border border-sky-500/35 text-sky-400 flex items-center justify-center cursor-pointer"><i class="fa-solid fa-gear text-xs"></i></button>
-            <button type="button" data-cz-rem="smc" class="w-7 h-7 rounded-lg bg-red-500/15 border border-red-500/35 text-red-400 flex items-center justify-center cursor-pointer">✕</button>
-          </div>
-        </div>
-      `);
-    }
-    if (snd.enabled) {
-      activeRows.push(`
-        <div class="flex items-center justify-between px-3.5 py-2.5 rounded-xl bg-[#0d131f] border border-slate-800">
-          <span class="text-xs font-mono text-emerald-400 font-bold">SnD (Supply Merah • Demand Hijau)</span>
-          <div class="flex items-center gap-1.5">
-            <button type="button" data-cz-cfg="snd" class="w-7 h-7 rounded-lg bg-sky-500/15 border border-sky-500/35 text-sky-400 flex items-center justify-center cursor-pointer"><i class="fa-solid fa-gear text-xs"></i></button>
-            <button type="button" data-cz-rem="snd" class="w-7 h-7 rounded-lg bg-red-500/15 border border-red-500/35 text-red-400 flex items-center justify-center cursor-pointer">✕</button>
-          </div>
-        </div>
-      `);
-    }
-    if (sr.enabled) {
-      activeRows.push(`
-        <div class="flex items-center justify-between px-3.5 py-2.5 rounded-xl bg-[#0d131f] border border-slate-800">
-          <span class="text-xs font-mono text-amber-400 font-bold">Auto S&amp;R (${escapeHtml(sr.timeframe || 'AUTO')})</span>
-          <div class="flex items-center gap-1.5">
-            <button type="button" data-cz-cfg="sr" class="w-7 h-7 rounded-lg bg-sky-500/15 border border-sky-500/35 text-sky-400 flex items-center justify-center cursor-pointer"><i class="fa-solid fa-gear text-xs"></i></button>
-            <button type="button" data-cz-rem="sr" class="w-7 h-7 rounded-lg bg-red-500/15 border border-red-500/35 text-red-400 flex items-center justify-center cursor-pointer">✕</button>
-          </div>
-        </div>
-      `);
-    }
-    activeScripts.forEach((s) => {
-      activeRows.push(`
-        <div class="flex items-center justify-between px-3.5 py-2.5 rounded-xl bg-[#0d131f] border border-slate-800">
-          <span class="text-xs font-mono text-purple-300 font-bold truncate pr-2">AI: ${escapeHtml(s.name)}</span>
-          <div class="flex items-center gap-1.5">
-            <button type="button" data-cz-edit-script="${escapeHtml(s.id)}" class="w-7 h-7 rounded-lg bg-sky-500/15 border border-sky-500/35 text-sky-400 flex items-center justify-center cursor-pointer"><i class="fa-solid fa-gear text-xs"></i></button>
-            <button type="button" data-cz-rem-script="${escapeHtml(s.id)}" class="w-7 h-7 rounded-lg bg-red-500/15 border border-red-500/35 text-red-400 flex items-center justify-center cursor-pointer">✕</button>
-          </div>
-        </div>
-      `);
-    });
-
-    activeGroup.innerHTML = activeRows.join('');
-
-    if (terpasangLabel) {
-      const m = (terpasangLabel.textContent || '').match(/TERPASANG\s*\((\d+)\)/i);
-      if (m) {
-        if (!terpasangLabel.dataset.nativeBaseCount) {
-          terpasangLabel.dataset.nativeBaseCount = String(Math.max(0, Number(m[1]) - activeRows.length));
-        }
-        const nativeCount = Number(terpasangLabel.dataset.nativeBaseCount || 0);
-        terpasangLabel.textContent = `TERPASANG (${nativeCount + activeRows.length})`;
-      }
-    }
-
-    activeGroup.querySelectorAll('[data-cz-cfg]').forEach((btn) => {
-      btn.onclick = (e) => {
-        e.stopPropagation();
-        openIndicatorSettingsModal(btn.getAttribute('data-cz-cfg'));
-      };
-    });
-
-    activeGroup.querySelectorAll('[data-cz-rem]').forEach((btn) => {
-      btn.onclick = (e) => {
-        e.stopPropagation();
-        const type = btn.getAttribute('data-cz-rem');
-        if (type === 'smc') { const c = getSmcCfg(); c.enabled = false; saveJson(KEY_SMC_CFG, c); }
-        if (type === 'snd') { const c = getSndCfg(); c.enabled = false; saveJson(KEY_SND_CFG, c); }
-        if (type === 'sr')  { const c = getSrCfg();  c.enabled = false; saveJson(KEY_SR_CFG, c); }
-      };
-    });
-
-    activeGroup.querySelectorAll('[data-cz-edit-script]').forEach((btn) => {
-      btn.onclick = (e) => {
-        e.stopPropagation();
-        openAiScriptModal('folder');
-      };
-    });
-
-    activeGroup.querySelectorAll('[data-cz-rem-script]').forEach((btn) => {
-      btn.onclick = (e) => {
-        e.stopPropagation();
-        const id = btn.getAttribute('data-cz-rem-script');
-        const list = getSavedAiScripts();
-        const target = list.find((s) => s.id === id);
-        if (target) { target.active = false; saveAiScripts(list); }
-      };
+      fr.readAsDataURL(file);
     });
   }
 
-  // =========================================================================
-  // 7. MODAL PENGATURAN SMC, SND, AUTO S&R
-  // =========================================================================
-  function ensureSettingsModalsDOM() {
-    if (document.getElementById('czBuiltInSettingsModal')) return;
+  // ---- Modal UI: Create My Indicator ----
+  function ensureModal() {
+    if (document.getElementById('czCreateMyIndModal')) return;
     const modal = document.createElement('div');
-    modal.id = 'czBuiltInSettingsModal';
-    modal.className = 'fixed inset-0 hidden flex items-center justify-center p-4';
-    modal.style.zIndex = '99998';
-    modal.style.background = 'rgba(4,6,10,0.88)';
-    modal.style.backdropFilter = 'blur(8px)';
-
+    modal.id = 'czCreateMyIndModal';
+    modal.style.cssText = 'position:fixed;inset:0;z-index:99999;background:rgba(2,6,23,0.88);backdrop-filter:blur(6px);display:none;align-items:flex-end;justify-content:center;padding:10px;font-family:sans-serif;';
     modal.innerHTML = `
-      <div class="w-full max-w-md rounded-2xl border border-sky-500/40 bg-[#0b0f17] p-4 shadow-2xl space-y-3 text-[10px] font-mono max-h-[88vh] overflow-y-auto">
-        <div class="flex items-center justify-between border-b border-panelborder pb-2">
-          <span id="czSettingsModalTitle" class="text-xs font-black text-white">PENGATURAN INDIKATOR</span>
-          <button type="button" id="czCloseSettingsModalBtn" class="w-7 h-7 rounded-lg bg-darkbg border border-panelborder text-gray-400 hover:text-white font-bold cursor-pointer">×</button>
+      <div style="width:100%;max-width:480px;max-height:90vh;overflow-y:auto;background:#0b0f17;border:1px solid #a855f7;border-radius:18px;padding:14px;color:#f8fafc;display:flex;flex-direction:column;gap:10px;box-shadow:0 20px 50px rgba(0,0,0,0.8);">
+        <div style="display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid #1e293b;padding-bottom:8px;">
+          <div>
+            <div style="font-size:13px;font-weight:900;color:#e9d5ff;">✨ CREATE MY INDICATOR</div>
+            <div style="font-size:10px;color:#94a3b8;">AI Indicator Agent &amp; Pine Script Converter</div>
+          </div>
+          <button type="button" id="cz-cmi-close" style="background:#1e293b;color:#fff;border:none;border-radius:8px;padding:5px 10px;font-weight:800;cursor:pointer;">✕</button>
         </div>
 
-        <div id="czPaneCfgSmc" class="hidden space-y-2.5">
-          <div class="grid grid-cols-2 gap-2">
-            <label class="flex items-center gap-2 p-2 rounded-lg bg-darkbg border border-panelborder cursor-pointer"><input type="checkbox" id="cfgSmcFvgBull"> <span class="text-sky-300 font-bold">FVG Bullish</span></label>
-            <label class="flex items-center gap-2 p-2 rounded-lg bg-darkbg border border-panelborder cursor-pointer"><input type="checkbox" id="cfgSmcFvgBear"> <span class="text-rose-300 font-bold">FVG Bearish</span></label>
-            <label class="flex items-center gap-2 p-2 rounded-lg bg-darkbg border border-panelborder cursor-pointer"><input type="checkbox" id="cfgSmcObBull"> <span class="text-emerald-300 font-bold">OB Bullish</span></label>
-            <label class="flex items-center gap-2 p-2 rounded-lg bg-darkbg border border-panelborder cursor-pointer"><input type="checkbox" id="cfgSmcObBear"> <span class="text-red-300 font-bold">OB Bearish</span></label>
-            <label class="flex items-center gap-2 p-2 rounded-lg bg-darkbg border border-panelborder cursor-pointer"><input type="checkbox" id="cfgSmcBos"> <span class="text-white font-bold">Structure BOS</span></label>
-            <label class="flex items-center gap-2 p-2 rounded-lg bg-darkbg border border-panelborder cursor-pointer"><input type="checkbox" id="cfgSmcChoch"> <span class="text-white font-bold">Structure CHoCH</span></label>
-            <label class="flex items-center gap-2 p-2 rounded-lg bg-darkbg border border-panelborder cursor-pointer"><input type="checkbox" id="cfgSmcEqh"> <span class="text-amber-300 font-bold">Equal High (EQH)</span></label>
-            <label class="flex items-center gap-2 p-2 rounded-lg bg-darkbg border border-panelborder cursor-pointer"><input type="checkbox" id="cfgSmcEql"> <span class="text-amber-300 font-bold">Equal Low (EQL)</span></label>
-            <label class="flex items-center gap-2 p-2 rounded-lg bg-darkbg border border-panelborder cursor-pointer"><input type="checkbox" id="cfgSmcIdm"> <span class="text-purple-300 font-bold">Inducement (IDM)</span></label>
-            <label class="flex items-center gap-2 p-2 rounded-lg bg-darkbg border border-panelborder cursor-pointer"><input type="checkbox" id="cfgSmcPd"> <span class="text-yellow-300 font-bold">Premium/Discount/EQ</span></label>
-          </div>
-          <div class="flex items-center justify-between p-2 rounded-lg bg-darkbg border border-panelborder">
-            <span class="text-gray-300 font-bold">Swing Pivot Length:</span>
-            <select id="cfgSmcSwingLen" class="px-2.5 py-1 rounded bg-[#0b0f17] border border-panelborder text-white">
-              <option value="3">3 (Scalping)</option>
-              <option value="5">5 (Standard)</option>
-              <option value="8">8 (Intraday)</option>
-              <option value="12">12 (Major Swing)</option>
-            </select>
-          </div>
-          <label class="flex items-center gap-2 p-2 rounded-lg bg-darkbg border border-panelborder cursor-pointer">
-            <input type="checkbox" id="cfgSmcHideMit"> <span class="text-gray-300">Sembunyikan FVG yang sudah Mitigated</span>
+        <div id="cz-cmi-lockbanner" style="display:none;padding:10px;border-radius:10px;background:rgba(239,68,68,0.14);border:1px solid rgba(239,68,68,0.45);color:#fca5a5;font-size:11px;line-height:1.45;">
+          🔒 <b>Akses Trial 10 Hari Habis</b><br>Fitur Create My Indicator (AI &amp; Pine Script) hanya aktif 10 hari untuk akun Trial. Silakan upgrade ke VIP untuk membuka kembali.
+        </div>
+
+        <!-- Tabs -->
+        <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:5px;background:#090d16;padding:4px;border-radius:10px;border:1px solid #1e293b;">
+          <button type="button" data-cmi-tab="ai" style="padding:7px 4px;border-radius:7px;border:none;font-size:10.5px;font-weight:800;cursor:pointer;">🤖 AI + Gambar</button>
+          <button type="button" data-cmi-tab="pine" style="padding:7px 4px;border-radius:7px;border:none;font-size:10.5px;font-weight:800;cursor:pointer;">📜 Pine Script</button>
+          <button type="button" data-cmi-tab="folder" style="padding:7px 4px;border-radius:7px;border:none;font-size:10.5px;font-weight:800;cursor:pointer;">📁 My List (<span id="cz-cmi-count">0</span>)</button>
+        </div>
+
+        <!-- TAB 1: AI Chat + Upload Gambar -->
+        <div id="cz-cmi-pane-ai" style="display:flex;flex-direction:column;gap:8px;">
+          <label for="cz-cmi-imginput" style="position:relative;overflow:hidden;display:flex;align-items:center;justify-content:center;gap:6px;padding:9px;border-radius:10px;border:1px dashed #475569;background:#0f172a;color:#cbd5e1;font-size:11px;font-weight:700;cursor:pointer;">
+            <span>📷 Upload Contoh Gambar TradingView (Opsional)</span>
+            <input type="file" id="cz-cmi-imginput" accept="image/*,.jpg,.jpeg,.png,.webp" style="position:absolute;inset:0;width:100%;height:100%;opacity:0.001;cursor:pointer;">
           </label>
-          <button type="button" id="czSaveSmcCfgBtn" class="w-full py-2.5 rounded-xl bg-sky-500 text-black font-extrabold cursor-pointer">SIMPAN PENGATURAN SMC</button>
+          <div id="cz-cmi-imgpreview" style="display:none;position:relative;border-radius:10px;overflow:hidden;border:1px solid #334155;background:#000;max-height:140px;">
+            <img id="cz-cmi-imgtag" style="width:100%;max-height:140px;object-fit:contain;display:block;">
+            <button type="button" id="cz-cmi-imgclear" style="position:absolute;top:5px;right:5px;background:#ef4444;color:#fff;border:none;border-radius:999px;width:22px;height:22px;font-weight:800;cursor:pointer;">✕</button>
+          </div>
+          <textarea id="cz-cmi-prompt" rows="3" placeholder="Jelaskan indikator yang ingin dibuat... Contoh: Buatkan indikator EMA 20 dan EMA 50 crossover dengan sinyal panah BUY/SELL" style="width:100%;box-sizing:border-box;padding:9px 11px;border-radius:10px;border:1px solid #334155;background:#090d16;color:#fff;font-size:11.5px;resize:none;outline:none;"></textarea>
+          <button type="button" id="cz-cmi-genbtn" style="width:100%;padding:10px;border-radius:10px;border:none;background:linear-gradient(90deg,#a855f7,#38bdf8);color:#fff;font-size:12px;font-weight:900;cursor:pointer;">✨ Generate / Create Indicator</button>
         </div>
 
-        <div id="czPaneCfgSnd" class="hidden space-y-2.5">
-          <div class="rounded-lg bg-red-500/10 border border-red-500/35 p-2.5 space-y-1.5">
-            <p class="text-red-400 font-extrabold">ZONA SUPPLY (WARNA MERAH)</p>
-            <div class="grid grid-cols-3 gap-1.5">
-              <label class="flex items-center gap-1.5 p-1.5 rounded bg-darkbg border border-red-500/30 cursor-pointer"><input type="checkbox" id="cfgSndRbd"> <span class="text-red-300 font-bold">RBD</span></label>
-              <label class="flex items-center gap-1.5 p-1.5 rounded bg-darkbg border border-red-500/30 cursor-pointer"><input type="checkbox" id="cfgSndDbd"> <span class="text-red-300 font-bold">DBD</span></label>
-              <label class="flex items-center gap-1.5 p-1.5 rounded bg-darkbg border border-red-500/30 cursor-pointer"><input type="checkbox" id="cfgSndSbr"> <span class="text-red-300 font-bold">SBR</span></label>
-            </div>
-          </div>
-          <div class="rounded-lg bg-emerald-500/10 border border-emerald-500/35 p-2.5 space-y-1.5">
-            <p class="text-emerald-400 font-extrabold">ZONA DEMAND (WARNA HIJAU)</p>
-            <div class="grid grid-cols-3 gap-1.5">
-              <label class="flex items-center gap-1.5 p-1.5 rounded bg-darkbg border border-emerald-500/30 cursor-pointer"><input type="checkbox" id="cfgSndDbr"> <span class="text-emerald-300 font-bold">DBR</span></label>
-              <label class="flex items-center gap-1.5 p-1.5 rounded bg-darkbg border border-emerald-500/30 cursor-pointer"><input type="checkbox" id="cfgSndRbr"> <span class="text-emerald-300 font-bold">RBR</span></label>
-              <label class="flex items-center gap-1.5 p-1.5 rounded bg-darkbg border border-emerald-500/30 cursor-pointer"><input type="checkbox" id="cfgSndRbs"> <span class="text-emerald-300 font-bold">RBS</span></label>
-            </div>
-          </div>
-          <div class="flex items-center justify-between p-2 rounded-lg bg-darkbg border border-panelborder">
-            <span class="text-gray-300 font-bold">Maksimal Zona Aktif:</span>
-            <select id="cfgSndMaxZones" class="px-2.5 py-1 rounded bg-[#0b0f17] border border-panelborder text-white">
-              <option value="4">4 Zona</option>
-              <option value="6">6 Zona</option>
-              <option value="8">8 Zona</option>
-              <option value="12">12 Zona</option>
-            </select>
-          </div>
-          <button type="button" id="czSaveSndCfgBtn" class="w-full py-2.5 rounded-xl bg-emerald-500 text-black font-extrabold cursor-pointer">SIMPAN PENGATURAN SUPPLY &amp; DEMAND</button>
+        <!-- TAB 2: Upload Pine Script TradingView -->
+        <div id="cz-cmi-pane-pine" style="display:none;flex-direction:column;gap:8px;">
+          <label for="cz-cmi-pinefile" style="position:relative;overflow:hidden;display:flex;align-items:center;justify-content:center;gap:6px;padding:8px;border-radius:10px;border:1px dashed #38bdf8;background:#0f172a;color:#7dd3fc;font-size:11px;font-weight:700;cursor:pointer;">
+            <span>📄 Upload File Pine Script (.pine / .txt)</span>
+            <input type="file" id="cz-cmi-pinefile" accept=".pine,.txt,text/plain" style="position:absolute;inset:0;width:100%;height:100%;opacity:0.001;cursor:pointer;">
+          </label>
+          <textarea id="cz-cmi-pineinput" rows="6" placeholder="Tempel (paste) kode Pine Script TradingView Anda di sini..." style="width:100%;box-sizing:border-box;padding:9px 11px;border-radius:10px;border:1px solid #334155;background:#090d16;color:#6ee7b7;font-family:monospace;font-size:10.5px;resize:vertical;outline:none;"></textarea>
+          <button type="button" id="cz-cmi-pinebtn" style="width:100%;padding:10px;border-radius:10px;border:none;background:linear-gradient(90deg,#0284c7,#10b981);color:#fff;font-size:12px;font-weight:900;cursor:pointer;">⚡ Konversi &amp; Create Indicator</button>
         </div>
 
-        <div id="czPaneCfgSr" class="hidden space-y-2.5">
-          <div>
-            <label class="block text-gray-300 font-bold mb-1">PILIH TIME FRAME AUTO SUPPORT &amp; RESISTEN:</label>
-            <select id="cfgSrTimeframeSel" class="w-full px-3 py-2.5 rounded-xl bg-darkbg border border-amber-500/40 text-white font-bold outline-none">
-              <option value="AUTO">AUTO (Ikuti Timeframe Chart Aktif)</option>
-              <option value="1m">M1 (1 Menit)</option>
-              <option value="5m">M5 (5 Menit)</option>
-              <option value="15m">M15 (15 Menit)</option>
-              <option value="1h">H1 (1 Jam)</option>
-              <option value="4h">H4 (4 Jam)</option>
-              <option value="1d">D1 (Daily)</option>
-            </select>
+        <!-- TAB 3: Folder List My Indicator -->
+        <div id="cz-cmi-pane-folder" style="display:none;flex-direction:column;gap:7px;">
+          <div id="cz-cmi-folderlist" style="display:flex;flex-direction:column;gap:6px;"></div>
+        </div>
+
+        <!-- RESULT + CODE + PREVIEW + YA/TIDAK -->
+        <div id="cz-cmi-result" style="display:none;flex-direction:column;gap:8px;background:#0f172a;border:1px solid #38bdf8;border-radius:12px;padding:10px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;">
+            <strong id="cz-cmi-resname" style="font-size:12px;color:#38bdf8;"></strong>
+            <span style="font-size:9px;padding:2px 6px;border-radius:999px;background:#10b981;color:#052e16;font-weight:800;">LIVE PREVIEW AKTIF</span>
           </div>
-          <div class="flex items-center justify-between p-2 rounded-lg bg-darkbg border border-panelborder">
-            <span class="text-gray-300 font-bold">Jumlah Garis S&amp;R Utama:</span>
-            <select id="cfgSrMaxLevels" class="px-2.5 py-1 rounded bg-[#0b0f17] border border-panelborder text-white">
-              <option value="2">2 Level</option>
-              <option value="4">4 Level</option>
-              <option value="6">6 Level</option>
-            </select>
+          <div id="cz-cmi-ressum" style="font-size:10.5px;color:#cbd5e1;line-height:1.4;"></div>
+          <pre id="cz-cmi-rescode" style="margin:0;padding:8px;border-radius:8px;background:#090d16;border:1px solid #1e293b;color:#6ee7b7;font-size:9.5px;max-height:130px;overflow:auto;white-space:pre-wrap;"></pre>
+
+          <div style="border-top:1px solid #1e293b;padding-top:8px;display:flex;flex-direction:column;gap:6px;">
+            <div style="text-align:center;font-size:11px;font-weight:800;color:#fde047;">Apakah hasil indikator sudah sesuai?</div>
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;">
+              <button type="button" id="cz-cmi-yes" style="padding:8px;border-radius:8px;border:none;background:#10b981;color:#052e16;font-size:11px;font-weight:900;cursor:pointer;">✓ Ya, Simpan ke My Indicator</button>
+              <button type="button" id="cz-cmi-no" style="padding:8px;border-radius:8px;border:1px solid #ef4444;background:rgba(239,68,68,0.15);color:#fca5a5;font-size:11px;font-weight:800;cursor:pointer;">✕ Tidak, Sesuaikan</button>
+            </div>
           </div>
-          <button type="button" id="czSaveSrCfgBtn" class="w-full py-2.5 rounded-xl bg-amber-500 text-black font-extrabold cursor-pointer">SIMPAN PENGATURAN AUTO S&amp;R</button>
+
+          <div id="cz-cmi-revbox" style="display:none;flex-direction:column;gap:6px;border-top:1px solid #334155;padding-top:8px;">
+            <textarea id="cz-cmi-revinput" rows="2" placeholder="Tuliskan penyesuaian yang diinginkan..." style="width:100%;box-sizing:border-box;padding:8px;border-radius:8px;border:1px solid #f59e0b;background:#090d16;color:#fff;font-size:11px;outline:none;"></textarea>
+            <button type="button" id="cz-cmi-revbtn" style="padding:8px;border-radius:8px;border:none;background:#f59e0b;color:#090d16;font-size:11px;font-weight:900;cursor:pointer;">🔄 Kirim Penyesuaian</button>
+          </div>
         </div>
       </div>
     `;
     document.body.appendChild(modal);
 
-    document.getElementById('czCloseSettingsModalBtn').addEventListener('click', () => { modal.classList.add('hidden'); modal.style.display = 'none'; });
-
-    document.getElementById('czSaveSmcCfgBtn').addEventListener('click', () => {
-      saveJson(KEY_SMC_CFG, {
-        enabled: true,
-        fvgBull: document.getElementById('cfgSmcFvgBull').checked,
-        fvgBear: document.getElementById('cfgSmcFvgBear').checked,
-        obBull: document.getElementById('cfgSmcObBull').checked,
-        obBear: document.getElementById('cfgSmcObBear').checked,
-        bos: document.getElementById('cfgSmcBos').checked,
-        choch: document.getElementById('cfgSmcChoch').checked,
-        eqh: document.getElementById('cfgSmcEqh').checked,
-        eql: document.getElementById('cfgSmcEql').checked,
-        inducement: document.getElementById('cfgSmcIdm').checked,
-        premiumDiscount: document.getElementById('cfgSmcPd').checked,
-        swingLen: Number(document.getElementById('cfgSmcSwingLen').value) || 5,
-        hideMitigatedFvg: document.getElementById('cfgSmcHideMit').checked
-      });
-      modal.classList.add('hidden');
-      modal.style.display = 'none';
+    modal.onclick = (e) => { if (e.target === modal) closeModal(); };
+    modal.querySelector('#cz-cmi-close').onclick = closeModal;
+    modal.querySelectorAll('[data-cmi-tab]').forEach((b) => {
+      b.onclick = () => switchModalTab(b.dataset.cmiTab);
     });
 
-    document.getElementById('czSaveSndCfgBtn').addEventListener('click', () => {
-      saveJson(KEY_SND_CFG, {
-        enabled: true,
-        rbd: document.getElementById('cfgSndRbd').checked,
-        dbd: document.getElementById('cfgSndDbd').checked,
-        sbr: document.getElementById('cfgSndSbr').checked,
-        dbr: document.getElementById('cfgSndDbr').checked,
-        rbr: document.getElementById('cfgSndRbr').checked,
-        rbs: document.getElementById('cfgSndRbs').checked,
-        maxZones: Number(document.getElementById('cfgSndMaxZones').value) || 6
-      });
-      modal.classList.add('hidden');
-      modal.style.display = 'none';
-    });
-
-    document.getElementById('czSaveSrCfgBtn').addEventListener('click', () => {
-      saveJson(KEY_SR_CFG, {
-        enabled: true,
-        timeframe: document.getElementById('cfgSrTimeframeSel').value || 'AUTO',
-        maxLevels: Number(document.getElementById('cfgSrMaxLevels').value) || 4,
-        pivotLen: 4
-      });
-      modal.classList.add('hidden');
-      modal.style.display = 'none';
-    });
-  }
-
-  function openIndicatorSettingsModal(type) {
-    ensureSettingsModalsDOM();
-    const modal = document.getElementById('czBuiltInSettingsModal');
-    const title = document.getElementById('czSettingsModalTitle');
-    const pSmc = document.getElementById('czPaneCfgSmc');
-    const pSnd = document.getElementById('czPaneCfgSnd');
-    const pSr = document.getElementById('czPaneCfgSr');
-
-    pSmc.classList.add('hidden');
-    pSnd.classList.add('hidden');
-    pSr.classList.add('hidden');
-
-    if (type === 'smc') {
-      const c = getSmcCfg();
-      title.textContent = 'PENGATURAN SMART MONEY CONCEPT (SMC)';
-      document.getElementById('cfgSmcFvgBull').checked = c.fvgBull;
-      document.getElementById('cfgSmcFvgBear').checked = c.fvgBear;
-      document.getElementById('cfgSmcObBull').checked = c.obBull;
-      document.getElementById('cfgSmcObBear').checked = c.obBear;
-      document.getElementById('cfgSmcBos').checked = c.bos;
-      document.getElementById('cfgSmcChoch').checked = c.choch;
-      document.getElementById('cfgSmcEqh').checked = c.eqh;
-      document.getElementById('cfgSmcEql').checked = c.eql;
-      document.getElementById('cfgSmcIdm').checked = c.inducement;
-      document.getElementById('cfgSmcPd').checked = c.premiumDiscount;
-      document.getElementById('cfgSmcSwingLen').value = String(c.swingLen || 5);
-      document.getElementById('cfgSmcHideMit').checked = c.hideMitigatedFvg;
-      pSmc.classList.remove('hidden');
-    } else if (type === 'snd') {
-      const c = getSndCfg();
-      title.textContent = 'PENGATURAN SUPPLY & DEMAND';
-      document.getElementById('cfgSndRbd').checked = c.rbd;
-      document.getElementById('cfgSndDbd').checked = c.dbd;
-      document.getElementById('cfgSndSbr').checked = c.sbr;
-      document.getElementById('cfgSndDbr').checked = c.dbr;
-      document.getElementById('cfgSndRbr').checked = c.rbr;
-      document.getElementById('cfgSndRbs').checked = c.rbs;
-      document.getElementById('cfgSndMaxZones').value = String(c.maxZones || 6);
-      pSnd.classList.remove('hidden');
-    } else {
-      const c = getSrCfg();
-      title.textContent = 'PENGATURAN AUTO SUPPORT & RESISTEN';
-      document.getElementById('cfgSrTimeframeSel').value = c.timeframe || 'AUTO';
-      document.getElementById('cfgSrMaxLevels').value = String(c.maxLevels || 4);
-      pSr.classList.remove('hidden');
-    }
-
-    modal.classList.remove('hidden');
-    modal.style.display = 'flex';
-  }
-
-  // =========================================================================
-  // 8. MODAL AI SCRIPT & BUILD STRATEGY (QWEN 4 MAX) + FOLDER BADGE
-  // =========================================================================
-  let pendingDraftProposal = null;
-  let editingScriptId = null;
-
-  function encodeShareCode(scriptObj) {
-    return 'CZS://TV-INT/' + btoa(unescape(encodeURIComponent(JSON.stringify({
-      v: 1, id: scriptObj.id, name: scriptObj.name, author: scriptObj.author || 'Charting Z Trader',
-      summary: scriptObj.summary, spec: scriptObj.spec, pineCode: scriptObj.pineCode
-    }))));
-  }
-
-  function decodeShareCode(raw) {
-    try {
-      const token = String(raw || '').trim().replace(/^CZS:\/\/TV-INT\//i, '').trim();
-      const obj = JSON.parse(decodeURIComponent(escape(atob(token))));
-      return obj && obj.name && obj.spec ? obj : null;
-    } catch (e) { return null; }
-  }
-
-  function localFallbackParse(promptText, revisionText = '') {
-    const combined = `${promptText} ${revisionText}`.toLowerCase();
-    const emaMatches = [...combined.matchAll(/(?:ema|ma|sma)\s*(\d{1,3})/g)].map((m) => Number(m[1])).filter((n) => n >= 2 && n <= 500);
-    const periods = emaMatches.length ? [...new Set(emaMatches)].slice(0, 3) : [20, 50];
-    const palette = ['#38bdf8', '#fbbf24', '#a855f7'];
-    const lines = periods.map((p, idx) => ({ type: combined.includes('sma') && !combined.includes('ema') ? 'SMA' : 'EMA', period: p, color: palette[idx % palette.length] }));
-
-    return {
-      name: (promptText.trim().slice(0, 30) || 'Custom Strategy').toUpperCase(),
-      indicators: lines.map((l) => `${l.type} ${l.period}`).join(' + ') + ' + Entry Signal',
-      buyCondition: lines.length >= 2 ? `${lines[0].type} ${lines[0].period} cross up ${lines[1].type} ${lines[1].period}` : 'Harga menembus ke atas garis dinamis',
-      sellCondition: lines.length >= 2 ? `${lines[0].type} ${lines[0].period} cross down ${lines[1].type} ${lines[1].period}` : 'Harga menembus ke bawah garis dinamis',
-      riskManagement: 'SL di luar swing terdekat • TP1 1:1 (SL+), TP2 1:2 RRR',
-      spec: { lines, useSignals: true }
+    const imgInput = modal.querySelector('#cz-cmi-imginput');
+    imgInput.onchange = async (e) => {
+      const f = e.target.files && e.target.files[0];
+      if (!f) return;
+      try {
+        uploadedImageData = await compressUploadImage(f);
+        modal.querySelector('#cz-cmi-imgtag').src = uploadedImageData;
+        modal.querySelector('#cz-cmi-imgpreview').style.display = 'block';
+      } catch (err) {
+        alert('Gagal membaca gambar.');
+      } finally {
+        e.target.value = '';
+      }
     };
+
+    modal.querySelector('#cz-cmi-imgclear').onclick = () => {
+      uploadedImageData = null;
+      modal.querySelector('#cz-cmi-imgpreview').style.display = 'none';
+    };
+
+    const pineFile = modal.querySelector('#cz-cmi-pinefile');
+    pineFile.onchange = (e) => {
+      const f = e.target.files && e.target.files[0];
+      if (!f) return;
+      const fr = new FileReader();
+      fr.onload = () => { modal.querySelector('#cz-cmi-pineinput').value = String(fr.result || ''); };
+      fr.readAsText(f);
+      e.target.value = '';
+    };
+
+    modal.querySelector('#cz-cmi-genbtn').onclick = () => runCreateRequest('generate');
+    modal.querySelector('#cz-cmi-pinebtn').onclick = () => runCreateRequest('convert_pine');
+    modal.querySelector('#cz-cmi-no').onclick = () => {
+      modal.querySelector('#cz-cmi-revbox').style.display = 'flex';
+      modal.querySelector('#cz-cmi-revinput').focus();
+    };
+    modal.querySelector('#cz-cmi-revbtn').onclick = () => runCreateRequest(activeModalTab === 'pine' ? 'convert_pine' : 'generate', true);
+    modal.querySelector('#cz-cmi-yes').onclick = savePendingToMyIndicators;
   }
 
-  function buildPineFromSpec(name, spec) {
-    const out = [`//@version=6`, `indicator("${name.replace(/"/g, '')} [Charting Z]", overlay=true)`];
-    (spec.lines || []).forEach((l, i) => {
-      const fn = l.type === 'SMA' ? 'ta.sma' : 'ta.ema';
-      out.push(`ma${i + 1} = ${fn}(close, ${l.period})`);
-      out.push(`plot(ma${i + 1}, "${l.type} ${l.period}", color=${i === 0 ? 'color.aqua' : 'color.orange'}, linewidth=2)`);
-    });
-    out.push(`buyCond = ${spec.lines && spec.lines.length >= 2 ? 'ta.crossover(ma1, ma2)' : 'ta.crossover(close, ta.ema(close, 20))'}`);
-    out.push(`sellCond = ${spec.lines && spec.lines.length >= 2 ? 'ta.crossunder(ma1, ma2)' : 'ta.crossunder(close, ta.ema(close, 20))'}`);
-    out.push(`plotshape(buyCond, "BUY", shape.labelup, location.belowbar, color.green, text="BUY")`);
-    out.push(`plotshape(sellCond, "SELL", shape.labeldown, location.abovebar, color.red, text="SELL")`);
-    return out.join('\n');
-  }
-
-  async function requestQwenMiddleware(mode, payload) {
-    try {
-      const res = await fetch(MIDDLEWARE_URL, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ mode, ...payload })
-      });
-      if (res.ok) {
-        const json = await res.json();
-        if (json && json.ok && json.data) return json.data;
-      }
-    } catch (e) {}
-    return null;
-  }
-
-  function ensureAiScriptModalDOM() {
-    if (document.getElementById('szAiScriptDrawerModal')) return;
-    const modal = document.createElement('div');
-    modal.id = 'szAiScriptDrawerModal';
-    modal.className = 'fixed inset-0 hidden flex items-end sm:items-center justify-center p-2 sm:p-4';
-    modal.style.zIndex = '99999';
-    modal.style.background = 'rgba(4,6,10,0.88)';
-    modal.style.backdropFilter = 'blur(8px)';
-
-    modal.innerHTML = `
-      <div class="w-full max-w-lg rounded-2xl border border-sky-500/40 bg-[#0b0f17] p-4 shadow-2xl space-y-3 max-h-[90vh] overflow-y-auto text-[10px] font-mono">
-        <div class="flex items-center justify-between gap-2 border-b border-panelborder pb-2.5">
-          <div>
-            <h3 class="text-xs font-black text-white">BUILD STRATEGY &amp; AI SCRIPT</h3>
-            <p class="text-[8.5px] text-emerald-400">Engine: Qwen 4 Max • Charting Z</p>
-          </div>
-          <button type="button" id="szCloseAiDrawerBtn" class="w-7 h-7 rounded-lg bg-darkbg border border-panelborder text-gray-400 hover:text-white font-bold text-sm cursor-pointer">×</button>
-        </div>
-
-        <div class="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-darkbg border border-panelborder">
-          <button type="button" id="szAiTabBuilder" class="py-2 rounded-lg font-extrabold bg-sky-500 text-black cursor-pointer">AI SCRIPT</button>
-          <button type="button" id="szAiTabFolder" class="py-2 rounded-lg font-extrabold text-gray-400 hover:text-white cursor-pointer">FOLDER BADGE (<span id="szTabFolderCount">0</span>)</button>
-        </div>
-
-        <div id="szAiBuilderView" class="space-y-3">
-          <div>
-            <label class="block text-gray-300 font-bold mb-1">KOLOM AI SCRIPT (MINTA BUATKAN STRATEGY):</label>
-            <textarea id="szAiPromptInput" rows="3" placeholder="Contoh: Buatkan indikator EMA 20 dan EMA 50 crossover dengan sinyal Buy dan Sell..." class="w-full px-3 py-2 rounded-xl bg-darkbg border border-panelborder focus:border-sky-400 text-white outline-none resize-none"></textarea>
-          </div>
-
-          <button type="button" id="szGenerateSchemaBtn" class="w-full py-2.5 rounded-xl bg-gradient-to-r from-sky-500 to-indigo-600 text-white font-extrabold tracking-wider cursor-pointer">
-            BUAT SKEMA STRATEGY (QWEN 4 MAX)
-          </button>
-
-          <div id="szSchemaResultCard" class="hidden rounded-xl bg-darkbg border border-sky-500/40 p-3 space-y-2.5">
-            <p class="font-extrabold text-sky-400 border-b border-panelborder pb-1">SKEMA STRATEGY DARI AI</p>
-            <div id="szSchemaDetailsBody" class="space-y-1.5 text-[9.5px] text-gray-200"></div>
-
-            <div class="pt-2 border-t border-panelborder space-y-2">
-              <p class="text-center font-extrabold text-amber-300">Apakah strategy sudah cocok?</p>
-              <div class="grid grid-cols-2 gap-2">
-                <button type="button" id="szSchemaConfirmYesBtn" class="py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-black font-extrabold cursor-pointer">Ya</button>
-                <button type="button" id="szSchemaConfirmNoBtn" class="py-2 rounded-xl bg-red-500/20 border border-red-500/45 text-red-300 font-extrabold cursor-pointer">Tidak</button>
-              </div>
-            </div>
-
-            <div id="szSchemaRevisionBox" class="hidden pt-2 border-t border-red-500/30 space-y-2">
-              <label class="block text-red-300 font-bold">KOLOM PERBAIKAN:</label>
-              <textarea id="szSchemaRevisionInput" rows="2" placeholder="Tuliskan perbaikan yang diinginkan..." class="w-full px-3 py-2 rounded-xl bg-[#0b0f17] border border-red-500/40 text-white outline-none resize-none"></textarea>
-              <button type="button" id="szSubmitRevisionBtn" class="w-full py-2 rounded-xl bg-amber-500 text-black font-extrabold cursor-pointer">KIRIM PERBAIKAN</button>
-            </div>
-          </div>
-        </div>
-
-        <div id="szAiFolderView" class="hidden space-y-3">
-          <div class="rounded-xl bg-darkbg border border-amber-500/35 p-2.5 space-y-2">
-            <label class="block text-[9px] font-extrabold text-amber-400">IMPORT KODE INTEGRASI (DARI USER LAIN):</label>
-            <div class="flex gap-1.5">
-              <input type="text" id="szImportShareCodeInp" placeholder="Tempel kode CZS://TV-INT/..." class="flex-1 px-2.5 py-2 rounded-lg bg-[#0b0f17] border border-panelborder text-white outline-none">
-              <button type="button" id="szImportShareCodeBtn" class="px-3 py-2 rounded-lg bg-amber-500 text-black font-extrabold cursor-pointer">IMPORT</button>
-            </div>
-            <p id="szImportFeedback" class="hidden text-[9px]"></p>
-          </div>
-
-          <div id="szScriptEditorBox" class="hidden rounded-xl bg-[#0e1522] border border-sky-500/45 p-3 space-y-2">
-            <div class="flex items-center justify-between">
-              <span class="font-extrabold text-sky-400">EDIT SCRIPT BADGE</span>
-              <button type="button" id="szCancelEditScriptBtn" class="text-gray-400 hover:text-white cursor-pointer">Tutup</button>
-            </div>
-            <input type="text" id="szEditScriptNameInp" class="w-full px-2.5 py-1.5 rounded-lg bg-darkbg border border-panelborder text-white outline-none">
-            <textarea id="szEditScriptCodeInp" rows="5" class="w-full px-2.5 py-1.5 rounded-lg bg-darkbg border border-panelborder text-emerald-300 text-[9px] outline-none"></textarea>
-            <button type="button" id="szSaveEditedScriptBtn" class="w-full py-2 rounded-lg bg-sky-500 text-black font-extrabold cursor-pointer">SIMPAN PERUBAHAN</button>
-          </div>
-
-          <div id="szSavedScriptsCardsWrap" class="space-y-2"></div>
-        </div>
-      </div>
-    `;
-    document.body.appendChild(modal);
-
-    document.getElementById('szCloseAiDrawerBtn').addEventListener('click', () => { modal.classList.add('hidden'); modal.style.display = 'none'; });
-    document.getElementById('szAiTabBuilder').addEventListener('click', () => switchAiTab('builder'));
-    document.getElementById('szAiTabFolder').addEventListener('click', () => switchAiTab('folder'));
-
-    document.getElementById('szGenerateSchemaBtn').addEventListener('click', async () => {
-      const promptVal = (document.getElementById('szAiPromptInput').value || '').trim();
-      if (!promptVal) return;
-      const btn = document.getElementById('szGenerateSchemaBtn');
-      btn.textContent = 'QWEN 4 MAX MENYUSUN SKEMA...';
-      btn.disabled = true;
-
-      const remote = await requestQwenMiddleware('schema', { prompt: promptVal });
-      pendingDraftProposal = Object.assign({}, remote || localFallbackParse(promptVal), { originalPrompt: promptVal });
-
-      btn.textContent = 'BUAT SKEMA STRATEGY (QWEN 4 MAX)';
-      btn.disabled = false;
-      document.getElementById('szSchemaRevisionBox').classList.add('hidden');
-      renderSchemaBox(pendingDraftProposal);
-    });
-
-    document.getElementById('szSchemaConfirmNoBtn').addEventListener('click', () => {
-      document.getElementById('szSchemaRevisionBox').classList.remove('hidden');
-      document.getElementById('szSchemaRevisionInput').focus();
-    });
-
-    document.getElementById('szSubmitRevisionBtn').addEventListener('click', async () => {
-      if (!pendingDraftProposal) return;
-      const rev = (document.getElementById('szSchemaRevisionInput').value || '').trim();
-      if (!rev) return;
-      const btn = document.getElementById('szSubmitRevisionBtn');
-      btn.textContent = 'MEMPERBARUI SKEMA...';
-      btn.disabled = true;
-
-      const remote = await requestQwenMiddleware('schema', { prompt: pendingDraftProposal.originalPrompt, revision: rev });
-      pendingDraftProposal = Object.assign({}, remote || localFallbackParse(pendingDraftProposal.originalPrompt, rev), {
-        originalPrompt: `${pendingDraftProposal.originalPrompt} (${rev})`
-      });
-
-      btn.textContent = 'KIRIM PERBAIKAN';
-      btn.disabled = false;
-      document.getElementById('szSchemaRevisionInput').value = '';
-      document.getElementById('szSchemaRevisionBox').classList.add('hidden');
-      renderSchemaBox(pendingDraftProposal);
-    });
-
-    document.getElementById('szSchemaConfirmYesBtn').addEventListener('click', async () => {
-      if (!pendingDraftProposal) return;
-      const btn = document.getElementById('szSchemaConfirmYesBtn');
-      btn.textContent = 'MEMBUAT...';
-      btn.disabled = true;
-
-      const compiled = await requestQwenMiddleware('compile', {
-        prompt: pendingDraftProposal.originalPrompt,
-        approvedSchema: pendingDraftProposal
-      });
-
-      const activeUser = JSON.parse(localStorage.getItem('sz_active_user') || 'null');
-      const list = getSavedAiScripts();
-      list.unshift({
-        id: makeScriptId(),
-        name: ((compiled && compiled.name) || pendingDraftProposal.name).toUpperCase(),
-        author: activeUser?.name || activeUser?.email?.split('@')[0] || 'Charting Z Trader',
-        summary: (compiled && compiled.summary) || pendingDraftProposal.indicators,
-        spec: (compiled && compiled.spec) || pendingDraftProposal.spec,
-        pineCode: (compiled && compiled.pineCode) || buildPineFromSpec(pendingDraftProposal.name, pendingDraftProposal.spec),
-        active: true,
-        createdAt: new Date().toLocaleString('id-ID', { timeZone: 'Asia/Jakarta' }) + ' WIB'
-      });
-      saveAiScripts(list);
-
-      btn.textContent = 'Ya';
-      btn.disabled = false;
-      document.getElementById('szSchemaResultCard').classList.add('hidden');
-      document.getElementById('szAiPromptInput').value = '';
-      pendingDraftProposal = null;
-      switchAiTab('folder');
-    });
-
-    document.getElementById('szImportShareCodeBtn').addEventListener('click', () => {
-      const inp = document.getElementById('szImportShareCodeInp');
-      const fb = document.getElementById('szImportFeedback');
-      const decoded = decodeShareCode(inp.value);
-      if (!decoded) {
-        fb.className = 'text-[9px] text-red-400';
-        fb.textContent = 'Kode integrasi tidak valid.';
-        fb.classList.remove('hidden');
-        return;
-      }
-      const list = getSavedAiScripts();
-      list.unshift({
-        id: makeScriptId(),
-        name: `${decoded.name} (Shared)`,
-        author: decoded.author || 'Shared User',
-        summary: decoded.summary || 'Imported Script',
-        spec: decoded.spec,
-        pineCode: decoded.pineCode || buildPineFromSpec(decoded.name, decoded.spec),
-        active: true,
-        createdAt: new Date().toLocaleString('id-ID', { timeZone: 'Asia/Jakarta' }) + ' WIB'
-      });
-      saveAiScripts(list);
-      inp.value = '';
-      fb.className = 'text-[9px] text-emerald-400';
-      fb.textContent = 'Script berhasil di-import ke Folder Badge!';
-      fb.classList.remove('hidden');
-      setTimeout(() => fb.classList.add('hidden'), 2800);
-    });
-
-    document.getElementById('szCancelEditScriptBtn').addEventListener('click', () => {
-      editingScriptId = null;
-      document.getElementById('szScriptEditorBox').classList.add('hidden');
-    });
-
-    document.getElementById('szSaveEditedScriptBtn').addEventListener('click', () => {
-      if (!editingScriptId) return;
-      const list = getSavedAiScripts();
-      const target = list.find((s) => s.id === editingScriptId);
-      if (target) {
-        const nextName = document.getElementById('szEditScriptNameInp').value.trim();
-        const nextCode = document.getElementById('szEditScriptCodeInp').value;
-        if (nextName) target.name = nextName.toUpperCase();
-        target.pineCode = nextCode;
-        target.spec = localFallbackParse(`${nextName} ${nextCode}`).spec;
-        saveAiScripts(list);
-      }
-      editingScriptId = null;
-      document.getElementById('szScriptEditorBox').classList.add('hidden');
-    });
-
-    document.getElementById('szSavedScriptsCardsWrap').addEventListener('click', (e) => {
-      const btn = e.target.closest('[data-scr-act]');
-      if (!btn) return;
-      const act = btn.dataset.scrAct;
-      const id = btn.dataset.scrId;
-      const list = getSavedAiScripts();
-      const idx = list.findIndex((s) => s.id === id);
-      if (idx < 0) return;
-
-      if (act === 'toggle') {
-        list[idx].active = !list[idx].active;
-        saveAiScripts(list);
-      } else if (act === 'edit') {
-        editingScriptId = id;
-        document.getElementById('szEditScriptNameInp').value = list[idx].name;
-        document.getElementById('szEditScriptCodeInp').value = list[idx].pineCode || '';
-        document.getElementById('szScriptEditorBox').classList.remove('hidden');
-      } else if (act === 'share') {
-        const code = encodeShareCode(list[idx]);
-        if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(code);
-        const orig = btn.innerHTML;
-        btn.textContent = 'TERSALIN!';
-        setTimeout(() => { btn.innerHTML = orig; }, 1500);
-      } else if (act === 'del') {
-        list.splice(idx, 1);
-        saveAiScripts(list);
-      }
-    });
-  }
-
-  function renderSchemaBox(p) {
-    const card = document.getElementById('szSchemaResultCard');
-    const body = document.getElementById('szSchemaDetailsBody');
-    if (!card || !body) return;
-    body.innerHTML = `
-      <div class="p-2 rounded bg-[#0b0f17] border border-panelborder"><span class="text-gray-400">Nama:</span> <b class="text-white">${escapeHtml(p.name)}</b></div>
-      <div class="p-2 rounded bg-[#0b0f17] border border-panelborder"><span class="text-gray-400">Indikator:</span> <b class="text-sky-300">${escapeHtml(p.indicators)}</b></div>
-      <div class="p-2 rounded bg-[#0b0f17] border border-emerald-500/30"><span class="text-emerald-400 font-bold">BUY:</span> ${escapeHtml(p.buyCondition)}</div>
-      <div class="p-2 rounded bg-[#0b0f17] border border-red-500/30"><span class="text-red-400 font-bold">SELL:</span> ${escapeHtml(p.sellCondition)}</div>
-      <div class="p-2 rounded bg-[#0b0f17] border border-amber-500/30"><span class="text-amber-300 font-bold">Risk:</span> ${escapeHtml(p.riskManagement)}</div>
-    `;
-    card.classList.remove('hidden');
-  }
-
-  function switchAiTab(tab) {
-    const bBtn = document.getElementById('szAiTabBuilder');
-    const fBtn = document.getElementById('szAiTabFolder');
-    const bView = document.getElementById('szAiBuilderView');
-    const fView = document.getElementById('szAiFolderView');
-    if (tab === 'folder') {
-      fBtn.className = 'py-2 rounded-lg font-extrabold bg-amber-500 text-black cursor-pointer';
-      bBtn.className = 'py-2 rounded-lg font-extrabold text-gray-400 hover:text-white cursor-pointer';
-      fView.classList.remove('hidden');
-      bView.classList.add('hidden');
-      renderSavedScriptsFolder();
-    } else {
-      bBtn.className = 'py-2 rounded-lg font-extrabold bg-sky-500 text-black cursor-pointer';
-      fBtn.className = 'py-2 rounded-lg font-extrabold text-gray-400 hover:text-white cursor-pointer';
-      bView.classList.remove('hidden');
-      fView.classList.add('hidden');
+  function closeModal() {
+    const modal = document.getElementById('czCreateMyIndModal');
+    if (modal) modal.style.display = 'none';
+    previewIndicator = null;
+    if (window.__aluChartTab && typeof window.__aluChartTab.redraw === 'function') {
+      window.__aluChartTab.redraw();
     }
   }
 
-  function openAiScriptModal(tab = 'builder') {
-    ensureAiScriptModalDOM();
-    const modal = document.getElementById('szAiScriptDrawerModal');
-    modal.classList.remove('hidden');
-    modal.style.display = 'flex';
-    switchAiTab(tab);
+  function switchModalTab(tab) {
+    activeModalTab = tab;
+    const modal = document.getElementById('czCreateMyIndModal');
+    if (!modal) return;
+    modal.querySelectorAll('[data-cmi-tab]').forEach((b) => {
+      const act = b.dataset.cmiTab === tab;
+      b.style.background = act ? '#a855f7' : 'transparent';
+      b.style.color = act ? '#ffffff' : '#94a3b8';
+    });
+    modal.querySelector('#cz-cmi-pane-ai').style.display = tab === 'ai' ? 'flex' : 'none';
+    modal.querySelector('#cz-cmi-pane-pine').style.display = tab === 'pine' ? 'flex' : 'none';
+    modal.querySelector('#cz-cmi-pane-folder').style.display = tab === 'folder' ? 'flex' : 'none';
+    if (tab === 'folder') renderFolderList();
   }
 
-  function renderSavedScriptsFolder() {
-    const wrap = document.getElementById('szSavedScriptsCardsWrap');
-    const tabCnt = document.getElementById('szTabFolderCount');
-    const list = getSavedAiScripts();
-    if (tabCnt) tabCnt.textContent = String(list.length);
-    if (!wrap) return;
-
+  function renderFolderList() {
+    const modal = document.getElementById('czCreateMyIndModal');
+    if (!modal) return;
+    const list = loadMyIndicators();
+    modal.querySelector('#cz-cmi-count').textContent = String(list.length);
+    const box = modal.querySelector('#cz-cmi-folderlist');
     if (!list.length) {
-      wrap.innerHTML = `<div class="rounded-xl bg-darkbg border border-panelborder p-4 text-center text-gray-500">Belum ada Card Badge script tersimpan.</div>`;
+      box.innerHTML = '<div style="padding:18px;text-align:center;color:#64748b;font-size:11px;">Belum ada indikator di folder My Indicator.</div>';
       return;
     }
-
-    wrap.innerHTML = list.map((s) => `
-      <div class="rounded-xl bg-darkbg border ${s.active ? 'border-emerald-500/45' : 'border-panelborder'} p-3 space-y-2">
-        <div class="min-w-0">
-          <span class="px-1.5 py-0.5 rounded ${s.active ? 'bg-emerald-500/20 text-emerald-300' : 'bg-gray-800 text-gray-400'} text-[8px] font-extrabold">
-            ${s.active ? 'AKTIF DI CHART' : 'NONAKTIF'}
-          </span>
-          <p class="text-[11px] font-extrabold text-white mt-1 truncate">${escapeHtml(s.name)}</p>
-          <p class="text-[8.5px] text-sky-300 truncate">${escapeHtml(s.summary || '')}</p>
+    box.innerHTML = list.map((item) => `
+      <div style="background:#0f172a;border:1px solid ${item.active ? '#a855f7' : '#1e293b'};border-radius:10px;padding:9px;display:flex;flex-direction:column;gap:5px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;">
+          <strong style="font-size:11.5px;color:#e9d5ff;">✨ ${esc(item.name)}</strong>
+          <div style="display:flex;gap:4px;">
+            <button type="button" data-f-tog="${esc(item.id)}" style="padding:3px 8px;border-radius:6px;border:none;background:${item.active ? '#10b981' : '#1e293b'};color:${item.active ? '#052e16' : '#cbd5e1'};font-size:10px;font-weight:800;cursor:pointer;">${item.active ? 'AKTIF' : 'PASANG'}</button>
+            <button type="button" data-f-del="${esc(item.id)}" style="padding:3px 7px;border-radius:6px;border:none;background:#450a0a;color:#fca5a5;font-size:10px;font-weight:700;cursor:pointer;">✕</button>
+          </div>
         </div>
-        <div class="grid grid-cols-4 gap-1.5 pt-1 border-t border-panelborder/70 text-[8.5px] font-extrabold">
-          <button type="button" data-scr-act="toggle" data-scr-id="${escapeHtml(s.id)}" class="py-1.5 rounded-lg ${s.active ? 'bg-emerald-500/20 text-emerald-300' : 'bg-gray-800 text-gray-300'} cursor-pointer">${s.active ? 'ON' : 'OFF'}</button>
-          <button type="button" data-scr-act="edit" data-scr-id="${escapeHtml(s.id)}" class="py-1.5 rounded-lg bg-sky-500/15 text-sky-300 cursor-pointer">EDIT</button>
-          <button type="button" data-scr-act="share" data-scr-id="${escapeHtml(s.id)}" class="py-1.5 rounded-lg bg-amber-500/15 text-amber-300 cursor-pointer">SHARE</button>
-          <button type="button" data-scr-act="del" data-scr-id="${escapeHtml(s.id)}" class="py-1.5 rounded-lg bg-red-500/15 text-red-300 cursor-pointer">HAPUS</button>
-        </div>
+        <div style="font-size:10px;color:#94a3b8;">${esc(item.summary || '')}</div>
       </div>
     `).join('');
-  }
 
-  function mountAll() {
-    injectIntoNativeIndicatorPopup();
-    syncTopIndicatorBadgeCount();
-    redrawAllIndicators();
-  }
-
-  window.__czIndicatorsMount = mountAll;
-
-  if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', () => {
-      mountAll();
-      setInterval(mountAll, 800);
+    box.querySelectorAll('[data-f-tog]').forEach((b) => {
+      b.onclick = () => { window.__aluToggleMyIndicator(b.dataset.fTog); renderFolderList(); };
     });
-  } else {
-    mountAll();
-    setInterval(mountAll, 800);
+    box.querySelectorAll('[data-f-del]').forEach((b) => {
+      b.onclick = () => { window.__aluDeleteMyIndicator(b.dataset.fDel); renderFolderList(); };
+    });
   }
+
+  async function runCreateRequest(mode, isRevision = false) {
+    if (!isTrialAllowed()) {
+      alert('Masa trial 10 hari untuk Create My Indicator sudah habis.');
+      return;
+    }
+    const modal = document.getElementById('czCreateMyIndModal');
+    const email = getEmail();
+    const prompt = (modal.querySelector('#cz-cmi-prompt').value || '').trim();
+    const pineCode = (modal.querySelector('#cz-cmi-pineinput').value || '').trim();
+    const revision = isRevision ? (modal.querySelector('#cz-cmi-revinput').value || '').trim() : '';
+
+    if (mode === 'convert_pine' && !pineCode) return alert('Masukkan atau upload kode Pine Script terlebih dahulu.');
+    if (mode === 'generate' && !prompt && !uploadedImageData && !revision) return alert('Isi chat permintaan atau upload gambar contoh terlebih dahulu.');
+
+    const btn = modal.querySelector(isRevision ? '#cz-cmi-revbtn' : (mode === 'convert_pine' ? '#cz-cmi-pinebtn' : '#cz-cmi-genbtn'));
+    const origText = btn.textContent;
+    btn.textContent = '⏳ Memproses Indikator...';
+    btn.disabled = true;
+
+    try {
+      const resp = await fetch('/api/chart-indicator-ai', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          email,
+          value: email,
+          mode,
+          prompt,
+          pineCode,
+          image: uploadedImageData,
+          revision,
+          prevSpec: isRevision && pendingDraft ? pendingDraft.spec : null,
+        }),
+      });
+      const json = await resp.json();
+      if (!json || !json.ok || !json.data) {
+        alert((json && json.msg) || 'Gagal memproses indikator.');
+        return;
+      }
+
+      pendingDraft = json.data;
+      previewIndicator = {
+        id: 'preview-tmp',
+        name: pendingDraft.name || 'Preview Indicator',
+        spec: pendingDraft.spec,
+        active: true,
+      };
+      if (window.__aluChartTab && typeof window.__aluChartTab.redraw === 'function') {
+        window.__aluChartTab.redraw();
+      }
+
+      modal.querySelector('#cz-cmi-resname').textContent = pendingDraft.name || 'Custom Indicator';
+      modal.querySelector('#cz-cmi-ressum').textContent = pendingDraft.summary || '';
+      modal.querySelector('#cz-cmi-rescode').textContent = pendingDraft.pineCode || JSON.stringify(pendingDraft.spec, null, 2);
+      modal.querySelector('#cz-cmi-result').style.display = 'flex';
+      modal.querySelector('#cz-cmi-revbox').style.display = 'none';
+      if (isRevision) modal.querySelector('#cz-cmi-revinput').value = '';
+    } catch (e) {
+      alert('Terjadi gangguan koneksi ke server AI.');
+    } finally {
+      btn.textContent = origText;
+      btn.disabled = false;
+    }
+  }
+
+  function savePendingToMyIndicators() {
+    if (!pendingDraft) return;
+    const list = loadMyIndicators();
+    list.unshift({
+      id: 'myind-' + Date.now(),
+      name: pendingDraft.name || 'My Indicator',
+      summary: pendingDraft.summary || '',
+      pineCode: pendingDraft.pineCode || '',
+      spec: pendingDraft.spec,
+      active: true,
+      createdAt: Date.now(),
+    });
+    previewIndicator = null;
+    pendingDraft = null;
+    saveMyIndicators(list);
+    const modal = document.getElementById('czCreateMyIndModal');
+    if (modal) {
+      modal.querySelector('#cz-cmi-result').style.display = 'none';
+      modal.querySelector('#cz-cmi-prompt').value = '';
+      modal.querySelector('#cz-cmi-pineinput').value = '';
+      uploadedImageData = null;
+      modal.querySelector('#cz-cmi-imgpreview').style.display = 'none';
+    }
+    switchModalTab('folder');
+  }
+
+  window.__aluOpenCreateIndicatorModal = function (tab = 'ai') {
+    ensureModal();
+    const modal = document.getElementById('czCreateMyIndModal');
+    const allowed = isTrialAllowed();
+    modal.querySelector('#cz-cmi-lockbanner').style.display = allowed ? 'none' : 'block';
+    modal.querySelector('#cz-cmi-genbtn').disabled = !allowed;
+    modal.querySelector('#cz-cmi-pinebtn').disabled = !allowed;
+    modal.querySelector('#cz-cmi-count').textContent = String(loadMyIndicators().length);
+    modal.style.display = 'flex';
+    switchModalTab(tab);
+  };
+
+  window.__aluOpenVipSettingsModal = function (vipId) {
+    const def = VIP_DEFS.find(v => v.id === vipId);
+    if (!def) return;
+    const cfg = getVipCfg(vipId);
+
+    let modal = document.getElementById('czVipSettingsModal');
+    if (modal) modal.remove();
+
+    const numInput = (k, label, val, step = '1', min = '0', max = '999') =>
+      `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:6px 8px;background:#090d16;border:1px solid #1e293b;border-radius:8px;">
+        <span style="font-size:11px;color:#cbd5e1;">${label}</span>
+        <input type="number" data-vcfg="${k}" value="${val}" step="${step}" min="${min}" max="${max}" style="width:74px;padding:4px 6px;border-radius:6px;border:1px solid #334155;background:#0f172a;color:#fff;font-family:monospace;font-size:11px;text-align:right;">
+      </div>`;
+
+    const chkInput = (k, label, val) =>
+      `<label style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:6px 8px;background:#090d16;border:1px solid #1e293b;border-radius:8px;cursor:pointer;">
+        <span style="font-size:11px;color:#cbd5e1;">${label}</span>
+        <input type="checkbox" data-vcfg="${k}" ${val ? 'checked' : ''}>
+      </label>`;
+
+    let fields = '';
+    if (vipId === 'vip-lux-smc') {
+      fields = [
+        numInput('swingLen', 'Swing Length', cfg.swingLen, 1, 10, 100),
+        numInput('internalLen', 'Internal Length', cfg.internalLen, 1, 2, 20),
+        chkInput('showSwingStruct', 'Tampilkan Swing BOS / CHoCH', cfg.showSwingStruct),
+        chkInput('showIntStruct', 'Tampilkan Internal BOS / CHoCH', cfg.showIntStruct),
+        chkInput('showSwingOB', 'Tampilkan Swing Order Block', cfg.showSwingOB),
+        chkInput('showIntOB', 'Tampilkan Internal Order Block', cfg.showIntOB),
+        chkInput('showPD', 'Tampilkan Premium / Discount / EQ', cfg.showPD),
+      ].join('');
+    } else if (vipId === 'vip-msnr-cisd') {
+      fields = [
+        numInput('pivotLen', 'MSNR Pivot Length', cfg.pivotLen, 1, 2, 15),
+        chkInput('showMsnr', 'Tampilkan MSNR A/V-Shape', cfg.showMsnr),
+        chkInput('showCisd', 'Tampilkan +CISD / -CISD', cfg.showCisd),
+        chkInput('showFvg', 'Tampilkan FVG Aktif', cfg.showFvg),
+        chkInput('showTdo', 'Tampilkan TDO WIB', cfg.showTdo),
+        numInput('tdoHour', 'Jam TDO (WIB 0–23)', cfg.tdoHour, 1, 0, 23),
+      ].join('');
+    } else if (vipId === 'vip-liq-idm') {
+      fields = [
+        numInput('liqPivotLen', 'BSL / SSL Pivot Length', cfg.liqPivotLen, 1, 2, 15),
+        numInput('grabPivotLen', 'Grab / Sweep Pivot Length', cfg.grabPivotLen, 1, 2, 10),
+        chkInput('showBslSsl', 'Tampilkan BSL & SSL', cfg.showBslSsl),
+        chkInput('showGrabs', 'Tampilkan Grab ($$$) & Sweep ($)', cfg.showGrabs),
+        chkInput('showIdm', 'Tampilkan Retracement IDM', cfg.showIdm),
+      ].join('');
+    } else if (vipId === 'vip-aplus-snd') {
+      fields = [
+        numInput('atrLen', 'ATR Length', cfg.atrLen, 1, 1, 100),
+        numInput('dispMult', 'Displacement Multiplier', cfg.dispMult, 0.5, 1.0, 10),
+        numInput('minVol', 'Min Vol Ratio', cfg.minVol, 0.1, 0.5, 10),
+        numInput('emaFilter', 'Trend Filter (EMA)', cfg.emaFilter, 1, 5, 500),
+        numInput('minRR', 'Target Risk:Reward', cfg.minRR, 0.1, 1.0, 20),
+        numInput('slAtrMult', 'SL Buffer (ATR)', cfg.slAtrMult, 0.1, 0.0, 10),
+        numInput('entryOffset', 'Entry Depth %', cfg.entryOffset, 10, 0, 100),
+        chkInput('hideMitigated', 'Hide Mitigated Zones', cfg.hideMitigated),
+        chkInput('showDash', 'Show Performance Dashboard', cfg.showDash),
+        chkInput('showLevels', 'Show Entry / SL / TP Levels', cfg.showLevels),
+      ].join('');
+    } else if (vipId === 'vip-alu-ribbon') {
+      fields = [
+        chkInput('showRibbon', 'Tampilkan EMA Ribbon (8 EMA)', cfg.showRibbon),
+        chkInput('autoRibbon', 'Mode Otomatis (Sesuai Timeframe)', cfg.autoRibbon),
+        numInput('manualStart', 'EMA Start Manual', cfg.manualStart, 1, 1, 200),
+        numInput('manualStep', 'Step Manual', cfg.manualStep, 1, 1, 50),
+        chkInput('showSignal', 'Tampilkan Sinyal (BUY/SELL & TP)', cfg.showSignal),
+        numInput('rrRatio', 'Risk:Reward per TP Step', cfg.rrRatio, 0.1, 0.5, 10),
+        numInput('tpSteps', 'Jumlah Level TP (1–10)', cfg.tpSteps, 1, 1, 10),
+        numInput('swingLookback', 'Swing High/Low Lookback', cfg.swingLookback, 1, 2, 50),
+      ].join('');
+    }
+
+    modal = document.createElement('div');
+    modal.id = 'czVipSettingsModal';
+    modal.style.cssText = 'position:fixed;inset:0;z-index:99999;background:rgba(2,6,23,0.86);backdrop-filter:blur(6px);display:flex;align-items:center;justify-content:center;padding:14px;font-family:sans-serif;';
+    modal.innerHTML = `
+      <div style="width:100%;max-width:360px;max-height:85vh;overflow-y:auto;background:#0f172a;border:1px solid #fbbf24;border-radius:16px;padding:14px;color:#f8fafc;display:flex;flex-direction:column;gap:8px;box-shadow:0 20px 45px rgba(0,0,0,0.8);">
+        <div style="display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid #1e293b;padding-bottom:8px;">
+          <strong style="font-size:12.5px;color:#fde68a;">⚙ Setting ${esc(def.name)}</strong>
+          <button type="button" id="cz-vs-close" style="background:#1e293b;color:#fff;border:none;border-radius:6px;padding:4px 9px;font-weight:700;cursor:pointer;">✕</button>
+        </div>
+        <div style="display:flex;flex-direction:column;gap:6px;">${fields}</div>
+        <div style="display:flex;gap:6px;padding-top:4px;">
+          <button type="button" id="cz-vs-save" style="flex:1;padding:9px;border-radius:8px;border:none;background:#fbbf24;color:#090d16;font-weight:900;font-size:12px;cursor:pointer;">Terapkan</button>
+          <button type="button" id="cz-vs-reset" style="padding:9px 11px;border-radius:8px;border:1px solid #334155;background:#1e293b;color:#cbd5e1;font-weight:700;font-size:11px;cursor:pointer;">Reset</button>
+        </div>
+      </div>
+    `;
+    document.body.appendChild(modal);
+
+    modal.onclick = (e) => { if (e.target === modal) modal.remove(); };
+    modal.querySelector('#cz-vs-close').onclick = () => modal.remove();
+    modal.querySelector('#cz-vs-reset').onclick = () => {
+      saveVipCfg(vipId, Object.assign({}, VIP_DEFAULTS[vipId] || {}));
+      modal.remove();
+    };
+    modal.querySelector('#cz-vs-save').onclick = () => {
+      const next = Object.assign({}, cfg);
+      modal.querySelectorAll('[data-vcfg]').forEach(el => {
+        const k = el.dataset.vcfg;
+        next[k] = el.type === 'checkbox' ? el.checked : (parseFloat(el.value) || 0);
+      });
+      saveVipCfg(vipId, next);
+      modal.remove();
+    };
+  };
 })();
