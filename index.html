@@ -2091,8 +2091,8 @@ function evalTrade(t, p, lo = p, hi = p, now = Date.now()) {
     }
   }
 
-  if (hitKeys(t).length && t.status !== 'BE') {
-    t.status = 'BE';
+  if (hitKeys(t).length && !t.beArmed) {
+    t.beArmed = true;
     changed = true;
   }
 
@@ -2104,10 +2104,10 @@ function evalTrade(t, p, lo = p, hi = p, now = Date.now()) {
 
   if (t.src === 'bot' && t.hits.tp2 && !t.hits.tp3) updateTrail(t, p);
   const stop = t.trailSL != null ? t.trailSL : (hitKeys(t).length ? t.entry : t.sl);
-  // Rentang tick (lo..hi) dapat memuat harga SEBELUM TP tersentuh (urutan tidak diketahui), sehingga
-  // BE langsung tercatat padahal harga masih jauh di atas/bawah entry. Bila TP baru kena pada evaluasi
-  // ini, BE/trail hanya diuji dengan harga sekarang (p); evaluasi berikutnya memakai rentang normal.
-  const stopLost = hitNow ? (d > 0 ? p <= stop + eps : p >= stop - eps) : lost(stop);
+  // Saat sudah kena TP1, BE hanya dieksekusi jika harga LIVE (p) benar-benar kembali menyentuh entry/trail
+  const stopLost = hitKeys(t).length
+    ? (!hitNow && (d > 0 ? p <= stop : p >= stop))
+    : lost(stop);
   if (stopLost) {
     closeTrade(t, hitKeys(t).length ? 'BE' : 'SL', stop);
     return true;
@@ -3940,9 +3940,7 @@ async function generateSignal() {
     if (vs.card && vs.card.reason) vs.card.reason = cleanReason(vs.card.reason);
     visionTrade = vs;
     refreshCard();
-    if (typeof window.renderVisionCleanChart === 'function') {
-      window.renderVisionCleanChart(visionTrade, r.data.candles || [], r.data.chartTf || 'M5');
-    }
+    if (typeof window.hideVisionDrawings === 'function') window.hideVisionDrawings();
     return;
   }
 
@@ -4669,123 +4667,19 @@ window.addEventListener('load', async () => {
   };
 })();
 
-window.renderVisionCleanChart = function (sig, candles, chartTf) {
+window.hideVisionDrawings = function () {
   const box = document.getElementById('szVisionCleanChartBox');
-  const cv = document.getElementById('szVisionCandleCanvas');
-  if (!box || !cv || !sig) return;
-
-  // Sembunyikan overlay screenshot lama yang disisipkan script eksternal di atas Card Signal
+  if (box) box.classList.add('hidden');
   document.querySelectorAll('div, section').forEach(el => {
-    if (el.id === 'szVisionCleanChartBox' || el.id === 'visionPanel' || el.id === 'signalResultCard') return;
-    if (el.closest('#visionPanel') || el.closest('#szVisionCleanChartBox')) return;
+    if (el.id === 'visionPanel' || el.id === 'signalResultCard' || el.id === 'activeCard') return;
+    if (el.closest('#visionPanel') || el.closest('#signalResultCard')) return;
     const txt = (el.textContent || '');
-    if (/digambar otomatis di atas salinan chart/i.test(txt) && txt.length < 300) {
+    if ((/VISUAL RE-DRAWING|digambar otomatis di atas salinan chart/i.test(txt)) && txt.length < 400) {
       el.style.display = 'none';
     }
   });
-
-  if (!Array.isArray(candles) || candles.length < 5) {
-    box.classList.add('hidden');
-    return;
-  }
-  box.classList.remove('hidden');
-  const titleEl = document.getElementById('szVisionChartTitle');
-  const subEl = document.getElementById('szVisionChartSub');
-  const roleLbl = sig.style === 'Swing' ? 'HTF Swing' : sig.style === 'Intraday' ? 'MTF Intraday' : 'LTF Scalping';
-  if (titleEl) titleEl.textContent = `${sig.symbol || sig.pair || 'CHART'} · ${chartTf || 'M5'}`;
-  if (subEl) subEl.textContent = `${roleLbl} · ${candles.length} candle`;
-
-  const dpr = window.devicePixelRatio || 1;
-  const w = cv.clientWidth || 340;
-  const h = 220;
-  cv.width = w * dpr;
-  cv.height = h * dpr;
-  const ctx = cv.getContext('2d');
-  ctx.scale(dpr, dpr);
-
-  ctx.fillStyle = '#0b0e14';
-  ctx.fillRect(0, 0, w, h);
-
-  const padL = 8, padR = 88, padT = 16, padB = 16;
-  const plotW = w - padL - padR;
-  const plotH = h - padT - padB;
-  const dec = Number.isInteger(sig.dec) ? sig.dec : 2;
-  const levels = [sig.entry, sig.sl, sig.tp1, sig.tp2, sig.tp3, sig.last].filter(v => Number.isFinite(Number(v))).map(Number);
-  let hi = Math.max(...candles.map(c => Number(c.h)), ...levels);
-  let lo = Math.min(...candles.map(c => Number(c.l)), ...levels);
-  const padY = (hi - lo) * 0.08 || 1;
-  hi += padY; lo -= padY;
-  const toY = v => padT + ((hi - v) / (hi - lo)) * plotH;
-
-  // Grid halus
-  ctx.strokeStyle = 'rgba(255,255,255,0.05)';
-  ctx.lineWidth = 1;
-  for (let i = 0; i <= 4; i++) {
-    const gy = padT + (plotH * i) / 4;
-    ctx.beginPath(); ctx.moveTo(padL, gy); ctx.lineTo(w - padR, gy); ctx.stroke();
-  }
-
-  // Candlesticks bersih
-  const step = plotW / candles.length;
-  const cw = Math.max(2, Math.min(7, step * 0.62));
-  candles.forEach((c, i) => {
-    const x = padL + i * step + step / 2;
-    const bull = Number(c.c) >= Number(c.o);
-    const col = bull ? '#22c55e' : '#ef4444';
-    ctx.strokeStyle = col;
-    ctx.fillStyle = col;
-    ctx.lineWidth = 1.1;
-    ctx.beginPath();
-    ctx.moveTo(x, toY(Number(c.h)));
-    ctx.lineTo(x, toY(Number(c.l)));
-    ctx.stroke();
-    const yO = toY(Number(c.o)), yC = toY(Number(c.c));
-    const topB = Math.min(yO, yC), hB = Math.max(1.5, Math.abs(yO - yC));
-    ctx.fillRect(x - cw / 2, topB, cw, hB);
-  });
-
-  // Garis & Pill Badge SL, ENTRY, LIVE, TP1-TP3 (gaya gambar referensi)
-  const drawLvl = (val, label, color, dash, solidFill) => {
-    if (!Number.isFinite(Number(val))) return;
-    const y = Math.max(padT + 8, Math.min(h - padB - 8, toY(Number(val))));
-    ctx.save();
-    ctx.strokeStyle = color;
-    ctx.lineWidth = dash.length ? 1.2 : 1.8;
-    ctx.setLineDash(dash);
-    ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(w - padR + 4, y); ctx.stroke();
-    ctx.restore();
-
-    const txt = `${label} ${Number(val).toFixed(dec)}`.trim();
-    ctx.font = 'bold 9px monospace';
-    const bw = Math.min(padR - 6, ctx.measureText(txt).width + 10);
-    const bx = w - padR + 4;
-    const by = y - 8;
-    ctx.fillStyle = solidFill;
-    ctx.strokeStyle = color;
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    ctx.roundRect ? ctx.roundRect(bx, by, bw, 16, 4) : ctx.rect(bx, by, bw, 16);
-    ctx.fill();
-    ctx.stroke();
-    ctx.fillStyle = '#f8fafc';
-    ctx.fillText(txt, bx + 5, y + 3);
-  };
-
-  drawLvl(sig.sl, 'SL', '#ef4444', [4, 4], 'rgba(127,29,29,0.85)');
-  drawLvl(sig.tp1, 'TP1', '#22c55e', [4, 4], 'rgba(20,83,45,0.85)');
-  drawLvl(sig.tp2, 'TP2', '#22c55e', [4, 4], 'rgba(20,83,45,0.85)');
-  drawLvl(sig.tp3, 'TP3', '#38bdf8', [4, 4], 'rgba(12,74,110,0.85)');
-  drawLvl(sig.last, '', '#f87171', [2, 3], 'rgba(127,29,29,0.75)');
-  drawLvl(sig.entry, 'ENTRY', '#60a5fa', [], 'rgba(30,58,138,0.9)');
 };
-
-// Pastikan box visual Vision disembunyikan saat pindah pair selain VISION
-setInterval(() => {
-  const box = document.getElementById('szVisionCleanChartBox');
-  if (!box) return;
-  const m = (document.getElementById('marketSelect')?.value || '').toUpperCase();
-  if (m !== 'VISION') box.classList.add('hidden');
-}, 600);
+setInterval(window.hideVisionDrawings, 700);
 </script>
 
 <script src="./botz-fix.js"></script>
@@ -4805,6 +4699,5 @@ setInterval(() => {
 <script src="./register-fix.js"></script>
 <script src="./popup-ticker.js"></script>
 
-<script src="./vision-drawing.js"></script>
 </body>
 </html>
