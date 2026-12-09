@@ -3190,13 +3190,14 @@ function drawBotMap(cv, cx, t, k) {
   const yOf = p => plotT + (1 - (p - lo) / (hi - lo)) * plotH;
 
   if (typeof window.__aluRenderBotVipIndicators === 'function' && rows.length >= 20) {
-    const startIdx = Math.max(0, rows.length - vis.length);
-    const endIdx = rows.length - 1;
+    const botBars = rows.length > 220 ? rows.slice(-220) : rows;
+    const startIdx = Math.max(0, botBars.length - vis.length);
+    const endIdx = botBars.length - 1;
     const vipHelpers = {
       w: plotR,
       indexToX: idx => {
-        const i = Math.max(0, Math.min(rows.length - 1, idx));
-        return xOfT(rows[i].t);
+        const i = Math.max(0, Math.min(botBars.length - 1, idx));
+        return xOfT(botBars[i].t);
       },
       priceToY: yOf,
       fmtPrice: fmt
@@ -3205,7 +3206,7 @@ function drawBotMap(cv, cx, t, k) {
     cx.beginPath();
     cx.rect(plotL, plotT, plotR - plotL, plotH);
     cx.clip();
-    window.__aluRenderBotVipIndicators(cx, rows, { startIdx, endIdx }, vipHelpers);
+    window.__aluRenderBotVipIndicators(cx, botBars, { startIdx, endIdx }, vipHelpers);
     cx.restore();
   } else if (smcData.status === 'ok') {
     smcData.fvgs.forEach(z => {
