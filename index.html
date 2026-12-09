@@ -45,6 +45,10 @@ if (window.tailwind) tailwind.config = { darkMode: 'class', theme: { extend: { c
 .smc-tf-btn.active { background-color: #2962ff; color: white; border-color: #2962ff; }
 #smcCanvas, #botCanvas { touch-action: none; cursor: grab; }
 #smcCanvas:active, #botCanvas:active { cursor: grabbing; }
+    @media (min-width: 1024px) {
+      body.bot-desktop-mode main > div > div:nth-child(2) { grid-column: span 7 / span 7 !important; }
+      body.bot-desktop-mode main > div > div:nth-child(3) { display: none !important; }
+    }
 @keyframes aluTickerSlide { 0% { transform: translateX(0%); } 100% { transform: translateX(-50%); } }
 .alu-dyn-ticker { overflow: hidden; white-space: nowrap; mask-image: linear-gradient(to right, transparent, black 4%, black 96%, transparent); -webkit-mask-image: linear-gradient(to right, transparent, black 4%, black 96%, transparent); }
 .alu-dyn-track { display: inline-flex; align-items: center; gap: 18px; width: max-content; animation: aluTickerSlide 20s linear infinite; }
@@ -396,63 +400,106 @@ function setAdminTab(t) {
           <select id="marketSelect" onchange="syncMarket()" class="w-full bg-[#0a0c10] text-xs font-bold text-white border border-gray-700 rounded-lg p-2 outline-none focus:border-sky-500">
             <option value="XAUUSD">XAUUSD / Gold</option>
             <option value="BTCUSD">BTCUSD / Bitcoin</option>
-            <option value="AUTOBOT">AUTOBOT Xauusd</option>
+            <option value="AUTOBOT">AUTOBOT (XAUUSD / BTCUSD)</option>
             <option value="VISION">Vision Chart (Upload)</option>
           </select>
 
-          <!-- PANEL AUTOBOT XAUUSD -->
-          <div id="botPanel" class="hidden bg-darkbg border border-panelborder rounded-xl p-2.5 space-y-2">
-            <div class="flex justify-between items-center">
-              <span class="text-[9px] font-bold text-gray-400 flex items-center gap-1"><i class="fa-solid fa-robot text-accentblue"></i> AUTOBOT Xauusd</span>
+          <!-- PANEL AUTOBOT XAUUSD (PURE SMC/ICT SCALPER M1) -->
+          <div id="botPanel" class="hidden bg-darkbg border border-panelborder rounded-xl p-2.5 lg:p-3 space-y-2.5">
+            <div class="flex flex-wrap justify-between items-center gap-2 border-b border-panelborder pb-2">
+              <div class="flex items-center gap-2">
+                <span class="text-[10px] font-extrabold text-white flex items-center gap-1.5 tracking-wide"><i class="fa-solid fa-robot text-accentblue"></i> AUTOBOT · <span id="botPairTitle" class="text-amber-300">XAUUSD</span></span>
+                <span class="text-[8px] font-mono font-bold px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-400 border border-sky-500/30">SMC M1 SCALPER</span>
+              </div>
               <span id="botBadge" class="text-[8px] font-mono font-bold px-2 py-0.5 rounded border">OFF</span>
             </div>
-            <div class="grid grid-cols-2 gap-1.5">
-              <div class="bg-cardbg border border-panelborder text-[10px] font-bold text-white p-1.5 rounded-lg">Scalping · SMA20 M1</div>
-              <select id="botMode" class="bg-cardbg border border-panelborder text-[10px] font-bold text-white p-1.5 rounded-lg focus:outline-none">
-                <option value="loop">Auto-loop</option>
-                <option value="once">Sekali (lanjut manual)</option>
-              </select>
-            </div>
-            <label class="flex items-center gap-1.5 text-[9px] text-gray-400 cursor-pointer"><input type="checkbox" id="botSess" class="rounded bg-cardbg border-panelborder"> Hanya sesi London/NY (07–21 UTC)</label>
-            <button id="botBtn" onclick="toggleBot()" class="hidden w-full font-bold py-2 rounded-lg text-xs transition bg-emerald-600 hover:bg-emerald-500 text-white shadow-lg shadow-emerald-600/20">START SCANNER BOT</button>
-            <p id="botCloseTimer" class="text-[10px] font-mono font-bold text-amber-300"></p>
-            <div class="grid grid-cols-2 gap-2 items-stretch">
-              <div class="bg-cardbg border border-panelborder rounded-lg p-2 space-y-1 min-w-0">
-                <p class="text-[8px] font-bold text-accentblue uppercase tracking-wider"><i class="fa-solid fa-satellite-dish"></i> Scanning Asli Bot</p>
-                <p id="botMsg" class="text-[9px] font-mono text-gray-300 min-h-[56px] break-words leading-relaxed">Scanner bot siap memindai struktur pasar...</p>
-                <p id="botStats" class="text-[8px] font-mono text-gray-500">Total Scanner Trade: 0 | Win: 0 | Loss: 0</p>
-              </div>
-              <div class="bg-cardbg border border-panelborder rounded-lg p-2 space-y-1 min-w-0">
-                <div class="flex items-center gap-1.5">
-                  <svg viewBox="0 0 48 48" width="26" height="26" aria-hidden="true" class="shrink-0">
-                    <line x1="24" y1="4" x2="24" y2="11" stroke="#38bdf8" stroke-width="2"/>
-                    <circle cx="24" cy="4" r="2.5" fill="#fbbf24"/>
-                    <rect x="8" y="11" width="32" height="28" rx="8" fill="#1e293b" stroke="#38bdf8" stroke-width="2"/>
-                    <rect x="3" y="20" width="4" height="8" rx="2" fill="#38bdf8"/>
-                    <rect x="41" y="20" width="4" height="8" rx="2" fill="#38bdf8"/>
-                    <rect x="15" y="16" width="18" height="15" rx="3" fill="#0f172a"/>
-                    <path d="M18 20 H30 L18 27 H30" fill="none" stroke="#fbbf24" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round"/>
-                    <circle cx="19" cy="34" r="1.6" fill="#34d399"/>
-                    <circle cx="29" cy="34" r="1.6" fill="#34d399"/>
-                  </svg>
-                  <p class="text-[8px] font-bold text-emerald-400 uppercase tracking-wider">AI Reasoning</p>
+
+            <div class="lg:grid lg:grid-cols-12 lg:gap-3 space-y-2.5 lg:space-y-0 lg:items-start">
+              <!-- KIRI (DESKTOP 5 KOLOM): KONTROL, INFORMASI BOT & RIWAYAT -->
+              <div class="lg:col-span-5 space-y-2.5 min-w-0">
+                <div class="grid grid-cols-2 gap-1.5">
+                  <div>
+                    <label class="block text-[8px] font-bold text-gray-500 uppercase mb-0.5">Pair Bot</label>
+                    <select id="botPair" class="w-full bg-cardbg border border-panelborder text-[10px] font-bold text-amber-300 p-1.5 rounded-lg focus:outline-none focus:border-accentblue">
+                      <option value="XAUUSD">XAUUSD / Gold</option>
+                      <option value="BTCUSD">BTCUSD / Bitcoin</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label class="block text-[8px] font-bold text-gray-500 uppercase mb-0.5">Eksekusi</label>
+                    <select id="botExecMode" class="w-full bg-cardbg border border-panelborder text-[10px] font-bold text-white p-1.5 rounded-lg focus:outline-none focus:border-accentblue">
+                      <option value="NOW">Market Execution (NOW)</option>
+                      <option value="LIMIT">Limit Order (LIMIT)</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label class="block text-[8px] font-bold text-gray-500 uppercase mb-0.5">Risk : Reward</label>
+                    <select id="botRR" class="w-full bg-cardbg border border-panelborder text-[10px] font-bold text-emerald-400 p-1.5 rounded-lg focus:outline-none focus:border-accentblue">
+                      <option value="1">1 : 1</option>
+                      <option value="1.5">1 : 1.5</option>
+                      <option value="2" selected>1 : 2</option>
+                      <option value="3">1 : 3</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label class="block text-[8px] font-bold text-gray-500 uppercase mb-0.5">Mode Siklus</label>
+                    <select id="botMode" class="w-full bg-cardbg border border-panelborder text-[10px] font-bold text-white p-1.5 rounded-lg focus:outline-none focus:border-accentblue">
+                      <option value="loop">Auto-loop</option>
+                      <option value="once">Sekali (lanjut manual)</option>
+                    </select>
+                  </div>
                 </div>
-                <p id="botAiReason" class="text-[9px] font-mono text-gray-300 min-h-[56px] max-h-[150px] overflow-y-auto break-words leading-relaxed whitespace-pre-line">Menunggu analisa dari bot...</p>
+
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <label class="flex items-center gap-1.5 text-[9px] text-gray-400 cursor-pointer"><input type="checkbox" id="botSess" class="rounded bg-cardbg border-panelborder"> Hanya sesi London/NY (07–21 UTC)</label>
+                  <span id="botCloseTimer" class="text-[9px] font-mono font-bold text-amber-300"></span>
+                </div>
+
+                <button id="botBtn" onclick="toggleBot()" class="w-full font-bold py-2 rounded-lg text-xs transition bg-emerald-600 hover:bg-emerald-500 text-white shadow-lg shadow-emerald-600/20">START SCANNER BOT</button>
+
+                <!-- 1 TAB LEBAR KHUSUS INFORMASI BOT (TANPA AI) -->
+                <div class="bg-cardbg border border-panelborder rounded-xl p-2.5 space-y-2 min-w-0">
+                  <div class="flex items-center justify-between border-b border-panelborder/70 pb-1.5">
+                    <p class="text-[9px] font-extrabold text-accentblue uppercase tracking-wider flex items-center gap-1.5"><i class="fa-solid fa-satellite-dish"></i> Informasi &amp; Analisa Bot</p>
+                    <span id="botStats" class="text-[8px] font-mono text-gray-400">Total: 0 | Win: 0 | Loss: 0</span>
+                  </div>
+                  <div id="botStructBadges" class="flex flex-wrap gap-1 text-[8px] font-mono">
+                    <span class="px-1.5 py-0.5 rounded bg-darkbg border border-panelborder text-gray-400">M15: --</span>
+                    <span class="px-1.5 py-0.5 rounded bg-darkbg border border-panelborder text-gray-400">M5: --</span>
+                    <span class="px-1.5 py-0.5 rounded bg-darkbg border border-panelborder text-gray-400">M1: --</span>
+                  </div>
+                  <p id="botMsg" class="text-[9.5px] font-mono text-gray-200 min-h-[44px] break-words leading-relaxed whitespace-pre-line">Scanner bot siap memindai struktur SMC/ICT XAUUSD...</p>
+                  <div id="botAiReason" class="text-[9px] font-mono text-gray-400 bg-darkbg/70 border border-panelborder/60 rounded-lg p-2 min-h-[44px] max-h-[140px] overflow-y-auto break-words leading-relaxed whitespace-pre-line">Menunggu konfirmasi struktur M1 (OB, FVG, Liquidity Grab / CISD)...</div>
+                </div>
+
+                <div class="bg-cardbg/50 border border-panelborder rounded-xl p-2 space-y-1.5">
+                  <p class="text-[8px] font-bold text-gray-400 tracking-wider uppercase">Riwayat Scanner</p>
+                  <div id="botHistory" class="space-y-1 max-h-[160px] lg:max-h-[210px] overflow-y-auto pr-1"></div>
+                </div>
               </div>
-            </div>
-            <div class="border-t border-panelborder pt-2 space-y-1.5">
-              <div class="flex justify-between items-center">
-                <span class="text-[9px] font-bold text-gray-400 flex items-center gap-1"><i class="fa-solid fa-chart-line text-accentblue"></i> SCANNER SMC &amp; SMA20 LIVE MAP</span>
-                <span id="botTradeStatus" class="hidden text-[8px] font-mono font-bold px-2 py-0.5 rounded border bg-blue-500/20 text-blue-400 border-blue-500/40 whitespace-nowrap">RUNNING</span>
+
+              <!-- KANAN (DESKTOP 7 KOLOM): SCANNER SMC LIVE MAP -->
+              <div class="lg:col-span-7 bg-cardbg/40 border border-panelborder rounded-xl p-2.5 space-y-1.5 min-w-0">
+                <div class="flex justify-between items-center">
+                  <span class="text-[9px] font-bold text-gray-300 flex items-center gap-1.5"><i class="fa-solid fa-chart-line text-accentblue"></i> SCANNER SMC M1 LIVE MAP</span>
+                  <span id="botTradeStatus" class="hidden text-[8px] font-mono font-bold px-2 py-0.5 rounded border bg-blue-500/20 text-blue-400 border-blue-500/40 whitespace-nowrap">RUNNING</span>
+                </div>
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <p id="botPnl" class="text-[10px] font-mono font-bold text-gray-400"></p>
+                  <p id="botLive" class="text-[8px] font-mono text-gray-400"></p>
+                </div>
+                <div id="botLevels" class="text-[8.5px] font-mono text-gray-300 break-words"></div>
+                <div class="relative w-full h-[270px] sm:h-[320px] lg:h-[430px]">
+                  <canvas id="botCanvas" class="absolute inset-0 w-full h-full"></canvas>
+                </div>
+                <div class="flex flex-wrap justify-center gap-3 pt-1 text-[8px] font-mono text-gray-400 border-t border-panelborder/60">
+                  <span><span class="text-sky-400">■</span> FVG</span>
+                  <span><span class="text-emerald-400">■</span> Demand OB</span>
+                  <span><span class="text-red-400">■</span> Supply OB</span>
+                  <span><span class="text-amber-400">--</span> BSL/SSL ($$$)</span>
+                  <span><span class="text-white">■</span> BOS/CHoCH</span>
+                </div>
               </div>
-              <p id="botPnl" class="text-[10px] font-mono font-bold text-gray-400"></p>
-              <p id="botLive" class="text-[8px] font-mono text-gray-400"></p>
-              <div id="botLevels" class="text-[8px] font-mono text-gray-400 break-words"></div>
-              <div class="relative w-full h-[260px] sm:h-[320px]">
-                <canvas id="botCanvas" class="absolute inset-0 w-full h-full"></canvas>
-              </div>
-              <p class="text-[8px] font-bold text-gray-500 pt-1">RIWAYAT SCANNER</p>
-              <div id="botHistory" class="space-y-1 max-h-[160px] overflow-y-auto pr-1"></div>
             </div>
           </div>
 
@@ -1567,8 +1614,9 @@ function syncMarket(tradeId) {
   const sel = $('marketSelect').value;
   const isBot = sel === 'AUTOBOT';
   const isChatBot = sel === 'CHATBOT';
-  market = (isBot || isChatBot) ? 'XAUUSD' : sel;
-  setTxt('selectedPairBadge', isBot ? 'AUTOBOT Xauusd' : market);
+  const activeBotPair = (typeof botPair === 'function') ? botPair() : 'XAUUSD';
+  market = isBot ? activeBotPair : (isChatBot ? 'XAUUSD' : sel);
+  setTxt('selectedPairBadge', isBot ? `AUTOBOT · ${activeBotPair}` : market);
 
   const isVision = market === 'VISION';
   $('visionPanel').classList.toggle('hidden', !isVision);
@@ -1583,6 +1631,7 @@ function syncMarket(tradeId) {
 
   const botPanel = $('botPanel');
   if (botPanel) botPanel.classList.toggle('hidden', !isBot);
+  document.body.classList.toggle('bot-desktop-mode', isBot);
 
   const chatBotPanel = $('chatBotPanel');
   if (chatBotPanel) chatBotPanel.classList.toggle('hidden', !isChatBot);
@@ -3095,7 +3144,7 @@ function drawBotMap(cv, cx, t, k) {
   cx.textAlign = 'left';
   cx.textBaseline = 'top';
   cx.fillStyle = 'rgba(148,163,184,.9)';
-  cx.fillText(`SCANNER BOT SMC, SWEEP & SMT · ${srcLabel(k, iv)}`, plotL + 2, 3);
+  cx.fillText(`SCANNER SMC M1 · ${srcLabel(k, iv)}`, plotL + 2, 3);
 
   if (!rows.length && live == null) {
     cx.font = 'bold 11px ui-monospace, monospace';
@@ -3112,13 +3161,7 @@ function drawBotMap(cv, cx, t, k) {
   const { vis, slot, xOfT } = layoutX(viewRows, plotL, plotR, tfMs);
   const smcData = getSmc(k, iv);
 
-  const closes = rows.map(c => c.c);
-  const smaPoints = [];
-  for (let i = 19; i < rows.length; i++) {
-    let sum = 0;
-    for (let j = i - 19; j <= i; j++) sum += closes[j];
-    smaPoints.push({ t: rows[i].t, v: sum / 20 });
-  }
+
 
   const showLv = !!t && t.status !== 'CLOSED';
   const L = showLv ? [
@@ -3200,21 +3243,7 @@ function drawBotMap(cv, cx, t, k) {
     }
   }
 
-  if (smaPoints.length > 1) {
-    cx.save();
-    cx.strokeStyle = '#facc15';
-    cx.lineWidth = 1.5;
-    cx.beginPath();
-    let started = false;
-    for (const pt of smaPoints) {
-      const x = xOfT(pt.t), y = yOf(pt.v);
-      if (x >= plotL && x <= plotR) {
-        if (!started) { cx.moveTo(x, y); started = true; } else { cx.lineTo(x, y); }
-      }
-    }
-    cx.stroke();
-    cx.restore();
-  }
+
 
   const bodyW = Math.max(1.5, slot * 0.62);
   cx.lineWidth = 1;
@@ -3284,10 +3313,15 @@ function drawChart() {
   drawLiveMap(cv, cx, activeTrade(), market);
 }
 
+function botPair() {
+  return ($('botPair') && $('botPair').value === 'BTCUSD') ? 'BTCUSD' : 'XAUUSD';
+}
+
 function drawBotChart() {
   if (!isBotView()) return;
   const activeBotSig = botRunning ? botLiveTrade() : null;
-  drawBotMap(bcv, bcx, activeBotSig, 'XAUUSD');
+  const sym = activeBotSig ? activeBotSig.key : botPair();
+  drawBotMap(bcv, bcx, activeBotSig, sym);
 }
 
 // ── Tombol LIVE MAP: indikator on/off dan tipe chart ──
@@ -4191,7 +4225,7 @@ function renderBotUI() {
     badge.className = 'text-[8px] font-mono font-bold px-2 py-0.5 rounded border bg-red-500/20 text-red-400 border-red-500/40';
   }
   const c = botCounts();
-  if (stats) stats.textContent = `Total Scanner Trade: ${c.total} | Win: ${c.wins} | Loss: ${c.losses}`;
+  if (stats) stats.textContent = `Total: ${c.total} | Win: ${c.wins} | Loss: ${c.losses}`;
 }
 
 function stopBot(text) {
@@ -4212,9 +4246,8 @@ function stopBot(text) {
       cancelledAny = true;
     }
   }
-  
+
   botActiveId = null;
-  
   if (cancelledAny) {
     saveTrades();
     renderHistory();
@@ -4231,9 +4264,11 @@ function saveBotState() {
     localStorage.setItem(BOT_STATE_KEY, JSON.stringify({
       running: botRunning,
       style: 'Scalping',
+      pair: botPair(),
+      execMode: $('botExecMode') ? $('botExecMode').value : 'NOW',
+      rr: $('botRR') ? $('botRR').value : '2',
       mode: $('botMode') ? $('botMode').value : 'loop',
-      sess: $('botSess') ? $('botSess').checked : false,
-      sma: $('botSma') ? $('botSma').checked : false,
+      sess: $('botSess') ? $('botSess').checked : false
     }));
   } catch (e) {}
 }
@@ -4241,30 +4276,48 @@ function saveBotState() {
 function resumeBotIfNeeded() {
   let s = null;
   try { s = JSON.parse(localStorage.getItem(BOT_STATE_KEY) || 'null'); } catch (e) {}
-  if (!s || !s.running || botRunning) return;
-  if ($('botStyle')) $('botStyle').value = 'Scalping';
+  if (!s) return;
+  if ($('botPair') && s.pair && ['XAUUSD', 'BTCUSD'].includes(s.pair)) $('botPair').value = s.pair;
+  if ($('botPairTitle')) $('botPairTitle').textContent = botPair();
+  if ($('botExecMode') && s.execMode) $('botExecMode').value = s.execMode;
+  if ($('botRR') && s.rr) $('botRR').value = String(s.rr);
   if ($('botMode') && s.mode) $('botMode').value = s.mode;
   if ($('botSess')) $('botSess').checked = !!s.sess;
-  if ($('botSma')) $('botSma').checked = !!s.sma;
+  if (!s.running || botRunning) return;
   toggleBot(true);
 }
 
 setInterval(() => {
   const el = $('botCloseTimer');
   if (!el) return;
-  const t = window.__botNextClose;
-  if (!botRunning || !t) { el.textContent = ''; return; }
-  const s = Math.max(0, Math.floor((t - Date.now()) / 1000));
+  const tfMs = 60000;
+  const now = Date.now();
+  const nextClose = Math.ceil(now / tfMs) * tfMs;
+  if (!botRunning) { el.textContent = ''; return; }
+  const s = Math.max(0, Math.floor((nextClose - now) / 1000));
   el.textContent = `⏱ Close M1 berikutnya: ${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
 }, 1000);
 
 document.addEventListener('change', e => {
-  if (['botStyle', 'botMode', 'botSess', 'botSma'].includes(e.target.id)) saveBotState();
+  if (['botPair', 'botExecMode', 'botRR', 'botMode', 'botSess'].includes(e.target.id)) {
+    saveBotState();
+    if (e.target.id === 'botPair') {
+      const sym = botPair();
+      if ($('botPairTitle')) $('botPairTitle').textContent = sym;
+      if (isBotView()) {
+        market = sym;
+        setTxt('selectedPairBadge', `AUTOBOT · ${sym}`);
+        pump();
+        renderAll();
+      }
+    }
+  }
 });
 
 async function toggleBot(resume = false) {
   getAudioContext();
-  
+  if (typeof window.__aluUnlockSpeech === 'function') window.__aluUnlockSpeech();
+
   if (botRunning) {
     stopBot('Scanner bot dihentikan.');
     return;
@@ -4287,38 +4340,279 @@ async function toggleBot(resume = false) {
   botRunning = true;
   saveBotState();
   renderBotUI();
-  
-  const style = 'Scalping';
-  if ($('botMsg')) $('botMsg').textContent = `Scanner Bot aktif [${style}]. Memindai SMA20 dan struktur M1...`;
-  
+
+  const sym = botPair();
+  const execMode = $('botExecMode') ? $('botExecMode').value : 'NOW';
+  const rr = $('botRR') ? $('botRR').value : '2';
+  if ($('botPairTitle')) $('botPairTitle').textContent = sym;
+  if ($('botMsg')) $('botMsg').textContent = `Scanner Bot aktif [${sym} · ${execMode} · RR 1:${rr}]. Memindai struktur SMC M15/M5/M1...`;
+
   await runBotCycle();
-  
+
   if (botTimer) clearInterval(botTimer);
-  botTimer = setInterval(runBotCycle, 15000);
+  botTimer = setInterval(runBotCycle, 5000);
+}
+
+function updateBotStructBadges(smc15, smc5, smc1) {
+  const box = $('botStructBadges');
+  if (!box) return;
+  const fmtEv = (lbl, smc) => {
+    if (!smc || smc.status !== 'ok') return `<span class="px-1.5 py-0.5 rounded bg-darkbg border border-panelborder text-gray-500">${lbl}: ...</span>`;
+    const ev = smc.ev && smc.ev.length ? smc.ev[smc.ev.length - 1] : null;
+    if (!ev) return `<span class="px-1.5 py-0.5 rounded bg-darkbg border border-panelborder text-gray-400">${lbl}: RANGE</span>`;
+    const cls = ev.dir > 0 ? 'text-emerald-400 border-emerald-500/40 bg-emerald-500/10' : 'text-red-400 border-red-500/40 bg-red-500/10';
+    return `<span class="px-1.5 py-0.5 rounded border ${cls}">${lbl}: ${ev.type} ${ev.dir > 0 ? '▲' : '▼'}</span>`;
+  };
+  box.innerHTML = [fmtEv('M15', smc15), fmtEv('M5', smc5), fmtEv('M1', smc1)].join('');
 }
 
 function updateBotInteractiveReason() {
   if (!botRunning) return;
-  const smc = getSmc('XAUUSD', '5m');
-  const msgEl = $('botMsg');
-  if (!msgEl) return;
-  if (window.__botScan) { msgEl.style.whiteSpace = 'pre-line'; msgEl.textContent = window.__botScan; return; }
+  const active = botLiveTrade();
+  const sym = active ? active.key : botPair();
+  const smc15 = getSmc(sym, '15m');
+  const smc5 = getSmc(sym, '5m');
+  const smc1 = getSmc(sym, '1m');
+  updateBotStructBadges(smc15, smc5, smc1);
 
-  if (smc.status === 'ok') {
-    const fvgCount = smc.fvgs.length;
-    const sweepCount = smc.liq.sweeps.length;
-    const lastEv = smc.ev && smc.ev.length ? smc.ev[smc.ev.length - 1] : null;
+  const msgEl = $('botMsg');
+  const reasonEl = $('botAiReason');
+  if (smc1.status === 'ok') {
+    const fvgCount = (smc1.fvgs ? smc1.fvgs.length : 0) + (smc5.fvgs ? smc5.fvgs.length : 0);
+    const obCount = (smc1.obs ? smc1.obs.length : 0) + (smc5.obs ? smc5.obs.length : 0);
+    const sweepCount = (smc1.liq && smc1.liq.sweeps ? smc1.liq.sweeps.length : 0);
+    const lastEv = smc1.ev && smc1.ev.length ? smc1.ev[smc1.ev.length - 1] : null;
     const trendText = lastEv ? `${lastEv.type} ${lastEv.dir > 0 ? 'Bullish ▲' : 'Bearish ▼'}` : 'Konsolidasi / Range';
-    
-    let report = `Struktur: ${trendText} | FVG: ${fvgCount} zona fresh`;
-    if (sweepCount > 0) report += ` | ⚡ Liquidity Sweep Terdeteksi!`;
-    msgEl.textContent = report;
+    if (msgEl && !botTrades().some(x => x.status !== 'CLOSED')) {
+      msgEl.textContent = `Struktur M1: ${trendText} | OB: ${obCount} · FVG: ${fvgCount}` + (sweepCount > 0 ? ' | ⚡ Turtle Soup Sweep!' : '');
+    }
+    const active = botLiveTrade();
+    if (reasonEl && active && active.card && active.card.reason) {
+      reasonEl.textContent = active.card.reason;
+    }
   }
+}
+
+function detectBotCisd(rows) {
+  if (!rows || rows.length < 6) return { bull: false, bear: false };
+  const c0 = rows[rows.length - 1];
+  const c1 = rows[rows.length - 2];
+  let bull = false, bear = false;
+  for (let i = rows.length - 3; i >= Math.max(0, rows.length - 6); i--) {
+    const b = rows[i];
+    if (!bull && b.c < b.o && (c1.c > b.o || (c0.c > b.o && c0.c > c0.o))) bull = true;
+    if (!bear && b.c > b.o && (c1.c < b.o || (c0.c < b.o && c0.c < c0.o))) bear = true;
+  }
+  return { bull, bear };
+}
+
+function runPureSmcBotScan(sym, livePx, execMode, rr) {
+  const isBtc = sym === 'BTCUSD';
+  const m1 = displayRows(sym, '1m');
+  const m5 = displayRows(sym, '5m');
+  const smc15 = getSmc(sym, '15m');
+  const smc5 = getSmc(sym, '5m');
+  const smc1 = getSmc(sym, '1m');
+  updateBotStructBadges(smc15, smc5, smc1);
+
+  if (m1.length < 25 || smc1.status !== 'ok') {
+    return { status: 'WAIT', msg: `Menunggu data candle SMC M1 ${sym}...`, reason: `Mengumpulkan minimal 25 candle M1 ${sym} untuk pemetaan OB, FVG, dan Liquidity.` };
+  }
+
+  const lastEv15 = smc15.status === 'ok' && smc15.ev && smc15.ev.length ? smc15.ev[smc15.ev.length - 1] : null;
+  const lastEv5 = smc5.status === 'ok' && smc5.ev && smc5.ev.length ? smc5.ev[smc5.ev.length - 1] : null;
+  const lastEv1 = smc1.ev && smc1.ev.length ? smc1.ev[smc1.ev.length - 1] : null;
+
+  const dir15 = lastEv15 ? lastEv15.dir : 0;
+  const dir5 = lastEv5 ? lastEv5.dir : 0;
+  const dir1 = lastEv1 ? lastEv1.dir : 0;
+  const biasDir = dir15 !== 0 ? (dir5 !== 0 && dir5 !== dir15 ? dir5 : dir15) : (dir5 !== 0 ? dir5 : dir1);
+
+  const recentM1 = m1.slice(-14);
+  const atrM1 = recentM1.reduce((acc, c) => acc + Math.max(isBtc ? 1 : 0.1, c.h - c.l), 0) / recentM1.length;
+  const buf = isBtc
+    ? Math.max(5, Math.min(40, atrM1 * 0.25))
+    : Math.max(0.35, Math.min(1.5, atrM1 * 0.25));
+
+  const m5Slice = (m5.length >= 20 ? m5 : m1).slice(-30);
+  const hiRange = Math.max(...m5Slice.map(c => c.h));
+  const loRange = Math.min(...m5Slice.map(c => c.l));
+  const eq = (hiRange + loRange) / 2;
+  const zonePos = livePx <= eq ? 'DISCOUNT' : 'PREMIUM';
+
+  const c1 = m1[m1.length - 2];
+  const c0 = m1[m1.length - 1];
+  const cisd = detectBotCisd(m1);
+
+  const buildLevels = (dir, entry, rawSl) => {
+    const minRisk = isBtc ? Math.max(25, atrM1 * 0.8) : 1.2;
+    const maxRisk = isBtc ? Math.max(350, atrM1 * 3.5) : 8.0;
+    let sl = dir === 1 ? Math.min(rawSl, entry - minRisk) : Math.max(rawSl, entry + minRisk);
+    if (Math.abs(entry - sl) > maxRisk) sl = entry - dir * maxRisk;
+    const risk = Math.abs(entry - sl);
+    const tp1Mult = rr >= 2 ? 1.0 : Number((rr * 0.5).toFixed(2));
+    const tp2Mult = Number((rr * 0.75).toFixed(2));
+    return {
+      sl: Number(sl.toFixed(2)),
+      tp1: Number((entry + dir * risk * tp1Mult).toFixed(2)),
+      tp2: Number((entry + dir * risk * tp2Mult).toFixed(2)),
+      tp3: Number((entry + dir * risk * rr).toFixed(2)),
+      risk: Number(risk.toFixed(2))
+    };
+  };
+
+  const allZones1 = [
+    ...(smc1.obs || []).map(z => ({ ...z, kind: 'OB M1' })),
+    ...(smc1.fvgs || []).map(z => ({ ...z, kind: 'FVG M1' }))
+  ];
+  const allZones5 = smc5.status === 'ok' ? [
+    ...(smc5.obs || []).map(z => ({ ...z, kind: 'OB M5' })),
+    ...(smc5.fvgs || []).map(z => ({ ...z, kind: 'FVG M5' }))
+  ] : [];
+  const allZones = [...allZones1, ...allZones5];
+
+  if (execMode === 'NOW') {
+    const c1Range = Math.max(0.01, c1.h - c1.l);
+    const c1Body = Math.abs(c1.c - c1.o);
+    const bullRej = (c1.c >= c1.o && (Math.min(c1.o, c1.c) - c1.l) >= c1Range * 0.35) || (c1.c > c1.o && c1Body >= c1Range * 0.5);
+    const bearRej = (c1.c <= c1.o && (c1.h - Math.max(c1.o, c1.c)) >= c1Range * 0.35) || (c1.c < c1.o && c1Body >= c1Range * 0.5);
+
+    // Skenario B: Turtle Soup / Liquidity Grab ($$$) + Reclaim + CISD
+    const sweeps = [
+      ...(smc1.liq && smc1.liq.sweeps ? smc1.liq.sweeps.map(s => ({ ...s, tf: 'M1' })) : []),
+      ...(smc5.status === 'ok' && smc5.liq && smc5.liq.sweeps ? smc5.liq.sweeps.map(s => ({ ...s, tf: 'M5' })) : [])
+    ].filter(s => s.hitT && (c0.t - s.hitT) <= 7 * 60000);
+
+    for (const sw of sweeps.reverse()) {
+      if (!sw.high && livePx > sw.p && (cisd.bull || (c1.c > sw.p && bullRej))) {
+        const entry = livePx;
+        const lv = buildLevels(1, entry, Math.min(c1.l, c0.l, sw.p) - buf);
+        return {
+          status: 'SIGNAL', signal: 'BUY', mode: 'NOW', entry, ...lv,
+          setup: `Turtle Soup Reclaim (${sw.tf})`,
+          zoneLabel: 'SSL Sweep + +CISD',
+          reason: `Skenario Turtle Soup BUY NOW: Liquidity SSL @ ${fmt(sw.p)} (${sw.tf}) tersapu lalu direclaim di atas level sweep dengan konfirmasi +CISD/Rejection M1. SL struktural di bawah sweep low (${fmt(lv.sl)}), target RR 1:${rr} (${fmt(lv.tp3)}).`
+        };
+      }
+      if (sw.high && livePx < sw.p && (cisd.bear || (c1.c < sw.p && bearRej))) {
+        const entry = livePx;
+        const lv = buildLevels(-1, entry, Math.max(c1.h, c0.h, sw.p) + buf);
+        return {
+          status: 'SIGNAL', signal: 'SELL', mode: 'NOW', entry, ...lv,
+          setup: `Turtle Soup Reclaim (${sw.tf})`,
+          zoneLabel: 'BSL Sweep + -CISD',
+          reason: `Skenario Turtle Soup SELL NOW: Liquidity BSL @ ${fmt(sw.p)} (${sw.tf}) tersapu lalu direclaim di bawah level sweep dengan konfirmasi -CISD/Rejection M1. SL struktural di atas sweep high (${fmt(lv.sl)}), target RR 1:${rr} (${fmt(lv.tp3)}).`
+        };
+      }
+    }
+
+    // Skenario A: Rebound OB / FVG + M1 Rejection / CHoCH / CISD
+    for (const z of allZones) {
+      const touched = z.dir === 1
+        ? (c1.l <= z.top + buf && c1.h >= z.bottom - buf && livePx >= z.bottom - buf && livePx <= z.top + atrM1 * 1.5)
+        : (c1.h >= z.bottom - buf && c1.l <= z.top + buf && livePx <= z.top + buf && livePx >= z.bottom - atrM1 * 1.5);
+      if (!touched) continue;
+
+      if (z.dir === 1 && (biasDir >= 0 || (lastEv1 && lastEv1.type === 'CHoCH' && lastEv1.dir === 1)) && (cisd.bull || bullRej)) {
+        const entry = livePx;
+        const lv = buildLevels(1, entry, Math.min(z.bottom, c1.l) - buf);
+        return {
+          status: 'SIGNAL', signal: 'BUY', mode: 'NOW', entry, ...lv,
+          setup: `Rebound ${z.kind} + ${cisd.bull ? '+CISD' : 'Rejection'}`,
+          zoneLabel: z.kind,
+          reason: `Skenario Rebound BUY NOW: Harga masuk ${z.kind} (${fmt(z.bottom)}–${fmt(z.top)}) di area ${zonePos}, terkonfirmasi ${cisd.bull ? '+CISD' : 'Rejection candle M1'}. SL di bawah zona (${fmt(lv.sl)}), TP RR 1:${rr} (${fmt(lv.tp3)}).`
+        };
+      }
+      if (z.dir === -1 && (biasDir <= 0 || (lastEv1 && lastEv1.type === 'CHoCH' && lastEv1.dir === -1)) && (cisd.bear || bearRej)) {
+        const entry = livePx;
+        const lv = buildLevels(-1, entry, Math.max(z.top, c1.h) + buf);
+        return {
+          status: 'SIGNAL', signal: 'SELL', mode: 'NOW', entry, ...lv,
+          setup: `Rebound ${z.kind} + ${cisd.bear ? '-CISD' : 'Rejection'}`,
+          zoneLabel: z.kind,
+          reason: `Skenario Rebound SELL NOW: Harga masuk ${z.kind} (${fmt(z.bottom)}–${fmt(z.top)}) di area ${zonePos}, terkonfirmasi ${cisd.bear ? '-CISD' : 'Rejection candle M1'}. SL di atas zona (${fmt(lv.sl)}), TP RR 1:${rr} (${fmt(lv.tp3)}).`
+        };
+      }
+    }
+
+    // Skenario C: Pro-Trend M1 BOS Continuation
+    if (dir15 !== 0 && dir5 === dir15 && lastEv1 && lastEv1.type === 'BOS' && lastEv1.dir === dir15 && (c0.t - lastEv1.toT) <= 4 * 60000) {
+      const solidBull = dir15 === 1 && c1.c > c1.o && c1Body >= c1Range * 0.52;
+      const solidBear = dir15 === -1 && c1.c < c1.o && c1Body >= c1Range * 0.52;
+      if (solidBull || solidBear) {
+        const dir = dir15;
+        const entry = livePx;
+        const c2 = m1[m1.length - 3];
+        const rawSl = dir === 1 ? Math.min(c1.l, c2.l) - buf : Math.max(c1.h, c2.h) + buf;
+        const lv = buildLevels(dir, entry, rawSl);
+        const oppWall = (smc1.obs || []).find(o => o.dir === -dir && (dir === 1 ? o.bottom > entry : o.top < entry));
+        const room = oppWall ? (dir === 1 ? oppWall.bottom - entry : entry - oppWall.top) : Infinity;
+        if (room >= lv.risk) {
+          return {
+            status: 'SIGNAL', signal: dir === 1 ? 'BUY' : 'SELL', mode: 'NOW', entry, ...lv,
+            setup: `Pro-Trend M1 BOS Continuation`,
+            zoneLabel: `BOS M1 ${dir === 1 ? '▲' : '▼'}`,
+            reason: `Skenario Continuation ${dir === 1 ? 'BUY' : 'SELL'} NOW: M15 & M5 searah, M1 mencetak BOS dengan body solid dan ruang bersih >= 1R ke zona lawan. SL (${fmt(lv.sl)}), TP RR 1:${rr} (${fmt(lv.tp3)}).`
+          };
+        }
+      }
+    }
+
+    return {
+      status: 'WAIT',
+      msg: `Scanning NOW (${zonePos}) · M15:${dir15 > 0 ? '▲' : dir15 < 0 ? '▼' : '•'} M5:${dir5 > 0 ? '▲' : dir5 < 0 ? '▼' : '•'} M1:${dir1 > 0 ? '▲' : dir1 < 0 ? '▼' : '•'}`,
+      reason: `Mode Market Execution (NOW): Menunggu konfirmasi candle M1 di zona OB/FVG (${allZones.length} zona aktif), sweep Turtle Soup ($$$), atau BOS M1 solid searah tren.`
+    };
+  }
+
+  // MODE LIMIT ORDER (LIMIT) — Sama seperti Signal Z
+  const limitDir = biasDir !== 0 ? biasDir : dir1;
+  if (limitDir === 0) {
+    return { status: 'WAIT', msg: 'Menunggu kejelasan bias SMC M15/M5/M1...', reason: 'Mode Limit Order: Struktur masih netral/konsolidasi, belum ada arah BOS/CHoCH dominan.' };
+  }
+
+  const candidates = allZones
+    .filter(z => z.dir === limitDir)
+    .map(z => {
+      const entry = limitDir === 1 ? z.top : z.bottom;
+      const dist = limitDir === 1 ? (livePx - entry) : (entry - livePx);
+      return { z, entry, dist };
+    })
+    .filter(item => {
+      const minD = isBtc ? 10 : 0.5;
+      const maxD = isBtc ? Math.max(450, atrM1 * 6) : 12.0;
+      return item.dist >= minD && item.dist <= maxD;
+    })
+    .sort((a, b) => a.dist - b.dist);
+
+  if (!candidates.length) {
+    return {
+      status: 'WAIT',
+      msg: `Scanning LIMIT ${sym} (${limitDir === 1 ? 'BUY' : 'SELL'} · ${zonePos})`,
+      reason: `Mode Limit Order ${sym} (${limitDir === 1 ? 'BUY LIMIT' : 'SELL LIMIT'}): Belum ada zona OB/FVG ${limitDir === 1 ? 'Discount' : 'Premium'} fresh di sekitar harga live (${fmt(livePx)}).`
+    };
+  }
+
+  const best = candidates[0];
+  const entry = Number(best.entry.toFixed(2));
+  const rawSl = limitDir === 1 ? best.z.bottom - buf : best.z.top + buf;
+  const lv = buildLevels(limitDir, entry, rawSl);
+  return {
+    status: 'SIGNAL',
+    signal: limitDir === 1 ? 'BUY' : 'SELL',
+    mode: 'LIMIT',
+    entry,
+    ...lv,
+    setup: `${limitDir === 1 ? 'BUY' : 'SELL'} LIMIT @ ${best.z.kind}`,
+    zoneLabel: best.z.kind,
+    reason: `Setup ${limitDir === 1 ? 'BUY' : 'SELL'} LIMIT pada ${best.z.kind} (${fmt(best.z.bottom)}–${fmt(best.z.top)}) searah struktur ${dir15 !== 0 ? 'M15/M5' : 'M1'}. SL struktural di luar zona (${fmt(lv.sl)}), TP RR 1:${rr} (${fmt(lv.tp3)}).`
+  };
 }
 
 async function runBotCycle() {
   if (!botRunning || botBusy) return;
   const sayBot = t => { const m = $('botMsg'); if (m) m.textContent = t; };
+  const sayReason = t => { const r = $('botAiReason'); if (r) r.textContent = t; };
 
   if ($('botSess') && $('botSess').checked) {
     const h = new Date().getUTCHours();
@@ -4328,90 +4622,46 @@ async function runBotCycle() {
     updateBotInteractiveReason();
     return;
   }
-  if (!marketOpen('XAUUSD')) return sayBot(T('weekend'));
+  const sym = botPair();
+  if (!marketOpen(sym)) return sayBot(T('weekend'));
 
-  const email = localStorage.getItem(K.email);
-  if (!email) return;
-  const livePx = prices.XAUUSD ? prices.XAUUSD.price : 0;
-  if (!livePx) { sayBot('Menunggu harga live XAUUSD...'); setTimeout(runBotCycle, 2000); return; }
+  const livePx = prices[sym] ? prices[sym].price : 0;
+  if (!livePx) { sayBot(`Menunggu harga live ${sym}...`); setTimeout(runBotCycle, 2000); return; }
 
   botBusy = true;
   try {
-    sayBot('Memindai SMA20 dan struktur M1...');
-    const style = 'Scalping';
-    const rowsOf = iv => seriesRows('XAUUSD', iv).slice(-300).map(c => ({ t: c.t, o: c.o, h: c.h, l: c.l, c: c.c }));
+    const execMode = $('botExecMode') ? $('botExecMode').value : 'NOW';
+    const rr = Number($('botRR') ? $('botRR').value : 2) || 2;
+    const scan = runPureSmcBotScan(sym, livePx, execMode, rr);
 
-    const res = await post('/api/generate', {
-      email: email,
-      symbol: 'XAUUSD',
-      style: style,
-      price: livePx,
-      currentPrice: livePx,
-      candles: { m1: rowsOf('1m'), m5: rowsOf('5m') },
-      lang: lang,
-      auto: true,
-      source: 'bot'
-    });
-    const data = res.data;
-    window.__botNextClose = data && data.signal ? data.signal.nextCloseAt : null;
-    const showAiReason = txt => { const el = $('botAiReason'); if (el && txt) el.textContent = txt; };
-    if (data && data.signal && data.signal.reason) showAiReason(cleanReason(data.signal.reason));
-    if (data && data.signal && data.signal.scanSummary) {
-      window.__botScan = data.signal.scanSummary;
-      const bm = $('botMsg');
-      if (bm) { bm.style.whiteSpace = 'pre-line'; bm.textContent = window.__botScan; }
-    }
-
-    if (!(res.ok && data && data.ok)) {
-      const why = errOf(res, 'Mencari setup konfluensi optimal...');
-      if (data && data.serverCrash) {
-        showAiReason('Bot sedang melakukan sinkronisasi ulang dengan server. Pemindaian otomatis tetap berjalan...');
-      } else {
-        showAiReason(why);
-      }
-      updateBotInteractiveReason();
-      if (/trial/i.test(why)) { stopBot(why); return; }
+    if (scan.status !== 'SIGNAL') {
+      sayBot(scan.msg);
+      sayReason(scan.reason);
       return;
     }
 
-    syncQuotaAfterGenerate(data);
-    let sig = data.signal;
-    if (sig && sig.reason) sig.reason = cleanReason(sig.reason);
-
-    if (Array.isArray(sig.orders) && sig.orders.length) {
-      const o = sig.orders.reduce((a, b) => Math.abs(b.entry - livePx) < Math.abs(a.entry - livePx) ? b : a);
-      sig = { ...sig, ...o };
-      delete sig.orders;
-    }
-    const sigDir = String(sig.signal || '').toUpperCase();
-    if (sig.status === 'STANDBY' || (sigDir !== 'BUY' && sigDir !== 'SELL') || sig.entry == null || sig.sl == null || !Number.isFinite(Number(sig.entry)) || !Number.isFinite(Number(sig.sl))) {
-      updateBotInteractiveReason();
-      return;
-    }
-
-    const num = v => (v != null && Number.isFinite(Number(v)) ? Number(v) : null);
-    const isLimit = sig.orderType === 'LIMIT' || sig.mode === 'LIMIT';
+    const isLimit = scan.mode === 'LIMIT';
     const trade = {
       id: 'bot_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
       src: 'bot',
-      no: nextNo(), key: 'XAUUSD', style: style, signal: sig.signal,
-      dir: sig.signal === 'BUY' ? 1 : -1,
+      no: nextNo(), key: sym, style: 'Scalping', signal: scan.signal,
+      dir: scan.signal === 'BUY' ? 1 : -1,
       mode: isLimit ? 'LIMIT' : 'MARKET',
-      orderType: sig.orderType || (isLimit ? 'LIMIT' : 'MARKET'),
-      fill: sig.fill || 'LIMIT',
-      entry: Number(sig.entry), sl: Number(sig.sl),
-      tp1: num(sig.tp1), tp2: num(sig.tp2), tp3: num(sig.tp3),
-      status: (isLimit || sig.status === 'PENDING') ? 'PENDING' : 'RUNNING',
-      createdAt: Date.now(), expiresAt: Date.now() + (EXPIRY_MS[style] || 4 * 3600 * 1000),
-      zone: sig.zone || null,
-      zoneLabel: sig.zoneLabel || '',
-      zoneNote: sig.zoneNote || sig.setupLabel || '',
-      setup: sig.setup || sig.zoneLabel || 'Scanner Bot',
-      confidence: sig.confidence || 'MEDIUM',
-      risk: sig.risk || 'HIGH',
-      pip: 0.1,
+      orderType: isLimit ? 'LIMIT' : 'MARKET',
+      fill: isLimit ? 'LIMIT' : 'NOW',
+      entry: Number(scan.entry), sl: Number(scan.sl),
+      tp1: scan.tp1, tp2: scan.tp2, tp3: scan.tp3,
+      status: isLimit ? 'PENDING' : 'RUNNING',
+      createdAt: Date.now(), expiresAt: Date.now() + (EXPIRY_MS.Scalping || 4 * 3600 * 1000),
+      zone: null,
+      zoneLabel: scan.zoneLabel || '',
+      zoneNote: scan.setup || '',
+      setup: scan.setup || 'SMC M1 Scalper',
+      confidence: 'HIGH',
+      risk: 'CONTROLLED',
+      pip: (MARKETS[sym] && MARKETS[sym].pip) || (sym === 'BTCUSD' ? 1 : 0.1),
       hits: {},
-      card: { reason: cleanReason(sig.reason), reasons: pickReasons(sig, lang), reasonLang: lang }
+      card: { reason: scan.reason, reasons: [scan.reason], reasonLang: lang }
     };
 
     trades.push(trade);
@@ -4419,10 +4669,17 @@ async function runBotCycle() {
     saveTrades();
     renderAll();
     playTradeAlert();
-    sayBot(`Eksekusi ${trade.signal} @ ${fmt(trade.entry)} (${trade.setup || 'SMC Setup'})`);
+
+    const voiceText = isLimit
+      ? (trade.signal === 'BUY' ? 'SET BUY LIMIT' : 'SET SELL LIMIT')
+      : (trade.signal === 'BUY' ? 'BUY NOW' : 'SELL NOW');
+    if (typeof window.__aluBotSpeak === 'function') window.__aluBotSpeak(voiceText);
+
+    sayBot(`⚡ ${voiceText} @ ${fmt(trade.entry)} (${trade.setup} · RR 1:${rr})`);
+    sayReason(scan.reason);
 
     if ($('botMode') && $('botMode').value === 'once') {
-      stopBot('Mode sekali: scanner bot berhenti setelah 1 sinyal.');
+      stopBot(`Mode sekali: scanner bot berhenti setelah sinyal ${voiceText}.`);
     }
   } catch (e) {
     sayBot('Scanner bot error: ' + e.message);
@@ -4441,6 +4698,7 @@ function refreshBotPanel() {
     st.classList.add('hidden');
     pnl.textContent = '';
     live.textContent = '';
+    lv.innerHTML = '';
     if (botRunning) {
       updateBotInteractiveReason();
     } else {
@@ -4456,7 +4714,7 @@ function refreshBotPanel() {
     live.textContent = f.sub;
     const part = (lab, v, cls, hit) => v != null ? `<span class="${cls}">${hit ? '✓ ' : ''}${lab} ${fmt(v)}</span>` : '';
     lv.innerHTML = [
-      `<span class="text-sky-300">${esc(t.signal)} ${t.mode === 'LIMIT' ? 'LIMIT' : 'NOW'} ${fmt(t.entry)}</span>`,
+      `<span class="text-sky-300 font-bold">${esc(t.signal)} ${t.mode === 'LIMIT' ? 'LIMIT' : 'NOW'} ${fmt(t.entry)}</span>`,
       part('SL', t.sl, TXT.red, t.result === 'SL'),
       part('TP1', t.tp1, TXT.green, !!t.hits.tp1),
       part('TP2', t.tp2, TXT.green, !!t.hits.tp2),
