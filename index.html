@@ -2389,6 +2389,7 @@ function deleteActiveSignal() {
   renderAll();
 }
 function refreshCard() {
+  if (typeof window.__aluSyncResultCardPlacement === 'function') window.__aluSyncResultCardPlacement();
   renderStyleTabs();
   sync3ColWidgets();
   if (isBotView() || isChatBotView()) {
@@ -4501,6 +4502,36 @@ window.addEventListener('load', async () => {
     return vpVisible || (ms && ms.value === 'VISION');
   }
 
+  let __sigResHomeParent = null;
+  let __sigResHomeNext = null;
+
+  function syncResultCardPlacement() {
+    const srcCard = document.getElementById('signalResultCard');
+    const sigBtn = document.getElementById('signalBtn');
+    if (!srcCard) return;
+    if (!__sigResHomeParent && srcCard.parentElement) {
+      __sigResHomeParent = srcCard.parentElement;
+      __sigResHomeNext = srcCard.nextElementSibling;
+    }
+    const isVis = isVisionModeActive();
+    if (isVis && sigBtn && sigBtn.parentElement && sigBtn.offsetParent !== null) {
+      const thinkCard = document.getElementById('signalThinkingCard');
+      const targetAfter = (thinkCard && thinkCard.parentElement === sigBtn.parentElement) ? thinkCard : sigBtn;
+      if (srcCard.previousElementSibling !== targetAfter || srcCard.parentElement !== sigBtn.parentElement) {
+        targetAfter.insertAdjacentElement('afterend', srcCard);
+      }
+      srcCard.classList.remove('hidden');
+      srcCard.style.display = '';
+    } else if (!isVis && __sigResHomeParent && srcCard.parentElement !== __sigResHomeParent) {
+      if (__sigResHomeNext && __sigResHomeNext.parentElement === __sigResHomeParent) {
+        __sigResHomeParent.insertBefore(srcCard, __sigResHomeNext);
+      } else {
+        __sigResHomeParent.appendChild(srcCard);
+      }
+    }
+  }
+  window.__aluSyncResultCardPlacement = syncResultCardPlacement;
+
   function ensureThinkingCard() {
     let card = document.getElementById('signalThinkingCard');
     const isVis = isVisionModeActive();
@@ -4649,6 +4680,10 @@ window.addEventListener('load', async () => {
     }
     return [];
   }
+
+  document.addEventListener('click', () => {
+    setTimeout(syncResultCardPlacement, 60);
+  });
 
   document.addEventListener('click', e => {
     const btn = e.target && e.target.closest ? e.target.closest('#signalBtn, #btnAnalyzeSignal') : null;
