@@ -2044,12 +2044,7 @@ function evalTrade(t, p, lo = p, hi = p, now = Date.now()) {
       cancelTrade(t, 'Zona tidak tersentuh (Expired)');
       return true;
     }
-    // Batas 50 pip dihapus: validitas pending mengikuti batas cancelDistPips dinamis dari server (atau SL invalidasi)
-    const maxPendDist = Number(t.cancelDistPips) || 500;
-    if (Math.abs(p - t.entry) / (t.pip || 0.1) > maxPendDist) {
-      cancelTrade(t, 'Harga menjauh melewati batas struktur');
-      return true;
-    }
+    // Pembatasan jarak pip dihapus: pending hanya batal jika SL tersentuh sebelum entry atau expired
     const slTouched = d > 0 ? lo <= t.sl + eps : hi >= t.sl - eps;
     if (slTouched) {
       cancelTrade(t, 'SL tersentuh sebelum entry');
