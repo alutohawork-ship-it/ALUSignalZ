@@ -481,9 +481,9 @@ function setAdminTab(t) {
 
         <div id="visionPanel" class="hidden bg-cardbg rounded-xl border border-panelborder p-3 shadow-md space-y-3 shrink-0">
           <div class="text-center">
-            <label class="cursor-pointer inline-flex items-center gap-2 bg-panelborder hover:bg-gray-700 text-white font-bold py-2 px-4 rounded-lg transition text-xs">
+            <label for="visionInput" class="relative overflow-hidden cursor-pointer inline-flex items-center gap-2 bg-panelborder hover:bg-gray-700 text-white font-bold py-2 px-4 rounded-lg transition text-xs">
               <i class="fa-solid fa-cloud-arrow-up"></i> <span data-i18n="visionUpload"></span>
-              <input type="file" id="visionInput" accept="image/*" multiple class="hidden" onchange="handleImageUpload(event)">
+              <input type="file" id="visionInput" accept="image/*,.jpg,.jpeg,.png,.webp" multiple style="position:absolute;inset:0;width:100%;height:100%;opacity:0.001;cursor:pointer;" onchange="handleImageUpload(event)">
             </label>
             <p data-i18n="visionFmt" class="text-[8px] text-gray-500 mt-1"></p>
           </div>
@@ -1071,6 +1071,8 @@ async function fetchUserStatus() {
 function startStatusTimer(data) {
   if (statusInterval) clearInterval(statusInterval);
   window.__userStatus = data.status;
+  window.__userExpiresAt = data.expires_at || null;
+  window.__userTrialDay = data.trial_day != null ? Number(data.trial_day) : null;
   const badge = $('userStatusBadge');
   const elType = $('statusType');
   const elTimer = $('statusTimer');
@@ -1658,18 +1660,22 @@ function compressImage(file, maxSide = 1280, quality = 0.72) {
 }
 
 async function handleImageUpload(e) {
-  const files = Array.from(e.target.files || []);
-  e.target.value = '';
+  const inputEl = e && e.target;
+  const files = Array.from((inputEl && inputEl.files) || []);
   if (!files.length) return;
-  const room = 3 - visionImages.length;
-  if (room <= 0) return alert('Maksimal 3 gambar.');
-  if (files.length > room) alert('Maksimal 3 gambar. Hanya ' + room + ' gambar pertama yang dipakai.');
-  for (const file of files.slice(0, room)) {
-    if (file.size > 15 * 1024 * 1024) { alert('Ukuran gambar terlalu besar: ' + file.name); continue; }
-    try {
-      visionImages.push(await compressImage(file));
-      renderVisionPreview();
-    } catch (err) { alert('Gagal membaca gambar: ' + file.name); }
+  try {
+    const room = 3 - visionImages.length;
+    if (room <= 0) return alert('Maksimal 3 gambar.');
+    if (files.length > room) alert('Maksimal 3 gambar. Hanya ' + room + ' gambar pertama yang dipakai.');
+    for (const file of files.slice(0, room)) {
+      if (file.size > 15 * 1024 * 1024) { alert('Ukuran gambar terlalu besar: ' + file.name); continue; }
+      try {
+        visionImages.push(await compressImage(file));
+        renderVisionPreview();
+      } catch (err) { alert('Gagal membaca gambar: ' + file.name); }
+    }
+  } finally {
+    if (inputEl) inputEl.value = '';
   }
 }
 
