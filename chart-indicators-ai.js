@@ -16,36 +16,116 @@
     { id: 'vip-alu-ribbon', name: 'Alu Algo Ribbon Strategy', vipType: 'alu_ribbon', isVip: true },
   ];
 
+  const COMMON_TV_STYLE = {
+    corakBoxes: true,
+    corakLabels: true,
+    corakLines: true,
+    visMenit: true,
+    visJam: true,
+    visHari: true,
+    visMinggu: true,
+  };
+
   const VIP_DEFAULTS = {
-    'vip-lux-smc': {
-      swingLen: 50, internalLen: 5,
-      showSwingStruct: true, showIntStruct: true, showSwingOB: true, showIntOB: true, showPD: true,
-      bullColor: '#089981', bearColor: '#f23645', obOpacity: 16, eqColor: '#fbbf24',
-    },
-    'vip-msnr-cisd': {
+    'vip-lux-smc': Object.assign({}, COMMON_TV_STYLE, {
+      mode: 'Historical',
+      style: 'Colored',
+      colorCandles: false,
+      showIntStruct: true,
+      intBullFilter: 'All',
+      intBullColor: '#089981',
+      intBearFilter: 'All',
+      intBearColor: '#f23645',
+      confluenceFilter: false,
+      intLabelSize: 'tiny',
+      showSwingStruct: true,
+      swingBullFilter: 'All',
+      swingBullColor: '#089981',
+      swingBearFilter: 'All',
+      swingBearColor: '#f23645',
+      swingLabelSize: 'small',
+      showSwingPoints: false,
+      swingLen: 50,
+      showStrongWeak: true,
+      showIntOB: true,
+      intObCount: 5,
+      showSwingOB: true,
+      swingObCount: 5,
+      obFilter: 'Atr',
+      obMitigation: 'High/Low',
+      intBullObColor: '#3179f5',
+      intBearObColor: '#f77c80',
+      swingBullObColor: '#1848cc',
+      swingBearObColor: '#b22833',
+      showEqhl: true,
+      eqhlBars: 3,
+      eqhlThreshold: 0.1,
+      eqhlLabelSize: 'tiny',
+      showFvg: true,
+      fvgAutoThresh: true,
+      fvgTimeframe: 'Chart',
+      fvgBullColor: '#00ff68',
+      fvgBearColor: '#ff0008',
+      fvgExtend: 1,
+      showDailyHL: true,
+      dailyStyle: 'Dashed',
+      dailyColor: '#2962ff',
+      showWeeklyHL: false,
+      weeklyStyle: 'Dashed',
+      weeklyColor: '#2962ff',
+      showMonthlyHL: false,
+      monthlyStyle: 'Dashed',
+      monthlyColor: '#2962ff',
+      showPD: true,
+      premiumColor: '#f23645',
+      eqColor: '#878b94',
+      discountColor: '#089981',
+    }),
+    'vip-msnr-cisd': Object.assign({}, COMMON_TV_STYLE, {
       pivotLen: 5, showMsnr: true, showCisd: true, showFvg: true, showTdo: true, tdoHour: 11,
       msnrHighColor: '#f87171', msnrLowColor: '#34d399', plusCisdColor: '#38bdf8', minusCisdColor: '#fb923c',
       fvgBullColor: '#38bdf8', fvgBearColor: '#f43f5e', fvgOpacity: 16, tdoColor: '#fde047',
-    },
-    'vip-liq-idm': {
+    }),
+    'vip-liq-idm': Object.assign({}, COMMON_TV_STYLE, {
       liqPivotLen: 5, grabPivotLen: 3, showBslSsl: true, showGrabs: true, showIdm: true,
       bslColor: '#fbbf24', sslColor: '#38bdf8', grabBullColor: '#34d399', grabBearColor: '#f87171', idmColor: '#c084fc',
-    },
-    'vip-aplus-snd': {
+    }),
+    'vip-aplus-snd': Object.assign({}, COMMON_TV_STYLE, {
       atrLen: 14, dispMult: 3.0, minVol: 1.5, emaFilter: 200,
       minRR: 2.0, slAtrMult: 1.0, entryOffset: 0,
       hideMitigated: true, showDash: true, showLevels: true,
       demandColor: '#089981', supplyColor: '#f23645', zoneOpacity: 5, borderOpacity: 20,
       buySignalColor: '#089981', sellSignalColor: '#f23645', emaColor: '#787b86',
       entryColor: '#ffffff', tpColor: '#089981', slColor: '#f23645', lvlWidth: 2,
-    },
-    'vip-alu-ribbon': {
+    }),
+    'vip-alu-ribbon': Object.assign({}, COMMON_TV_STYLE, {
       showRibbon: true, autoRibbon: true, manualStart: 20, manualStep: 5,
       showSignal: true, rrRatio: 1.5, tpSteps: 7, swingLookback: 5,
       showMtfDash: true, bullColor: '#10b981', bearColor: '#ef4444',
       entryColor: '#38bdf8', slColor: '#ef4444', tpColor: '#10b981',
-    },
+    }),
   };
+
+  function isVipVisibleOnTf(cfg, bars) {
+    if (!bars || bars.length < 2) return true;
+    const dt = Math.abs(bars[bars.length - 1].t - bars[bars.length - 2].t);
+    if (dt < 3600000) return cfg.visMenit !== false;
+    if (dt < 86400000) return cfg.visJam !== false;
+    if (dt < 604800000) return cfg.visHari !== false;
+    return cfg.visMinggu !== false;
+  }
+
+  function tvLineDash(style) {
+    if (style === 'Dashed') return [5, 4];
+    if (style === 'Dotted') return [2, 3];
+    return [];
+  }
+
+  function tvFontPx(sz) {
+    if (sz === 'normal') return '10px';
+    if (sz === 'small') return '8.5px';
+    return '7.5px';
+  }
 
   function hexToRgba(hex, alpha01) {
     const h = String(hex || '#10b981').replace('#', '');
@@ -385,12 +465,22 @@
     const atr200 = vipAtr(bars, Math.min(200, n - 1));
 
     if (vipType === 'lux_smc') {
+      const cfg = getVipCfg('vip-lux-smc');
+      if (!isVipVisibleOnTf(cfg, bars)) return;
+      const showBoxes = cfg.corakBoxes !== false;
+      const showLabels = cfg.corakLabels !== false;
+      const showLines = cfg.corakLines !== false;
+      const isMono = cfg.style === 'Monochrome';
+      const isPresent = cfg.mode === 'Present';
+
       const pHigh = bars.map(c => (atr200 > 0 && (c.h - c.l) >= 2 * atr200) ? c.l : c.h);
       const pLow  = bars.map(c => (atr200 > 0 && (c.h - c.l) >= 2 * atr200) ? c.h : c.l);
-      const runLux = (size) => {
-        let leg = 0, trend = 0, lastHigh = null, lastLow = null;
-        let trailHigh = -Infinity, trailLow = Infinity;
-        const events = [], bullOBs = [], bearOBs = [];
+      const mitByClose = cfg.obMitigation === 'Close';
+
+      const runLux = (size, maxOBs) => {
+        let leg = 0, trend = 0, lastHigh = null, lastLow = null, prevH = null, prevL = null;
+        let trailHigh = -Infinity, trailLow = Infinity, trailHiIdx = 0, trailLoIdx = 0;
+        const events = [], bullOBs = [], bearOBs = [], swingPts = [];
         for (let i = size; i < n; i++) {
           const idx = i - size;
           let isH = true, isL = true;
@@ -398,11 +488,25 @@
             if (bars[j].h >= bars[idx].h) isH = false;
             if (bars[j].l <= bars[idx].l) isL = false;
           }
-          if (isH && leg !== 0) { leg = 0; lastHigh = { p: bars[idx].h, i: idx, crossed: false }; if (lastHigh.p > trailHigh) trailHigh = lastHigh.p; }
-          if (isL && leg !== 1) { leg = 1; lastLow = { p: bars[idx].l, i: idx, crossed: false }; if (lastLow.p < trailLow) trailLow = lastLow.p; }
+          if (isH && leg !== 0) {
+            leg = 0;
+            const lbl = prevH === null ? 'HH' : (bars[idx].h > prevH ? 'HH' : 'LH');
+            prevH = bars[idx].h;
+            swingPts.push({ p: bars[idx].h, i: idx, lbl, dir: 1 });
+            lastHigh = { p: bars[idx].h, i: idx, crossed: false };
+            if (lastHigh.p > trailHigh) { trailHigh = lastHigh.p; trailHiIdx = idx; }
+          }
+          if (isL && leg !== 1) {
+            leg = 1;
+            const lbl = prevL === null ? 'LL' : (bars[idx].l < prevL ? 'LL' : 'HL');
+            prevL = bars[idx].l;
+            swingPts.push({ p: bars[idx].l, i: idx, lbl, dir: -1 });
+            lastLow = { p: bars[idx].l, i: idx, crossed: false };
+            if (lastLow.p < trailLow) { trailLow = lastLow.p; trailLoIdx = idx; }
+          }
           const c = bars[i];
-          if (c.h > trailHigh) trailHigh = c.h;
-          if (c.l < trailLow) trailLow = c.l;
+          if (c.h > trailHigh) { trailHigh = c.h; trailHiIdx = i; }
+          if (c.l < trailLow) { trailLow = c.l; trailLoIdx = i; }
           if (lastHigh && !lastHigh.crossed && c.c > lastHigh.p) {
             lastHigh.crossed = true;
             const tag = trend === -1 ? 'CHoCH' : 'BOS';
@@ -411,7 +515,7 @@
             let minIdx = lastHigh.i;
             for (let k = lastHigh.i; k <= i; k++) if (pLow[k] < pLow[minIdx]) minIdx = k;
             bullOBs.push({ lo: pLow[minIdx], hi: pHigh[minIdx], i: minIdx });
-            trailHigh = c.h;
+            trailHigh = c.h; trailHiIdx = i;
           }
           if (lastLow && !lastLow.crossed && c.c < lastLow.p) {
             lastLow.crossed = true;
@@ -421,66 +525,254 @@
             let maxIdx = lastLow.i;
             for (let k = lastLow.i; k <= i; k++) if (pHigh[k] > pHigh[maxIdx]) maxIdx = k;
             bearOBs.push({ lo: pLow[maxIdx], hi: pHigh[maxIdx], i: maxIdx });
-            trailLow = c.l;
+            trailLow = c.l; trailLoIdx = i;
           }
         }
-        const fBull = bullOBs.filter(ob => !bars.slice(ob.i + 1).some(r => r.l < ob.lo)).slice(-4);
-        const fBear = bearOBs.filter(ob => !bars.slice(ob.i + 1).some(r => r.h > ob.hi)).slice(-4);
-        return { events, fBull, fBear, trailHigh, trailLow };
+        const fBull = bullOBs.filter(ob => !bars.slice(ob.i + 1).some(r => (mitByClose ? r.c : r.l) < ob.lo)).slice(-maxOBs);
+        const fBear = bearOBs.filter(ob => !bars.slice(ob.i + 1).some(r => (mitByClose ? r.c : r.h) > ob.hi)).slice(-maxOBs);
+        return { events, fBull, fBear, trailHigh, trailLow, trailHiIdx, trailLoIdx, trend, swingPts };
       };
-      const cfg = getVipCfg('vip-lux-smc');
-      const bullCol = cfg.bullColor || '#089981';
-      const bearCol = cfg.bearColor || '#f23645';
-      const eqCol = cfg.eqColor || '#fbbf24';
-      const obAlpha = Math.max(0.02, Math.min(0.8, (Number(cfg.obOpacity ?? 16)) / 100));
-      const sw = runLux(Math.min(Number(cfg.swingLen) || 50, Math.max(10, Math.floor(n / 4))));
-      const intl = runLux(Math.max(2, Number(cfg.internalLen) || 5));
 
+      const swLen = Math.min(Number(cfg.swingLen) || 50, Math.max(10, Math.floor(n / 4)));
+      const inLen = Math.max(2, Number(cfg.internalLen) || 5);
+      const sw = runLux(swLen, Math.max(1, Number(cfg.swingObCount) || 5));
+      const intl = runLux(inLen, Math.max(1, Number(cfg.intObCount) || 5));
+
+      // 1. Premium / Equilibrium / Discount Zones
       if (cfg.showPD !== false && Number.isFinite(sw.trailHigh) && Number.isFinite(sw.trailLow) && sw.trailHigh > sw.trailLow) {
         const yH = priceToY(sw.trailHigh), yL = priceToY(sw.trailLow), yEq = priceToY((sw.trailHigh + sw.trailLow) / 2);
         const x0 = Math.max(0, indexToX(Math.max(0, n - 80)));
+        const premCol = isMono ? '#b2b5be' : (cfg.premiumColor || '#f23645');
+        const eqCol = isMono ? '#878b94' : (cfg.eqColor || '#878b94');
+        const discCol = isMono ? '#b2b5be' : (cfg.discountColor || '#089981');
         ctx.save();
-        ctx.fillStyle = hexToRgba(bearCol, 0.06); ctx.fillRect(x0, yH, w - x0, Math.max(2, yEq - yH));
-        ctx.fillStyle = hexToRgba(bullCol, 0.06); ctx.fillRect(x0, yEq, w - x0, Math.max(2, yL - yEq));
-        ctx.strokeStyle = hexToRgba(eqCol, 0.65); ctx.setLineDash([5, 4]);
-        ctx.beginPath(); ctx.moveTo(x0, yEq); ctx.lineTo(w, yEq); ctx.stroke();
-        ctx.fillStyle = eqCol; ctx.font = 'bold 8px monospace'; ctx.fillText('EQ 50%', x0 + 4, yEq - 3);
+        if (showBoxes) {
+          ctx.fillStyle = hexToRgba(premCol, 0.08); ctx.fillRect(x0, yH, w - x0, Math.max(2, yEq - yH));
+          ctx.fillStyle = hexToRgba(discCol, 0.08); ctx.fillRect(x0, yEq, w - x0, Math.max(2, yL - yEq));
+        }
+        if (showLines) {
+          ctx.strokeStyle = hexToRgba(eqCol, 0.65); ctx.setLineDash([5, 4]);
+          ctx.beginPath(); ctx.moveTo(x0, yEq); ctx.lineTo(w, yEq); ctx.stroke();
+        }
+        if (showLabels) {
+          ctx.fillStyle = premCol; ctx.font = 'bold 7.5px monospace'; ctx.fillText('Premium', w - 46, yH + 9);
+          ctx.fillStyle = eqCol; ctx.fillText('EQ 50%', x0 + 4, yEq - 3);
+          ctx.fillStyle = discCol; ctx.fillText('Discount', w - 50, yL - 4);
+        }
         ctx.restore();
       }
-      const drawOBs = (arr, isBull, prefix) => {
-        const col = isBull ? bullCol : bearCol;
+
+      // 2. Strong / Weak High / Low
+      if (cfg.showStrongWeak !== false && showLabels && Number.isFinite(sw.trailHigh) && Number.isFinite(sw.trailLow)) {
+        ctx.save();
+        ctx.font = `bold ${tvFontPx(cfg.swingLabelSize)} monospace`;
+        const hiLbl = sw.trend === -1 ? 'Strong High' : 'Weak High';
+        const loLbl = sw.trend === 1 ? 'Strong Low' : 'Weak Low';
+        const hiCol = isMono ? '#b2b5be' : (cfg.swingBearColor || '#f23645');
+        const loCol = isMono ? '#b2b5be' : (cfg.swingBullColor || '#089981');
+        const yH = priceToY(sw.trailHigh), yL = priceToY(sw.trailLow);
+        if (showLines) {
+          ctx.strokeStyle = hexToRgba(hiCol, 0.45); ctx.setLineDash([3, 3]);
+          ctx.beginPath(); ctx.moveTo(Math.max(0, indexToX(sw.trailHiIdx)), yH); ctx.lineTo(w, yH); ctx.stroke();
+          ctx.strokeStyle = hexToRgba(loCol, 0.45);
+          ctx.beginPath(); ctx.moveTo(Math.max(0, indexToX(sw.trailLoIdx)), yL); ctx.lineTo(w, yL); ctx.stroke();
+        }
+        ctx.fillStyle = hiCol; ctx.fillText(hiLbl, w - 66, yH - 3);
+        ctx.fillStyle = loCol; ctx.fillText(loLbl, w - 62, yL + 9);
+        ctx.restore();
+      }
+
+      // 3. Fair Value Gaps (FVG)
+      if (cfg.showFvg !== false && (showBoxes || showLines)) {
+        const fvgBullCol = isMono ? '#b2b5be' : (cfg.fvgBullColor || '#00ff68');
+        const fvgBearCol = isMono ? '#787b86' : (cfg.fvgBearColor || '#ff0008');
+        const extBars = Math.max(1, Number(cfg.fvgExtend) || 1);
+        const autoThr = cfg.fvgAutoThresh !== false ? (atr200 * 0.2) : 0;
+        const fvgs = [];
+        for (let i = 2; i < n; i++) {
+          if (bars[i].l > bars[i - 2].h && (bars[i].l - bars[i - 2].h) >= autoThr) {
+            if (!bars.slice(i + 1).some(r => r.l <= bars[i - 2].h)) {
+              fvgs.push({ dir: 1, lo: bars[i - 2].h, hi: bars[i].l, i: i - 1 });
+            }
+          }
+          if (bars[i].h < bars[i - 2].l && (bars[i - 2].l - bars[i].h) >= autoThr) {
+            if (!bars.slice(i + 1).some(r => r.h >= bars[i - 2].l)) {
+              fvgs.push({ dir: -1, lo: bars[i].h, hi: bars[i - 2].l, i: i - 1 });
+            }
+          }
+        }
+        fvgs.slice(-8).forEach(f => {
+          const x1 = indexToX(f.i);
+          const x2 = Math.min(w, Math.max(x1 + 24, indexToX(Math.min(n - 1, f.i + extBars * 8))));
+          const y1 = priceToY(f.hi), y2 = priceToY(f.lo);
+          if (x1 > w) return;
+          const col = f.dir === 1 ? fvgBullCol : fvgBearCol;
+          ctx.save();
+          if (showBoxes) {
+            ctx.fillStyle = hexToRgba(col, 0.22);
+            ctx.fillRect(x1, y1, x2 - x1, Math.max(3, y2 - y1));
+          }
+          if (showLines) {
+            ctx.strokeStyle = hexToRgba(col, 0.65);
+            ctx.strokeRect(x1, y1, x2 - x1, Math.max(3, y2 - y1));
+          }
+          ctx.restore();
+        });
+      }
+
+      // 4. Order Blocks (Internal & Swing with separate colors)
+      const drawOBs = (arr, col, prefix) => {
+        if (!showBoxes && !showLines) return;
         arr.forEach(ob => {
           const x1 = indexToX(ob.i), y1 = priceToY(ob.hi), y2 = priceToY(ob.lo);
           if (x1 > w) return;
           ctx.save();
-          ctx.fillStyle = hexToRgba(col, obAlpha);
-          ctx.strokeStyle = hexToRgba(col, 0.7);
-          ctx.fillRect(x1, y1, w - x1, Math.max(4, y2 - y1));
-          ctx.strokeRect(x1, y1, w - x1, Math.max(4, y2 - y1));
-          ctx.fillStyle = col;
-          ctx.font = 'bold 8px monospace';
-          ctx.fillText(prefix, Math.max(4, x1 + 4), y1 + 9);
+          if (showBoxes) {
+            ctx.fillStyle = hexToRgba(col, 0.18);
+            ctx.fillRect(x1, y1, w - x1, Math.max(4, y2 - y1));
+          }
+          if (showLines) {
+            ctx.strokeStyle = hexToRgba(col, 0.72);
+            ctx.strokeRect(x1, y1, w - x1, Math.max(4, y2 - y1));
+          }
+          if (showLabels) {
+            ctx.fillStyle = col;
+            ctx.font = 'bold 7.5px monospace';
+            ctx.fillText(prefix, Math.max(4, x1 + 4), y1 + 8);
+          }
           ctx.restore();
         });
       };
-      if (cfg.showIntOB !== false) { drawOBs(intl.fBull, true, 'iOB+'); drawOBs(intl.fBear, false, 'iOB-'); }
-      if (cfg.showSwingOB !== false) { drawOBs(sw.fBull, true, 'sOB+'); drawOBs(sw.fBear, false, 'sOB-'); }
+      if (cfg.showIntOB !== false) {
+        drawOBs(intl.fBull, isMono ? '#b2b5be' : (cfg.intBullObColor || '#3179f5'), 'iOB+');
+        drawOBs(intl.fBear, isMono ? '#787b86' : (cfg.intBearObColor || '#f77c80'), 'iOB-');
+      }
+      if (cfg.showSwingOB !== false) {
+        drawOBs(sw.fBull, isMono ? '#b2b5be' : (cfg.swingBullObColor || '#1848cc'), 'sOB+');
+        drawOBs(sw.fBear, isMono ? '#787b86' : (cfg.swingBearObColor || '#b22833'), 'sOB-');
+      }
 
+      // 5. Equal Highs / Equal Lows (EQH / EQL)
+      if (cfg.showEqhl !== false && (showLines || showLabels)) {
+        const eqBars = Math.max(2, Number(cfg.eqhlBars) || 3);
+        const eqThr = Math.max(0.01, Number(cfg.eqhlThreshold) || 0.1) * (atr200 || (bars[n - 1].h - bars[n - 1].l));
+        const pHs = [], pLs = [];
+        for (let idx = eqBars; idx < n - eqBars; idx++) {
+          const ph = vipPivotHigh(bars, idx, eqBars, eqBars, 'h'); if (ph !== null) pHs.push({ p: ph, i: idx });
+          const pl = vipPivotLow(bars, idx, eqBars, eqBars, 'l'); if (pl !== null) pLs.push({ p: pl, i: idx });
+        }
+        const eqFont = `bold ${tvFontPx(cfg.eqhlLabelSize)} monospace`;
+        for (let k = Math.max(1, pHs.length - 4); k < pHs.length; k++) {
+          if (Math.abs(pHs[k].p - pHs[k - 1].p) <= eqThr) {
+            const x1 = indexToX(pHs[k - 1].i), x2 = indexToX(pHs[k].i), y = priceToY((pHs[k].p + pHs[k - 1].p) / 2);
+            const col = isMono ? '#b2b5be' : (cfg.swingBearColor || '#f23645');
+            ctx.save();
+            if (showLines) { ctx.strokeStyle = col; ctx.setLineDash([2, 2]); ctx.beginPath(); ctx.moveTo(x1, y); ctx.lineTo(x2, y); ctx.stroke(); }
+            if (showLabels) { ctx.fillStyle = col; ctx.font = eqFont; ctx.fillText('EQH', (x1 + x2) / 2 - 8, y - 3); }
+            ctx.restore();
+          }
+        }
+        for (let k = Math.max(1, pLs.length - 4); k < pLs.length; k++) {
+          if (Math.abs(pLs[k].p - pLs[k - 1].p) <= eqThr) {
+            const x1 = indexToX(pLs[k - 1].i), x2 = indexToX(pLs[k].i), y = priceToY((pLs[k].p + pLs[k - 1].p) / 2);
+            const col = isMono ? '#b2b5be' : (cfg.swingBullColor || '#089981');
+            ctx.save();
+            if (showLines) { ctx.strokeStyle = col; ctx.setLineDash([2, 2]); ctx.beginPath(); ctx.moveTo(x1, y); ctx.lineTo(x2, y); ctx.stroke(); }
+            if (showLabels) { ctx.fillStyle = col; ctx.font = eqFont; ctx.fillText('EQL', (x1 + x2) / 2 - 8, y + 9); }
+            ctx.restore();
+          }
+        }
+      }
+
+      // 6. Highs & Lows MTF (PDH/PDL, PWH/PWL, PMH/PML)
+      const drawMtfHL = (enabled, keyFn, tag, col, style) => {
+        if (!enabled) return;
+        const map = new Map();
+        bars.forEach((b, idx) => {
+          const k = keyFn(new Date(b.t));
+          const cur = map.get(k) || { hi: -Infinity, lo: Infinity, i: idx };
+          if (b.h > cur.hi) cur.hi = b.h;
+          if (b.l < cur.lo) cur.lo = b.l;
+          map.set(k, cur);
+        });
+        const keys = Array.from(map.keys());
+        if (keys.length < 2) return;
+        const prev = map.get(keys[keys.length - 2]);
+        const dash = tvLineDash(style);
+        [
+          { px: prev.hi, lbl: `${tag}H` },
+          { px: prev.lo, lbl: `${tag}L` },
+        ].forEach(lv => {
+          const y = priceToY(lv.px);
+          const x1 = Math.max(0, indexToX(prev.i));
+          ctx.save();
+          if (showLines) {
+            ctx.strokeStyle = col;
+            ctx.lineWidth = 1.1;
+            ctx.setLineDash(dash);
+            ctx.beginPath(); ctx.moveTo(x1, y); ctx.lineTo(w, y); ctx.stroke();
+          }
+          if (showLabels) {
+            ctx.fillStyle = col;
+            ctx.font = 'bold 8px monospace';
+            ctx.fillText(lv.lbl, w - 28, y - 3);
+          }
+          ctx.restore();
+        });
+      };
+      drawMtfHL(cfg.showDailyHL !== false, d => d.toISOString().slice(0, 10), 'PD', cfg.dailyColor || '#2962ff', cfg.dailyStyle);
+      drawMtfHL(!!cfg.showWeeklyHL, d => {
+        const tmp = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()));
+        tmp.setUTCDate(tmp.getUTCDate() + 4 - (tmp.getUTCDay() || 7));
+        const yStart = new Date(Date.UTC(tmp.getUTCFullYear(), 0, 1));
+        const wk = Math.ceil((((tmp - yStart) / 86400000) + 1) / 7);
+        return `${tmp.getUTCFullYear()}-W${wk}`;
+      }, 'PW', cfg.weeklyColor || '#2962ff', cfg.weeklyStyle);
+      drawMtfHL(!!cfg.showMonthlyHL, d => d.toISOString().slice(0, 7), 'PM', cfg.monthlyColor || '#2962ff', cfg.monthlyStyle);
+
+      // 7. Swing Points (HH/HL/LH/LL)
+      if (cfg.showSwingPoints && showLabels) {
+        ctx.save();
+        ctx.font = `bold ${tvFontPx(cfg.swingLabelSize)} monospace`;
+        sw.swingPts.slice(-10).forEach(pt => {
+          if (pt.i < vr.startIdx || pt.i > vr.endIdx) return;
+          const x = indexToX(pt.i), y = pt.dir === 1 ? priceToY(pt.p) - 4 : priceToY(pt.p) + 10;
+          ctx.fillStyle = isMono ? '#b2b5be' : (pt.dir === 1 ? (cfg.swingBearColor || '#f23645') : (cfg.swingBullColor || '#089981'));
+          ctx.fillText(pt.lbl, x - 8, y);
+        });
+        ctx.restore();
+      }
+
+      // 8. BOS / CHoCH (Internal & Swing with All/BOS/CHoCH filter)
+      const filterEv = (list, bFlt, sFlt, bCol, sCol, fSz) => {
+        const filtered = list.filter(ev => {
+          const flt = ev.dir === 1 ? bFlt : sFlt;
+          return !flt || flt === 'All' || flt === ev.type;
+        });
+        return (isPresent ? filtered.slice(-1) : filtered.slice(-6)).map(ev => ({
+          ...ev,
+          col: isMono ? '#b2b5be' : (ev.dir === 1 ? bCol : sCol),
+          fSz,
+        }));
+      };
       const evList = [
-        ...(cfg.showIntStruct !== false ? intl.events.slice(-6) : []),
-        ...(cfg.showSwingStruct !== false ? sw.events.slice(-4) : [])
+        ...(cfg.showIntStruct !== false ? filterEv(intl.events, cfg.intBullFilter, cfg.intBearFilter, cfg.intBullColor || '#089981', cfg.intBearColor || '#f23645', tvFontPx(cfg.intLabelSize)) : []),
+        ...(cfg.showSwingStruct !== false ? filterEv(sw.events, cfg.swingBullFilter, cfg.swingBearFilter, cfg.swingBullColor || '#089981', cfg.swingBearColor || '#f23645', tvFontPx(cfg.swingLabelSize)) : []),
       ];
       evList.forEach(ev => {
         const x1 = indexToX(ev.fromI), x2 = indexToX(ev.toI), y = priceToY(ev.level);
         if (x2 < 0 || x1 > w) return;
-        const col = ev.dir === 1 ? bullCol : bearCol;
         ctx.save();
-        ctx.strokeStyle = col;
-        if (ev.type === 'BOS') ctx.setLineDash([4, 3]);
-        ctx.beginPath(); ctx.moveTo(x1, y); ctx.lineTo(x2, y); ctx.stroke();
-        ctx.fillStyle = col;
-        ctx.font = 'bold 8px monospace';
-        ctx.fillText(ev.type, (x1 + x2) / 2 - 10, ev.dir === 1 ? y - 3 : y + 9);
+        if (showLines) {
+          ctx.strokeStyle = ev.col;
+          if (ev.type === 'BOS') ctx.setLineDash([4, 3]);
+          ctx.beginPath(); ctx.moveTo(x1, y); ctx.lineTo(x2, y); ctx.stroke();
+        }
+        if (showLabels) {
+          ctx.fillStyle = ev.col;
+          ctx.font = `bold ${ev.fSz} monospace`;
+          ctx.fillText(ev.type, (x1 + x2) / 2 - 10, ev.dir === 1 ? y - 3 : y + 9);
+        }
         ctx.restore();
       });
     } else if (vipType === 'msnr_cisd') {
@@ -1362,158 +1654,262 @@
     let modal = document.getElementById('czVipSettingsModal');
     if (modal) modal.remove();
 
-    const groupHeader = (title) =>
-      `<div style="font-size:10px;font-weight:900;letter-spacing:0.6px;text-transform:uppercase;color:#fbbf24;padding:6px 2px 2px;border-bottom:1px solid #1e293b;margin-top:2px;">${title}</div>`;
+    const grp = (title) =>
+      `<div style="font-size:10px;font-weight:800;letter-spacing:0.6px;text-transform:uppercase;color:#787b86;padding:10px 2px 4px;">${title}</div>`;
 
-    const numInput = (k, label, val, step = '1', min = '0', max = '999') =>
-      `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:6px 8px;background:#090d16;border:1px solid #1e293b;border-radius:8px;">
-        <span style="font-size:11px;color:#cbd5e1;">${label}</span>
-        <input type="number" data-vcfg="${k}" value="${val}" step="${step}" min="${min}" max="${max}" style="width:74px;padding:4px 6px;border-radius:6px;border:1px solid #334155;background:#0f172a;color:#fff;font-family:monospace;font-size:11px;text-align:right;">
+    const row = (label, ctrl) =>
+      `<div style="display:flex;justify-content:space-between;align-items:center;gap:10px;padding:6px 4px;">
+        <span style="font-size:12px;color:#d1d4dc;flex:1;">${label}</span>
+        <div style="display:flex;align-items:center;gap:6px;">${ctrl}</div>
       </div>`;
 
-    const chkInput = (k, label, val) =>
-      `<label style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:6px 8px;background:#090d16;border:1px solid #1e293b;border-radius:8px;cursor:pointer;">
-        <span style="font-size:11px;color:#cbd5e1;">${label}</span>
-        <input type="checkbox" data-vcfg="${k}" ${val ? 'checked' : ''}>
+    const sel = (k, opts, val) =>
+      `<select data-vcfg="${k}" style="background:#1e222d;color:#d1d4dc;border:1px solid #363a45;border-radius:6px;padding:5px 8px;font-size:11.5px;outline:none;">
+        ${opts.map(o => `<option value="${o}" ${String(val) === String(o) ? 'selected' : ''}>${o}</option>`).join('')}
+      </select>`;
+
+    const num = (k, val, step = '1', min = '0', max = '999') =>
+      `<input type="number" data-vcfg="${k}" value="${val}" step="${step}" min="${min}" max="${max}" style="width:68px;background:#1e222d;color:#d1d4dc;border:1px solid #363a45;border-radius:6px;padding:5px 8px;font-size:11.5px;text-align:right;outline:none;">`;
+
+    const chk = (k, label, val) =>
+      `<label style="display:flex;align-items:center;gap:8px;padding:6px 4px;cursor:pointer;">
+        <input type="checkbox" data-vcfg="${k}" ${val ? 'checked' : ''} style="width:15px;height:15px;accent-color:#2962ff;cursor:pointer;">
+        <span style="font-size:12px;color:#d1d4dc;">${label}</span>
       </label>`;
 
-    const colorInput = (k, label, val) =>
-      `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:6px 8px;background:#090d16;border:1px solid #1e293b;border-radius:8px;">
-        <span style="font-size:11px;color:#cbd5e1;">${label}</span>
-        <input type="color" data-vcfg="${k}" value="${val}" style="width:42px;height:24px;padding:1px;border-radius:6px;border:1px solid #334155;background:#0f172a;cursor:pointer;">
+    const chkCtrl = (k, label, val, ctrl) =>
+      `<div style="display:flex;justify-content:space-between;align-items:center;gap:10px;padding:6px 4px;">
+        <label style="display:flex;align-items:center;gap:8px;cursor:pointer;flex:1;">
+          <input type="checkbox" data-vcfg="${k}" ${val ? 'checked' : ''} style="width:15px;height:15px;accent-color:#2962ff;cursor:pointer;">
+          <span style="font-size:12px;color:#d1d4dc;">${label}</span>
+        </label>
+        <div style="display:flex;align-items:center;gap:6px;">${ctrl}</div>
       </div>`;
 
-    let fields = '';
+    const col = (k, val) =>
+      `<input type="color" data-vcfg="${k}" value="${val}" style="width:26px;height:26px;padding:1px;border-radius:6px;border:1px solid #363a45;background:#1e222d;cursor:pointer;">`;
+
+    let inputFields = '';
     if (vipId === 'vip-lux-smc') {
-      fields = [
-        groupHeader('Structure & Order Blocks'),
-        numInput('swingLen', 'Swing Length', cfg.swingLen, 1, 10, 100),
-        numInput('internalLen', 'Internal Length', cfg.internalLen, 1, 2, 20),
-        chkInput('showSwingStruct', 'Swing BOS / CHoCH', cfg.showSwingStruct),
-        chkInput('showIntStruct', 'Internal BOS / CHoCH', cfg.showIntStruct),
-        chkInput('showSwingOB', 'Swing Order Blocks', cfg.showSwingOB),
-        chkInput('showIntOB', 'Internal Order Blocks', cfg.showIntOB),
-        chkInput('showPD', 'Premium / Discount / EQ', cfg.showPD),
-        groupHeader('Style & Colors'),
-        colorInput('bullColor', 'Bullish Color (BOS/OB)', cfg.bullColor),
-        colorInput('bearColor', 'Bearish Color (BOS/OB)', cfg.bearColor),
-        colorInput('eqColor', 'Equilibrium 50% Line', cfg.eqColor),
-        numInput('obOpacity', 'OB Fill Opacity %', cfg.obOpacity, 1, 0, 80),
+      inputFields = [
+        grp('Smart Money Concepts'),
+        row('Mode', sel('mode', ['Historical', 'Present'], cfg.mode)),
+        row('Style', sel('style', ['Colored', 'Monochrome'], cfg.style)),
+        chk('colorCandles', 'Color Candles', cfg.colorCandles),
+
+        grp('Real Time Internal Structure'),
+        chk('showIntStruct', 'Show Internal Structure', cfg.showIntStruct),
+        row('Bullish Structure', sel('intBullFilter', ['All', 'BOS', 'CHoCH'], cfg.intBullFilter) + col('intBullColor', cfg.intBullColor)),
+        row('Bearish Structure', sel('intBearFilter', ['All', 'BOS', 'CHoCH'], cfg.intBearFilter) + col('intBearColor', cfg.intBearColor)),
+        chk('confluenceFilter', 'Confluence Filter', cfg.confluenceFilter),
+        row('Internal Label Size', sel('intLabelSize', ['tiny', 'small', 'normal'], cfg.intLabelSize)),
+
+        grp('Real Time Swing Structure'),
+        chk('showSwingStruct', 'Show Swing Structure', cfg.showSwingStruct),
+        row('Bullish Structure', sel('swingBullFilter', ['All', 'BOS', 'CHoCH'], cfg.swingBullFilter) + col('swingBullColor', cfg.swingBullColor)),
+        row('Bearish Structure', sel('swingBearFilter', ['All', 'BOS', 'CHoCH'], cfg.swingBearFilter) + col('swingBearColor', cfg.swingBearColor)),
+        row('Swing Label Size', sel('swingLabelSize', ['tiny', 'small', 'normal'], cfg.swingLabelSize)),
+        chkCtrl('showSwingPoints', 'Show Swings Points', cfg.showSwingPoints, num('swingLen', cfg.swingLen, 1, 10, 100)),
+        chk('showStrongWeak', 'Show Strong/Weak High/Low', cfg.showStrongWeak),
+
+        grp('Order Blocks'),
+        chkCtrl('showIntOB', 'Internal Order Blocks', cfg.showIntOB, num('intObCount', cfg.intObCount, 1, 1, 20)),
+        chkCtrl('showSwingOB', 'Swing Order Blocks', cfg.showSwingOB, num('swingObCount', cfg.swingObCount, 1, 1, 20)),
+        row('Order Block Filter', sel('obFilter', ['Atr', 'Cumulative Mean Range'], cfg.obFilter)),
+        row('Order Block Mitigation', sel('obMitigation', ['High/Low', 'Close'], cfg.obMitigation)),
+        row('Internal Bullish OB', col('intBullObColor', cfg.intBullObColor)),
+        row('Internal Bearish OB', col('intBearObColor', cfg.intBearObColor)),
+        row('Swing Bullish OB', col('swingBullObColor', cfg.swingBullObColor)),
+        row('Swing Bearish OB', col('swingBearObColor', cfg.swingBearObColor)),
+
+        grp('EQH/EQL'),
+        chk('showEqhl', 'Equal High/Low', cfg.showEqhl),
+        row('Bars Confirmation', num('eqhlBars', cfg.eqhlBars, 1, 1, 10)),
+        row('Threshold', num('eqhlThreshold', cfg.eqhlThreshold, 0.05, 0.01, 2.0)),
+        row('Label Size', sel('eqhlLabelSize', ['tiny', 'small', 'normal'], cfg.eqhlLabelSize)),
+
+        grp('Fair Value Gaps'),
+        chk('showFvg', 'Fair Value Gaps', cfg.showFvg),
+        chk('fvgAutoThresh', 'Auto Threshold', cfg.fvgAutoThresh),
+        row('Timeframe', sel('fvgTimeframe', ['Chart', '15m', '1h', '4h', '1D'], cfg.fvgTimeframe)),
+        row('Bullish FVG', col('fvgBullColor', cfg.fvgBullColor)),
+        row('Bearish FVG', col('fvgBearColor', cfg.fvgBearColor)),
+        row('Extend FVG', num('fvgExtend', cfg.fvgExtend, 1, 1, 20)),
+
+        grp('Highs & Lows MTF'),
+        chkCtrl('showDailyHL', 'Daily (PDH / PDL)', cfg.showDailyHL, sel('dailyStyle', ['Solid', 'Dashed', 'Dotted'], cfg.dailyStyle) + col('dailyColor', cfg.dailyColor)),
+        chkCtrl('showWeeklyHL', 'Weekly (PWH / PWL)', cfg.showWeeklyHL, sel('weeklyStyle', ['Solid', 'Dashed', 'Dotted'], cfg.weeklyStyle) + col('weeklyColor', cfg.weeklyColor)),
+        chkCtrl('showMonthlyHL', 'Monthly (PMH / PML)', cfg.showMonthlyHL, sel('monthlyStyle', ['Solid', 'Dashed', 'Dotted'], cfg.monthlyStyle) + col('monthlyColor', cfg.monthlyColor)),
+
+        grp('Premium / Discount Zones'),
+        chk('showPD', 'Premium/Discount Zones', cfg.showPD),
+        row('Premium Zone', col('premiumColor', cfg.premiumColor)),
+        row('Equilibrium Zone', col('eqColor', cfg.eqColor)),
+        row('Discount Zone', col('discountColor', cfg.discountColor)),
       ].join('');
     } else if (vipId === 'vip-msnr-cisd') {
-      fields = [
-        groupHeader('MSNR + CISD + FVG + TDO'),
-        numInput('pivotLen', 'MSNR Pivot Length', cfg.pivotLen, 1, 2, 15),
-        chkInput('showMsnr', 'Tampilkan MSNR A/V-Shape', cfg.showMsnr),
-        chkInput('showCisd', 'Tampilkan +CISD / -CISD', cfg.showCisd),
-        chkInput('showFvg', 'Tampilkan FVG Aktif', cfg.showFvg),
-        chkInput('showTdo', 'Tampilkan TDO WIB', cfg.showTdo),
-        numInput('tdoHour', 'Jam TDO (WIB 0–23)', cfg.tdoHour, 1, 0, 23),
-        groupHeader('Style & Colors'),
-        colorInput('msnrHighColor', 'MSNR High (A) Color', cfg.msnrHighColor),
-        colorInput('msnrLowColor', 'MSNR Low (V) Color', cfg.msnrLowColor),
-        colorInput('plusCisdColor', '+CISD Color', cfg.plusCisdColor),
-        colorInput('minusCisdColor', '-CISD Color', cfg.minusCisdColor),
-        colorInput('fvgBullColor', 'Bullish FVG Color', cfg.fvgBullColor),
-        colorInput('fvgBearColor', 'Bearish FVG Color', cfg.fvgBearColor),
-        numInput('fvgOpacity', 'FVG Opacity %', cfg.fvgOpacity, 1, 0, 80),
-        colorInput('tdoColor', 'TDO Line Color', cfg.tdoColor),
+      inputFields = [
+        grp('MSNR + CISD + FVG + TDO'),
+        row('MSNR Pivot Length', num('pivotLen', cfg.pivotLen, 1, 2, 15)),
+        chk('showMsnr', 'MSNR A/V-Shape', cfg.showMsnr),
+        chk('showCisd', '+CISD / -CISD', cfg.showCisd),
+        chk('showFvg', 'FVG Aktif', cfg.showFvg),
+        chkCtrl('showTdo', 'TDO WIB (Jam)', cfg.showTdo, num('tdoHour', cfg.tdoHour, 1, 0, 23)),
+        grp('Colors'),
+        row('MSNR High (A)', col('msnrHighColor', cfg.msnrHighColor)),
+        row('MSNR Low (V)', col('msnrLowColor', cfg.msnrLowColor)),
+        row('+CISD Color', col('plusCisdColor', cfg.plusCisdColor)),
+        row('-CISD Color', col('minusCisdColor', cfg.minusCisdColor)),
+        row('Bullish FVG', col('fvgBullColor', cfg.fvgBullColor)),
+        row('Bearish FVG', col('fvgBearColor', cfg.fvgBearColor)),
+        row('FVG Opacity %', num('fvgOpacity', cfg.fvgOpacity, 1, 0, 80)),
+        row('TDO Line Color', col('tdoColor', cfg.tdoColor)),
       ].join('');
     } else if (vipId === 'vip-liq-idm') {
-      fields = [
-        groupHeader('Liquidity & Inducements'),
-        numInput('liqPivotLen', 'BSL / SSL Pivot Length', cfg.liqPivotLen, 1, 2, 15),
-        numInput('grabPivotLen', 'Grab / Sweep Pivot Length', cfg.grabPivotLen, 1, 2, 10),
-        chkInput('showBslSsl', 'Tampilkan BSL & SSL', cfg.showBslSsl),
-        chkInput('showGrabs', 'Tampilkan Grab ($$$) & Sweep ($)', cfg.showGrabs),
-        chkInput('showIdm', 'Tampilkan Retracement IDM', cfg.showIdm),
-        groupHeader('Style & Colors'),
-        colorInput('bslColor', 'BSL Line Color', cfg.bslColor),
-        colorInput('sslColor', 'SSL Line Color', cfg.sslColor),
-        colorInput('grabBullColor', 'Bullish Grab ($$$) Color', cfg.grabBullColor),
-        colorInput('grabBearColor', 'Bearish Grab ($$$) Color', cfg.grabBearColor),
-        colorInput('idmColor', 'IDM Line Color', cfg.idmColor),
+      inputFields = [
+        grp('Liquidity & Inducements'),
+        row('BSL / SSL Pivot Length', num('liqPivotLen', cfg.liqPivotLen, 1, 2, 15)),
+        row('Grab / Sweep Pivot Length', num('grabPivotLen', cfg.grabPivotLen, 1, 2, 10)),
+        chk('showBslSsl', 'BSL & SSL', cfg.showBslSsl),
+        chk('showGrabs', 'Grab ($$$) & Sweep ($)', cfg.showGrabs),
+        chk('showIdm', 'Retracement IDM', cfg.showIdm),
+        grp('Colors'),
+        row('BSL Line Color', col('bslColor', cfg.bslColor)),
+        row('SSL Line Color', col('sslColor', cfg.sslColor)),
+        row('Bullish Grab ($$$)', col('grabBullColor', cfg.grabBullColor)),
+        row('Bearish Grab ($$$)', col('grabBearColor', cfg.grabBearColor)),
+        row('IDM Line Color', col('idmColor', cfg.idmColor)),
       ].join('');
     } else if (vipId === 'vip-aplus-snd') {
-      fields = [
-        groupHeader('Institutional Detection'),
-        numInput('atrLen', 'ATR Length', cfg.atrLen, 1, 1, 100),
-        numInput('dispMult', 'Displacement Multiplier', cfg.dispMult, 0.5, 1.0, 10),
-        numInput('minVol', 'Min Vol Ratio', cfg.minVol, 0.1, 0.5, 10),
-        numInput('emaFilter', 'Trend Filter (EMA)', cfg.emaFilter, 1, 5, 500),
-        groupHeader('Risk Management'),
-        numInput('minRR', 'Target Risk:Reward', cfg.minRR, 0.1, 1.0, 20),
-        numInput('slAtrMult', 'SL Buffer (ATR)', cfg.slAtrMult, 0.1, 0.0, 10),
-        numInput('entryOffset', 'Entry Depth %', cfg.entryOffset, 10, 0, 100),
-        groupHeader('Visuals & Stats'),
-        chkInput('hideMitigated', 'Hide Mitigated Zones', cfg.hideMitigated),
-        chkInput('showDash', 'Show Performance Dashboard', cfg.showDash),
-        chkInput('showLevels', 'Show Signal Levels', cfg.showLevels),
-        groupHeader('Style & Colors'),
-        colorInput('demandColor', 'Demand Color', cfg.demandColor),
-        colorInput('supplyColor', 'Supply Color', cfg.supplyColor),
-        numInput('zoneOpacity', 'Zone Fill Opacity %', cfg.zoneOpacity, 1, 0, 100),
-        numInput('borderOpacity', 'Zone Border Opacity %', cfg.borderOpacity, 1, 0, 100),
-        colorInput('buySignalColor', 'Buy Signal', cfg.buySignalColor),
-        colorInput('sellSignalColor', 'Sell Signal', cfg.sellSignalColor),
-        colorInput('emaColor', 'EMA Color', cfg.emaColor),
-        colorInput('entryColor', 'Entry Level', cfg.entryColor),
-        colorInput('tpColor', 'TP Level', cfg.tpColor),
-        colorInput('slColor', 'SL Level', cfg.slColor),
-        numInput('lvlWidth', 'Signal Line Width', cfg.lvlWidth, 1, 1, 5),
+      inputFields = [
+        grp('Institutional Detection'),
+        row('ATR Length', num('atrLen', cfg.atrLen, 1, 1, 100)),
+        row('Displacement Multiplier', num('dispMult', cfg.dispMult, 0.5, 1.0, 10)),
+        row('Min Vol Ratio', num('minVol', cfg.minVol, 0.1, 0.5, 10)),
+        row('Trend Filter (EMA)', num('emaFilter', cfg.emaFilter, 1, 5, 500)),
+        grp('Risk Management'),
+        row('Target Risk:Reward', num('minRR', cfg.minRR, 0.1, 1.0, 20)),
+        row('SL Buffer (ATR)', num('slAtrMult', cfg.slAtrMult, 0.1, 0.0, 10)),
+        row('Entry Depth %', num('entryOffset', cfg.entryOffset, 10, 0, 100)),
+        grp('Visuals & Stats'),
+        chk('hideMitigated', 'Hide Mitigated Zones', cfg.hideMitigated),
+        chk('showDash', 'Show Performance Dashboard', cfg.showDash),
+        chk('showLevels', 'Show Signal Levels', cfg.showLevels),
+        grp('Style & Colors'),
+        row('Demand Color', col('demandColor', cfg.demandColor)),
+        row('Supply Color', col('supplyColor', cfg.supplyColor)),
+        row('Zone Fill Opacity %', num('zoneOpacity', cfg.zoneOpacity, 1, 0, 100)),
+        row('Zone Border Opacity %', num('borderOpacity', cfg.borderOpacity, 1, 0, 100)),
+        row('Buy Signal', col('buySignalColor', cfg.buySignalColor)),
+        row('Sell Signal', col('sellSignalColor', cfg.sellSignalColor)),
+        row('EMA Color', col('emaColor', cfg.emaColor)),
+        row('Entry Level', col('entryColor', cfg.entryColor)),
+        row('TP Level', col('tpColor', cfg.tpColor)),
+        row('SL Level', col('slColor', cfg.slColor)),
+        row('Signal Line Width', num('lvlWidth', cfg.lvlWidth, 1, 1, 5)),
       ].join('');
     } else if (vipId === 'vip-alu-ribbon') {
-      fields = [
-        groupHeader('EMA Ribbon Setup'),
-        chkInput('showRibbon', 'Tampilkan EMA Ribbon', cfg.showRibbon),
-        chkInput('autoRibbon', 'Mode Otomatis (sesuai timeframe)', cfg.autoRibbon),
-        numInput('manualStart', 'EMA Start Manual', cfg.manualStart, 1, 1, 200),
-        numInput('manualStep', 'Step Manual', cfg.manualStep, 1, 1, 50),
-        groupHeader('Sinyal & Trade Logic'),
-        chkInput('showSignal', 'Tampilkan Sinyal (BUY/SELL, Entry, SL, TP)', cfg.showSignal),
-        numInput('rrRatio', 'Risk to Reward Ratio per TP Step', cfg.rrRatio, 0.1, 0.5, 10),
-        numInput('tpSteps', 'Jumlah Level TP (1–10)', cfg.tpSteps, 1, 1, 10),
-        numInput('swingLookback', 'Swing High/Low Lookback', cfg.swingLookback, 1, 2, 50),
-        groupHeader('Style & Dashboard MTF'),
-        chkInput('showMtfDash', 'Tampilkan Panel MTF & PnL', cfg.showMtfDash),
-        colorInput('bullColor', 'Bullish Ribbon / BUY Color', cfg.bullColor),
-        colorInput('bearColor', 'Bearish Ribbon / SELL Color', cfg.bearColor),
-        colorInput('entryColor', 'Entry Line Color', cfg.entryColor),
-        colorInput('slColor', 'Stop Loss Line Color', cfg.slColor),
-        colorInput('tpColor', 'Target TP Line Color', cfg.tpColor),
+      inputFields = [
+        grp('EMA Ribbon Setup'),
+        chk('showRibbon', 'Tampilkan EMA Ribbon', cfg.showRibbon),
+        chk('autoRibbon', 'Mode Otomatis (sesuai timeframe)', cfg.autoRibbon),
+        row('EMA Start Manual', num('manualStart', cfg.manualStart, 1, 1, 200)),
+        row('Step Manual', num('manualStep', cfg.manualStep, 1, 1, 50)),
+        grp('Sinyal & Trade Logic'),
+        chk('showSignal', 'Tampilkan Sinyal (BUY/SELL, Entry, SL, TP)', cfg.showSignal),
+        row('Risk to Reward Ratio', num('rrRatio', cfg.rrRatio, 0.1, 0.5, 10)),
+        row('Jumlah Level TP (1–10)', num('tpSteps', cfg.tpSteps, 1, 1, 10)),
+        row('Swing Lookback', num('swingLookback', cfg.swingLookback, 1, 2, 50)),
+        grp('Style & Dashboard MTF'),
+        chk('showMtfDash', 'Tampilkan Panel MTF & PnL', cfg.showMtfDash),
+        row('Bullish / BUY Color', col('bullColor', cfg.bullColor)),
+        row('Bearish / SELL Color', col('bearColor', cfg.bearColor)),
+        row('Entry Line Color', col('entryColor', cfg.entryColor)),
+        row('Stop Loss Color', col('slColor', cfg.slColor)),
+        row('Target TP Color', col('tpColor', cfg.tpColor)),
       ].join('');
     }
 
+    const corakFields = [
+      grp('Objek Grafis'),
+      chk('corakBoxes', 'Kotak (Order Block / FVG / Zona)', cfg.corakBoxes !== false),
+      chk('corakLabels', 'Label panel (BOS / CHoCH / PDH / EQH)', cfg.corakLabels !== false),
+      chk('corakLines', 'Baris (Garis Struktur & Level)', cfg.corakLines !== false),
+    ].join('');
+
+    const visFields = [
+      grp('Visibilitas Timeframe'),
+      chk('visMenit', 'Menit (M1 – M30)', cfg.visMenit !== false),
+      chk('visJam', 'Jam (H1 – H4)', cfg.visJam !== false),
+      chk('visHari', 'Hari (Daily)', cfg.visHari !== false),
+      chk('visMinggu', 'Minggu (Weekly)', cfg.visMinggu !== false),
+    ].join('');
+
     modal = document.createElement('div');
     modal.id = 'czVipSettingsModal';
-    modal.style.cssText = 'position:fixed;inset:0;z-index:99999;background:rgba(2,6,23,0.86);backdrop-filter:blur(6px);display:flex;align-items:center;justify-content:center;padding:14px;font-family:sans-serif;';
+    modal.style.cssText = 'position:fixed;inset:0;z-index:99999;background:rgba(2,6,23,0.82);backdrop-filter:blur(4px);display:flex;align-items:center;justify-content:center;padding:12px;font-family:-apple-system,BlinkMacSystemFont,sans-serif;';
     modal.innerHTML = `
-      <div style="width:100%;max-width:380px;max-height:85vh;overflow-y:auto;background:#0f172a;border:1px solid #fbbf24;border-radius:16px;padding:14px;color:#f8fafc;display:flex;flex-direction:column;gap:8px;box-shadow:0 20px 45px rgba(0,0,0,0.8);">
-        <div style="display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid #1e293b;padding-bottom:8px;">
-          <strong style="font-size:12.5px;color:#fde68a;">⚙ Setting ${esc(def.name)}</strong>
-          <button type="button" id="cz-vs-close" style="background:#1e293b;color:#fff;border:none;border-radius:6px;padding:4px 9px;font-weight:700;cursor:pointer;">✕</button>
+      <div style="width:100%;max-width:390px;max-height:88vh;background:#131722;border:1px solid #2a2e39;border-radius:12px;color:#d1d4dc;display:flex;flex-direction:column;overflow:hidden;box-shadow:0 24px 60px rgba(0,0,0,0.85);">
+        <!-- Header -->
+        <div style="display:flex;justify-content:space-between;align-items:center;padding:14px 16px 10px;">
+          <strong style="font-size:15px;font-weight:700;color:#f0f3fa;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(def.name)}</strong>
+          <button type="button" id="cz-vs-close" style="background:transparent;color:#787b86;border:none;font-size:18px;line-height:1;padding:2px 6px;cursor:pointer;">✕</button>
         </div>
-        <div style="display:flex;flex-direction:column;gap:6px;">${fields}</div>
-        <div style="display:flex;gap:6px;padding-top:4px;">
-          <button type="button" id="cz-vs-save" style="flex:1;padding:9px;border-radius:8px;border:none;background:#fbbf24;color:#090d16;font-weight:900;font-size:12px;cursor:pointer;">Terapkan</button>
-          <button type="button" id="cz-vs-reset" style="padding:9px 11px;border-radius:8px;border:1px solid #334155;background:#1e293b;color:#cbd5e1;font-weight:700;font-size:11px;cursor:pointer;">Reset</button>
+
+        <!-- Tabs TradingView: Input | Corak | Visibilitas -->
+        <div style="display:flex;gap:18px;padding:0 16px;border-bottom:1px solid #2a2e39;">
+          <button type="button" data-tv-tab="input" style="background:none;border:none;border-bottom:2px solid #f0f3fa;color:#f0f3fa;padding:8px 2px;font-size:13px;font-weight:600;cursor:pointer;">Input</button>
+          <button type="button" data-tv-tab="corak" style="background:none;border:none;border-bottom:2px solid transparent;color:#787b86;padding:8px 2px;font-size:13px;font-weight:600;cursor:pointer;">Corak</button>
+          <button type="button" data-tv-tab="vis" style="background:none;border:none;border-bottom:2px solid transparent;color:#787b86;padding:8px 2px;font-size:13px;font-weight:600;cursor:pointer;">Visibilitas</button>
+        </div>
+
+        <!-- Body -->
+        <div style="flex:1;overflow-y:auto;padding:8px 16px 14px;">
+          <div id="cz-tv-pane-input" style="display:flex;flex-direction:column;gap:2px;">${inputFields}</div>
+          <div id="cz-tv-pane-corak" style="display:none;flex-direction:column;gap:2px;">${corakFields}</div>
+          <div id="cz-tv-pane-vis" style="display:none;flex-direction:column;gap:2px;">${visFields}</div>
+        </div>
+
+        <!-- Footer TradingView: Reset (...) | Batal | Ok -->
+        <div style="display:flex;justify-content:space-between;align-items:center;padding:12px 16px;border-top:1px solid #2a2e39;background:#131722;">
+          <button type="button" id="cz-vs-reset" title="Reset ke Pengaturan Awal" style="background:transparent;border:1px solid #363a45;color:#d1d4dc;border-radius:6px;padding:6px 12px;font-size:12px;font-weight:700;cursor:pointer;">••• Reset</button>
+          <div style="display:flex;gap:8px;">
+            <button type="button" id="cz-vs-cancel" style="background:transparent;border:1px solid #363a45;color:#d1d4dc;border-radius:6px;padding:7px 16px;font-size:12.5px;font-weight:600;cursor:pointer;">Batal</button>
+            <button type="button" id="cz-vs-save" style="background:#f0f3fa;border:none;color:#131722;border-radius:6px;padding:7px 20px;font-size:12.5px;font-weight:700;cursor:pointer;">Ok</button>
+          </div>
         </div>
       </div>
     `;
     document.body.appendChild(modal);
 
+    modal.querySelectorAll('[data-tv-tab]').forEach(btn => {
+      btn.onclick = () => {
+        const t = btn.dataset.tvTab;
+        modal.querySelectorAll('[data-tv-tab]').forEach(b => {
+          const act = b.dataset.tvTab === t;
+          b.style.color = act ? '#f0f3fa' : '#787b86';
+          b.style.borderBottomColor = act ? '#f0f3fa' : 'transparent';
+        });
+        modal.querySelector('#cz-tv-pane-input').style.display = t === 'input' ? 'flex' : 'none';
+        modal.querySelector('#cz-tv-pane-corak').style.display = t === 'corak' ? 'flex' : 'none';
+        modal.querySelector('#cz-tv-pane-vis').style.display = t === 'vis' ? 'flex' : 'none';
+      };
+    });
+
     modal.onclick = (e) => { if (e.target === modal) modal.remove(); };
     modal.querySelector('#cz-vs-close').onclick = () => modal.remove();
+    modal.querySelector('#cz-vs-cancel').onclick = () => modal.remove();
     modal.querySelector('#cz-vs-reset').onclick = () => {
       saveVipCfg(vipId, Object.assign({}, VIP_DEFAULTS[vipId] || {}));
       modal.remove();
+      window.__aluOpenVipSettingsModal(vipId);
     };
     modal.querySelector('#cz-vs-save').onclick = () => {
       const next = Object.assign({}, cfg);
       modal.querySelectorAll('[data-vcfg]').forEach(el => {
         const k = el.dataset.vcfg;
         if (el.type === 'checkbox') next[k] = el.checked;
-        else if (el.type === 'color') next[k] = el.value;
+        else if (el.type === 'color' || el.tagName === 'SELECT') next[k] = el.value;
         else next[k] = parseFloat(el.value) || 0;
       });
       saveVipCfg(vipId, next);
