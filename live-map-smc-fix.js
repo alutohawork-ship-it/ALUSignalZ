@@ -36,51 +36,37 @@
     return '1m';
   }
 
-  let __guardingBadge = false;
   function formatLiveTimerLabel(iv, tfMs) {
     const tfLbl = iv === '5m' ? 'M5' : iv === '1h' ? 'H1' : 'M1';
     const secLeft = Math.max(0, Math.floor((tfMs - (Date.now() % tfMs)) / 1000));
     const mm = Math.floor(secLeft / 60), ss = secLeft % 60;
-    return `${tfLbl}: ${mm > 0 ? mm + 'm ' : ''}${String(ss).padStart(2, '0')}s`;
-  }
-
-  function applyBadgeText(el, iv, tfMs) {
-    const labelTxt = formatLiveTimerLabel(iv, tfMs);
-    if (el.textContent.trim() === labelTxt) return;
-    __guardingBadge = true;
-    try {
-      const icon = el.querySelector('i');
-      if (icon) {
-        el.innerHTML = '';
-        el.appendChild(icon);
-        el.appendChild(document.createTextNode(' ' + labelTxt));
-      } else {
-        el.textContent = labelTxt;
-      }
-    } finally {
-      __guardingBadge = false;
-    }
+    return `${tfLbl}: ${String(mm).padStart(2, '0')}:${String(ss).padStart(2, '0')}`;
   }
 
   function syncChartPanelTimerBadge(iv, tfMs) {
     const cpEl = document.getElementById('chartPanel');
     if (!cpEl) return;
+
+    // Sembunyikan badge timer lama dari script eksternal agar tidak beradu/berkedip
     cpEl.querySelectorAll('span, div, button').forEach(el => {
-      const txt = el.textContent.trim();
-      if ((el.dataset.aluTimerBadge === '1' || /^(M1|M5|H1):\s*\d+/i.test(txt)) && el.children.length <= 1) {
-        el.dataset.aluTimerBadge = '1';
-        if (!el.dataset.aluTimerObserved && typeof MutationObserver !== 'undefined') {
-          el.dataset.aluTimerObserved = '1';
-          new MutationObserver(() => {
-            if (__guardingBadge) return;
-            const curIv = window.__aluLiveMapTf || '1m';
-            const curMs = (curIv === '5m' ? 5 : curIv === '1h' ? 60 : 1) * 60000;
-            applyBadgeText(el, curIv, curMs);
-          }).observe(el, { childList: true, characterData: true, subtree: true });
-        }
-        applyBadgeText(el, iv, tfMs);
+      if (el.id === 'aluLiveMapTimerBadge' || el.id === 'tradeStatus' || el.closest('#aluLiveMapTimerBadge')) return;
+      const txt = (el.textContent || '').trim();
+      if (/^(M1|M5|H1):\s*\d+/i.test(txt) && el.children.length <= 1) {
+        el.style.display = 'none';
       }
     });
+
+    // Tempel badge timer khusus milik Live Map Chart dengan format seperti SMC Map (MM:SS)
+    let badge = document.getElementById('aluLiveMapTimerBadge');
+    if (!badge) {
+      const topRow = cpEl.firstElementChild;
+      if (!topRow) return;
+      badge = document.createElement('span');
+      badge.id = 'aluLiveMapTimerBadge';
+      badge.className = 'text-[9px] font-mono font-bold px-2 py-0.5 rounded-full border border-sky-500/40 bg-sky-500/10 text-sky-300 whitespace-nowrap ml-auto inline-flex items-center gap-1';
+      topRow.appendChild(badge);
+    }
+    badge.innerHTML = `<i class="fa-regular fa-clock text-[8px]"></i> ${formatLiveTimerLabel(iv, tfMs)}`;
   }
 
   setInterval(() => {
