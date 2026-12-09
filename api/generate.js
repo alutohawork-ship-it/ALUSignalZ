@@ -2,9 +2,10 @@
 import { checkAccess, getClient } from '../lib/access.js';
 import { quotaCheck, quotaConsume } from '../lib/quota-v2.js';
 import { SYS_MANUAL, guardManualAI } from '../lib/framework-manual.js';
+import { planScalping, planIntraday, planSwing } from '../lib/mtf-engine.js';
 
 export const config = { maxDuration: 60 };
-const VERSION = 'v250';
+const VERSION = 'v251';
 
 const AI_BASE = (process.env.QWEN_BASE_URL || process.env.OPENAI_BASE_URL || 'https://api.gutsverse.com/v1').replace(/\/+$/, '');
 const AI_KEYS = [process.env.QWEN_MANUAL_API_KEY, process.env.QWEN_API_KEY, process.env.QWEN_API_KEY_2, process.env.OPENAI_API_KEY].filter(Boolean);
@@ -104,10 +105,29 @@ async function handleManual(body, lang, res) {
     o: ctx.f(c.o), h: ctx.f(c.h), l: ctx.f(c.l), c: ctx.f(c.c),
   }));
 
+  let mtfPlan = null;
+  try {
+    if (style === 'Intraday') mtfPlan = planIntraday({ h4: data.h4, h1: data.h1, m15: data.m15, m5: data.m5, price, sym: symbol });
+    else if (style === 'Swing') mtfPlan = planSwing({ d1: data.d1, h4: data.h4, h1: data.h1, m15: data.m15, price, sym: symbol });
+    else mtfPlan = planScalping({ m15: data.m15, m5: data.m5, m1: data.m1, price, sym: symbol });
+  } catch (_) { mtfPlan = null; }
+
+  const mtfSummary = mtfPlan ? {
+    status: mtfPlan.status,
+    direction: mtfPlan.dir || null,
+    orderType: mtfPlan.orderType || null,
+    zone: mtfPlan.zone || null,
+    entry: mtfPlan.entry != null ? ctx.f(mtfPlan.entry) : null,
+    sl: mtfPlan.sl != null ? ctx.f(mtfPlan.sl) : null,
+    reason: mtfPlan.reason || null,
+    steps: Array.isArray(mtfPlan.steps) ? mtfPlan.steps : [],
+  } : null;
+
   const payloadAI = {
     symbol,
     style,
     live_price: ctx.f(price),
+    mtf_analysis: mtfSummary,
     data: {
       D1: summarize(data.d1),
       H4: summarize(data.h4),
@@ -130,14 +150,18 @@ ATURAN WAJIB OUTPUT TAMBAHAN:
   if (!aiRes) return res.status(200).json({ ok: false, reason: 'AI belum menemukan setup valid.' });
 
   const buildDataSteps = () => {
-    const tfs = [['D1', data.d1], ['H4', data.h4], ['H1', data.h1], ['M15', data.m15], ['M5', data.m5], ['M1', data.m1]];
     const out = ['Hallo Boss ayo kita cari profit.'];
-    for (const [label, rows] of tfs) {
-      if (!rows || rows.length < 2) continue;
-      const first = rows[0], last = rows[rows.length - 1];
-      const hi = Math.max(...rows.map(r => r.h)), lo = Math.min(...rows.map(r => r.l));
-      const dir = last.c >= first.o ? 'Bullish' : 'Bearish';
-      out.push(`${label}: Struktur ${dir} (Range ${ctx.f(lo)} - ${ctx.f(hi)}, Close ${ctx.f(last.c)}).`);
+    if (mtfPlan && Array.isArray(mtfPlan.steps) && mtfPlan.steps.length) {
+      for (const s of mtfPlan.steps) out.push(`${s.tf}: ${s.text}`);
+    } else {
+      const tfs = [['D1', data.d1], ['H4', data.h4], ['H1', data.h1], ['M15', data.m15], ['M5', data.m5], ['M1', data.m1]];
+      for (const [label, rows] of tfs) {
+        if (!rows || rows.length < 2) continue;
+        const first = rows[0], last = rows[rows.length - 1];
+        const hi = Math.max(...rows.map(r => r.h)), lo = Math.min(...rows.map(r => r.l));
+        const dir = last.c >= first.o ? 'Bullish' : 'Bearish';
+        out.push(`${label}: Struktur ${dir} (Range ${ctx.f(lo)} - ${ctx.f(hi)}, Close ${ctx.f(last.c)}).`);
+      }
     }
     if (aiRes.setup) out.push(`Setup: ${aiRes.setup}`);
     out.push(`Kesimpulan: ${aiRes.signal} ${aiRes.orderType} @ ${aiRes.entry} | SL ${aiRes.sl} | TP1 ${aiRes.tp1}`);
