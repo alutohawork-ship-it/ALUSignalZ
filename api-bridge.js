@@ -1,4 +1,3 @@
-```javascript
 /* api-bridge.js (v4, hemat request): semua polling harga live (api-bridge, biquote-feed, ws-auth-sync, Chart-Z)
    digabung jadi SATU request ke server per ~2,5 dtk lewat cache di browser; tab tersembunyi memakai cache 30 dtk.
    (v3): jembatan frontend (GitHub Pages) ke API Netlify.
