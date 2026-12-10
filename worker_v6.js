@@ -3298,7 +3298,9 @@ async function liveFresh() {
       } catch {}
       const fbRows = await fetchFallbackLiveSnapshot(LIVE_SYMS);
       if (fbRows.length) {
-        liveSnap = { exp: Date.now() + 2500, rows: fbRows, at: Date.now(), source: 'fallback-live' };
+        liveSnap = { exp: Date.now() + LIVE_TTL_MS, rows: fbRows, at: Date.now(), source: 'fallback-live' };
+      } else if (Date.now() - liveSnap.at > 20000) {
+        liveSnap = { exp: 0, rows: [], at: 0, source: 'empty-live' };
       }
       return liveSnap;
     })().finally(() => { liveInflight = null; });
