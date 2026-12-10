@@ -470,12 +470,12 @@ function setAdminTab(t) {
                     <span id="botStats" class="text-[8px] font-mono text-gray-400">Total: 0 | Win: 0 | Loss: 0</span>
                   </div>
                   <div id="botStructBadges" class="flex flex-wrap gap-1 text-[8px] font-mono">
-                    <span class="px-1.5 py-0.5 rounded bg-darkbg border border-panelborder text-gray-400">M15: --</span>
-                    <span class="px-1.5 py-0.5 rounded bg-darkbg border border-panelborder text-gray-400">M5: --</span>
-                    <span class="px-1.5 py-0.5 rounded bg-darkbg border border-panelborder text-gray-400">M1: --</span>
+                    <span class="px-1.5 py-0.5 rounded bg-darkbg border border-panelborder text-gray-400">M15 EMA50: --</span>
+                    <span class="px-1.5 py-0.5 rounded bg-darkbg border border-panelborder text-gray-400">ATR(14): --</span>
+                    <span class="px-1.5 py-0.5 rounded bg-darkbg border border-panelborder text-gray-400">RANGE 20: --</span>
                   </div>
-                  <p id="botMsg" class="text-[9.5px] font-mono text-gray-200 min-h-[44px] break-words leading-relaxed whitespace-pre-line">Scanner bot siap memindai struktur SMC/ICT XAUUSD...</p>
-                  <div id="botAiReason" class="text-[9px] font-mono text-gray-400 bg-darkbg/70 border border-panelborder/60 rounded-lg p-2 min-h-[44px] max-h-[140px] overflow-y-auto break-words leading-relaxed whitespace-pre-line">Menunggu konfirmasi struktur M1 (OB, FVG, Liquidity Grab / CISD)...</div>
+                  <p id="botMsg" class="text-[9.5px] font-mono text-gray-200 min-h-[44px] break-words leading-relaxed whitespace-pre-line">EA Breakout + CISD M1 siap memindai XAUUSD...</p>
+                  <div id="botAiReason" class="text-[9px] font-mono text-gray-400 bg-darkbg/70 border border-panelborder/60 rounded-lg p-2 min-h-[44px] max-h-[140px] overflow-y-auto break-words leading-relaxed whitespace-pre-line">Menunggu sinyal M1 sesuai aturan EA Breakout + CISD...</div>
                 </div>
 
                 <div class="bg-cardbg/50 border border-panelborder rounded-xl p-2 space-y-1.5">
@@ -501,7 +501,7 @@ function setAdminTab(t) {
               <!-- KANAN (DESKTOP 7 KOLOM): SCANNER SMC LIVE MAP -->
               <div class="lg:col-span-7 bg-cardbg/40 border border-panelborder rounded-xl p-2.5 space-y-1.5 min-w-0">
                 <div class="flex justify-between items-center">
-                  <span class="text-[9px] font-bold text-gray-300 flex items-center gap-1.5"><i class="fa-solid fa-chart-line text-accentblue"></i> SCANNER SMC M1 LIVE MAP</span>
+                  <span class="text-[9px] font-bold text-gray-300 flex items-center gap-1.5"><i class="fa-solid fa-chart-line text-accentblue"></i> EA BREAKOUT + CISD M1 MAP</span>
                   <span id="botTradeStatus" class="hidden text-[8px] font-mono font-bold px-2 py-0.5 rounded border bg-blue-500/20 text-blue-400 border-blue-500/40 whitespace-nowrap">RUNNING</span>
                 </div>
                 <div class="flex flex-wrap items-center justify-between gap-2">
@@ -513,11 +513,10 @@ function setAdminTab(t) {
                   <canvas id="botCanvas" class="absolute inset-0 w-full h-full"></canvas>
                 </div>
                 <div class="flex flex-wrap justify-center gap-3 pt-1 text-[8px] font-mono text-gray-400 border-t border-panelborder/60">
-                  <span><span class="text-sky-400">■</span> OB/FVG</span>
-                  <span><span class="text-emerald-400">■</span> +CISD/BOS</span>
-                  <span><span class="text-red-400">■</span> -CISD/CHoCH</span>
-                  <span><span class="text-amber-400">$$$</span> Sweep/IDM</span>
-                  <span><span class="text-blue-400">--</span> PDH/PDL · EQH/EQL</span>
+                  <span><span class="text-sky-400">--</span> Range 20-Bar (Hi/Lo)</span>
+                  <span><span class="text-emerald-400">▲</span> +CISD</span>
+                  <span><span class="text-red-400">▼</span> -CISD</span>
+                  <span><span class="text-amber-400">--</span> CISD Level</span>
                 </div>
               </div>
             </div>
@@ -3859,7 +3858,7 @@ function drawBotMap(cv, cx, t, k) {
   cx.textAlign = 'left';
   cx.textBaseline = 'top';
   cx.fillStyle = 'rgba(148,163,184,.9)';
-  cx.fillText(`SCANNER SMC M1 · ${srcLabel(k, iv)}`, plotL + 2, 3);
+  cx.fillText(`EA BO+CISD M1 · ${srcLabel(k, iv)}`, plotL + 2, 3);
 
   if (!rows.length && live == null) {
     cx.font = 'bold 11px ui-monospace, monospace';
@@ -3874,9 +3873,6 @@ function drawBotMap(cv, cx, t, k) {
   const focus = !!t && t.status !== 'CLOSED' && t.status !== 'PENDING';
   const viewRows = focus ? rows.slice(-LIVE_FOCUS_N) : rows;
   const { vis, slot, xOfT } = layoutX(viewRows, plotL, plotR, tfMs);
-  const smcData = getSmc(k, iv);
-
-
 
   const showLv = !!t && (t.status !== 'CLOSED' || t.id === window.__botExplicitViewId);
   const L = showLv ? [
@@ -3887,6 +3883,16 @@ function drawBotMap(cv, cx, t, k) {
     { label: 'TP3', v: t.tp3, c: '#38bdf8', bg: 'rgba(56,189,248,.14)', dash: [4, 4], hit: !!t.hits.tp3 }
   ].filter(l => Number.isFinite(l.v)) : [];
 
+  // Hitung Range 20-bar M1 (shift 2..21, sama seperti EA RangeOf(1))
+  let rangeHi = null, rangeLo = null, rangeStartT = null;
+  if (rows.length >= 22) {
+    const slice20 = rows.slice(-22, -2);
+    rangeHi = Math.max(...slice20.map(c => c.h));
+    rangeLo = Math.min(...slice20.map(c => c.l));
+    rangeStartT = slice20[0].t;
+  }
+  const cisdInfo = detectBotCisd(rows);
+
   let lo = Infinity, hi = -Infinity;
   vis.forEach(c => {
     if (c.h < lo) lo = c.h;
@@ -3895,6 +3901,8 @@ function drawBotMap(cv, cx, t, k) {
     if (c.l > hi) hi = c.l;
   });
   if (live != null) { if (live < lo) lo = live; if (live > hi) hi = live; }
+  if (rangeHi != null && rangeHi > hi) hi = rangeHi;
+  if (rangeLo != null && rangeLo < lo) lo = rangeLo;
   if (showLv) L.forEach(l => { if (l.v < lo) lo = l.v; if (l.v > hi) hi = l.v; });
 
   if (!Number.isFinite(lo) || !Number.isFinite(hi)) { lo = 0; hi = 1; }
@@ -3904,82 +3912,56 @@ function drawBotMap(cv, cx, t, k) {
 
   const yOf = p => plotT + (1 - (p - lo) / (hi - lo)) * plotH;
 
-  if (typeof window.__aluRenderBotVipIndicators === 'function' && rows.length >= 20) {
-    const botBars = rows.length > 220 ? rows.slice(-220) : rows;
-    const startIdx = Math.max(0, botBars.length - vis.length);
-    const endIdx = botBars.length - 1;
-    const vipHelpers = {
-      isBotChart: true,
-      w: plotR,
-      indexToX: idx => {
-        const i = Math.max(0, Math.min(botBars.length - 1, idx));
-        return xOfT(botBars[i].t);
-      },
-      priceToY: yOf,
-      fmtPrice: fmt
-    };
+  // Gambar garis Range 20-Bar (Hi / Lo) sesuai EA
+  if (rangeHi != null && rangeLo != null) {
+    const xStart = clampX(xOfT(rangeStartT), plotL, plotR);
+    const yHi = yOf(rangeHi), yLo = yOf(rangeLo);
     cx.save();
+    cx.fillStyle = 'rgba(56, 189, 248, 0.05)';
+    cx.fillRect(xStart, yHi, plotR - xStart, Math.max(1, yLo - yHi));
+    cx.strokeStyle = 'rgba(56, 189, 248, 0.65)';
+    cx.lineWidth = 1;
+    cx.setLineDash([4, 3]);
     cx.beginPath();
-    cx.rect(plotL, plotT, plotR - plotL, plotH);
-    cx.clip();
-    const botExec = ($('botExecMode') && $('botExecMode').value) || 'NOW';
-    window.__aluRenderBotVipIndicators(cx, botBars, { startIdx, endIdx }, vipHelpers, botExec);
+    cx.moveTo(xStart, yHi); cx.lineTo(plotR, yHi);
+    cx.moveTo(xStart, yLo); cx.lineTo(plotR, yLo);
+    cx.stroke();
+    cx.setLineDash([]);
+    cx.font = 'bold 7.5px ui-monospace, monospace';
+    cx.fillStyle = 'rgba(56, 189, 248, 0.9)';
+    cx.textAlign = 'left';
+    cx.fillText(`R20 HI ${fmt(rangeHi)}`, xStart + 3, yHi - 10);
+    cx.fillText(`R20 LO ${fmt(rangeLo)}`, xStart + 3, yLo + 2);
     cx.restore();
-  } else if (smcData.status === 'ok') {
-    smcData.fvgs.forEach(z => {
-      const x0 = clampX(xOfT(z.t), plotL, plotR);
-      if (plotR - x0 < 2) return;
-      const y1 = yOf(z.top), y2 = yOf(z.bottom);
-      cx.save();
-      cx.fillStyle = z.dir > 0 ? 'rgba(59,130,246,.15)' : 'rgba(168,85,247,.15)';
-      cx.fillRect(x0, Math.min(y1, y2), plotR - x0, Math.abs(y2 - y1));
-      cx.restore();
-    });
-    smcData.obs.forEach(z => {
-      const x0 = clampX(xOfT(z.t), plotL, plotR);
-      if (plotR - x0 < 2) return;
-      const y1 = yOf(z.top), y2 = yOf(z.bottom);
-      cx.save();
-      cx.fillStyle = z.dir > 0 ? 'rgba(16,185,129,.18)' : 'rgba(239,68,68,.18)';
-      cx.fillRect(x0, Math.min(y1, y2), plotR - x0, Math.abs(y2 - y1));
-      cx.restore();
-    });
-    if (smcData.liq && smcData.liq.pools) {
-      smcData.liq.pools.forEach(p => {
-        const y = yOf(p.p);
-        cx.save();
-        cx.strokeStyle = 'rgba(245,158,11,.85)';
-        cx.lineWidth = 1.2;
-        cx.setLineDash([4, 4]);
-        cx.beginPath(); cx.moveTo(plotL, y); cx.lineTo(plotR, y); cx.stroke();
-        cx.setLineDash([]);
-        cx.font = 'bold 8px ui-monospace, monospace';
-        cx.fillStyle = 'rgba(245,158,11,1)';
-        cx.textAlign = 'right';
-        cx.textBaseline = p.high ? 'bottom' : 'top';
-        cx.fillText(p.label, plotR - 4, y + (p.high ? -2 : 2));
-        cx.restore();
-      });
-    }
-    if (smcData.ev) {
-      smcData.ev.forEach(e => {
-        const x0 = clampX(xOfT(e.fromT), plotL, plotR), x1 = clampX(xOfT(e.toT), plotL, plotR), y = yOf(e.p);
-        const col = e.dir > 0 ? '125,211,252' : '251,146,60';
-        cx.save();
-        cx.strokeStyle = `rgba(${col},.95)`;
-        cx.lineWidth = 1;
-        cx.beginPath(); cx.moveTo(x0, y); cx.lineTo(x1, y); cx.stroke();
-        cx.font = 'bold 8px ui-monospace, monospace';
-        cx.fillStyle = `rgba(${col},1)`;
-        cx.textAlign = 'right';
-        cx.textBaseline = e.dir > 0 ? 'bottom' : 'top';
-        cx.fillText(`${e.type} ${e.dir > 0 ? '▲' : '▼'}`, x1, y + (e.dir > 0 ? -2 : 2));
-        cx.restore();
-      });
-    }
   }
 
-
+  // Gambar level CISD terbaru jika terdeteksi
+  if (cisdInfo.bull && cisdInfo.bullLevel != null) {
+    const yC = yOf(cisdInfo.bullLevel);
+    cx.save();
+    cx.strokeStyle = 'rgba(52, 211, 153, 0.85)';
+    cx.lineWidth = 1;
+    cx.setLineDash([2, 2]);
+    cx.beginPath(); cx.moveTo(Math.max(plotL, plotR - 90), yC); cx.lineTo(plotR, yC); cx.stroke();
+    cx.font = 'bold 7.5px ui-monospace, monospace';
+    cx.fillStyle = '#34d399';
+    cx.textAlign = 'right';
+    cx.fillText('+CISD', plotR - 4, yC - 10);
+    cx.restore();
+  }
+  if (cisdInfo.bear && cisdInfo.bearLevel != null) {
+    const yC = yOf(cisdInfo.bearLevel);
+    cx.save();
+    cx.strokeStyle = 'rgba(248, 113, 113, 0.85)';
+    cx.lineWidth = 1;
+    cx.setLineDash([2, 2]);
+    cx.beginPath(); cx.moveTo(Math.max(plotL, plotR - 90), yC); cx.lineTo(plotR, yC); cx.stroke();
+    cx.font = 'bold 7.5px ui-monospace, monospace';
+    cx.fillStyle = '#f87171';
+    cx.textAlign = 'right';
+    cx.fillText('-CISD', plotR - 4, yC + 2);
+    cx.restore();
+  }
 
   const bodyW = Math.max(1.5, slot * 0.62);
   cx.lineWidth = 1;
@@ -5106,7 +5088,7 @@ async function toggleBot(resume = false) {
   const execMode = $('botExecMode') ? $('botExecMode').value : 'NOW';
   const rr = $('botRR') ? $('botRR').value : '2';
   if ($('botPairTitle')) $('botPairTitle').textContent = sym;
-  if ($('botMsg')) $('botMsg').textContent = lang === 'en' ? `Scanner Bot active [${sym} · ${execMode} · RR 1:${rr}]. Scanning SMC S&D & FVG (M15/M5/M1)...` : `Scanner Bot aktif [${sym} · ${execMode} · RR 1:${rr}]. Memindai area Supply/Demand & FVG SMC (M15/M5/M1)...`;
+  if ($('botMsg')) $('botMsg').textContent = lang === 'en' ? `EA Breakout + CISD M1 active [${sym} · ${execMode} · RR 1:${rr}].` : `EA Breakout + CISD M1 aktif [${sym} · ${execMode} · RR 1:${rr}].`;
 
   await runBotCycle();
 
@@ -5114,46 +5096,45 @@ async function toggleBot(resume = false) {
   botTimer = setInterval(runBotCycle, 5000);
 }
 
-function updateBotStructBadges(smc15, smc5, smc1) {
+function updateBotStructBadges(sym) {
   const box = $('botStructBadges');
   if (!box) return;
-  const fmtEv = (lbl, smc) => {
-    if (!smc || smc.status !== 'ok') return `<span class="px-1.5 py-0.5 rounded bg-darkbg border border-panelborder text-gray-500">${lbl}: ...</span>`;
-    const ev = smc.ev && smc.ev.length ? smc.ev[smc.ev.length - 1] : null;
-    if (!ev) return `<span class="px-1.5 py-0.5 rounded bg-darkbg border border-panelborder text-gray-400">${lbl}: RANGE</span>`;
-    const cls = ev.dir > 0 ? 'text-emerald-400 border-emerald-500/40 bg-emerald-500/10' : 'text-red-400 border-red-500/40 bg-red-500/10';
-    return `<span class="px-1.5 py-0.5 rounded border ${cls}">${lbl}: ${ev.type} ${ev.dir > 0 ? '▲' : '▼'}</span>`;
-  };
-  box.innerHTML = [fmtEv('M15', smc15), fmtEv('M5', smc5), fmtEv('M1', smc1)].join('');
+  const s = sym || botPair();
+  const dec = (MARKETS[s] && MARKETS[s].dec) ?? 2;
+  const m1 = displayRows(s, '1m');
+  const m15 = displayRows(s, '15m');
+  const atr = calcBotAtr(m1, 14);
+  const htf = calcBotEma(m15, 50);
+  let rTxt = '--';
+  if (m1.length >= 22) {
+    const sl = m1.slice(-22, -2);
+    const hi = Math.max(...sl.map(c => c.h));
+    const lo = Math.min(...sl.map(c => c.l));
+    rTxt = `${lo.toFixed(dec)}–${hi.toFixed(dec)}`;
+  }
+  const htfCls = !htf ? 'text-gray-500 border-panelborder bg-darkbg'
+    : (htf.close > htf.ema ? 'text-emerald-400 border-emerald-500/40 bg-emerald-500/10' : 'text-red-400 border-red-500/40 bg-red-500/10');
+  const htfLbl = !htf ? 'M15 EMA50: --' : `M15 EMA50: ${htf.close > htf.ema ? 'BULL ▲' : 'BEAR ▼'}`;
+  box.innerHTML = [
+    `<span class="px-1.5 py-0.5 rounded border ${htfCls}">${htfLbl}</span>`,
+    `<span class="px-1.5 py-0.5 rounded bg-darkbg border border-panelborder text-sky-300">ATR(14): ${atr > 0 ? atr.toFixed(dec) : '--'}</span>`,
+    `<span class="px-1.5 py-0.5 rounded bg-darkbg border border-panelborder text-gray-300">R20: ${rTxt}</span>`
+  ].join('');
 }
 
 function updateBotInteractiveReason() {
   if (!botRunning) return;
   const active = botLiveTrade();
   const sym = active ? active.key : botPair();
-  const smc15 = getSmc(sym, '15m');
-  const smc5 = getSmc(sym, '5m');
-  const smc1 = getSmc(sym, '1m');
-  updateBotStructBadges(smc15, smc5, smc1);
+  updateBotStructBadges(sym);
 
   const msgEl = $('botMsg');
   const reasonEl = $('botAiReason');
-  if (smc1.status === 'ok') {
-    const fvgCount = (smc1.fvgs ? smc1.fvgs.length : 0) + (smc5.fvgs ? smc5.fvgs.length : 0);
-    const obCount = (smc1.obs ? smc1.obs.length : 0) + (smc5.obs ? smc5.obs.length : 0);
-    const sweepCount = (smc1.liq && smc1.liq.sweeps ? smc1.liq.sweeps.length : 0);
-    const lastEv = smc1.ev && smc1.ev.length ? smc1.ev[smc1.ev.length - 1] : null;
-    const trendText = lastEv ? `${lastEv.type} ${lastEv.dir > 0 ? 'Bullish ▲' : 'Bearish ▼'}` : (lang === 'en' ? 'Consolidation / Range' : 'Konsolidasi / Range');
-    if (msgEl && !botTrades().some(x => x.status !== 'CLOSED')) {
-      msgEl.textContent = (lang === 'en'
-        ? `SMC M1 Structure: ${trendText} | S&D/OB: ${obCount} · FVG: ${fvgCount}`
-        : `Struktur SMC M1: ${trendText} | S&D/OB: ${obCount} · FVG: ${fvgCount}`) + (sweepCount > 0 ? ' | ⚡ Sweep!' : '');
-    }
-    const active = botLiveTrade();
-    if (reasonEl && active && active.card) {
+  if (active) {
+    if (msgEl) msgEl.textContent = `⚡ ${active.signal} ${active.mode === 'LIMIT' ? 'LIMIT' : 'NOW'} @ ${fmt(active.entry)} (${active.setup || 'EA BO+CISD'})`;
+    if (reasonEl && active.card) {
       const rMap = active.card.reasons || {};
-      const rTxt = rMap[lang] || window.__aluTranslateText(active.card.reason || '', lang);
-      reasonEl.textContent = rTxt;
+      reasonEl.textContent = rMap[lang] || window.__aluTranslateText(active.card.reason || '', lang);
     }
   }
 }
@@ -5231,10 +5212,7 @@ function runPureSmcBotScan(sym, livePx, execMode, rr) {
   const m1 = displayRows(sym, '1m');
   const m5 = displayRows(sym, '5m');
   const m15 = displayRows(sym, '15m');
-  const smc15 = getSmc(sym, '15m');
-  const smc5 = getSmc(sym, '5m');
-  const smc1 = getSmc(sym, '1m');
-  updateBotStructBadges(smc15, smc5, smc1);
+  updateBotStructBadges(sym);
 
   const EA = {
     rangeN: 20,
