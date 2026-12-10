@@ -2422,7 +2422,7 @@ function loadTrades() {
 }
 function normalize(t) {
   t.hits = t.hits || {};
-  if (t.status !== 'CLOSED') delete t.scanAt; // scan ulang dari awal saat dibuka; hits idempoten
+  // Pertahankan t.scanAt agar candle yang sudah lewat saat live tidak di-replay ulang jadi SL saat buka browser lagi
   if (t.dir !== 1 && t.dir !== -1) t.dir = t.signal === 'BUY' ? 1 : -1;
   if (!t.card && t.reason) t.card = { reason: cleanReason(t.reason), reasons: {}, reasonLang: lang };
   for (const k of TP_KEYS) if (typeof t.hits[k] === 'number') t.hits[k] = { at: t.hits[k], price: t[k] };
@@ -2602,7 +2602,11 @@ function replayMissed() {
       // Candle tempat limit terisi: urutan harga di dalam candle tidak diketahui, dan
       // sejak fill sudah dipantau live. Lewati agar TP/BE tidak tercatat dari candle yang sama.
       if (t.filledAt && c.t <= Math.floor(t.filledAt / 60000) * 60000) { t.scanAt = end; continue; }
-      const path = c.c >= c.o ? [c.o, c.l, c.h, c.c] : [c.o, c.h, c.l, c.c];
+      // Jika candle searah dengan posisi (candle hijau untuk BUY / candle merah untuk SELL), cek arah profit dulu agar tidak salah kena SL duluan di candle yang sama
+      const favFirst = (t.dir === 1 && c.c >= c.o) || (t.dir === -1 && c.c < c.o);
+      const path = favFirst
+        ? (t.dir === 1 ? [c.o, c.h, c.l, c.c] : [c.o, c.l, c.h, c.c])
+        : (c.c >= c.o ? [c.o, c.l, c.h, c.c] : [c.o, c.h, c.l, c.c]);
       const wasPending = t.status === 'PENDING';
       const hadTp1Before = !!(t.hits && t.hits.tp1);
       for (const pt of path) {
