@@ -7063,6 +7063,21 @@ function analyzeTfMap(rows, label, price, f) {
   };
 }
 
+function findOpposingSmcZone(smcMap, dir, px, atrVal) {
+  if (!smcMap || !Number.isFinite(px)) return null;
+  const pad = atrVal * 0.15;
+  for (const tk of ['M15', 'M5', 'M1', 'M30']) {
+    const m = smcMap[tk];
+    if (!m) continue;
+    const opp = dir === -1
+      ? [...(m.internalDemandOB || []), ...(m.swingDemandOB || []), ...(m.bullFVG || [])]
+      : [...(m.internalSupplyOB || []), ...(m.swingSupplyOB || []), ...(m.bearFVG || [])];
+    const hit = opp.find(z => z && Number.isFinite(z.lo) && Number.isFinite(z.hi) && px >= z.lo - pad && px <= z.hi + pad);
+    if (hit) return { ...hit, tf: tk };
+  }
+  return null;
+}
+
 function guardManualAI_v255(raw, ctx, style, smcMap) {
   if (!raw || typeof raw !== 'object') return null;
   const sig = String(raw.signal || raw.direction || '').toUpperCase().trim();
@@ -7079,6 +7094,7 @@ function guardManualAI_v255(raw, ctx, style, smcMap) {
   let entry = Number(raw.entry ?? raw.entryPrice ?? price);
   if (!Number.isFinite(entry) || entry <= 0) entry = price;
   if (orderType === 'MARKET') entry = price;
+  let flippedByOpp = 0;
 
   // Batas jarak LIMIT per gaya agar tidak memasang LIMIT ratusan pip jauhnya
   const maxLimitDist = style === 'Swing' ? atrVal * 7.0 : style === 'Intraday' ? atrVal * 4.5 : atrVal * 2.5;
@@ -7149,10 +7165,53 @@ function guardManualAI_v255(raw, ctx, style, smcMap) {
     tp1 = f(tp1); tp2 = f(tp2); tp3 = f(tp3);
   }
 
+  // Cek struktur kiri & kanan: jangan SELL di dalam Demand atau BUY di dalam Supply
+  const oppHit = findOpposingSmcZone(smcMap, dir, entry, atrVal);
+  if (oppHit) {
+    const searchTfs = style === 'Swing' ? ['H1', 'M30', 'H4'] : style === 'Intraday' ? ['M15', 'M30', 'M5'] : ['M5', 'M1', 'M15'];
+    let safeLimit = null;
+    for (const tk of searchTfs) {
+      const m = smcMap && smcMap[tk];
+      if (!m) continue;
+      const sameZones = (dir === 1
+        ? [...(m.internalDemandOB || []), ...(m.bullFVG || []), ...(m.swingDemandOB || [])]
+        : [...(m.internalSupplyOB || []), ...(m.bearFVG || []), ...(m.swingSupplyOB || [])])
+        .filter(z => z && Number.isFinite(z.lo) && Number.isFinite(z.hi))
+        .map(z => ({ z, edge: dir === 1 ? z.hi : z.lo, dist: Math.abs((dir === 1 ? z.hi : z.lo) - price) }))
+        .filter(item => item.dist <= maxLimitDist && item.dist >= atrVal * 0.25 && !findOpposingSmcZone(smcMap, dir, item.edge, atrVal))
+        .sort((a, b) => a.dist - b.dist);
+      if (sameZones.length) { safeLimit = sameZones[0]; break; }
+    }
+    if (safeLimit) {
+      entry = f(safeLimit.edge);
+      orderType = 'LIMIT';
+      const buf = style === 'Scalping' ? atrVal * 0.2 : atrVal * 0.35;
+      const zSl = dir === 1 ? (safeLimit.z.lo - buf) : (safeLimit.z.hi + buf);
+      dist = Math.max(minSL, Math.min(maxReasonableSL, Math.abs(entry - zSl)));
+      sl = f(entry - dir * dist);
+      tp1 = f(entry + dir * dist * 1.2);
+      tp2 = f(entry + dir * dist * 2.0);
+      tp3 = f(entry + dir * dist * 3.0);
+    } else {
+      const oppDir = -dir;
+      const buf = style === 'Scalping' ? atrVal * 0.2 : atrVal * 0.35;
+      const oppSl = oppDir === 1 ? (oppHit.lo - buf) : (oppHit.hi + buf);
+      dist = Math.max(minSL, Math.min(maxReasonableSL, Math.abs(price - oppSl)));
+      entry = f(price);
+      orderType = 'MARKET';
+      sl = f(entry - oppDir * dist);
+      tp1 = f(entry + oppDir * dist * 1.2);
+      tp2 = f(entry + oppDir * dist * 2.0);
+      tp3 = f(entry + oppDir * dist * 3.0);
+      flippedByOpp = oppDir;
+    }
+  }
+  const finalDir = flippedByOpp || dir;
+  const finalSig = finalDir === 1 ? 'BUY' : 'SELL';
   const conv = Math.max(45, Math.min(92, Math.round(Number(raw.conviction) || 68)));
   return {
-    signal: sig,
-    dir,
+    signal: finalSig,
+    dir: finalDir,
     orderType,
     entry,
     sl,
@@ -7212,6 +7271,7 @@ ATURAN MUTLAK:
 4. ANTI-SALAH KEPUTUSAN & PEMETAAN SKENARIO WAJIB:
    - Tentukan dengan tegas AREA eksekusi (misal: "Refine M5 Supply OB 3754.17-3760.20 di bawah POI M15").
    - PRIORITASKAN STRUKTUR KANAN TERDEKAT: Untuk Scalping, utamakan zona OB/FVG terbaru di ujung kanan (M5/M1) yang dekat dengan live_price dan sudah terkonfirmasi BOS/CHoCH/CISD. Aturan IDM hanya berlaku jika OB di balik IDM masih dekat (<= 1.5x ATR); JANGAN memaksa LIMIT jauh (> 1.5x ATR) jika di sisi kanan dekat harga berjalan sudah ada setup struktur valid.
+   - CEK STRUKTUR KIRI & KANAN: DILARANG SELL MARKET di dalam Demand OB / Bullish FVG (M15/M5/M1) dan DILARANG BUY MARKET di dalam Supply OB / Bearish FVG. Setelah membaca seluruh struktur, validasi ulang posisi live_price terhadap struktur real saat ini sebelum memutuskan MARKET (NOW) atau LIMIT sesuai skenario.
    - DILARANG MARKET SELL di area DISCOUNT (<35%) atau MARKET BUY di area PREMIUM (>65%) kecuali baru saja terjadi Sweep/Grab + CISD/CHoCH di M5/M1. Jika belum, cek dulu apakah struktur berjalan saat ini punya setup valid (CHoCH/CISD + OB/FVG) untuk scalping menuju zona utama; jika tidak ada yang valid, baru pasang LIMIT di zona utama searah tren.
    - Field "reason" HANYA berisi kesimpulan ringkas setup (area entry, skenario, SL invalidasi, TP)—JANGAN mengulang rincian D1-M1 yang sudah ada di thinking_steps.
    - Field "scenario" (atau "setup") wajib menjelaskan skenario aktif: "Pro-Trend Pullback Continuation" / "Liquidity Sweep + CISD" / "Counter-Trend Rebound ke POI", beserta syarat invalidasinya.
@@ -7420,6 +7480,17 @@ ATURAN MUTLAK:
       sl = f(entry - dir * finalD);
     }
 
+    const oppDet = findOpposingSmcZone(smcMap, dir, entry, atrRef);
+    if (oppDet && orderType === 'MARKET') {
+      dir = -dir;
+      const slBuf2 = style === 'Scalping' ? atrRef * 0.2 : atrRef * 0.35;
+      const rawSl2 = dir === 1 ? (oppDet.lo - slBuf2) : (oppDet.hi + slBuf2);
+      const minD2 = Math.max(atrRef * 0.25, ctx.pip * 2);
+      const finalD2 = Math.max(minD2, Math.abs(entry - rawSl2));
+      sl = f(entry - dir * finalD2);
+      pickedTf = oppDet.tf;
+      pickedKind = `${dir === 1 ? 'Demand' : 'Supply'} ${oppDet.tf} (${oppDet.lo}–${oppDet.hi})`;
+    }
     const r = Math.abs(entry - sl);
     const sigStr = dir === 1 ? 'BUY' : 'SELL';
     const d1Bias = smcMap.D1 ? smcMap.D1.swingTrend : 'NETRAL';
