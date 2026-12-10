@@ -5173,11 +5173,11 @@ function runPureSmcBotScan(sym, livePx, execMode, rr) {
     if (insideOpposingZone(dir, entry)) return false;
     let minRoom = Infinity;
     for (const o of obsAll) {
-      if (o.dir !== -dir) continue;
+      if (o.dir !== -dir || o.tf === 'M1') continue;
       const d = dir === 1 ? (o.bottom - entry) : (entry - o.top);
       if (d > 0 && d < minRoom) minRoom = d;
     }
-    return minRoom >= risk * 0.9;
+    return minRoom >= risk * 0.65;
   };
   const overlaps = (a, b) => a && b && a.dir === b.dir && Math.max(a.bottom, b.bottom) <= Math.min(a.top, b.top) + buf * 0.5;
   const sweeps = (smc1.liq && smc1.liq.sweeps) ? smc1.liq.sweeps : [];
@@ -5249,6 +5249,35 @@ function runPureSmcBotScan(sym, livePx, execMode, rr) {
         zoneKey: zk, barT: c0.t,
         setup: isEn ? scEn : scId,
         zoneLabel: obZone.kind,
+        reason: isEn ? descEn : descId,
+        reasonId: descId,
+        reasonEn: descEn
+      };
+    }
+
+    // Skenario 4 (SMC Momentum CISD / BOS M1-M5): agar Bot aktif entry searah struktur SMC meski tidak pas di dalam kotak OB
+    for (const dir of dirsToScan) {
+      const cisdOk = dir === 1 ? cisd.bull : cisd.bear;
+      const structOk = dir === 1 ? (dir1 === 1 || dir5 === 1) : (dir1 === -1 || dir5 === -1);
+      const candleOk = dir === 1 ? (c1.c > c1.o || c0.c > c0.o) : (c1.c < c1.o || c0.c < c0.o);
+      if (!(cisdOk && candleOk) && !(structOk && candleOk && ((dir === 1 && c0.c >= c1.h) || (dir === -1 && c0.c <= c1.l)))) continue;
+      if (insideOpposingZone(dir, livePx)) continue;
+      const swingBars = m1.slice(-5);
+      const rawSl = dir === 1
+        ? Math.min(...swingBars.map(x => x.l)) - buf
+        : Math.max(...swingBars.map(x => x.h)) + buf;
+      const lv = buildLevels(dir, livePx, rawSl);
+      if (!hasCleanRoom(dir, livePx, lv.risk)) continue;
+      const sideWord = dir === 1 ? 'BUY' : 'SELL';
+      const scId = cisdOk ? 'Skenario 4: SMC CISD + Struktur M1/M5' : 'Skenario 4: SMC BOS/CHoCH Momentum';
+      const scEn = cisdOk ? 'Scenario 4: SMC CISD + M1/M5 Structure' : 'Scenario 4: SMC BOS/CHoCH Momentum';
+      const descId = `${sideWord} NOW (${scId}): Konfirmasi ${cisdOk ? (dir === 1 ? '+CISD' : '-CISD') : 'BOS/CHoCH'} searah struktur ${dir5 === dir ? 'M5' : 'M1'} di ${zonePos}. SL (${fmt(lv.sl)}), TP RR 1:${rr} (${fmt(lv.tp1)}).`;
+      const descEn = `${sideWord} NOW (${scEn}): Confirmed ${cisdOk ? (dir === 1 ? '+CISD' : '-CISD') : 'BOS/CHoCH'} aligned with ${dir5 === dir ? 'M5' : 'M1'} structure in ${zonePos}. SL (${fmt(lv.sl)}), TP RR 1:${rr} (${fmt(lv.tp1)}).`;
+      return {
+        status: 'SIGNAL', signal: sideWord, mode: 'NOW', entry: livePx, ...lv,
+        zoneKey: `${sym}_smc_${dir}_${Math.floor(c0.t / 180000)}`, barT: c0.t,
+        setup: isEn ? scEn : scId,
+        zoneLabel: cisdOk ? 'CISD M1' : 'SMC M1/M5',
         reason: isEn ? descEn : descId,
         reasonId: descId,
         reasonEn: descEn
