@@ -7730,7 +7730,7 @@ function lifecycle(prev, sym, style, price, pip, data) {
   return { dead: false, prev, patch: { ...patch, status, state } };
 }
 
-const SYS_VIS = 'Kamu analis S&D/OB/SMC dari gambar chart. Baca level PERSIS dari skala harga. WAJIB pilih BUY atau SELL (DILARANG HOLD/WAIT/NONE). Prioritaskan LIMIT pullback; MARKET hanya bila harga sudah di zona dan ada penolakan. Sebutkan zona TF tinggi dan rendah pada perImageAnalyses. SL di luar distal zona/swing. Balas HANYA JSON: {"signal":"BUY|SELL","orderType":"LIMIT|MARKET","entry":0,"sl":0,"tp1":0,"tp2":0,"tp3":0,"zoneLow":0,"zoneHigh":0,"zone":"Demand","pair":"","decimals":2,"conviction":65,"perImageAnalyses":[],"perImageAnalysesEn":[],"reason":"","reasonEn":""}';
+const SYS_VIS = 'Kamu analis S&D/OB/SMC dari 1-3 gambar chart. Jika lebih dari 1 gambar, gabungkan analisa berurutan (Gambar 1 -> Gambar 2 -> Gambar 3) sebagai multi-timeframe. Baca level PERSIS dari skala harga. WAJIB pilih BUY atau SELL (DILARANG HOLD/WAIT/NONE). Prioritaskan LIMIT pullback; MARKET hanya bila harga sudah di zona dan ada penolakan. Isi perImageAnalyses singkat (1 kalimat per gambar). SL di luar distal zona/swing. Balas HANYA JSON valid: {"signal":"BUY|SELL","orderType":"LIMIT|MARKET","entry":0,"sl":0,"tp1":0,"tp2":0,"tp3":0,"zoneLow":0,"zoneHigh":0,"zone":"Demand","pair":"","decimals":2,"conviction":65,"perImageAnalyses":[],"perImageAnalysesEn":[],"reason":"","reasonEn":""}';
 
 async function handleVision(body, lang, res) {
   const imgs = (Array.isArray(body.images) ? body.images : []).filter(s => typeof s === 'string' && s.startsWith('data:image/')).slice(0, 3);
@@ -7740,37 +7740,41 @@ async function handleVision(body, lang, res) {
   const hintSym = normSymbol(body.pair || body.symbol || 'XAUUSD');
 
   let j = null;
+  let visErr = '';
   if (VIS_KEYS.length) {
     const content = [
-      { type: 'text', text: 'Jumlah gambar: ' + imgs.length + '. Style: ' + style + (vPrice > 0 ? '. Harga live: ' + vPrice : '') + '. Wajib BUY atau SELL.' },
-      ...imgs.flatMap((u, i) => [{ type: 'text', text: 'Gambar ' + (i + 1) + ':' }, { type: 'image_url', image_url: { url: u } }]),
+      { type: 'text', text: 'Jumlah gambar: ' + imgs.length + '. Style: ' + style + (vPrice > 0 ? '. Harga live: ' + vPrice : '') + '. Analisa semua gambar lalu balas HANYA 1 JSON valid BUY atau SELL.' },
+      ...imgs.flatMap((u, i) => [{ type: 'text', text: 'Gambar ' + (i + 1) + ':' }, { type: 'image_url', image_url: { url: u, detail: imgs.length >= 2 ? 'auto' : 'high' } }]),
     ];
-    let visErr = '';
-    outer: for (const model of VIS_MODELS) {
-      for (const key of VIS_KEYS.slice(0, 3)) {
-        for (let attempt = 0; attempt < 2; attempt++) {
-          try {
-            const extra = attempt === 1 ? [{ type: 'text', text: 'WAJIB keluarkan signal BUY atau SELL dengan entry dan sl angka valid > 0.' }] : [];
-            const r = await httpJson(VIS_BASE + '/chat/completions', {
-              method: 'POST',
-              headers: { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json' },
-              body: JSON.stringify({ model, ...(attempt === 1 ? { max_tokens: 1600 } : { max_completion_tokens: 1600 }), messages: [{ role: 'system', content: SYS_VIS }, { role: 'user', content: [...content, ...extra] }] }),
-            }, 30000);
-            if (!(r && r.ok)) visErr = 'HTTP ' + (r ? r.status : 'gagal') + ' ' + String((r && (r.text || '')) || '').slice(0, 160) + ' [model ' + model + ']';
-            if (r && r.ok) {
-              const txt = String(r.data?.choices?.[0]?.message?.content || '').replace(/```(?:json)?/gi, '').replace(/```/g, '');
-              const a = txt.indexOf('{'), bb = txt.lastIndexOf('}');
-              if (a >= 0 && bb > a) {
-                const parsed = JSON.parse(txt.slice(a, bb + 1));
-                const sgTest = String(parsed?.signal || '').toUpperCase();
-                if ((sgTest === 'BUY' || sgTest === 'SELL') && Number(parsed?.entry) > 0 && Number(parsed?.sl) > 0) {
-                  parsed._model = model;
-                  j = parsed;
-                  break outer;
-                }
-              }
+    const tokLim = imgs.length >= 2 ? 2400 : 1600;
+    const visTimeout = imgs.length >= 2 ? 45000 : 32000;
+    const tryModels = [...VIS_MODELS, ...(typeof AI_MODELS !== 'undefined' ? AI_MODELS.filter(m => !VIS_MODELS.includes(m)).slice(0, 1) : [])];
+    outer: for (const model of tryModels) {
+      for (const key of VIS_KEYS.slice(0, 2)) {
+        try {
+          const r = await httpJson(VIS_BASE + '/chat/completions', {
+            method: 'POST',
+            headers: { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ model, max_tokens: tokLim, temperature: 0.1, messages: [{ role: 'system', content: SYS_VIS }, { role: 'user', content }] }),
+          }, visTimeout);
+          if (!(r && r.ok)) {
+            visErr = 'HTTP ' + (r ? r.status : 'gagal') + ' ' + String((r && (r.text || '')) || '').slice(0, 160) + ' [model ' + model + ']';
+            continue;
+          }
+          const txt = String(r.data?.choices?.[0]?.message?.content || '').replace(/```(?:json)?/gi, '').replace(/```/g, '');
+          const a = txt.indexOf('{'), bb = txt.lastIndexOf('}');
+          if (a >= 0 && bb > a) {
+            const parsed = JSON.parse(txt.slice(a, bb + 1));
+            const sgTest = String(parsed?.signal || '').toUpperCase();
+            if ((sgTest === 'BUY' || sgTest === 'SELL') && Number(parsed?.entry) > 0 && Number(parsed?.sl) > 0) {
+              parsed._model = model;
+              j = parsed;
+              break outer;
             }
-          } catch {}
+          }
+          visErr = 'JSON AI Vision tidak lengkap [model ' + model + ']';
+        } catch (e) {
+          visErr = String((e && e.message) || e || 'timeout').slice(0, 160);
         }
       }
     }
@@ -7796,7 +7800,6 @@ async function handleVision(body, lang, res) {
     };
   }
   if (!j) {
-    let visErr = '';
     const why = !VIS_KEYS.length ? 'Kunci AI vision belum diisi di Worker (VISION_API_KEY).' : ('Model: ' + (VIS_MODELS[0] || '-') + '. Base: ' + VIS_BASE + '. ' + (visErr || 'Balasan AI tidak bisa dibaca sebagai sinyal valid.'));
     return res.status(200).json({ ok: false, reason: 'AI Vision tidak merespons. ' + why });
   }
@@ -7809,7 +7812,7 @@ async function handleVision(body, lang, res) {
   const dir = sg === 'BUY' ? 1 : -1;
 
   // Ambil candle live + harga live sesuai gaya (Scalping -> M5, Intraday -> M30, Swing -> H4)
-  const visChartTf = style === 'Swing' ? 'h4' : style === 'Intraday' ? 'm30' : 'm5';
+  const visChartTf = style === 'Swing' ? 'h1' : style === 'Intraday' ? 'm15' : 'm5';
   let visCandles = [];
   let livePx = vPrice > 0 ? vPrice : 0;
   try {
