@@ -2374,8 +2374,6 @@ function seriesRows(k, iv) {
   const local = (candles[k] && candles[k][TF_MIN[iv]]) || [];
   for (const c of local) {
     const last = out[out.length - 1];
-    // Cegah bar lokal usang / loncat ekstrem (> 1.5% dari candle server terakhir) merusak chart saat resume browser
-    if (last && last.c > 0 && Math.abs(c.close - last.c) / last.c > 0.015) continue;
     if (last && c.time === last.t) {
       last.h = Math.max(last.h, c.high);
       last.l = Math.min(last.l, c.low);
@@ -2629,13 +2627,7 @@ function resumeCatchUp() {
   if (!localStorage.getItem(K.email)) return;
   if (!ws || ws.readyState !== 1) { if (!authFailed) connect(); }
   const keys = [...new Set(trades.filter(t => t.status !== 'CLOSED' && t.key !== 'VISION').map(t => t.key))];
-  const tasks = keys.map(k => fetchSeries(k, '1m', true));
-  if (typeof market !== 'undefined' && market && market !== 'VISION') {
-    const activeIv = (typeof tf !== 'undefined' && tf) ? tf : '15m';
-    tasks.push(fetchSeries(market, activeIv, true));
-    if (activeIv !== '1m') tasks.push(fetchSeries(market, '1m', true));
-  }
-  Promise.all(tasks).then(() => { replayMissed(); renderAll(); });
+  Promise.all(keys.map(k => fetchSeries(k, '1m', true))).then(() => { replayMissed(); renderAll(); });
 }
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') resumeCatchUp(); });
 window.addEventListener('pageshow', resumeCatchUp);
