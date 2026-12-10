@@ -5216,20 +5216,20 @@ function runPureSmcBotScan(sym, livePx, execMode, rr) {
 
   const EA = {
     rangeN: 20,
-    bufferATR: 0.10,
+    bufferATR: 0.0,
     maxRangeATR: 0.0,
     windowK: 6,
-    cisdMinCandles: 2,
+    cisdMinCandles: 1,
     cisdMaxSeries: 8,
-    minBodyATR: 0.20,
+    minBodyATR: 0.15,
     atrPeriod: 14,
     useHTF: false,
     slStructBars: 10,
     slBufATR: 0.15,
-    maxSLATR: 3.0,
+    maxSLATR: 6.0,
   };
 
-  const needBars = EA.rangeN + EA.windowK + EA.cisdMaxSeries + EA.slStructBars + 5;
+  const needBars = EA.rangeN + 6;
   if (m1.length < needBars) {
     return {
       status: 'WAIT',
@@ -5293,16 +5293,17 @@ function runPureSmcBotScan(sym, livePx, execMode, rr) {
     const rs = r(s), rs1 = r(s + 1);
     if (bull && rs.c <= rs.o) return false;
     if (!bull && rs.c >= rs.o) return false;
-    let j = s + 1, cnt = 0;
-    while (j < g_n && cnt < EA.cisdMaxSeries) {
+    let j = s + 1, cnt = 0, oldestOpp = null;
+    while (j < g_n && (j - s) <= EA.cisdMaxSeries) {
       const rj = r(j);
       const opp = bull ? (rj.c < rj.o) : (rj.c > rj.o);
-      if (!opp) break;
-      cnt++;
-      j++;
+      const doji = (rj.c === rj.o);
+      if (opp) { cnt++; oldestOpp = rj; j++; continue; }
+      if (doji && cnt > 0) { j++; continue; }
+      break;
     }
-    if (cnt < EA.cisdMinCandles) return false;
-    const level = r(j - 1).o;
+    if (cnt < EA.cisdMinCandles || !oldestOpp) return false;
+    const level = oldestOpp.o;
     const hit = bull ? (rs.c > level && rs1.c <= level) : (rs.c < level && rs1.c >= level);
     return hit ? level : false;
   };
@@ -5453,6 +5454,9 @@ async function runBotCycle() {
 
   botBusy = true;
   try {
+    if (displayRows(sym, '1m').length < 26) {
+      await fetchSeries(sym, '1m', true).catch(() => {});
+    }
     const execMode = $('botExecMode') ? $('botExecMode').value : 'NOW';
     const rr = Number($('botRR') ? $('botRR').value : 2) || 2;
     const scan = runPureSmcBotScan(sym, livePx, execMode, rr);
