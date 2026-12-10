@@ -7829,13 +7829,15 @@ async function handleCandles(body, lang, res, isBot, email) {
     if (c && Date.now() - c.t < 12e4) data[tf] = c.rows;
   }));
 
-  try {
-    const snap = await fetchFallbackLiveSnapshot([symbol]);
-    if (Array.isArray(snap) && snap[0] && snap[0].bid > 0) {
-      const mid = snap[0].ask > 0 ? (snap[0].bid + snap[0].ask) / 2 : snap[0].bid;
-      if (Number.isFinite(mid) && mid > 0) price = mid;
-    }
-  } catch {}
+  if (!(price > 0)) {
+    try {
+      const snap = await fetchFallbackLiveSnapshot([symbol]);
+      if (Array.isArray(snap) && snap[0] && snap[0].bid > 0) {
+        const mid = snap[0].ask > 0 ? (snap[0].bid + snap[0].ask) / 2 : snap[0].bid;
+        if (Number.isFinite(mid) && mid > 0) price = mid;
+      }
+    } catch {}
+  }
   if (!(price > 0)) {
     for (const tf of ['m1', 'm5', 'm15', 'm30', 'h1', 'h4', 'd1']) {
       if (data[tf] && data[tf].length) { price = data[tf][data[tf].length - 1].c; break; }
