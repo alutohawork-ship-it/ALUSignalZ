@@ -1201,7 +1201,7 @@ const srcLabel = (k, iv) => `${k} · ${iv} · WIB · ${srcOf(k, iv)}`;
 const activeTrade = () => {
   const t = market === 'VISION' ? visionTrade : (trades.find(x => x.id === activeId && x.key === market && x.src !== 'bot') || null);
   if (t && !t.hits) t.hits = {};
-  if (t && t.status === 'CLOSED' && t.result === 'CANCEL') return null; // sinyal batal: kartu ditutup
+  if (t && t.status === 'CLOSED' && t.result === 'CANCEL' && window.__szExplicitViewId !== t.id) return null;
   return t;
 };
 const toMs = v => {
@@ -1957,7 +1957,7 @@ function tapTicker(k) {
 function viewTrade(id) {
   const t = trades.find(x => x.id === id);
   if (!t) return;
-  if (t.src === 'bot') {
+  if (t.src === 'bot' || String(t.id || '').startsWith('bot_')) {
     botActiveId = id;
     $('marketSelect').value = 'AUTOBOT';
     syncMarket();
@@ -1965,7 +1965,13 @@ function viewTrade(id) {
     drawBotChart();
     return;
   }
+  window.__szExplicitViewId = id;
+  if (t.style && $('tradingStyleSelect')) $('tradingStyleSelect').value = t.style;
   pickMarket(t.key, id);
+  const card = $('activeCard');
+  if (card && !card.classList.contains('hidden')) {
+    try { card.scrollIntoView({ behavior: 'smooth', block: 'nearest' }); } catch (_) {}
+  }
 }
 
 document.addEventListener('click', e => {
@@ -2536,7 +2542,8 @@ function clearHistoryTab(tab, scope) {
     : `Hapus history ${tabLabel} (${scopeLabel})? PnL Kalender dari tab ini juga otomatis dikurangi.`;
   if (!confirm(msg)) return;
 
-  const matchTab = t => tTab === 'all' ? true : (tTab === 'botz' ? t.src === 'bot' : t.src !== 'bot');
+  const isBotT = t => !!(t && (t.src === 'bot' || String(t.id || '').startsWith('bot_')));
+  const matchTab = t => tTab === 'all' ? true : (tTab === 'botz' ? isBotT(t) : !isBotT(t));
   const matchDay = t => {
     if (tScope !== 'today') return true;
     const ts = t.closedAt || t.createdAt || Date.now();
@@ -2584,6 +2591,21 @@ function clearHistoryTab(tab, scope) {
     for (const cid of Object.keys(cal)) { delete cal[cid]; calChanged = true; }
   }
   if (calChanged) calSave(cal);
+
+  if (tTab === 'signalz' || tTab === 'all') {
+    try {
+      const szRaw = JSON.parse(localStorage.getItem('sz_tracked_trades') || '[]');
+      if (Array.isArray(szRaw)) {
+        const kept = szRaw.filter(item => {
+          if (!item) return false;
+          if (tScope !== 'today') return false;
+          const ts = item.closedAt || item.createdAt || item.ts || Date.now();
+          return new Date(ts).toDateString() !== todayStr;
+        });
+        localStorage.setItem('sz_tracked_trades', JSON.stringify(kept));
+      }
+    } catch (_) {}
+  }
 
   saveTrades();
   renderAll();
@@ -2725,11 +2747,18 @@ function renderSignalZHistory() {
   setTxt('szSumRatio', st.ratio.toFixed(1) + '%');
   setTxt('szSumRatioSub', st.wins.length + 'W / ' + st.losses.length + 'L');
   setTxt('szRekapWinLoseBadge', st.wins.length + 'W / ' + st.losses.length + 'L');
-  if (!szList.length) {
+  const todayStr = new Date().toDateString();
+  const visibleSz = filter === 'all'
+    ? szList
+    : szList.filter(t => {
+        const ts = t.closedAt || t.createdAt || Date.now();
+        return new Date(ts).toDateString() === todayStr;
+      });
+  if (!visibleSz.length) {
     box.innerHTML = `<p class="text-center text-[10px] text-gray-500 py-3">${T('noHistory')}</p>`;
     return;
   }
-  box.innerHTML = renderTradeRowsHtml(szList);
+  box.innerHTML = renderTradeRowsHtml(visibleSz);
 }
 
 function renderHistory() {
@@ -5787,6 +5816,18 @@ mountAluSignalZLogo('#aluHeaderLogo', { showText: false, width: 42 });
       }
     }, 120);
   });
+  function hideBottomMarqueeTicker() {
+    document.querySelectorAll('div, section').forEach(el => {
+      if (el.id === 'aluDynamicTickerBar' || el.id === 'szHistoryPanel' || el.id === 'szActiveSignalsPanel') return;
+      if (el.closest('#aluDynamicTickerBar') || el.closest('#szHistoryPanel')) return;
+      const txt = el.textContent || '';
+      if (/RUNNING SIGNAL Z\s*[·•]\s*LIVE TICKER/i.test(txt) && txt.length < 600) {
+        el.style.display = 'none';
+      }
+    });
+  }
+  hideBottomMarqueeTicker();
+  setInterval(hideBottomMarqueeTicker, 900);
   if (document.body) {
     window.__aluLangObs.observe(document.body, { childList: true, subtree: true });
   }
