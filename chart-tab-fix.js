@@ -60,85 +60,257 @@
   window.__aluIsChartVipAllowed = isVipTrialAllowed;
 
   const DRAWING_TOOLS_CATALOG = [
-    // 1. Peralatan Tren
-    { id: 'trend', name: 'Garis Tren', cat: 'Peralatan Tren', icon: '╱' },
-    { id: 'ray', name: 'Sinar', cat: 'Peralatan Tren', icon: '↗' },
-    { id: 'infoline', name: 'Garis Info', cat: 'Peralatan Tren', icon: '📏' },
-    { id: 'extline', name: 'Garis Perpanjangan', cat: 'Peralatan Tren', icon: '⤢' },
-    { id: 'angle', name: 'Sudut Tren', cat: 'Peralatan Tren', icon: '∠' },
-    { id: 'hline', name: 'Garis Horizontal', cat: 'Peralatan Tren', icon: '―' },
-    { id: 'hray', name: 'Sinar Horizontal', cat: 'Peralatan Tren', icon: '↦' },
-    { id: 'vline', name: 'Garis Vertikal', cat: 'Peralatan Tren', icon: '│' },
-    { id: 'crossline', name: 'Garis Persilangan', cat: 'Peralatan Tren', icon: '┼' },
-    { id: 'channel', name: 'Kanal Paralel', cat: 'Peralatan Tren', icon: '⫽' },
-    { id: 'regchannel', name: 'Tren Regresi', cat: 'Peralatan Tren', icon: '▱' },
-    { id: 'flattop', name: 'Puncak/Dasar Datar', cat: 'Peralatan Tren', icon: '⏢' },
-    { id: 'disjoint', name: 'Kanal Disjoin', cat: 'Peralatan Tren', icon: '⦧' },
-    { id: 'pitchfork', name: 'Pitchfork', cat: 'Peralatan Tren', icon: 'Ψ' },
+    // 1. Peralatan (Utilities / Mode)
+    { id: 'cursor', name: 'Kursor', cat: 'Peralatan', isUtility: true },
+    { id: 'magnet', name: 'Magnet', cat: 'Peralatan', isUtility: true },
+    { id: 'stay_drawing', name: 'Tetap Mode Gambar', cat: 'Peralatan', isUtility: true },
+    { id: 'lock_all', name: 'Kunci Semua Gambar', cat: 'Peralatan', isUtility: true },
+    { id: 'hide_all', name: 'Sembunyikan Semua Gambar', cat: 'Peralatan', isUtility: true },
+    { id: 'clear_all', name: 'Hapus Semua Gambar', cat: 'Peralatan', isUtility: true },
 
-    // 2. Gann dan Fibonacci
-    { id: 'fib', name: 'Fib Retracement', cat: 'Gann dan Fibonacci', icon: '☰' },
-    { id: 'fibext', name: 'Fib Ekstensi Tren', cat: 'Gann dan Fibonacci', icon: '☵' },
-    { id: 'fibchannel', name: 'Fib Kanal', cat: 'Gann dan Fibonacci', icon: '⫻' },
-    { id: 'fibtz', name: 'Fib Zona Waktu', cat: 'Gann dan Fibonacci', icon: '⫼' },
-    { id: 'fibfan', name: 'Fib Kipas Kecepatan', cat: 'Gann dan Fibonacci', icon: '◺' },
-    { id: 'fibcircle', name: 'Fib Lingkaran', cat: 'Gann dan Fibonacci', icon: '◎' },
-    { id: 'fibarc', name: 'Fib Busur Kecepatan', cat: 'Gann dan Fibonacci', icon: '◠' },
-    { id: 'gannbox', name: 'Kotak Gann', cat: 'Gann dan Fibonacci', icon: '⊞' },
-    { id: 'gannfan', name: 'Kipas Gann', cat: 'Gann dan Fibonacci', icon: '◺' },
+    // 2. Peralatan Tren (17 tools - sesuai TradingView)
+    { id: 'trend', name: 'Garis Tren', cat: 'Peralatan Tren' },
+    { id: 'ray', name: 'Sinar', cat: 'Peralatan Tren' },
+    { id: 'infoline', name: 'Garis Info', cat: 'Peralatan Tren' },
+    { id: 'extline', name: 'Garis Perpanjangan', cat: 'Peralatan Tren' },
+    { id: 'angle', name: 'Sudut Tren', cat: 'Peralatan Tren' },
+    { id: 'hline', name: 'Garis Horizontal', cat: 'Peralatan Tren' },
+    { id: 'hray', name: 'Sinar Horizontal', cat: 'Peralatan Tren' },
+    { id: 'vline', name: 'Garis Vertikal', cat: 'Peralatan Tren' },
+    { id: 'crossline', name: 'Garis Persilangan', cat: 'Peralatan Tren' },
+    { id: 'channel', name: 'Kanal Paralel', cat: 'Peralatan Tren' },
+    { id: 'regchannel', name: 'Tren Regresi', cat: 'Peralatan Tren' },
+    { id: 'flattop', name: 'Puncak/Dasar Datar', cat: 'Peralatan Tren' },
+    { id: 'disjoint', name: 'Kanal Disjoin', cat: 'Peralatan Tren' },
+    { id: 'pitchfork', name: 'Pitchfork', cat: 'Peralatan Tren' },
+    { id: 'schiff_pitchfork', name: 'Schiff Pitchfork', cat: 'Peralatan Tren' },
+    { id: 'mod_schiff_pitchfork', name: 'Pitchfork Schiff Termodifikasi', cat: 'Peralatan Tren' },
+    { id: 'inside_pitchfork', name: 'Pitchfork Dalam', cat: 'Peralatan Tren' },
 
-    // 3. Motif
-    { id: 'xabcd', name: 'Motif XABCD', cat: 'Motif', icon: '⋈' },
-    { id: 'cypher', name: 'Motif Cypher', cat: 'Motif', icon: '⧓' },
-    { id: 'hns', name: 'Head dan Shoulder', cat: 'Motif', icon: '⛰' },
-    { id: 'abcd', name: 'Motif ABCD', cat: 'Motif', icon: '⧖' },
-    { id: 'triangle_pat', name: 'Motif Segitiga', cat: 'Motif', icon: '▷' },
-    { id: 'elliott15', name: 'Elliott Impulse (1-5)', cat: 'Motif', icon: '📈' },
-    { id: 'elliottabc', name: 'Elliott Koreksi (A-B-C)', cat: 'Motif', icon: '📉' },
-    { id: 'cyclical', name: 'Garis Siklus', cat: 'Motif', icon: '⫼' },
-    { id: 'sineline', name: 'Garis Sinus', cat: 'Motif', icon: '∿' },
+    // 3. Gann dan Fibonacci (15 tools - sesuai TradingView)
+    { id: 'fib', name: 'Fib Retracement', cat: 'Gann dan Fibonacci' },
+    { id: 'fibext', name: 'Fib Ekstensi Berbasis Tren', cat: 'Gann dan Fibonacci' },
+    { id: 'fibchannel', name: 'Fib Kanal', cat: 'Gann dan Fibonacci' },
+    { id: 'fibtz', name: 'Fib Zona Waktu', cat: 'Gann dan Fibonacci' },
+    { id: 'fibfan', name: 'Fib Kipas Resisten Kecepatan', cat: 'Gann dan Fibonacci' },
+    { id: 'fibtrendtime', name: 'Fib Waktu Berbasis Tren', cat: 'Gann dan Fibonacci' },
+    { id: 'fibcircle', name: 'Fib Lingkaran', cat: 'Gann dan Fibonacci' },
+    { id: 'fibspiral', name: 'Fib spiral', cat: 'Gann dan Fibonacci' },
+    { id: 'fibarc', name: 'Fib Busur Resisten Kecepatan', cat: 'Gann dan Fibonacci' },
+    { id: 'fibwedge', name: 'Fib Baji', cat: 'Gann dan Fibonacci' },
+    { id: 'pitchfan', name: 'Pitchfan', cat: 'Gann dan Fibonacci' },
+    { id: 'gannbox', name: 'Kotak Gann', cat: 'Gann dan Fibonacci' },
+    { id: 'gannbox_fixed', name: 'Kotak Gann Paten', cat: 'Gann dan Fibonacci' },
+    { id: 'gannsquare', name: 'Persegi Gann', cat: 'Gann dan Fibonacci' },
+    { id: 'gannfan', name: 'Kipas Gann', cat: 'Gann dan Fibonacci' },
 
-    // 4. Proyeksi dan Pengukuran
-    { id: 'long', name: 'Posisi Pembelian (Buy)', cat: 'Proyeksi dan pengukuran', icon: '▲' },
-    { id: 'short', name: 'Posisi Penjualan (Sell)', cat: 'Proyeksi dan pengukuran', icon: '▼' },
-    { id: 'forecast', name: 'Prediksi Posisi', cat: 'Proyeksi dan pengukuran', icon: '🎯' },
-    { id: 'vp', name: 'Profil Volume (FRVP)', cat: 'Proyeksi dan pengukuran', icon: '▤' },
-    { id: 'pricerange', name: 'Rentang Harga', cat: 'Proyeksi dan pengukuran', icon: '↕' },
-    { id: 'daterange', name: 'Rentang Tanggal', cat: 'Proyeksi dan pengukuran', icon: '↔' },
-    { id: 'datepricerange', name: 'Rentang Tanggal & Harga', cat: 'Proyeksi dan pengukuran', icon: '⊞' },
+    // 4. Motif (14 tools - sesuai TradingView)
+    { id: 'xabcd', name: 'Motif XABCD', cat: 'Motif' },
+    { id: 'cypher', name: 'Motif Cypher', cat: 'Motif' },
+    { id: 'hns', name: 'Head dan Shoulder', cat: 'Motif' },
+    { id: 'abcd', name: 'Motif ABCD', cat: 'Motif' },
+    { id: 'triangle_pat', name: 'Motif Segitiga', cat: 'Motif' },
+    { id: 'threedrives', name: 'Three Drives Pattern', cat: 'Motif' },
+    { id: 'elliott15', name: 'Gelombang Impulse Elliott (1·2·3·4·5)', cat: 'Motif' },
+    { id: 'elliottabc', name: 'Gelombang Koreksi Elliott (A·B·C)', cat: 'Motif' },
+    { id: 'elliottabcde', name: 'Gelombang Segitiga Elliott (A·B·C·D·E)', cat: 'Motif' },
+    { id: 'elliottwxy', name: 'Gelombang Kombo Dobel Elliott (W·X·Y)', cat: 'Motif' },
+    { id: 'elliottwxyxz', name: 'Gelombang Kombo Tripel Elliott (W·X·Y·X·Z)', cat: 'Motif' },
+    { id: 'cyclical', name: 'Garis Siklus', cat: 'Motif' },
+    { id: 'timecycles', name: 'Siklus Waktu', cat: 'Motif' },
+    { id: 'sineline', name: 'Garis Sinus', cat: 'Motif' },
 
-    // 5. Bentuk-bentuk Geometris
-    { id: 'brush', name: 'Kuas', cat: 'Bentuk-bentuk geometris', icon: '🖌' },
-    { id: 'highlighter', name: 'Penanda', cat: 'Bentuk-bentuk geometris', icon: '🖍' },
-    { id: 'arrow', name: 'Panah', cat: 'Bentuk-bentuk geometris', icon: '➔' },
-    { id: 'arrowup', name: 'Tanda Panah Atas', cat: 'Bentuk-bentuk geometris', icon: '⬆' },
-    { id: 'arrowdown', name: 'Tanda Panah Bawah', cat: 'Bentuk-bentuk geometris', icon: '⬇' },
-    { id: 'box', name: 'Persegi / Zona', cat: 'Bentuk-bentuk geometris', icon: '▭' },
-    { id: 'circle', name: 'Lingkaran', cat: 'Bentuk-bentuk geometris', icon: '○' },
-    { id: 'ellipse', name: 'Elips', cat: 'Bentuk-bentuk geometris', icon: '⬭' },
-    { id: 'triangle', name: 'Segitiga', cat: 'Bentuk-bentuk geometris', icon: '△' },
-    { id: 'arc', name: 'Busur', cat: 'Bentuk-bentuk geometris', icon: '◜' },
+    // 5. Proyeksi dan pengukuran (12 tools - sesuai TradingView)
+    { id: 'long', name: 'Posisi Pembelian', cat: 'Proyeksi dan pengukuran' },
+    { id: 'short', name: 'Posisi Penjualan', cat: 'Proyeksi dan pengukuran' },
+    { id: 'forecast', name: 'Prediksi Posisi', cat: 'Proyeksi dan pengukuran' },
+    { id: 'barpattern', name: 'Motif Bar', cat: 'Proyeksi dan pengukuran' },
+    { id: 'ghostfeed', name: 'Ghost Feed', cat: 'Proyeksi dan pengukuran' },
+    { id: 'sector', name: 'Sektor', cat: 'Proyeksi dan pengukuran' },
+    { id: 'anchored_vwap', name: 'VWAP Terjangkar', cat: 'Proyeksi dan pengukuran' },
+    { id: 'vp', name: 'Profil Volume Rentang Tetap', cat: 'Proyeksi dan pengukuran' },
+    { id: 'anchored_vp', name: 'Profil Volume Terjangkar', cat: 'Proyeksi dan pengukuran' },
+    { id: 'pricerange', name: 'Rentang Harga', cat: 'Proyeksi dan pengukuran' },
+    { id: 'daterange', name: 'Rentang tanggal', cat: 'Proyeksi dan pengukuran' },
+    { id: 'datepricerange', name: 'Rentang Tanggal dan Harga', cat: 'Proyeksi dan pengukuran' },
 
-    // 6. Anotasi
-    { id: 'text', name: 'Teks', cat: 'Anotasi', icon: 'T' },
-    { id: 'note', name: 'Catatan', cat: 'Anotasi', icon: '📝' },
-    { id: 'pricenote', name: 'Catatan Harga', cat: 'Anotasi', icon: '💲' },
-    { id: 'callout', name: 'Label Harga', cat: 'Anotasi', icon: '🏷' },
-    { id: 'pin', name: 'Pin', cat: 'Anotasi', icon: '📍' },
-    { id: 'flag', name: 'Tanda Bendera', cat: 'Anotasi', icon: '⚑' },
+    // 6. Bentuk-bentuk geometris (16 tools - sesuai TradingView)
+    { id: 'brush', name: 'Kuas', cat: 'Bentuk-bentuk geometris' },
+    { id: 'highlighter', name: 'Penanda', cat: 'Bentuk-bentuk geometris' },
+    { id: 'arrowmarker', name: 'Penanda Panah', cat: 'Bentuk-bentuk geometris' },
+    { id: 'arrow', name: 'Panah', cat: 'Bentuk-bentuk geometris' },
+    { id: 'arrowup', name: 'Tanda panah ke atas', cat: 'Bentuk-bentuk geometris' },
+    { id: 'arrowdown', name: 'Tanda panah ke bawah', cat: 'Bentuk-bentuk geometris' },
+    { id: 'box', name: 'Persegi', cat: 'Bentuk-bentuk geometris' },
+    { id: 'rotrect', name: 'Persegi Terputar', cat: 'Bentuk-bentuk geometris' },
+    { id: 'path', name: 'Jalur', cat: 'Bentuk-bentuk geometris' },
+    { id: 'circle', name: 'Lingkaran', cat: 'Bentuk-bentuk geometris' },
+    { id: 'ellipse', name: 'Elips', cat: 'Bentuk-bentuk geometris' },
+    { id: 'polyline', name: 'Polyline', cat: 'Bentuk-bentuk geometris' },
+    { id: 'triangle', name: 'Segitiga', cat: 'Bentuk-bentuk geometris' },
+    { id: 'arc', name: 'Busur', cat: 'Bentuk-bentuk geometris' },
+    { id: 'curve', name: 'Kurva', cat: 'Bentuk-bentuk geometris' },
+    { id: 'doublecurve', name: 'Kurva Ganda', cat: 'Bentuk-bentuk geometris' },
+
+    // 7. Anotasi (14 tools - sesuai TradingView)
+    { id: 'text', name: 'Teks', cat: 'Anotasi' },
+    { id: 'anchored_text', name: 'Teks Terjangkar', cat: 'Anotasi' },
+    { id: 'note', name: 'Catatan', cat: 'Anotasi' },
+    { id: 'pricenote', name: 'Catatan Harga', cat: 'Anotasi' },
+    { id: 'pin', name: 'Pin', cat: 'Anotasi' },
+    { id: 'table_anno', name: 'Tabel', cat: 'Anotasi' },
+    { id: 'label_anno', name: 'Label', cat: 'Anotasi' },
+    { id: 'comment_anno', name: 'Komentar', cat: 'Anotasi' },
+    { id: 'callout', name: 'Label Harga', cat: 'Anotasi' },
+    { id: 'signpost', name: 'Signpost', cat: 'Anotasi' },
+    { id: 'flag', name: 'Tanda Bendera', cat: 'Anotasi' },
+    { id: 'image_anno', name: 'Gambar', cat: 'Anotasi' },
+    { id: 'post_anno', name: 'Post', cat: 'Anotasi' },
+    { id: 'idea_anno', name: 'Ide', cat: 'Anotasi' },
+
+    // 8. Visual (3 tools - sesuai TradingView)
+    { id: 'emoji', name: 'Emoji', cat: 'Visual' },
+    { id: 'sticker', name: 'Stiker', cat: 'Visual' },
+    { id: 'icon_stamp', name: 'Ikon', cat: 'Visual' },
   ];
 
   const TOOL_CATEGORIES = [
     'Favorit',
+    'Peralatan',
     'Peralatan Tren',
     'Gann dan Fibonacci',
     'Motif',
     'Proyeksi dan pengukuran',
     'Bentuk-bentuk geometris',
     'Anotasi',
+    'Visual',
   ];
 
-  const DEFAULT_FAV_TOOLS = ['trend', 'hline', 'hray', 'fib', 'long', 'short', 'box'];
+  const DEFAULT_FAV_TOOLS = ['trend', 'hline', 'hray', 'fib', 'long', 'short', 'box', 'path', 'callout'];
+
+  const VISUAL_PRESETS = {
+    emoji: ['🚀', '🔥', '💎', '🎯', '✅', '⚠️', '🛑', '💰', '📈', '📉', '👀', '⚡'],
+    sticker: ['BUY ZONE', 'SELL ZONE', 'BOS', 'CHoCH', 'FVG', 'OB', 'LIQ', 'TP HIT', 'SL', 'WAIT'],
+    icon_stamp: ['★', '♥', '▲', '▼', '◆', '●', '⚑', '✓', '✕', '⚡', '⊕', '⊗'],
+  };
+
+  function getTvToolSvg(id, size = 24) {
+    const s = (body) => `<svg width="${size}" height="${size}" viewBox="0 0 28 28" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">${body}</svg>`;
+    const map = {
+      cursor: s('<path d="M14 4v20M4 14h20"/><circle cx="14" cy="14" r="2.2" fill="currentColor" stroke="none"/>'),
+      magnet: s('<path d="M8 6v8a6 6 0 0 0 12 0V6"/><path d="M8 10h3M17 10h3M8 6h3v4H8zM17 6h3v4h-3z"/>'),
+      stay_drawing: s('<path d="M16 4l4 4-9.5 9.5H6.5v-4L16 4z"/><path d="M13.5 6.5l4 4"/><rect x="17" y="17" width="7" height="6" rx="1.2"/><path d="M18.8 17v-1.8a1.7 1.7 0 0 1 3.4 0V17"/>'),
+      lock_all: s('<rect x="7" y="12" width="14" height="10" rx="2"/><path d="M10 12V8.5a4 4 0 0 1 8 0V12"/><circle cx="14" cy="17" r="1.2" fill="currentColor"/>'),
+      hide_all: s('<path d="M3.5 14s4-6.5 10.5-6.5S24.5 14 24.5 14s-4 6.5-10.5 6.5S3.5 14 3.5 14z"/><circle cx="14" cy="14" r="2.6"/><path d="M5 23L23 5"/>'),
+      clear_all: s('<path d="M6 8h16M10 8V5.5h8V8M8 8l1 14h10l1-14M12 12v6M16 12v6"/>'),
+
+      // Peralatan Tren
+      trend: s('<line x1="7" y1="21" x2="21" y2="7"/><circle cx="7" cy="21" r="2" fill="#1e1e1e"/><circle cx="21" cy="7" r="2" fill="#1e1e1e"/>'),
+      ray: s('<line x1="6" y1="22" x2="23" y2="5"/><circle cx="7" cy="21" r="2" fill="#1e1e1e"/><circle cx="15" cy="13" r="2" fill="#1e1e1e"/>'),
+      infoline: s('<line x1="7" y1="20" x2="18" y2="9"/><circle cx="7" cy="20" r="2" fill="#1e1e1e"/><circle cx="18" cy="9" r="2" fill="#1e1e1e"/><rect x="15" y="16" width="7.5" height="5" rx="1.2"/>'),
+      extline: s('<line x1="5" y1="23" x2="23" y2="5"/><circle cx="10" cy="18" r="2" fill="#1e1e1e"/><circle cx="18" cy="10" r="2" fill="#1e1e1e"/>'),
+      angle: s('<polyline points="22,20 7,20 19,8"/><path d="M13 20a6 6 0 0 0-1.8-4.2"/><circle cx="7" cy="20" r="1.8" fill="#1e1e1e"/><circle cx="19" cy="8" r="1.8" fill="#1e1e1e"/>'),
+      hline: s('<line x1="4" y1="14" x2="24" y2="14"/><circle cx="14" cy="14" r="2.2" fill="#1e1e1e"/>'),
+      hray: s('<line x1="7" y1="14" x2="24" y2="14"/><circle cx="7" cy="14" r="2.2" fill="#1e1e1e"/>'),
+      vline: s('<line x1="14" y1="4" x2="14" y2="24"/><circle cx="14" cy="14" r="2.2" fill="#1e1e1e"/>'),
+      crossline: s('<line x1="4" y1="14" x2="24" y2="14"/><line x1="14" y1="4" x2="14" y2="24"/><circle cx="14" cy="14" r="2" fill="#1e1e1e"/>'),
+      channel: s('<line x1="6" y1="18" x2="18" y2="6"/><line x1="10" y1="22" x2="22" y2="10"/><circle cx="6" cy="18" r="1.8" fill="#1e1e1e"/><circle cx="18" cy="6" r="1.8" fill="#1e1e1e"/><circle cx="14" cy="18" r="1.8" fill="#1e1e1e"/>'),
+      regchannel: s('<path d="M6 12l16-6v10L6 22z"/><line x1="6" y1="17" x2="22" y2="11" stroke-dasharray="2 2"/>'),
+      flattop: s('<line x1="6" y1="11" x2="21" y2="7"/><line x1="6" y1="20" x2="21" y2="20"/><circle cx="6" cy="11" r="1.7" fill="#1e1e1e"/><circle cx="21" cy="7" r="1.7" fill="#1e1e1e"/><circle cx="6" cy="20" r="1.7" fill="#1e1e1e"/><circle cx="21" cy="20" r="1.7" fill="#1e1e1e"/>'),
+      disjoint: s('<line x1="6" y1="12" x2="21" y2="7"/><line x1="6" y1="17" x2="21" y2="22"/><circle cx="6" cy="12" r="1.7" fill="#1e1e1e"/><circle cx="21" cy="7" r="1.7" fill="#1e1e1e"/><circle cx="6" cy="17" r="1.7" fill="#1e1e1e"/><circle cx="21" cy="22" r="1.7" fill="#1e1e1e"/>'),
+      pitchfork: s('<line x1="5" y1="22" x2="21" y2="6"/><line x1="8" y1="13" x2="17" y2="4"/><line x1="14" y1="19" x2="23" y2="10"/><line x1="8" y1="13" x2="14" y2="19"/><circle cx="5" cy="22" r="1.6" fill="#1e1e1e"/><circle cx="8" cy="13" r="1.6" fill="#1e1e1e"/><circle cx="14" cy="19" r="1.6" fill="#1e1e1e"/>'),
+      schiff_pitchfork: s('<line x1="6" y1="21" x2="21" y2="6"/><line x1="9" y1="12" x2="18" y2="4"/><line x1="14" y1="19" x2="23" y2="11"/><line x1="9" y1="12" x2="14" y2="19"/><circle cx="6" cy="21" r="1.6" fill="#1e1e1e"/><circle cx="11" cy="15" r="1.6" fill="#1e1e1e"/>'),
+      mod_schiff_pitchfork: s('<line x1="6" y1="22" x2="20" y2="5"/><line x1="8" y1="14" x2="16" y2="4"/><line x1="14" y1="20" x2="22" y2="10"/><line x1="8" y1="14" x2="14" y2="20"/><circle cx="6" cy="22" r="1.6" fill="#1e1e1e"/><circle cx="12" cy="16" r="1.6" fill="#1e1e1e"/>'),
+      inside_pitchfork: s('<line x1="6" y1="21" x2="12" y2="6"/><line x1="10" y1="21" x2="16" y2="6"/><line x1="14" y1="21" x2="20" y2="6"/><line x1="6" y1="21" x2="18" y2="15"/><circle cx="6" cy="21" r="1.6" fill="#1e1e1e"/><circle cx="18" cy="15" r="1.6" fill="#1e1e1e"/>'),
+
+      // Gann dan Fibonacci
+      fib: s('<line x1="5" y1="8" x2="23" y2="8"/><line x1="5" y1="12.5" x2="23" y2="12.5"/><line x1="5" y1="17" x2="23" y2="17"/><line x1="5" y1="21.5" x2="23" y2="21.5"/><circle cx="7" cy="8" r="1.7" fill="#1e1e1e"/><circle cx="7" cy="21.5" r="1.7" fill="#1e1e1e"/>'),
+      fibext: s('<polyline points="6,11 14,6 10,13"/><line x1="6" y1="14" x2="22" y2="14"/><line x1="6" y1="18" x2="22" y2="18"/><line x1="6" y1="22" x2="22" y2="22"/><circle cx="6" cy="11" r="1.5" fill="#1e1e1e"/><circle cx="14" cy="6" r="1.5" fill="#1e1e1e"/>'),
+      fibchannel: s('<line x1="6" y1="15" x2="22" y2="6"/><line x1="6" y1="19" x2="22" y2="10"/><line x1="6" y1="23" x2="22" y2="14"/><circle cx="6" cy="15" r="1.6" fill="#1e1e1e"/><circle cx="22" cy="6" r="1.6" fill="#1e1e1e"/>'),
+      fibtz: s('<line x1="7" y1="5" x2="7" y2="23"/><line x1="12" y1="5" x2="12" y2="23"/><line x1="16" y1="5" x2="16" y2="23"/><line x1="21" y1="5" x2="21" y2="23"/><circle cx="7" cy="11" r="1.7" fill="#1e1e1e"/><circle cx="16" cy="17" r="1.7" fill="#1e1e1e"/>'),
+      fibfan: s('<line x1="6" y1="22" x2="22" y2="22"/><line x1="6" y1="22" x2="6" y2="6"/><line x1="6" y1="22" x2="22" y2="6"/><line x1="6" y1="22" x2="22" y2="12"/><line x1="6" y1="22" x2="13" y2="6"/>'),
+      fibtrendtime: s('<polyline points="6,10 10,20 14,15"/><line x1="14" y1="6" x2="14" y2="22"/><line x1="18" y1="6" x2="18" y2="22"/><line x1="22" y1="6" x2="22" y2="22"/>'),
+      fibcircle: s('<circle cx="14" cy="14" r="9"/><circle cx="14" cy="14" r="5.5"/><circle cx="14" cy="14" r="2.3"/><circle cx="19" cy="9" r="1.5" fill="#1e1e1e"/>'),
+      fibspiral: s('<path d="M14 14a2 2 0 1 1 2 2 4 4 0 1 1-4-4 6.5 6.5 0 1 1 6.5 6.5"/><circle cx="20" cy="8" r="1.6" fill="#1e1e1e"/>'),
+      fibarc: s('<path d="M6 9a8 8 0 0 0 16 0"/><path d="M9 9a5 5 0 0 0 10 0"/><path d="M11.5 9a2.5 2.5 0 0 0 5 0"/>'),
+      fibwedge: s('<polyline points="7,6 7,21 22,21"/><path d="M7 10a11 11 0 0 1 11 11"/><path d="M7 14a7 7 0 0 1 7 7"/><circle cx="7" cy="6" r="1.6" fill="#1e1e1e"/><circle cx="22" cy="21" r="1.6" fill="#1e1e1e"/>'),
+      pitchfan: s('<line x1="6" y1="22" x2="22" y2="6"/><line x1="6" y1="22" x2="16" y2="6"/><line x1="6" y1="22" x2="22" y2="13"/><line x1="6" y1="22" x2="22" y2="18"/>'),
+      gannbox: s('<rect x="6" y="6" width="16" height="16"/><line x1="11.3" y1="6" x2="11.3" y2="22"/><line x1="16.6" y1="6" x2="16.6" y2="22"/><line x1="6" y1="11.3" x2="22" y2="11.3"/><line x1="6" y1="16.6" x2="22" y2="16.6"/>'),
+      gannbox_fixed: s('<rect x="6" y="6" width="16" height="16"/><line x1="6" y1="22" x2="22" y2="6"/><line x1="6" y1="6" x2="22" y2="22"/><line x1="6" y1="14" x2="22" y2="14"/><line x1="14" y1="6" x2="14" y2="22"/>'),
+      gannsquare: s('<rect x="6" y="6" width="16" height="16"/><line x1="6" y1="22" x2="22" y2="6"/><line x1="6" y1="22" x2="16" y2="6"/><line x1="6" y1="22" x2="22" y2="12"/><path d="M6 12a10 10 0 0 1 10 10"/>'),
+      gannfan: s('<line x1="6" y1="21" x2="22" y2="21"/><line x1="6" y1="21" x2="22" y2="15"/><line x1="6" y1="21" x2="22" y2="8"/><line x1="6" y1="21" x2="16" y2="6"/><line x1="6" y1="21" x2="10" y2="6"/>'),
+
+      // Motif
+      xabcd: s('<polyline points="5,20 9,9 14,16 19,8 23,18"/><line x1="5" y1="20" x2="14" y2="16" stroke-dasharray="2 2"/><line x1="9" y1="9" x2="19" y2="8" stroke-dasharray="2 2"/><circle cx="5" cy="20" r="1.5" fill="#1e1e1e"/><circle cx="9" cy="9" r="1.5" fill="#1e1e1e"/><circle cx="14" cy="16" r="1.5" fill="#1e1e1e"/><circle cx="19" cy="8" r="1.5" fill="#1e1e1e"/><circle cx="23" cy="18" r="1.5" fill="#1e1e1e"/>'),
+      cypher: s('<polyline points="5,20 9,9 14,16 19,8 23,18"/><circle cx="9" cy="9" r="1.5" fill="#1e1e1e"/><circle cx="19" cy="8" r="1.5" fill="#1e1e1e"/><text x="12" y="24" font-size="7" fill="currentColor" stroke="none" font-weight="700">C</text>'),
+      hns: s('<polyline points="4,19 8,12 11,17 14,7 17,17 20,12 24,19"/><line x1="6" y1="17" x2="22" y2="17" stroke-dasharray="2 2"/>'),
+      abcd: s('<polyline points="6,20 9,9 17,19 22,8"/><line x1="6" y1="20" x2="17" y2="19" stroke-dasharray="2 2"/><line x1="9" y1="9" x2="22" y2="8" stroke-dasharray="2 2"/>'),
+      triangle_pat: s('<polyline points="7,7 7,21 22,14 7,7"/><polyline points="7,19 14,11 17,16 21,14"/>'),
+      threedrives: s('<polyline points="5,18 9,9 13,17 17,8 20,16 23,7"/>'),
+      elliott15: s('<polyline points="5,20 9,14 13,18 18,12 22,16"/><text x="7" y="10" font-size="7" fill="currentColor" stroke="none" font-weight="700">1</text><text x="19" y="10" font-size="7" fill="currentColor" stroke="none" font-weight="700">5</text>'),
+      elliottabc: s('<polyline points="6,20 11,13 16,18 22,12"/><text x="9" y="10" font-size="7" fill="currentColor" stroke="none" font-weight="700">A</text><text x="19" y="10" font-size="7" fill="currentColor" stroke="none" font-weight="700">C</text>'),
+      elliottabcde: s('<polyline points="5,20 9,13 13,18 17,13 21,17 24,13"/><text x="8" y="10" font-size="7" fill="currentColor" stroke="none" font-weight="700">A</text><text x="20" y="10" font-size="7" fill="currentColor" stroke="none" font-weight="700">E</text>'),
+      elliottwxy: s('<polyline points="5,19 10,13 14,18 19,13 23,17"/><text x="7" y="10" font-size="7" fill="currentColor" stroke="none" font-weight="700">W</text><text x="19" y="10" font-size="7" fill="currentColor" stroke="none" font-weight="700">Y</text>'),
+      elliottwxyxz: s('<polyline points="4,19 9,13 13,18 18,13 23,17"/><text x="6" y="10" font-size="7" fill="currentColor" stroke="none" font-weight="700">W</text><text x="19" y="10" font-size="7" fill="currentColor" stroke="none" font-weight="700">Z</text>'),
+      cyclical: s('<line x1="6" y1="6" x2="6" y2="22"/><line x1="11.3" y1="6" x2="11.3" y2="22"/><line x1="16.6" y1="6" x2="16.6" y2="22"/><line x1="22" y1="6" x2="22" y2="22"/><circle cx="6" cy="14" r="1.6" fill="#1e1e1e"/><circle cx="11.3" cy="14" r="1.6" fill="#1e1e1e"/>'),
+      timecycles: s('<path d="M6 19a4 4 0 0 1 8 0M14 19a4 4 0 0 1 8 0"/><circle cx="10" cy="19" r="1.5" fill="#1e1e1e"/><circle cx="18" cy="19" r="1.5" fill="#1e1e1e"/>'),
+      sineline: s('<path d="M5 14c3-7 6-7 9 0s6 7 9 0"/><circle cx="6" cy="11" r="1.5" fill="#1e1e1e"/><circle cx="20" cy="17" r="1.5" fill="#1e1e1e"/>'),
+
+      // Proyeksi dan pengukuran
+      long: s('<line x1="5" y1="8" x2="23" y2="8"/><line x1="5" y1="14" x2="23" y2="14"/><line x1="5" y1="20" x2="23" y2="20"/><text x="12" y="12.5" font-size="6.5" fill="currentColor" stroke="none" font-weight="700">L</text>'),
+      short: s('<line x1="5" y1="8" x2="23" y2="8"/><line x1="5" y1="14" x2="23" y2="14"/><line x1="5" y1="20" x2="23" y2="20"/><text x="12" y="18.5" font-size="6.5" fill="currentColor" stroke="none" font-weight="700">S</text>'),
+      forecast: s('<rect x="6" y="10" width="3" height="8"/><rect x="12" y="7" width="3" height="9"/><line x1="19" y1="6" x2="19" y2="16"/><polyline points="16.5,13.5 19,16 21.5,13.5"/>'),
+      barpattern: s('<rect x="6" y="10" width="3" height="8"/><rect x="11" y="7" width="3" height="9"/><rect x="16" y="11" width="3" height="7"/><rect x="21" y="8" width="3" height="8"/>'),
+      ghostfeed: s('<rect x="7" y="13" width="2.5" height="6"/><rect x="12" y="9" width="2.5" height="7"/><rect x="17" y="11" width="2.5" height="6"/><line x1="8" y1="10" x2="8" y2="21"/>'),
+      sector: s('<polyline points="7,7 7,21 21,21"/><path d="M7 7a14 14 0 0 1 14 14"/><circle cx="7" cy="7" r="1.6" fill="#1e1e1e"/><circle cx="21" cy="21" r="1.6" fill="#1e1e1e"/><circle cx="7" cy="21" r="1.6" fill="#1e1e1e"/>'),
+      anchored_vwap: s('<rect x="7" y="12" width="3" height="7"/><rect x="12" y="9" width="3" height="8"/><rect x="17" y="11" width="3" height="7"/><line x1="5" y1="20" x2="23" y2="8"/>'),
+      vp: s('<line x1="7" y1="6" x2="7" y2="22"/><line x1="20" y1="6" x2="20" y2="22"/><rect x="7" y="8" width="8" height="3"/><rect x="7" y="13" width="5" height="3"/><rect x="7" y="18" width="9" height="3"/>'),
+      anchored_vp: s('<line x1="20" y1="6" x2="20" y2="22"/><rect x="12" y="9" width="8" height="3"/><rect x="8" y="13" width="12" height="3"/><rect x="14" y="17" width="6" height="3"/>'),
+      pricerange: s('<line x1="6" y1="7" x2="22" y2="7"/><line x1="6" y1="21" x2="22" y2="21"/><line x1="14" y1="9" x2="14" y2="21"/><polyline points="11,12 14,9 17,12"/>'),
+      daterange: s('<line x1="7" y1="6" x2="7" y2="22"/><line x1="21" y1="6" x2="21" y2="22"/><line x1="7" y1="14" x2="19" y2="14"/><polyline points="16,11 19,14 16,17"/>'),
+      datepricerange: s('<rect x="7" y="7" width="14" height="14"/><line x1="14" y1="9" x2="14" y2="19"/><line x1="9" y1="14" x2="19" y2="14"/>'),
+
+      // Bentuk-bentuk geometris
+      brush: s('<path d="M17 5l4 4-9 9-4 1 1-4 8-10z"/><path d="M6 22c3-2 6 1 9-1 2-1.2 4-1 6 0"/>'),
+      highlighter: s('<path d="M16 5l5 5-8 8-5-5 8-8z"/><path d="M7 18l-2 4h6l2-2"/>'),
+      arrowmarker: s('<path d="M7 21L21 7"/><polyline points="13,7 21,7 21,15"/>'),
+      arrow: s('<line x1="7" y1="21" x2="20" y2="8"/><polyline points="14,8 20,8 20,14"/><circle cx="7" cy="21" r="1.6" fill="#1e1e1e"/>'),
+      arrowup: s('<path d="M14 6l7 7h-4.5v8h-5v-8H7l7-7z"/>'),
+      arrowdown: s('<path d="M14 22l7-7h-4.5V7h-5v8H7l7 7z"/>'),
+      box: s('<rect x="7" y="7" width="14" height="14"/><circle cx="7" cy="7" r="1.6" fill="#1e1e1e"/><circle cx="21" cy="7" r="1.6" fill="#1e1e1e"/><circle cx="7" cy="21" r="1.6" fill="#1e1e1e"/><circle cx="21" cy="21" r="1.6" fill="#1e1e1e"/>'),
+      rotrect: s('<polygon points="14,5 23,14 14,23 5,14"/><circle cx="14" cy="5" r="1.5" fill="#1e1e1e"/><circle cx="23" cy="14" r="1.5" fill="#1e1e1e"/>'),
+      path: s('<polyline points="5,18 10,12 15,17 22,10"/><polyline points="17,10 22,10 22,15"/><circle cx="5" cy="18" r="1.5" fill="#1e1e1e"/><circle cx="10" cy="12" r="1.5" fill="#1e1e1e"/><circle cx="15" cy="17" r="1.5" fill="#1e1e1e"/>'),
+      circle: s('<circle cx="14" cy="14" r="7.5"/><circle cx="14" cy="14" r="1.4" fill="currentColor"/><circle cx="21.5" cy="14" r="1.5" fill="#1e1e1e"/>'),
+      ellipse: s('<ellipse cx="14" cy="14" rx="9" ry="5.8"/><circle cx="14" cy="8.2" r="1.4" fill="#1e1e1e"/><circle cx="14" cy="19.8" r="1.4" fill="#1e1e1e"/>'),
+      polyline: s('<polyline points="8,20 8,10 17,7 20,14 13,16 14,21"/><circle cx="8" cy="20" r="1.5" fill="#1e1e1e"/><circle cx="8" cy="10" r="1.5" fill="#1e1e1e"/><circle cx="17" cy="7" r="1.5" fill="#1e1e1e"/>'),
+      triangle: s('<polygon points="8,7 8,21 22,21"/><circle cx="8" cy="7" r="1.5" fill="#1e1e1e"/><circle cx="8" cy="21" r="1.5" fill="#1e1e1e"/><circle cx="22" cy="21" r="1.5" fill="#1e1e1e"/>'),
+      arc: s('<path d="M7 20c8-2 12-7 13-13"/><line x1="7" y1="20" x2="20" y2="7"/><circle cx="7" cy="20" r="1.5" fill="#1e1e1e"/><circle cx="20" cy="7" r="1.5" fill="#1e1e1e"/>'),
+      curve: s('<path d="M7 21c1-9 6-13 14-14"/><circle cx="7" cy="21" r="1.5" fill="#1e1e1e"/><circle cx="21" cy="7" r="1.5" fill="#1e1e1e"/>'),
+      doublecurve: s('<path d="M7 21c7 0 1-14 14-14"/><circle cx="7" cy="21" r="1.5" fill="#1e1e1e"/><circle cx="21" cy="7" r="1.5" fill="#1e1e1e"/>'),
+
+      // Anotasi
+      text: s('<path d="M8 7h12M14 7v14M11 21h6"/>'),
+      anchored_text: s('<path d="M7 7h10M12 7v13"/><path d="M21 15v5M18 18c0 2 6 2 6 0"/>'),
+      note: s('<rect x="7" y="6" width="14" height="10" rx="1.5"/><path d="M11 9h6M14 9v5M14 16v4"/><circle cx="14" cy="21" r="1.4" fill="#1e1e1e"/>'),
+      pricenote: s('<rect x="7" y="6" width="14" height="10" rx="1.5"/><path d="M14 8v6M12.5 9.5h3M12.5 12.5h3M14 16v4"/><circle cx="14" cy="21" r="1.4" fill="#1e1e1e"/>'),
+      pin: s('<path d="M14 23s6-6.2 6-11a6 6 0 1 0-12 0c0 4.8 6 11 6 11z"/><circle cx="14" cy="12" r="2.2"/>'),
+      table_anno: s('<rect x="6" y="7" width="16" height="14" rx="1"/><line x1="6" y1="12" x2="22" y2="12"/><line x1="6" y1="16.5" x2="22" y2="16.5"/><line x1="12" y1="7" x2="12" y2="21"/>'),
+      label_anno: s('<path d="M7 8h14v9h-8l-4 4v-4H7z"/>'),
+      comment_anno: s('<path d="M7 10a3 3 0 0 1 3-3h8a3 3 0 0 1 3 3v5a3 3 0 0 1-3 3H7v-8z"/>'),
+      callout: s('<path d="M8 8h13v8h-7l-4 4v-4H8z"/><line x1="8" y1="16" x2="8" y2="21"/>'),
+      signpost: s('<circle cx="14" cy="11.5" r="5.5"/><path d="M14 17v5M14 8.5l.9 1.8 2 .3-1.4 1.4.3 2-1.8-.9-1.8.9.3-2-1.4-1.4 2-.3z"/>'),
+      flag: s('<path d="M8 22V6h12l-2.8 4 2.8 4H8"/>'),
+      image_anno: s('<rect x="6" y="7" width="16" height="14" rx="2"/><polyline points="6,18 11,13 15,17 18,14 22,18"/><circle cx="10.5" cy="11" r="1.5"/>'),
+      post_anno: s('<path d="M8 7l12 14M20 7L8 21"/>'),
+      idea_anno: s('<path d="M10 16a5 5 0 1 1 8 0c-.8.9-1 2-1 3h-6c0-1-.2-2.1-1-3z"/><line x1="11.5" y1="21.5" x2="16.5" y2="21.5"/>'),
+
+      // Visual
+      emoji: s('<circle cx="14" cy="14" r="9"/><circle cx="11" cy="11.5" r="1" fill="currentColor"/><circle cx="17" cy="11.5" r="1" fill="currentColor"/><path d="M10.5 16c1 1.8 6 1.8 7 0"/>'),
+      sticker: s('<path d="M7 6h14v10l-5 5H7z"/><path d="M16 21v-5h5"/><circle cx="11.5" cy="11" r="0.9" fill="currentColor"/><circle cx="16.5" cy="11" r="0.9" fill="currentColor"/><path d="M11.5 14c1 1.2 4 1.2 5 0"/>'),
+      icon_stamp: s('<path d="M14 21.5s-7.5-4.7-7.5-10A4.3 4.3 0 0 1 14 8.6a4.3 4.3 0 0 1 7.5 2.9c0 5.3-7.5 10-7.5 10z"/>'),
+    };
+    return map[id] || map.trend;
+  }
 
   const DEFAULT_FIB_LEVELS = [
     { ratio: 0, color: '#94a3b8', enabled: true },
@@ -189,6 +361,10 @@
     syncStatus: 'SYNCED',
     tool: 'cursor',
     activeToolCat: 'Favorit',
+    magnetMode: !!savedState.magnetMode,
+    stayDrawingMode: !!savedState.stayDrawingMode,
+    lockAllDrawings: !!savedState.lockAllDrawings,
+    hideAllDrawings: !!savedState.hideAllDrawings,
     color: savedState.color || '#38bdf8',
     lineWidth: Number(savedState.lineWidth) || 1.5,
     lineStyle: savedState.lineStyle || 'solid',
@@ -217,6 +393,10 @@
         lineStyle: st.lineStyle,
         fontSize: st.fontSize,
         showEndpointPrices: st.showEndpointPrices,
+        magnetMode: st.magnetMode,
+        stayDrawingMode: st.stayDrawingMode,
+        lockAllDrawings: st.lockAllDrawings,
+        hideAllDrawings: st.hideAllDrawings,
       }));
     } catch (e) {}
   }
@@ -976,6 +1156,15 @@
       ctx.moveTo(x, 0);
       ctx.lineTo(x, mainH);
       ctx.stroke();
+      if (d.type === 'cyclical') {
+        const span = Math.max(24, Math.abs(timeToX(d.t2 || (d.t1 + (TF_MS[st.tf] || 900e3) * 8), vr) - x) || 48);
+        for (let k = 1; k <= 5; k++) {
+          ctx.beginPath();
+          ctx.moveTo(x + span * k, 0);
+          ctx.lineTo(x + span * k, mainH);
+          ctx.stroke();
+        }
+      }
       ctx.setLineDash([]);
       if (d.label) {
         ctx.font = `bold ${fSize}px sans-serif`;
@@ -994,12 +1183,77 @@
       ctx.font = 'bold 10px monospace';
       ctx.fillText(fmtPrice(d.p1), w + 5, y + 3);
       if (isSelected) drawHandle(x, y);
-    } else if (['trend', 'ray', 'extline', 'infoline', 'angle', 'arrow', 'sineline'].includes(d.type)) {
+    } else if (['brush', 'highlighter', 'path', 'polyline'].includes(d.type)) {
+      const pts = Array.isArray(d.points) && d.points.length >= 2
+        ? d.points
+        : [{ t: d.t1, p: d.p1 }, { t: (d.t1 + d.t2) / 2, p: d.p2 }, { t: d.t2, p: (d.p1 + d.p2) / 2 }];
+      ctx.save();
+      if (d.type === 'highlighter') {
+        ctx.globalAlpha = 0.35;
+        ctx.lineWidth = Math.max(10, lw * 5);
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+      } else {
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+      }
+      ctx.beginPath();
+      pts.forEach((pt, idx) => {
+        const px = timeToX(pt.t, vr), py = priceToY(pt.p, vr);
+        if (idx === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      });
+      ctx.stroke();
+      ctx.restore();
+      ctx.setLineDash([]);
+      if (d.type === 'path' && pts.length >= 2) {
+        const pA = pts[pts.length - 2], pB = pts[pts.length - 1];
+        const ax1 = timeToX(pA.t, vr), ay1 = priceToY(pA.p, vr);
+        const ax2 = timeToX(pB.t, vr), ay2 = priceToY(pB.p, vr);
+        const ang = Math.atan2(ay2 - ay1, ax2 - ax1);
+        const headLen = Math.max(9, lw * 3.8);
+        ctx.beginPath();
+        ctx.moveTo(ax2, ay2);
+        ctx.lineTo(ax2 - headLen * Math.cos(ang - 0.4), ay2 - headLen * Math.sin(ang - 0.4));
+        ctx.lineTo(ax2 - headLen * Math.cos(ang + 0.4), ay2 - headLen * Math.sin(ang + 0.4));
+        ctx.closePath();
+        ctx.fill();
+      }
+      if (isSelected) {
+        drawHandle(timeToX(pts[0].t, vr), priceToY(pts[0].p, vr));
+        drawHandle(timeToX(pts[pts.length - 1].t, vr), priceToY(pts[pts.length - 1].p, vr));
+      }
+    } else if (['trend', 'ray', 'extline', 'infoline', 'angle', 'arrow', 'arrowmarker', 'curve', 'doublecurve', 'sineline'].includes(d.type)) {
       const anchorX1 = timeToX(d.t1, vr), anchorY1 = priceToY(d.p1, vr);
       const anchorX2 = timeToX(d.t2, vr), anchorY2 = priceToY(d.p2, vr);
       let drawX2 = anchorX2, drawY2 = anchorY2;
 
-      if ((d.type === 'ray' || d.type === 'extline') && Math.abs(anchorX2 - anchorX1) > 1) {
+      if (d.type === 'curve') {
+        const cx = (anchorX1 + anchorX2) / 2;
+        const cy = Math.min(anchorY1, anchorY2) - Math.max(24, Math.abs(anchorY2 - anchorY1) * 0.45);
+        ctx.beginPath();
+        ctx.moveTo(anchorX1, anchorY1);
+        ctx.quadraticCurveTo(cx, cy, anchorX2, anchorY2);
+        ctx.stroke();
+      } else if (d.type === 'doublecurve') {
+        const dx = anchorX2 - anchorX1;
+        ctx.beginPath();
+        ctx.moveTo(anchorX1, anchorY1);
+        ctx.bezierCurveTo(anchorX1 + dx * 0.5, anchorY1, anchorX1 + dx * 0.5, anchorY2, anchorX2, anchorY2);
+        ctx.stroke();
+      } else if (d.type === 'sineline') {
+        const steps = 48;
+        const midY = (anchorY1 + anchorY2) / 2;
+        const amp = Math.max(12, Math.abs(anchorY2 - anchorY1) / 2);
+        ctx.beginPath();
+        for (let i = 0; i <= steps; i++) {
+          const frac = i / steps;
+          const sx = anchorX1 + (anchorX2 - anchorX1) * frac;
+          const sy = midY - Math.sin(frac * Math.PI * 2) * amp;
+          if (i === 0) ctx.moveTo(sx, sy); else ctx.lineTo(sx, sy);
+        }
+        ctx.stroke();
+      } else if ((d.type === 'ray' || d.type === 'extline') && Math.abs(anchorX2 - anchorX1) > 1) {
         const slope = (anchorY2 - anchorY1) / (anchorX2 - anchorX1);
         if (d.type === 'extline') {
           ctx.beginPath();
@@ -1023,7 +1277,7 @@
       }
       ctx.setLineDash([]);
 
-      if (d.type === 'arrow') {
+      if (d.type === 'arrow' || d.type === 'arrowmarker') {
         const ang = Math.atan2(anchorY2 - anchorY1, anchorX2 - anchorX1);
         const headLen = Math.max(10, lw * 4);
         ctx.beginPath();
@@ -1040,6 +1294,10 @@
         ctx.fillText(infoTxt, (anchorX1 + anchorX2) / 2, (anchorY1 + anchorY2) / 2 - 6);
       } else if (d.type === 'angle') {
         const deg = (-Math.atan2(anchorY2 - anchorY1, anchorX2 - anchorX1) * 180 / Math.PI).toFixed(1);
+        ctx.beginPath();
+        ctx.moveTo(anchorX1, anchorY1);
+        ctx.lineTo(anchorX1 + 42, anchorY1);
+        ctx.stroke();
         ctx.font = `bold ${fSize}px monospace`;
         ctx.fillText(`${deg}°`, anchorX1 + 14, anchorY1 - 6);
       } else if (d.label) {
@@ -1047,7 +1305,7 @@
         ctx.fillText(d.label, (anchorX1 + anchorX2) / 2, (anchorY1 + anchorY2) / 2 - 6);
       }
 
-      if (showEndPrices) {
+      if (showEndPrices && !['curve', 'doublecurve', 'sineline'].includes(d.type)) {
         const leftIs1 = anchorX1 <= anchorX2;
         drawEndpointPriceTag(anchorX1, anchorY1, d.p1, col, leftIs1 ? 'left' : 'right', w, mainH);
         drawEndpointPriceTag(anchorX2, anchorY2, d.p2, col, leftIs1 ? 'right' : 'left', w, mainH);
@@ -1061,27 +1319,52 @@
       const x1 = timeToX(d.t1, vr), y1 = priceToY(d.p1, vr);
       const x2 = timeToX(d.t2, vr), y2 = priceToY(d.p2, vr);
       const offsetY = d.chOffsetY != null ? d.chOffsetY : -38;
+      const y1b = d.type === 'flattop' ? y1 + offsetY : d.type === 'disjoint' ? y1 - offsetY : y1 + offsetY;
+      const y2b = d.type === 'flattop' ? y1 + offsetY : d.type === 'disjoint' ? y2 + offsetY : y2 + offsetY;
       ctx.save();
       ctx.globalAlpha = 0.14;
       ctx.beginPath();
       ctx.moveTo(x1, y1); ctx.lineTo(x2, y2);
-      ctx.lineTo(x2, y2 + offsetY); ctx.lineTo(x1, y1 + offsetY);
+      ctx.lineTo(x2, y2b); ctx.lineTo(x1, y1b);
       ctx.closePath();
       ctx.fill();
       ctx.restore();
 
       ctx.beginPath();
       ctx.moveTo(x1, y1); ctx.lineTo(x2, y2);
-      ctx.moveTo(x1, y1 + offsetY); ctx.lineTo(x2, y2 + offsetY);
+      ctx.moveTo(x1, y1b); ctx.lineTo(x2, y2b);
       ctx.stroke();
 
       ctx.save();
       ctx.setLineDash([3, 3]);
       ctx.beginPath();
-      ctx.moveTo(x1, y1 + offsetY / 2); ctx.lineTo(x2, y2 + offsetY / 2);
+      ctx.moveTo(x1, (y1 + y1b) / 2); ctx.lineTo(x2, (y2 + y2b) / 2);
       ctx.stroke();
       ctx.restore();
 
+      if (isSelected) { drawHandle(x1, y1); drawHandle(x2, y2); }
+    } else if (['pitchfork', 'schiff_pitchfork', 'mod_schiff_pitchfork', 'inside_pitchfork', 'pitchfan'].includes(d.type)) {
+      const x1 = timeToX(d.t1, vr), y1 = priceToY(d.p1, vr);
+      const x2 = timeToX(d.t2, vr), y2 = priceToY(d.p2, vr);
+      const dx = Math.max(40, x2 - x1);
+      const dy = y2 - y1;
+      const originX = d.type === 'schiff_pitchfork' ? x1 : d.type === 'mod_schiff_pitchfork' ? (x1 + x2) / 2 : x1;
+      const originY = d.type === 'schiff_pitchfork' ? (y1 + y2) / 2 : d.type === 'mod_schiff_pitchfork' ? (y1 + y2) / 2 : y1;
+      const midX = x2, midY = y2;
+      const slope = (midY - originY) / (Math.max(12, midX - originX));
+      const extX = Math.max(w, midX + dx);
+      const spread = Math.max(26, Math.abs(dy) * 0.65 || 34);
+
+      ctx.beginPath();
+      ctx.moveTo(originX, originY);
+      ctx.lineTo(extX, originY + slope * (extX - originX));
+      ctx.moveTo(midX, midY - spread);
+      ctx.lineTo(extX, (midY - spread) + slope * (extX - midX));
+      ctx.moveTo(midX, midY + spread);
+      ctx.lineTo(extX, (midY + spread) + slope * (extX - midX));
+      ctx.moveTo(midX, midY - spread);
+      ctx.lineTo(midX, midY + spread);
+      ctx.stroke();
       if (isSelected) { drawHandle(x1, y1); drawHandle(x2, y2); }
     } else if (d.type === 'regchannel') {
       const i1 = Math.max(0, Math.min(st.candles.length - 1, Math.round(timeToIndexFloat(d.t1))));
@@ -1133,9 +1416,34 @@
 
         if (isSelected) { drawHandle(xStart, yMid1); drawHandle(xEnd, yMid2); }
       }
-    } else if (d.type === 'vp') {
+    } else if (d.type === 'anchored_vwap') {
+      const startI = Math.max(0, Math.min(st.candles.length - 1, Math.round(timeToIndexFloat(d.t1))));
+      if (st.candles.length > startI) {
+        let cumPV = 0, cumV = 0;
+        ctx.beginPath();
+        let started = false;
+        for (let i = startI; i < st.candles.length; i++) {
+          const c = st.candles[i];
+          const tp = (c.h + c.l + c.c) / 3;
+          const v = getBarVolume(c) || 1;
+          cumPV += tp * v;
+          cumV += v;
+          const vx = indexToX(i, vr);
+          const vy = priceToY(cumPV / cumV, vr);
+          if (!started) { ctx.moveTo(vx, vy); started = true; }
+          else ctx.lineTo(vx, vy);
+        }
+        ctx.stroke();
+        ctx.setLineDash([]);
+        const ax = indexToX(startI, vr), ay = priceToY((st.candles[startI].h + st.candles[startI].l + st.candles[startI].c) / 3, vr);
+        ctx.beginPath(); ctx.arc(ax, ay, 4, 0, Math.PI * 2); ctx.fill();
+        if (isSelected) drawHandle(ax, ay);
+      }
+    } else if (d.type === 'vp' || d.type === 'anchored_vp') {
       const i1 = Math.max(0, Math.min(st.candles.length - 1, Math.round(timeToIndexFloat(d.t1))));
-      const i2 = Math.max(0, Math.min(st.candles.length - 1, Math.round(timeToIndexFloat(d.t2))));
+      const i2 = d.type === 'anchored_vp'
+        ? st.candles.length - 1
+        : Math.max(0, Math.min(st.candles.length - 1, Math.round(timeToIndexFloat(d.t2))));
       const startI = Math.min(i1, i2), endI = Math.max(i1, i2);
       const xLeft = indexToX(startI, vr);
       const xRight = Math.max(xLeft + 45, indexToX(endI, vr));
@@ -1182,101 +1490,227 @@
         ctx.restore();
         if (isSelected) { drawHandle(xLeft, (yTop + yBot) / 2); drawHandle(xRight, (yTop + yBot) / 2); }
       }
-    } else if (['box', 'gannbox', 'pricerange', 'daterange', 'datepricerange', 'brush', 'highlighter'].includes(d.type)) {
+    } else if (['barpattern', 'ghostfeed'].includes(d.type)) {
+      const x1 = timeToX(d.t1, vr), y1 = priceToY(d.p1, vr);
+      const x2 = timeToX(d.t2, vr), y2 = priceToY(d.p2, vr);
+      const count = 8;
+      const stepX = (x2 - x1) / count;
+      const stepY = (y2 - y1) / count;
+      ctx.save();
+      ctx.globalAlpha = 0.72;
+      for (let k = 0; k < count; k++) {
+        const bx = x1 + stepX * k;
+        const wave = Math.sin(k * 1.4) * 10;
+        const by = y1 + stepY * k + wave;
+        const bh = 12 + (k % 3) * 5;
+        ctx.fillStyle = stepY < 0 ? '#10b981' : '#ef4444';
+        ctx.fillRect(bx - 2.5, by - bh / 2, 5, bh);
+        ctx.beginPath(); ctx.moveTo(bx, by - bh * 0.8); ctx.lineTo(bx, by + bh * 0.8); ctx.stroke();
+      }
+      ctx.restore();
+      if (isSelected) { drawHandle(x1, y1); drawHandle(x2, y2); }
+    } else if (['box', 'rotrect', 'gannbox', 'gannbox_fixed', 'gannsquare', 'pricerange', 'daterange', 'datepricerange'].includes(d.type)) {
       const x1 = timeToX(d.t1, vr), y1 = priceToY(d.p1, vr);
       const x2 = timeToX(d.t2, vr), y2 = priceToY(d.p2, vr);
       const rx = Math.min(x1, x2), ry = Math.min(y1, y2);
       const rw = Math.abs(x2 - x1), rh = Math.abs(y2 - y1);
-      ctx.save();
-      ctx.globalAlpha = d.type === 'highlighter' ? 0.32 : 0.18;
-      ctx.fillRect(rx, ry, rw, rh);
-      ctx.restore();
-      ctx.strokeRect(rx, ry, rw, rh);
+
+      if (d.type === 'rotrect') {
+        const cx = (x1 + x2) / 2, cy = (y1 + y2) / 2;
+        const ang = Math.atan2(y2 - y1, x2 - x1);
+        const len = Math.hypot(x2 - x1, y2 - y1);
+        const h = Math.max(24, len * 0.35);
+        ctx.save();
+        ctx.translate(cx, cy);
+        ctx.rotate(ang);
+        ctx.globalAlpha = 0.18;
+        ctx.fillRect(-len / 2, -h / 2, len, h);
+        ctx.globalAlpha = 1;
+        ctx.strokeRect(-len / 2, -h / 2, len, h);
+        ctx.restore();
+      } else {
+        ctx.save();
+        ctx.globalAlpha = 0.18;
+        ctx.fillRect(rx, ry, rw, rh);
+        ctx.restore();
+        ctx.strokeRect(rx, ry, rw, rh);
+      }
       ctx.setLineDash([]);
 
-      if (d.type === 'gannbox') {
+      if (['gannbox', 'gannbox_fixed', 'gannsquare'].includes(d.type)) {
         ctx.beginPath();
         ctx.moveTo(rx, ry); ctx.lineTo(rx + rw, ry + rh);
         ctx.moveTo(rx, ry + rh); ctx.lineTo(rx + rw, ry);
         ctx.moveTo(rx + rw / 2, ry); ctx.lineTo(rx + rw / 2, ry + rh);
         ctx.moveTo(rx, ry + rh / 2); ctx.lineTo(rx + rw, ry + rh / 2);
+        if (d.type === 'gannsquare') {
+          ctx.moveTo(rx, ry + rh); ctx.lineTo(rx + rw * 0.5, ry);
+          ctx.moveTo(rx, ry + rh); ctx.lineTo(rx + rw, ry + rh * 0.5);
+        }
         ctx.stroke();
-      } else if (d.type === 'pricerange' || d.type === 'datepricerange') {
+      } else if (d.type === 'pricerange' || d.type === 'datepricerange' || d.type === 'daterange') {
         const pipDiff = Math.round((d.p2 - d.p1) / getPipUnit());
+        const barsDiff = Math.round(Math.abs(timeToIndexFloat(d.t2) - timeToIndexFloat(d.t1)));
+        const txt = d.type === 'daterange' ? `${barsDiff} bar`
+          : d.type === 'pricerange' ? `${pipDiff >= 0 ? '+' : ''}${pipDiff} pips`
+          : `${pipDiff >= 0 ? '+' : ''}${pipDiff}p • ${barsDiff}b`;
         ctx.font = `bold ${fSize}px monospace`;
-        ctx.fillText(`${pipDiff >= 0 ? '+' : ''}${pipDiff} pips`, rx + 5, ry + fSize + 3);
+        ctx.fillText(txt, rx + 5, ry + fSize + 3);
       } else if (d.label) {
         ctx.font = `bold ${fSize}px sans-serif`;
         ctx.fillText(d.label, rx + 5, ry + fSize + 3);
       }
       if (isSelected) { drawHandle(x1, y1); drawHandle(x2, y2); }
-    } else if (['circle', 'ellipse', 'fibcircle'].includes(d.type)) {
+    } else if (['circle', 'ellipse', 'fibcircle', 'fibspiral', 'fibarc', 'arc', 'sector', 'timecycles'].includes(d.type)) {
       const x1 = timeToX(d.t1, vr), y1 = priceToY(d.p1, vr);
       const x2 = timeToX(d.t2, vr), y2 = priceToY(d.p2, vr);
-      const rx = Math.abs(x2 - x1) / 2 || 20;
-      const ry = d.type === 'circle' ? rx : (Math.abs(y2 - y1) / 2 || 20);
+      const rx = Math.abs(x2 - x1) / 2 || 22;
+      const ry = (d.type === 'circle' || d.type === 'fibcircle') ? rx : (Math.abs(y2 - y1) / 2 || 22);
       const cx = (x1 + x2) / 2, cy = (y1 + y2) / 2;
-      ctx.save();
-      ctx.globalAlpha = 0.14;
-      ctx.beginPath(); ctx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2); ctx.fill();
-      ctx.restore();
-      ctx.beginPath(); ctx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2); ctx.stroke();
+
+      if (d.type === 'fibcircle') {
+        [0.382, 0.618, 1].forEach(r => {
+          ctx.beginPath(); ctx.arc(cx, cy, rx * r, 0, Math.PI * 2); ctx.stroke();
+        });
+      } else if (d.type === 'fibspiral') {
+        ctx.beginPath();
+        for (let a = 0; a < Math.PI * 5; a += 0.15) {
+          const rad = (rx / (Math.PI * 5)) * a;
+          const sx = cx + Math.cos(a) * rad, sy = cy + Math.sin(a) * rad;
+          if (a === 0) ctx.moveTo(sx, sy); else ctx.lineTo(sx, sy);
+        }
+        ctx.stroke();
+      } else if (d.type === 'fibarc' || d.type === 'arc') {
+        const rad = Math.max(18, Math.hypot(x2 - x1, y2 - y1));
+        if (d.type === 'fibarc') {
+          [0.382, 0.5, 0.618].forEach(r => {
+            ctx.beginPath(); ctx.arc(x1, y1, rad * r, 0, Math.PI); ctx.stroke();
+          });
+        } else {
+          ctx.beginPath(); ctx.arc(cx, cy, Math.max(rx, ry), Math.PI, Math.PI * 2); ctx.stroke();
+        }
+      } else if (d.type === 'sector') {
+        const rad = Math.max(22, Math.hypot(x2 - x1, y2 - y1));
+        ctx.save(); ctx.globalAlpha = 0.16;
+        ctx.beginPath(); ctx.moveTo(x1, y1); ctx.arc(x1, y1, rad, -Math.PI / 2, 0); ctx.closePath(); ctx.fill();
+        ctx.restore();
+        ctx.beginPath(); ctx.moveTo(x1, y1); ctx.arc(x1, y1, rad, -Math.PI / 2, 0); ctx.closePath(); ctx.stroke();
+      } else if (d.type === 'timecycles') {
+        const stepX = Math.max(20, Math.abs(x2 - x1) || 32);
+        for (let k = 0; k < 5; k++) {
+          ctx.beginPath();
+          ctx.arc(x1 + stepX * k + stepX / 2, y1, stepX / 2, Math.PI, Math.PI * 2);
+          ctx.stroke();
+        }
+      } else {
+        ctx.save();
+        ctx.globalAlpha = 0.14;
+        ctx.beginPath(); ctx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2); ctx.fill();
+        ctx.restore();
+        ctx.beginPath(); ctx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2); ctx.stroke();
+      }
       if (isSelected) { drawHandle(x1, y1); drawHandle(x2, y2); }
-    } else if (['triangle', 'triangle_pat', 'xabcd', 'cypher', 'hns', 'abcd', 'elliott15', 'elliottabc'].includes(d.type)) {
+    } else if (['triangle', 'triangle_pat', 'xabcd', 'cypher', 'hns', 'abcd', 'threedrives', 'elliott15', 'elliottabc', 'elliottabcde', 'elliottwxy', 'elliottwxyxz'].includes(d.type)) {
       const x1 = timeToX(d.t1, vr), y1 = priceToY(d.p1, vr);
       const x2 = timeToX(d.t2, vr), y2 = priceToY(d.p2, vr);
-      const xm = (x1 + x2) / 2;
+      const dx = x2 - x1, dy = y2 - y1;
+      let pts = [];
+      let tags = [];
+      if (d.type === 'triangle' || d.type === 'triangle_pat') {
+        pts = [[x1, y1], [(x1 + x2) / 2, y2], [x2, y1]];
+      } else if (d.type === 'xabcd' || d.type === 'cypher') {
+        pts = [[x1, y1], [x1 + dx * 0.25, y2], [x1 + dx * 0.5, y1 + dy * 0.45], [x1 + dx * 0.75, y2 + dy * 0.1], [x2, y1 + dy * 0.35]];
+        tags = ['X', 'A', 'B', 'C', 'D'];
+      } else if (d.type === 'hns') {
+        pts = [[x1, y1], [x1 + dx * 0.18, y1 + dy * 0.55], [x1 + dx * 0.32, y1 + dy * 0.15], [x1 + dx * 0.5, y2], [x1 + dx * 0.68, y1 + dy * 0.15], [x1 + dx * 0.82, y1 + dy * 0.55], [x2, y1]];
+        tags = ['', 'LS', '', 'H', '', 'RS', ''];
+      } else if (d.type === 'abcd') {
+        pts = [[x1, y1], [x1 + dx * 0.35, y2], [x1 + dx * 0.65, y1 + dy * 0.45], [x2, y2 + dy * 0.1]];
+        tags = ['A', 'B', 'C', 'D'];
+      } else if (d.type === 'threedrives') {
+        pts = [[x1, y1], [x1 + dx * 0.2, y1 + dy * 0.5], [x1 + dx * 0.35, y1 + dy * 0.2], [x1 + dx * 0.55, y1 + dy * 0.75], [x1 + dx * 0.72, y1 + dy * 0.4], [x2, y2]];
+        tags = ['0', '1', '', '2', '', '3'];
+      } else if (d.type === 'elliott15' || d.type === 'elliottabcde') {
+        pts = [[x1, y1], [x1 + dx * 0.2, y1 + dy * 0.45], [x1 + dx * 0.35, y1 + dy * 0.2], [x1 + dx * 0.6, y1 + dy * 0.85], [x1 + dx * 0.78, y1 + dy * 0.55], [x2, y2]];
+        tags = d.type === 'elliott15' ? ['0', '1', '2', '3', '4', '5'] : ['0', 'A', 'B', 'C', 'D', 'E'];
+      } else if (d.type === 'elliottabc' || d.type === 'elliottwxy') {
+        pts = [[x1, y1], [x1 + dx * 0.35, y2], [x1 + dx * 0.65, y1 + dy * 0.4], [x2, y2 + dy * 0.15]];
+        tags = d.type === 'elliottabc' ? ['0', 'A', 'B', 'C'] : ['0', 'W', 'X', 'Y'];
+      } else {
+        pts = [[x1, y1], [x1 + dx * 0.2, y1 + dy * 0.5], [x1 + dx * 0.36, y1 + dy * 0.2], [x1 + dx * 0.55, y1 + dy * 0.7], [x1 + dx * 0.72, y1 + dy * 0.4], [x2, y2]];
+        tags = ['0', 'W', 'X', 'Y', 'X', 'Z'];
+      }
+
       ctx.beginPath();
-      ctx.moveTo(x1, y1);
-      ctx.lineTo(xm, y2);
-      ctx.lineTo(x2, (y1 + y2) / 2);
+      pts.forEach((p, idx) => { if (idx === 0) ctx.moveTo(p[0], p[1]); else ctx.lineTo(p[0], p[1]); });
       if (d.type === 'triangle' || d.type === 'triangle_pat') ctx.closePath();
       ctx.stroke();
-      ctx.font = `bold ${fSize}px sans-serif`;
-      ctx.fillText(d.label || d.type.toUpperCase(), xm - 14, y2 - 6);
-      if (isSelected) { drawHandle(x1, y1); drawHandle(x2, y2); }
-    } else if (['fib', 'fibext', 'fibfan', 'gannfan', 'pitchfork'].includes(d.type)) {
-      const x1 = timeToX(d.t1, vr), x2 = timeToX(d.t2, vr);
-      const left = Math.min(x1, x2), right = Math.max(x1, x2, left + 85);
-      const fibLevels = Array.isArray(d.fibLevels) && d.fibLevels.length
-        ? d.fibLevels
-        : defaultFibLevels;
-
-      ctx.font = `bold ${Math.max(9.5, fSize - 1)}px monospace`;
-      for (const lvObj of fibLevels) {
-        if (lvObj.enabled === false) continue;
-        const lv = Number(lvObj.ratio);
-        const lvCol = lvObj.color || col;
-        const p = d.p1 + (d.p2 - d.p1) * lv;
-        const y = priceToY(p, vr);
-
-        ctx.save();
-        ctx.strokeStyle = lvCol;
-        ctx.fillStyle = lvCol;
-        ctx.lineWidth = lw;
-        ctx.globalAlpha = (lv === 0.5 || lv === 0.6 || lv === 0.618 || lv === 0.786) ? 0.98 : 0.68;
-        if (d.lineStyle) {
-          applyLineDash(d.lineStyle, lw);
-        } else {
-          ctx.setLineDash(lv === 0 || lv === 1 ? [] : [4, 3]);
-        }
-        ctx.beginPath();
-        ctx.moveTo(left, y);
-        ctx.lineTo(right, y);
-        ctx.stroke();
-        ctx.setLineDash([]);
-        ctx.fillText(`${lv.toFixed(lv % 0.01 === 0 ? 2 : 3)} (${fmtPrice(p)})`, left + 4, y - 3);
-        ctx.restore();
-      }
-      ctx.globalAlpha = 1;
       ctx.setLineDash([]);
-      if (d.label) {
-        ctx.font = `bold ${fSize}px sans-serif`;
-        ctx.fillText(d.label, left + 4, priceToY(Math.max(d.p1, d.p2), vr) - 14);
+      ctx.font = `bold ${Math.max(10, fSize - 1)}px sans-serif`;
+      pts.forEach((p, idx) => {
+        if (tags[idx]) ctx.fillText(tags[idx], p[0] - 4, p[1] - 6);
+      });
+      if (d.label) ctx.fillText(d.label, (x1 + x2) / 2, Math.min(y1, y2) - 8);
+      if (isSelected) { drawHandle(x1, y1); drawHandle(x2, y2); }
+    } else if (['fib', 'fibext', 'fibfan', 'fibtz', 'fibtrendtime', 'fibwedge', 'gannfan'].includes(d.type)) {
+      const x1 = timeToX(d.t1, vr), x2 = timeToX(d.t2, vr);
+      const y1 = priceToY(d.p1, vr), y2 = priceToY(d.p2, vr);
+      if (d.type === 'fibtz' || d.type === 'fibtrendtime') {
+        const baseDx = Math.max(16, Math.abs(x2 - x1) || 24);
+        const dir = x2 >= x1 ? 1 : -1;
+        [0, 1, 2, 3, 5, 8, 13].forEach(f => {
+          const fx = x1 + dir * baseDx * f;
+          ctx.beginPath(); ctx.moveTo(fx, 0); ctx.lineTo(fx, mainH); ctx.stroke();
+          ctx.fillText(String(f), fx + 3, 14);
+        });
+      } else if (d.type === 'fibfan' || d.type === 'gannfan' || d.type === 'fibwedge') {
+        const ratios = d.type === 'gannfan' ? [0.25, 0.5, 1, 2, 4] : [0.382, 0.5, 0.618, 0.786, 1];
+        const dx = Math.max(60, x2 - x1);
+        ratios.forEach(r => {
+          ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x1 + dx * 1.4, y1 + (y2 - y1) * r * 1.4); ctx.stroke();
+        });
+      } else {
+        const left = Math.min(x1, x2), right = Math.max(x1, x2, left + 85);
+        const fibLevels = Array.isArray(d.fibLevels) && d.fibLevels.length
+          ? d.fibLevels
+          : defaultFibLevels;
+
+        ctx.font = `bold ${Math.max(9.5, fSize - 1)}px monospace`;
+        for (const lvObj of fibLevels) {
+          if (lvObj.enabled === false) continue;
+          const lv = Number(lvObj.ratio);
+          const lvCol = lvObj.color || col;
+          const p = d.p1 + (d.p2 - d.p1) * lv;
+          const y = priceToY(p, vr);
+
+          ctx.save();
+          ctx.strokeStyle = lvCol;
+          ctx.fillStyle = lvCol;
+          ctx.lineWidth = lw;
+          ctx.globalAlpha = (lv === 0.5 || lv === 0.6 || lv === 0.618 || lv === 0.786) ? 0.98 : 0.68;
+          if (d.lineStyle) {
+            applyLineDash(d.lineStyle, lw);
+          } else {
+            ctx.setLineDash(lv === 0 || lv === 1 ? [] : [4, 3]);
+          }
+          ctx.beginPath();
+          ctx.moveTo(left, y);
+          ctx.lineTo(right, y);
+          ctx.stroke();
+          ctx.setLineDash([]);
+          ctx.fillText(`${lv.toFixed(lv % 0.01 === 0 ? 2 : 3)} (${fmtPrice(p)})`, left + 4, y - 3);
+          ctx.restore();
+        }
+        ctx.globalAlpha = 1;
+        ctx.setLineDash([]);
+        if (d.label) {
+          ctx.font = `bold ${fSize}px sans-serif`;
+          ctx.fillText(d.label, left + 4, priceToY(Math.max(d.p1, d.p2), vr) - 14);
+        }
       }
       if (isSelected) {
-        drawHandle(x1, priceToY(d.p1, vr));
-        drawHandle(x2, priceToY(d.p2, vr));
+        drawHandle(x1, y1);
+        drawHandle(x2, y2);
       }
     } else if (d.type === 'long' || d.type === 'short' || d.type === 'forecast') {
       const isShort = d.type === 'short';
@@ -1318,8 +1752,6 @@
       ctx.strokeStyle = 'rgba(239, 68, 68, 0.8)';
       ctx.strokeRect(left, Math.min(yEntry, ySl), rw, Math.abs(ySl - yEntry));
 
-      // Tanpa garis entry putih — batas zona hijau & merah sudah bersih
-      // Semua teks (TP, SL, dan BUY/SELL Entry) di posisi KANAN
       ctx.textAlign = 'right';
       ctx.font = 'bold 9.5px monospace';
 
@@ -1329,7 +1761,6 @@
       ctx.fillStyle = '#f87171';
       ctx.fillText(`SL: -${slPips}p`, right - 5, !isShort ? ySl - 5 : ySl + 12);
 
-      // Badge BUY / SELL (menggantikan running pip) di posisi kanan garis entry
       const sideLbl = d.label ? d.label : (!isShort ? 'BUY' : 'SELL');
       ctx.font = `bold ${Math.max(10, fSize - 1)}px monospace`;
       const bw = ctx.measureText(sideLbl).width + 12;
@@ -1355,25 +1786,37 @@
         drawHandle(midX, yTp);
         drawHandle(midX, ySl);
       }
-    } else if (['text', 'callout', 'note', 'pricenote', 'pin', 'flag', 'arrowup', 'arrowdown'].includes(d.type)) {
+    } else {
+      // Anotasi & Visual (Teks, Catatan, Label Harga, Emoji, Stiker, Ikon, dll.)
       const x = timeToX(d.t1, vr), y = priceToY(d.p1, vr);
       ctx.setLineDash([]);
-      const prefix = d.type === 'pin' ? '📍 ' : d.type === 'flag' ? '⚑ ' : d.type === 'arrowup' ? '⬆ ' : d.type === 'arrowdown' ? '⬇ ' : '';
-      const label = (d.type === 'callout' || d.type === 'pricenote')
-        ? `${prefix}${d.label || 'Level'} (${fmtPrice(d.p1)})`
-        : `${prefix}${d.label || d.text || 'Note'}`;
-      ctx.font = `bold ${fSize}px sans-serif`;
-      const padX = Math.max(6, Math.round(fSize * 0.55));
-      const boxH = fSize + 9;
-      const tw = ctx.measureText(label).width + padX * 2;
-      ctx.fillStyle = 'rgba(15, 23, 42, 0.92)';
-      ctx.fillRect(x, y - boxH + 4, tw, boxH);
-      ctx.strokeStyle = col;
-      ctx.lineWidth = lw;
-      ctx.strokeRect(x, y - boxH + 4, tw, boxH);
-      ctx.fillStyle = col;
-      ctx.fillText(label, x + padX, y - 2);
-      if (isSelected) drawHandle(x, y);
+      if (d.type === 'emoji' || d.type === 'icon_stamp') {
+        const sym = d.label || d.text || (d.type === 'emoji' ? '🚀' : '★');
+        ctx.font = `${Math.max(18, fSize + 10)}px sans-serif`;
+        ctx.fillText(sym, x - 8, y + 8);
+        if (isSelected) drawHandle(x, y);
+      } else {
+        const pfxMap = {
+          pin: '📍 ', flag: '⚑ ', arrowup: '⬆ ', arrowdown: '⬇ ',
+          signpost: '✪ ', idea_anno: '💡 ', comment_anno: '💬 ', post_anno: '𝕏 ',
+        };
+        const prefix = pfxMap[d.type] || '';
+        const label = (d.type === 'callout' || d.type === 'pricenote')
+          ? `${prefix}${d.label || 'Level'} (${fmtPrice(d.p1)})`
+          : `${prefix}${d.label || d.text || 'Catatan'}`;
+        ctx.font = `bold ${fSize}px sans-serif`;
+        const padX = Math.max(6, Math.round(fSize * 0.55));
+        const boxH = fSize + 9;
+        const tw = ctx.measureText(label).width + padX * 2;
+        ctx.fillStyle = d.type === 'sticker' ? col : 'rgba(30, 34, 45, 0.94)';
+        ctx.fillRect(x, y - boxH + 4, tw, boxH);
+        ctx.strokeStyle = col;
+        ctx.lineWidth = lw;
+        ctx.strokeRect(x, y - boxH + 4, tw, boxH);
+        ctx.fillStyle = d.type === 'sticker' ? '#090d16' : col;
+        ctx.fillText(label, x + padX, y - 2);
+        if (isSelected) drawHandle(x, y);
+      }
     }
 
     ctx.restore();
@@ -1563,9 +2006,11 @@
     ctx.restore();
 
     // Drawings Layer
-    const list = getDrawings();
-    for (const d of list) drawItem(d, vr, d.id === st.selectedId);
-    if (st.draft) drawItem(st.draft, vr, true);
+    if (!st.hideAllDrawings) {
+      const list = getDrawings();
+      for (const d of list) drawItem(d, vr, d.id === st.selectedId);
+      if (st.draft) drawItem(st.draft, vr, true);
+    }
 
     // Live Bid Line + Price Badge + Candle Countdown (di Axis Y kanan)
     if (st.bid > 0) {
@@ -2013,9 +2458,10 @@
   }
 
   function hitTestDrawing(x, y, vr) {
+    if (st.hideAllDrawings) return null;
     const { w } = getLayoutMetrics();
     const list = getDrawings();
-    const LINE_TOL = 9.5;
+    const LINE_TOL = 10;
     const HANDLE_TOL = 14;
 
     for (let i = list.length - 1; i >= 0; i--) {
@@ -2042,8 +2488,6 @@
         const maxY = Math.max(yEntry, yTp, ySl);
         const inX = x >= left - 6 && x <= right + 6;
         const inY = y >= minY - 6 && y <= maxY + 6;
-
-        // Tersentuh jika mengenai garis batas TP/SL/Entry, tepi kiri/kanan, atau badge BUY/SELL di kanan
         const nearHorizBorder = inX && (
           Math.abs(y - yEntry) <= LINE_TOL ||
           Math.abs(y - yTp) <= LINE_TOL ||
@@ -2055,75 +2499,62 @@
         );
         const onRightLabel = x >= right - 58 && x <= right + 4 && Math.abs(y - yEntry) <= 13;
 
-        if (nearHorizBorder || nearVertBorder || onRightLabel) {
-          return { item: d, handle: 'move' };
-        }
-        // Jika posisi sudah dipilih (selected), menyentuh bagian dalam kotak juga bisa menggesernya
-        if (isSel && x >= left && x <= right && y >= minY && y <= maxY) {
-          return { item: d, handle: 'move' };
+        if (nearHorizBorder || nearVertBorder || onRightLabel) return { item: d, handle: 'move' };
+        if (isSel && x >= left && x <= right && y >= minY && y <= maxY) return { item: d, handle: 'move' };
+      } else if (['brush', 'highlighter', 'path', 'polyline'].includes(d.type)) {
+        const pts = Array.isArray(d.points) && d.points.length >= 2
+          ? d.points
+          : [{ t: d.t1, p: d.p1 }, { t: d.t2, p: d.p2 }];
+        for (let k = 0; k < pts.length - 1; k++) {
+          const ax = timeToX(pts[k].t, vr), ay = priceToY(pts[k].p, vr);
+          const bx = timeToX(pts[k + 1].t, vr), by = priceToY(pts[k + 1].p, vr);
+          if (distToSegment(x, y, ax, ay, bx, by) <= LINE_TOL + 3) return { item: d, handle: 'move' };
         }
       } else if (d.type === 'hline') {
-        if (x <= w && Math.abs(priceToY(d.p1, vr) - y) <= LINE_TOL) {
-          return { item: d, handle: 'move' };
-        }
+        if (x <= w && Math.abs(priceToY(d.p1, vr) - y) <= LINE_TOL) return { item: d, handle: 'move' };
       } else if (d.type === 'hray') {
         const startX = d.t1 != null ? timeToX(d.t1, vr) : 0;
-        if (x >= startX - 8 && x <= w && Math.abs(priceToY(d.p1, vr) - y) <= LINE_TOL) {
-          return { item: d, handle: 'move' };
-        }
-      } else if (d.type === 'vline' || d.type === 'cyclical') {
-        if (Math.abs(timeToX(d.t1, vr) - x) <= LINE_TOL) {
-          return { item: d, handle: 'move' };
-        }
+        if (x >= startX - 8 && x <= w && Math.abs(priceToY(d.p1, vr) - y) <= LINE_TOL) return { item: d, handle: 'move' };
+      } else if (d.type === 'vline' || d.type === 'cyclical' || d.type === 'anchored_vwap') {
+        if (Math.abs(timeToX(d.t1, vr) - x) <= LINE_TOL + 2) return { item: d, handle: 'move' };
       } else if (d.type === 'crossline') {
         const cx = timeToX(d.t1, vr), cy = priceToY(d.p1, vr);
-        if (Math.abs(cx - x) <= LINE_TOL || Math.abs(cy - y) <= LINE_TOL) {
-          return { item: d, handle: 'move' };
-        }
-      } else if (['trend', 'ray', 'extline', 'infoline', 'angle', 'arrow', 'sineline'].includes(d.type)) {
+        if (Math.abs(cx - x) <= LINE_TOL || Math.abs(cy - y) <= LINE_TOL) return { item: d, handle: 'move' };
+      } else if (['trend', 'ray', 'extline', 'infoline', 'angle', 'arrow', 'arrowmarker', 'curve', 'doublecurve', 'sineline'].includes(d.type)) {
         const x1 = timeToX(d.t1, vr), y1 = priceToY(d.p1, vr);
         const x2 = timeToX(d.t2, vr), y2 = priceToY(d.p2, vr);
         if (Math.hypot(x - x1, y - y1) <= HANDLE_TOL) return { item: d, handle: 'h1' };
         if (Math.hypot(x - x2, y - y2) <= HANDLE_TOL) return { item: d, handle: 'h2' };
-
         const dist = d.type === 'ray' ? distToRay(x, y, x1, y1, x2, y2)
           : d.type === 'extline' ? distToInfiniteLine(x, y, x1, y1, x2, y2)
           : distToSegment(x, y, x1, y1, x2, y2);
         if (dist <= LINE_TOL) return { item: d, handle: 'move' };
-      } else if (['channel', 'disjoint', 'flattop', 'fibchannel'].includes(d.type)) {
-        const x1 = timeToX(d.t1, vr), y1 = priceToY(d.p1, vr);
-        const x2 = timeToX(d.t2, vr), y2 = priceToY(d.p2, vr);
-        const offsetY = d.chOffsetY != null ? d.chOffsetY : -38;
-        if (Math.hypot(x - x1, y - y1) <= HANDLE_TOL) return { item: d, handle: 'h1' };
-        if (Math.hypot(x - x2, y - y2) <= HANDLE_TOL) return { item: d, handle: 'h2' };
-
-        const d1 = distToSegment(x, y, x1, y1, x2, y2);
-        const d2 = distToSegment(x, y, x1, y1 + offsetY, x2, y2 + offsetY);
-        const dMid = distToSegment(x, y, x1, y1 + offsetY / 2, x2, y2 + offsetY / 2);
-        if (Math.min(d1, d2, dMid) <= LINE_TOL) return { item: d, handle: 'move' };
-      } else if (['fib', 'fibext', 'fibfan', 'gannfan', 'pitchfork'].includes(d.type)) {
+      } else if (['channel', 'disjoint', 'flattop', 'fibchannel', 'pitchfork', 'schiff_pitchfork', 'mod_schiff_pitchfork', 'inside_pitchfork', 'pitchfan'].includes(d.type)) {
         const x1 = timeToX(d.t1, vr), y1 = priceToY(d.p1, vr);
         const x2 = timeToX(d.t2, vr), y2 = priceToY(d.p2, vr);
         if (Math.hypot(x - x1, y - y1) <= HANDLE_TOL) return { item: d, handle: 'h1' };
         if (Math.hypot(x - x2, y - y2) <= HANDLE_TOL) return { item: d, handle: 'h2' };
-
+        if (distToSegment(x, y, x1, y1, x2, y2) <= LINE_TOL + 6) return { item: d, handle: 'move' };
+      } else if (['fib', 'fibext', 'fibfan', 'fibtz', 'fibtrendtime', 'fibwedge', 'gannfan'].includes(d.type)) {
+        const x1 = timeToX(d.t1, vr), y1 = priceToY(d.p1, vr);
+        const x2 = timeToX(d.t2, vr), y2 = priceToY(d.p2, vr);
+        if (Math.hypot(x - x1, y - y1) <= HANDLE_TOL) return { item: d, handle: 'h1' };
+        if (Math.hypot(x - x2, y - y2) <= HANDLE_TOL) return { item: d, handle: 'h2' };
         const left = Math.min(x1, x2), right = Math.max(x1, x2, left + 85);
         if (x >= left - 4 && x <= right + 4) {
           const fibLevels = Array.isArray(d.fibLevels) && d.fibLevels.length ? d.fibLevels : defaultFibLevels;
           for (const lvObj of fibLevels) {
             if (lvObj.enabled === false) continue;
             const p = d.p1 + (d.p2 - d.p1) * Number(lvObj.ratio);
-            if (Math.abs(y - priceToY(p, vr)) <= 8) {
-              return { item: d, handle: 'move' };
-            }
+            if (Math.abs(y - priceToY(p, vr)) <= 8) return { item: d, handle: 'move' };
           }
         }
-      } else if (['box', 'gannbox', 'pricerange', 'daterange', 'datepricerange', 'brush', 'highlighter', 'vp', 'regchannel'].includes(d.type)) {
+        if (distToSegment(x, y, x1, y1, x2, y2) <= LINE_TOL) return { item: d, handle: 'move' };
+      } else if (['box', 'rotrect', 'gannbox', 'gannbox_fixed', 'gannsquare', 'pricerange', 'daterange', 'datepricerange', 'vp', 'anchored_vp', 'regchannel', 'barpattern', 'ghostfeed'].includes(d.type)) {
         const x1 = timeToX(d.t1, vr), y1 = priceToY(d.p1, vr);
         const x2 = timeToX(d.t2, vr), y2 = priceToY(d.p2, vr);
         if (Math.hypot(x - x1, y - y1) <= HANDLE_TOL) return { item: d, handle: 'h1' };
         if (Math.hypot(x - x2, y - y2) <= HANDLE_TOL) return { item: d, handle: 'h2' };
-
         const rx = Math.min(x1, x2), ry = Math.min(y1, y2);
         const rw = Math.abs(x2 - x1), rh = Math.abs(y2 - y1);
         const inX = x >= rx - 6 && x <= rx + rw + 6;
@@ -2132,37 +2563,30 @@
                        (inY && (Math.abs(x - rx) <= LINE_TOL || Math.abs(x - (rx + rw)) <= LINE_TOL));
         if (onEdge) return { item: d, handle: 'move' };
         if (isSel && x >= rx && x <= rx + rw && y >= ry && y <= ry + rh) return { item: d, handle: 'move' };
-      } else if (['circle', 'ellipse', 'fibcircle'].includes(d.type)) {
+      } else if (['circle', 'ellipse', 'fibcircle', 'fibspiral', 'fibarc', 'arc', 'sector', 'timecycles'].includes(d.type)) {
         const x1 = timeToX(d.t1, vr), y1 = priceToY(d.p1, vr);
         const x2 = timeToX(d.t2, vr), y2 = priceToY(d.p2, vr);
         if (Math.hypot(x - x1, y - y1) <= HANDLE_TOL) return { item: d, handle: 'h1' };
         if (Math.hypot(x - x2, y - y2) <= HANDLE_TOL) return { item: d, handle: 'h2' };
-
-        const rx = Math.abs(x2 - x1) / 2 || 20;
-        const ry = d.type === 'circle' ? rx : (Math.abs(y2 - y1) / 2 || 20);
+        const rx = Math.abs(x2 - x1) / 2 || 22;
+        const ry = (d.type === 'circle' || d.type === 'fibcircle') ? rx : (Math.abs(y2 - y1) / 2 || 22);
         const cx = (x1 + x2) / 2, cy = (y1 + y2) / 2;
         const norm = Math.hypot((x - cx) / rx, (y - cy) / ry);
-        if (Math.abs(norm - 1) <= 0.22 || (isSel && norm <= 1)) return { item: d, handle: 'move' };
-      } else if (['triangle', 'triangle_pat', 'xabcd', 'cypher', 'hns', 'abcd', 'elliott15', 'elliottabc'].includes(d.type)) {
+        if (Math.abs(norm - 1) <= 0.25 || (isSel && norm <= 1)) return { item: d, handle: 'move' };
+      } else if (['triangle', 'triangle_pat', 'xabcd', 'cypher', 'hns', 'abcd', 'threedrives', 'elliott15', 'elliottabc', 'elliottabcde', 'elliottwxy', 'elliottwxyxz'].includes(d.type)) {
         const x1 = timeToX(d.t1, vr), y1 = priceToY(d.p1, vr);
         const x2 = timeToX(d.t2, vr), y2 = priceToY(d.p2, vr);
-        const xm = (x1 + x2) / 2, ym = (y1 + y2) / 2;
         if (Math.hypot(x - x1, y - y1) <= HANDLE_TOL) return { item: d, handle: 'h1' };
         if (Math.hypot(x - x2, y - y2) <= HANDLE_TOL) return { item: d, handle: 'h2' };
-
-        const dA = distToSegment(x, y, x1, y1, xm, y2);
-        const dB = distToSegment(x, y, xm, y2, x2, ym);
-        const dC = distToSegment(x, y, x2, ym, x1, y1);
-        if (Math.min(dA, dB, dC) <= LINE_TOL) return { item: d, handle: 'move' };
+        const rx = Math.min(x1, x2), ry = Math.min(y1, y2);
+        const rw = Math.abs(x2 - x1), rh = Math.abs(y2 - y1);
+        if (x >= rx - 8 && x <= rx + rw + 8 && y >= ry - 8 && y <= ry + rh + 8) return { item: d, handle: 'move' };
       } else {
-        // Anotasi Teks / Callout / Pin / Flag
         const x1 = timeToX(d.t1, vr), y1 = priceToY(d.p1, vr);
         const fSize = Number(d.fontSize) || 11;
-        const boxH = fSize + 10;
-        const approxW = Math.max(48, ((d.label || d.text || 'Note').length + 4) * (fSize * 0.62));
-        if (x >= x1 - 4 && x <= x1 + approxW + 4 && y >= y1 - boxH && y <= y1 + 8) {
-          return { item: d, handle: 'move' };
-        }
+        const boxH = fSize + 12;
+        const approxW = Math.max(40, ((d.label || d.text || 'Note').length + 4) * (fSize * 0.62));
+        if (x >= x1 - 10 && x <= x1 + approxW + 6 && y >= y1 - boxH && y <= y1 + 12) return { item: d, handle: 'move' };
       }
     }
     return null;
@@ -2253,18 +2677,46 @@
       }
 
       const vr = getVisibleRange();
-      const t = xToTime(pos.x, vr);
-      const p = yToPrice(pos.y, vr);
+      const rawT = xToTime(pos.x, vr);
+      const rawP = yToPrice(pos.y, vr);
+      let t = rawT, p = rawP;
+      if (st.magnetMode && st.candles.length) {
+        const idx = Math.max(0, Math.min(st.candles.length - 1, Math.round(timeToIndexFloat(rawT))));
+        const c = st.candles[idx];
+        if (c) {
+          const cands = [c.o, c.h, c.l, c.c];
+          let best = rawP, minDist = Infinity;
+          for (const cp of cands) {
+            const distPx = Math.abs(priceToY(cp, vr) - pos.y);
+            if (distPx < 24 && distPx < minDist) { minDist = distPx; best = cp; }
+          }
+          p = best;
+        }
+      }
 
-      const singleTapTools = ['hline', 'hray', 'vline', 'cyclical', 'crossline'];
-      const textPromptTools = ['text', 'callout', 'note', 'pricenote', 'pin', 'flag', 'arrowup', 'arrowdown'];
+      const singleTapTools = ['hline', 'hray', 'vline', 'cyclical', 'crossline', 'anchored_vwap'];
+      const textPromptTools = [
+        'text', 'anchored_text', 'note', 'pricenote', 'pin', 'table_anno',
+        'label_anno', 'comment_anno', 'callout', 'signpost', 'flag',
+        'image_anno', 'post_anno', 'idea_anno', 'arrowup', 'arrowdown',
+        'emoji', 'sticker', 'icon_stamp'
+      ];
 
       if (st.tool === 'cursor') {
         const hit = hitTestDrawing(pos.x, pos.y, vr);
         if (hit) {
           st.selectedId = hit.item.id;
-          dragMode = hit.handle;
-          moveOrig = { ...hit.item, startT: t, startP: p };
+          if (st.lockAllDrawings || hit.item.locked) {
+            dragMode = 'pan';
+            startOffset = st.rightOffset;
+            startPricePan = st.pricePanOffset;
+            startPriceSpan = vr.maxP - vr.minP;
+          } else {
+            dragMode = hit.handle;
+            moveOrig = JSON.parse(JSON.stringify(hit.item));
+            moveOrig.startT = t;
+            moveOrig.startP = p;
+          }
           updateSelectionToolbar();
         } else {
           st.selectedId = null;
@@ -2288,15 +2740,23 @@
         };
         getDrawings().push(item);
         st.selectedId = item.id;
-        st.tool = 'cursor';
+        if (!st.stayDrawingMode) st.tool = 'cursor';
         updateToolButtons();
         updateSelectionToolbar();
         scheduleSaveDrawings();
         dragging = false;
       } else if (textPromptTools.includes(st.tool)) {
-        const defaultTxt = st.tool === 'callout' || st.tool === 'pricenote' ? 'Key Level'
-          : st.tool === 'arrowup' ? 'Buy' : st.tool === 'arrowdown' ? 'Sell' : 'OB / Liquidity';
-        const txt = prompt('Masukkan teks / nama catatan:', defaultTxt);
+        let txt = '';
+        if (VISUAL_PRESETS[st.tool]) {
+          const presets = VISUAL_PRESETS[st.tool];
+          const picked = prompt(`Pilih ${st.tool} (${presets.join(' ')}):`, presets[0]);
+          txt = picked ? picked.trim() : '';
+        } else {
+          const defaultTxt = st.tool === 'callout' || st.tool === 'pricenote' ? 'Key Level'
+            : st.tool === 'arrowup' ? 'Buy' : st.tool === 'arrowdown' ? 'Sell' : 'OB / Liquidity';
+          const res = prompt('Masukkan teks / nama catatan:', defaultTxt);
+          txt = res ? res.trim() : '';
+        }
         if (txt) {
           const item = {
             id: 'd-' + Date.now(),
@@ -2314,7 +2774,7 @@
           updateSelectionToolbar();
           scheduleSaveDrawings();
         }
-        st.tool = 'cursor';
+        if (!st.stayDrawingMode) st.tool = 'cursor';
         updateToolButtons();
         dragging = false;
       } else {
@@ -2323,13 +2783,15 @@
         const defaultWidthT = tfMs * 12;
         const pipUnit = getPipUnit();
         const deltaP = pipUnit * 35;
+        const isFreehand = ['brush', 'highlighter', 'path', 'polyline'].includes(st.tool);
         st.draft = {
           id: 'd-' + Date.now(),
           type: st.tool,
           t1: t,
           p1: p,
-          t2: t + defaultWidthT,
-          p2: st.tool === 'short' ? p - deltaP * 2 : p + deltaP * 2,
+          t2: isFreehand ? t : t + defaultWidthT,
+          p2: isFreehand ? p : (st.tool === 'short' ? p - deltaP * 2 : p + deltaP * 2),
+          points: isFreehand ? [{ t, p }] : undefined,
           sl: (st.tool === 'long' || st.tool === 'forecast') ? p - deltaP : st.tool === 'short' ? p + deltaP : undefined,
           fibLevels: st.tool.startsWith('fib') ? JSON.parse(JSON.stringify(defaultFibLevels)) : undefined,
           color: st.color,
@@ -2393,9 +2855,31 @@
       }
 
       const vr = getVisibleRange();
+      let curT = xToTime(pos.x, vr);
+      let curP = yToPrice(pos.y, vr);
+      if (st.magnetMode && st.candles.length) {
+        const idx = Math.max(0, Math.min(st.candles.length - 1, Math.round(timeToIndexFloat(curT))));
+        const c = st.candles[idx];
+        if (c) {
+          const cands = [c.o, c.h, c.l, c.c];
+          let best = curP, minDist = Infinity;
+          for (const cp of cands) {
+            const distPx = Math.abs(priceToY(cp, vr) - pos.y);
+            if (distPx < 24 && distPx < minDist) { minDist = distPx; best = cp; }
+          }
+          curP = best;
+        }
+      }
+
       if (dragMode === 'draw' && st.draft) {
-        st.draft.t2 = xToTime(pos.x, vr);
-        st.draft.p2 = yToPrice(pos.y, vr);
+        st.draft.t2 = curT;
+        st.draft.p2 = curP;
+        if (Array.isArray(st.draft.points)) {
+          const lastPt = st.draft.points[st.draft.points.length - 1];
+          if (!lastPt || Math.hypot(timeToX(lastPt.t, vr) - pos.x, priceToY(lastPt.p, vr) - pos.y) > 4) {
+            st.draft.points.push({ t: curT, p: curP });
+          }
+        }
         if (st.draft.type === 'long' || st.draft.type === 'short' || st.draft.type === 'forecast') {
           const risk = Math.max(Math.abs(st.draft.p2 - st.draft.p1) * 0.5, getPipUnit() * 10);
           st.draft.sl = st.draft.type === 'short' ? st.draft.p1 + risk : st.draft.p1 - risk;
@@ -2403,8 +2887,6 @@
       } else if (moveOrig) {
         const d = getDrawings().find(item => item.id === moveOrig.id);
         if (d) {
-          const curT = xToTime(pos.x, vr);
-          const curP = yToPrice(pos.y, vr);
           const dt = curT - moveOrig.startT;
           const dp = curP - moveOrig.startP;
 
@@ -2414,6 +2896,9 @@
             if (d.sl != null) d.sl = moveOrig.sl + dp;
             if (d.t1 != null) d.t1 = moveOrig.t1 + dt;
             if (d.t2 != null) d.t2 = moveOrig.t2 + dt;
+            if (Array.isArray(moveOrig.points)) {
+              d.points = moveOrig.points.map(pt => ({ t: pt.t + dt, p: pt.p + dp }));
+            }
           } else if (dragMode === 'h1') {
             d.t1 = curT; d.p1 = curP;
           } else if (dragMode === 'h2') {
@@ -2445,7 +2930,7 @@
           getDrawings().push(st.draft);
           st.selectedId = st.draft.id;
           st.draft = null;
-          st.tool = 'cursor';
+          if (!st.stayDrawingMode) st.tool = 'cursor';
           updateToolButtons();
           updateSelectionToolbar();
           scheduleSaveDrawings();
@@ -2832,11 +3317,13 @@
     modal = document.createElement('div');
     modal.id = 'alu-ct-edit-modal';
     modal.style.cssText = 'position:fixed;inset:0;z-index:99999;background:rgba(2,6,23,0.85);display:flex;align-items:center;justify-content:center;padding:14px;font-family:sans-serif;';
+    const toolMeta = DRAWING_TOOLS_CATALOG.find(t => t.id === d.type);
+    const toolTitle = toolMeta ? toolMeta.name : d.type.toUpperCase();
     modal.innerHTML = `
-      <div style="width:100%;max-width:365px;max-height:88vh;overflow-y:auto;background:#0f172a;border:1px solid #334155;border-radius:16px;padding:14px;color:#f8fafc;box-shadow:0 20px 40px rgba(0,0,0,0.65);">
-        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;border-bottom:1px solid #1e293b;padding-bottom:8px;">
-          <strong style="font-size:13px;color:#38bdf8;">✎ Edit Tool (${d.type.toUpperCase()})</strong>
-          <button id="alu-ed-close" style="background:#1e293b;color:#fff;border:none;border-radius:6px;padding:4px 9px;font-weight:700;">✕</button>
+      <div style="width:100%;max-width:365px;max-height:88vh;overflow-y:auto;background:#1e222d;border:1px solid #363a45;border-radius:16px;padding:14px;color:#f0f3fa;box-shadow:0 20px 40px rgba(0,0,0,0.75);">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;border-bottom:1px solid #2a2e39;padding-bottom:8px;">
+          <strong style="font-size:14px;color:#f0f3fa;display:inline-flex;align-items:center;gap:6px;">${getTvToolSvg(d.type, 18)} <span>Pengaturan: ${toolTitle}</span></strong>
+          <button id="alu-ed-close" style="background:#2a2e39;color:#d1d4dc;border:none;border-radius:6px;padding:4px 9px;font-weight:700;cursor:pointer;">✕</button>
         </div>
 
         <div style="display:flex;flex-direction:column;gap:9px;font-size:11px;">
@@ -3094,7 +3581,35 @@
     renderCanvas();
   }
 
-  // ---- Bottom-Sheet Drawer Pilihan Tool Gambar + Favorit ----
+  // ---- Bottom-Sheet Drawer Pilihan Tool Gambar TradingView Style ----
+  function handleUtilityTool(id) {
+    if (id === 'cursor') {
+      st.tool = 'cursor';
+    } else if (id === 'magnet') {
+      st.magnetMode = !st.magnetMode;
+      saveLocalState();
+    } else if (id === 'stay_drawing') {
+      st.stayDrawingMode = !st.stayDrawingMode;
+      saveLocalState();
+    } else if (id === 'lock_all') {
+      st.lockAllDrawings = !st.lockAllDrawings;
+      saveLocalState();
+    } else if (id === 'hide_all') {
+      st.hideAllDrawings = !st.hideAllDrawings;
+      saveLocalState();
+      renderCanvas();
+    } else if (id === 'clear_all') {
+      if (confirm(`Hapus semua gambar di ${st.symbol}?`)) {
+        st.drawingsBySymbol[st.symbol] = [];
+        st.selectedId = null;
+        updateSelectionToolbar();
+        scheduleSaveDrawings();
+        renderCanvas();
+      }
+    }
+    updateToolButtons();
+  }
+
   function openToolsDrawer() {
     closeAllPopovers();
     let drawer = document.getElementById('alu-ct-tools-drawer');
@@ -3102,20 +3617,25 @@
 
     drawer = document.createElement('div');
     drawer.id = 'alu-ct-tools-drawer';
-    drawer.style.cssText = 'position:fixed;inset:0;z-index:99998;background:rgba(2,6,23,0.78);display:flex;align-items:flex-end;justify-content:center;font-family:sans-serif;';
+    drawer.style.cssText = 'position:fixed;inset:0;z-index:99998;background:rgba(0,0,0,0.62);display:flex;align-items:flex-end;justify-content:center;font-family:-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,sans-serif;';
     drawer.innerHTML = `
-      <div style="width:100%;max-width:560px;max-height:82vh;background:#111622;border-top:1px solid #334155;border-radius:18px 18px 0 0;padding:10px 12px 18px;display:flex;flex-direction:column;gap:9px;color:#f8fafc;box-shadow:0 -16px 40px rgba(0,0,0,0.75);">
-        <div style="width:36px;height:4px;background:#334155;border-radius:4px;margin:0 auto;"></div>
+      <div style="width:100%;max-width:560px;height:78vh;max-height:84vh;background:#1e1e1e;border-top:1px solid #2e2e2e;border-radius:20px 20px 0 0;padding:8px 14px 18px;display:flex;flex-direction:column;gap:12px;color:#f0f3fa;box-shadow:0 -16px 40px rgba(0,0,0,0.85);">
+        <div style="width:38px;height:4px;background:#4a4a4a;border-radius:99px;margin:2px auto 0;"></div>
         <div style="display:flex;justify-content:space-between;align-items:center;">
-          <strong style="font-size:15px;color:#f8fafc;">✎ Gambar & Alat Analisis</strong>
-          <button id="alu-td-close" style="background:#1e293b;color:#cbd5e1;border:none;border-radius:8px;padding:4px 10px;font-weight:700;">✕</button>
+          <strong style="font-size:18px;font-weight:700;letter-spacing:-0.2px;color:#f0f3fa;">Gambar</strong>
+          <button id="alu-td-close" style="background:#2a2a2a;color:#b2b5be;border:none;border-radius:8px;padding:5px 10px;font-size:13px;font-weight:700;cursor:pointer;">✕</button>
         </div>
 
-        <input id="alu-td-search" type="text" placeholder="🔍 Cari alat gambar (Fib, Garis Tren, Posisi Pembelian, Persegi...)"
-          style="width:100%;box-sizing:border-box;padding:8px 11px;border-radius:10px;border:1px solid #334155;background:#090d16;color:#fff;font-size:12px;outline:none;">
+        <div style="position:relative;display:flex;align-items:center;">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#868993" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="position:absolute;left:13px;pointer-events:none;">
+            <circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>
+          </svg>
+          <input id="alu-td-search" type="text" placeholder="Cari"
+            style="width:100%;box-sizing:border-box;padding:10px 14px 10px 38px;border-radius:12px;border:none;background:#2a2a2a;color:#f0f3fa;font-size:14px;outline:none;">
+        </div>
 
-        <div id="alu-td-cats" style="display:flex;gap:6px;overflow-x:auto;padding-bottom:2px;"></div>
-        <div id="alu-td-grid" style="flex:1;overflow-y:auto;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;padding-bottom:6px;"></div>
+        <div id="alu-td-cats" style="display:flex;gap:6px;overflow-x:auto;padding-bottom:2px;scrollbar-width:none;"></div>
+        <div id="alu-td-grid" style="flex:1;overflow-y:auto;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;align-content:start;padding-bottom:8px;"></div>
       </div>
     `;
     document.body.appendChild(drawer);
@@ -3128,8 +3648,8 @@
       catsEl.innerHTML = TOOL_CATEGORIES.map(cat => {
         const active = st.activeToolCat === cat;
         return `
-          <button type="button" data-td-cat="${cat}" style="padding:5px 10px;border-radius:8px;border:none;background:${active ? '#38bdf8' : '#1e293b'};color:${active ? '#090d16' : '#cbd5e1'};font-size:11px;font-weight:700;white-space:nowrap;cursor:pointer;">
-            ${cat === 'Favorit' ? '⭐ Favorit' : cat}
+          <button type="button" data-td-cat="${cat}" style="padding:7px 13px;border-radius:10px;border:none;background:${active ? '#2e2e2e' : 'transparent'};color:${active ? '#f0f3fa' : '#868993'};font-size:12.5px;font-weight:${active ? '600' : '500'};white-space:nowrap;cursor:pointer;">
+            ${cat}
           </button>
         `;
       }).join('');
@@ -3143,6 +3663,14 @@
       });
     };
 
+    const isUtilActive = (id) => (
+      (id === 'cursor' && st.tool === 'cursor') ||
+      (id === 'magnet' && st.magnetMode) ||
+      (id === 'stay_drawing' && st.stayDrawingMode) ||
+      (id === 'lock_all' && st.lockAllDrawings) ||
+      (id === 'hide_all' && st.hideAllDrawings)
+    );
+
     const renderDrawerGrid = () => {
       const q = searchEl.value.trim().toLowerCase();
       const filtered = DRAWING_TOOLS_CATALOG.filter(t => {
@@ -3152,18 +3680,18 @@
       });
 
       if (!filtered.length) {
-        gridEl.innerHTML = `<div style="grid-column:1/-1;text-align:center;padding:24px;color:#64748b;font-size:11px;">Belum ada alat di kategori ini. Ketuk ★ pada alat mana saja untuk menambah ke Favorit.</div>`;
+        gridEl.innerHTML = `<div style="grid-column:1/-1;text-align:center;padding:28px 16px;color:#787b86;font-size:12.5px;">Belum ada alat di kategori ini. Ketuk ★ pada alat untuk menambah ke Favorit.</div>`;
         return;
       }
 
       gridEl.innerHTML = filtered.map(t => {
         const starred = favoriteTools.includes(t.id);
-        const isCur = st.tool === t.id;
+        const isCur = t.isUtility ? isUtilActive(t.id) : st.tool === t.id;
         return `
-          <div data-td-pick="${t.id}" style="position:relative;background:${isCur ? 'rgba(56,189,248,0.18)' : '#1a202e'};border:1px solid ${isCur ? '#38bdf8' : '#262f42'};border-radius:11px;padding:12px 6px 10px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;text-align:center;cursor:pointer;min-height:68px;">
-            <button type="button" data-td-star="${t.id}" style="position:absolute;top:4px;right:5px;background:none;border:none;font-size:14px;color:${starred ? '#f59e0b' : '#475569'};padding:2px;">★</button>
-            <span style="font-size:18px;line-height:1;">${t.icon}</span>
-            <span style="font-size:10.5px;line-height:1.2;color:#e2e8f0;font-weight:600;">${t.name}</span>
+          <div data-td-pick="${t.id}" data-td-util="${t.isUtility ? '1' : '0'}" style="position:relative;background:${isCur ? 'rgba(41,98,255,0.22)' : '#2a2a2a'};border:1px solid ${isCur ? '#2962ff' : 'transparent'};border-radius:12px;padding:15px 6px 11px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;text-align:center;cursor:pointer;min-height:84px;box-sizing:border-box;">
+            ${!t.isUtility ? `<button type="button" data-td-star="${t.id}" style="position:absolute;top:5px;right:6px;background:none;border:none;font-size:14px;line-height:1;color:${starred ? '#f59e0b' : '#50535e'};padding:2px;cursor:pointer;">★</button>` : ''}
+            <span style="display:inline-flex;align-items:center;justify-content:center;color:${isCur ? '#5b9cf6' : '#e0e3eb'};">${getTvToolSvg(t.id, 26)}</span>
+            <span style="font-size:11px;line-height:1.25;color:#d1d4dc;font-weight:500;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;">${t.name}</span>
           </div>
         `;
       }).join('');
@@ -3185,9 +3713,16 @@
       gridEl.querySelectorAll('[data-td-pick]').forEach(card => {
         card.onclick = e => {
           if (e.target && e.target.dataset && e.target.dataset.tdStar) return;
-          st.tool = card.dataset.tdPick;
-          updateToolButtons();
-          drawer.remove();
+          const id = card.dataset.tdPick;
+          if (card.dataset.tdUtil === '1') {
+            handleUtilityTool(id);
+            renderDrawerGrid();
+            if (id === 'cursor' || id === 'clear_all') drawer.remove();
+          } else {
+            st.tool = id;
+            updateToolButtons();
+            drawer.remove();
+          }
         };
       });
     };
@@ -3208,8 +3743,8 @@
       if (!t) return '';
       const active = st.tool === t.id;
       return `
-        <button type="button" data-fav-tool="${t.id}" style="padding:4px 7px;border-radius:7px;border:1px solid ${active ? '#38bdf8' : '#334155'};background:${active ? '#38bdf8' : '#1e293b'};color:${active ? '#090d16' : '#e2e8f0'};font-size:10px;font-weight:700;white-space:nowrap;display:inline-flex;align-items:center;gap:4px;">
-          <span>${t.icon}</span>
+        <button type="button" data-fav-tool="${t.id}" title="${t.name}" style="padding:4px 7px;border-radius:7px;border:1px solid ${active ? '#2962ff' : '#2a2e39'};background:${active ? 'rgba(41,98,255,0.24)' : '#1e222d'};color:${active ? '#5b9cf6' : '#d1d4dc'};font-size:10px;font-weight:600;white-space:nowrap;display:inline-flex;align-items:center;gap:4px;cursor:pointer;">
+          <span style="display:inline-flex;">${getTvToolSvg(t.id, 14)}</span>
           <span>${t.name.split(' ')[0]}</span>
         </button>
       `;
@@ -3223,7 +3758,7 @@
     });
   }
 
-  function renderIndicatorLegend() {
+    function renderIndicatorLegend() {
     const box = document.getElementById('alu-ct-indlegend');
     if (!box) return;
     const customList = getCustomActiveList();
@@ -3311,14 +3846,28 @@
     const curBtn = document.getElementById('alu-ct-cursor-btn');
     if (curBtn) {
       const active = st.tool === 'cursor';
-      curBtn.style.background = active ? '#38bdf8' : 'rgba(30,41,59,0.9)';
-      curBtn.style.color = active ? '#090d16' : '#e2e8f0';
+      curBtn.style.background = active ? '#2962ff' : '#1e222d';
+      curBtn.style.color = active ? '#ffffff' : '#d1d4dc';
+      curBtn.style.borderColor = active ? '#2962ff' : '#2a2e39';
     }
     const penBtn = document.getElementById('alu-ct-pencil-btn');
     if (penBtn) {
       const active = st.tool !== 'cursor';
-      penBtn.style.background = active ? '#38bdf8' : '#1e293b';
-      penBtn.style.color = active ? '#090d16' : '#38bdf8';
+      penBtn.style.background = active ? '#2962ff' : '#1e222d';
+      penBtn.style.color = active ? '#ffffff' : '#d1d4dc';
+      penBtn.style.borderColor = active ? '#2962ff' : '#2a2e39';
+    }
+    const magBtn = document.getElementById('alu-ct-magbtn');
+    if (magBtn) {
+      magBtn.style.background = st.magnetMode ? 'rgba(41,98,255,0.25)' : '#1e222d';
+      magBtn.style.color = st.magnetMode ? '#5b9cf6' : '#868993';
+      magBtn.style.borderColor = st.magnetMode ? '#2962ff' : '#2a2e39';
+    }
+    const stayBtn = document.getElementById('alu-ct-staybtn');
+    if (stayBtn) {
+      stayBtn.style.background = st.stayDrawingMode ? 'rgba(41,98,255,0.25)' : '#1e222d';
+      stayBtn.style.color = st.stayDrawingMode ? '#5b9cf6' : '#868993';
+      stayBtn.style.borderColor = st.stayDrawingMode ? '#2962ff' : '#2a2e39';
     }
     renderFavQuickBar();
   }
@@ -3327,9 +3876,17 @@
     const bar = document.getElementById('alu-ct-selbar');
     if (!bar) return;
     bar.style.display = st.selectedId ? 'flex' : 'none';
+    const d = st.selectedId ? getDrawings().find(x => x.id === st.selectedId) : null;
+    const colDot = document.getElementById('alu-sel-col-dot');
+    const lockBtn = document.getElementById('alu-ct-lockbtn');
+    if (colDot && d) colDot.style.background = d.color || '#38bdf8';
+    if (lockBtn && d) {
+      lockBtn.style.color = d.locked ? '#f59e0b' : '#d1d4dc';
+      lockBtn.textContent = d.locked ? '🔒' : '🔓';
+    }
   }
 
-  function closeAllPopovers() {
+    function closeAllPopovers() {
     ['alu-ct-ind-pop', 'alu-ct-type-pop', 'alu-ct-style-pop'].forEach(id => {
       const el = document.getElementById(id);
       if (el) el.remove();
@@ -3702,27 +4259,31 @@
           <!-- 1-Click Installed Indicators Shortcut Pill + Dropdown -->
           <div id="alu-ct-indlegend" style="position:absolute;top:6px;left:6px;z-index:22;"></div>
 
-          <!-- Floating Edit/Clone/Delete Toolbar saat Tool Dipilih -->
-          <div id="alu-ct-selbar" style="display:none;position:absolute;top:36px;left:8px;z-index:25;background:rgba(15,23,42,0.95);border:1px solid #38bdf8;border-radius:10px;padding:4px 6px;gap:5px;align-items:center;box-shadow:0 8px 20px rgba(0,0,0,0.6);">
-            <button id="alu-ct-editbtn" style="padding:4px 8px;border-radius:6px;border:none;background:#38bdf8;color:#090d16;font-size:10.5px;font-weight:800;">✎ Edit</button>
-            <button id="alu-ct-clonebtn" style="padding:4px 8px;border-radius:6px;border:1px solid #334155;background:#1e293b;color:#e2e8f0;font-size:10.5px;font-weight:700;">⧉ Clone</button>
-            <button id="alu-ct-del" style="padding:4px 8px;border-radius:6px;border:1px solid #7f1d1d;background:#450a0a;color:#fca5a5;font-size:10.5px;font-weight:700;">🗑</button>
+          <!-- Floating TradingView Selection Bar saat Tool Dipilih -->
+          <div id="alu-ct-selbar" style="display:none;position:absolute;top:38px;left:8px;z-index:25;background:#1e222d;border:1px solid #363a45;border-radius:10px;padding:4px 6px;gap:4px;align-items:center;box-shadow:0 8px 24px rgba(0,0,0,0.65);">
+            <button id="alu-ct-colcycle" title="Ganti Warna" style="padding:4px 6px;border-radius:6px;border:none;background:#2a2e39;display:inline-flex;align-items:center;justify-content:center;cursor:pointer;">
+              <span id="alu-sel-col-dot" style="width:12px;height:12px;border-radius:50%;background:#38bdf8;border:1.5px solid #fff;"></span>
+            </button>
+            <button id="alu-ct-lwcycle" title="Ketebalan Garis" style="padding:4px 7px;border-radius:6px;border:none;background:#2a2e39;color:#d1d4dc;font-size:10.5px;font-weight:700;cursor:pointer;">≡ px</button>
+            <button id="alu-ct-editbtn" title="Pengaturan Tool" style="padding:4px 8px;border-radius:6px;border:none;background:#2962ff;color:#ffffff;font-size:10.5px;font-weight:700;cursor:pointer;">⚙ Setting</button>
+            <button id="alu-ct-lockbtn" title="Kunci / Buka Kunci" style="padding:4px 7px;border-radius:6px;border:none;background:#2a2e39;color:#d1d4dc;font-size:11px;cursor:pointer;">🔓</button>
+            <button id="alu-ct-clonebtn" title="Gandakan" style="padding:4px 7px;border-radius:6px;border:none;background:#2a2e39;color:#d1d4dc;font-size:10.5px;font-weight:700;cursor:pointer;">⧉</button>
+            <button id="alu-ct-del" title="Hapus" style="padding:4px 7px;border-radius:6px;border:none;background:#3a1d24;color:#f87171;font-size:10.5px;font-weight:700;cursor:pointer;">🗑</button>
           </div>
         </div>
 
-        <!-- Toolbar Bawah -->
-        <div style="display:flex;align-items:center;gap:5px;padding:5px 7px;background:#0f172a;border-top:1px solid #1e293b;overflow-x:auto;">
-          <button id="alu-ct-cursor-btn" title="Mode Geser / Seleksi" style="padding:5px 8px;border-radius:7px;border:1px solid #334155;font-size:11px;font-weight:700;white-space:nowrap;">✛</button>
-          <button id="alu-ct-pencil-btn" title="Pilih Alat Gambar & Favorit" style="padding:5px 9px;border-radius:7px;border:1px solid #38bdf8;background:#1e293b;color:#38bdf8;display:inline-flex;align-items:center;gap:4px;font-size:11px;font-weight:800;white-space:nowrap;">
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/>
-              <path d="m15 5 4 4"/>
-            </svg>
-            <span>Tool</span>
+        <!-- Toolbar Bawah TradingView Style -->
+        <div style="display:flex;align-items:center;gap:5px;padding:5px 7px;background:#131722;border-top:1px solid #2a2e39;overflow-x:auto;scrollbar-width:none;">
+          <button id="alu-ct-cursor-btn" title="Kursor / Crosshair" style="padding:5px 7px;border-radius:7px;border:1px solid #2a2e39;background:#1e222d;color:#d1d4dc;display:inline-flex;align-items:center;justify-content:center;cursor:pointer;">${getTvToolSvg('cursor', 16)}</button>
+          <button id="alu-ct-pencil-btn" title="Gambar (Alat TradingView)" style="padding:5px 9px;border-radius:7px;border:1px solid #2a2e39;background:#1e222d;color:#d1d4dc;display:inline-flex;align-items:center;gap:5px;font-size:11px;font-weight:600;white-space:nowrap;cursor:pointer;">
+            <svg width="14" height="14" viewBox="0 0 28 28" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M16 4l4 4-9.5 9.5H6.5v-4L16 4z"/><path d="M13.5 6.5l4 4"/></svg>
+            <span>Gambar</span>
           </button>
-          <button id="alu-ct-stylebtn" title="Ukuran Pixel Garis & Huruf / Jenis Garis" style="padding:5px 8px;border-radius:7px;border:1px solid #334155;background:#1e293b;color:#f8fafc;display:inline-flex;align-items:center;gap:4px;font-size:10px;font-weight:700;white-space:nowrap;"></button>
+          <button id="alu-ct-magbtn" title="Magnet OHLC" style="padding:5px 7px;border-radius:7px;border:1px solid #2a2e39;background:#1e222d;color:#868993;display:inline-flex;align-items:center;justify-content:center;cursor:pointer;">${getTvToolSvg('magnet', 16)}</button>
+          <button id="alu-ct-staybtn" title="Tetap Mode Gambar" style="padding:5px 7px;border-radius:7px;border:1px solid #2a2e39;background:#1e222d;color:#868993;display:inline-flex;align-items:center;justify-content:center;cursor:pointer;">${getTvToolSvg('stay_drawing', 16)}</button>
+          <button id="alu-ct-stylebtn" title="Style Default Garis & Huruf" style="padding:5px 8px;border-radius:7px;border:1px solid #2a2e39;background:#1e222d;color:#d1d4dc;display:inline-flex;align-items:center;gap:4px;font-size:10px;font-weight:600;white-space:nowrap;cursor:pointer;"></button>
           <div id="alu-ct-favbar" style="display:flex;align-items:center;gap:4px;overflow-x:auto;"></div>
-          <button id="alu-ct-clear" style="margin-left:auto;padding:5px 7px;border-radius:7px;border:1px solid #334155;background:#1e293b;color:#cbd5e1;font-size:10px;white-space:nowrap;">Clear</button>
+          <button id="alu-ct-clear" title="Hapus Semua Gambar" style="margin-left:auto;padding:5px 7px;border-radius:7px;border:1px solid #2a2e39;background:#1e222d;color:#d1d4dc;display:inline-flex;align-items:center;justify-content:center;cursor:pointer;">${getTvToolSvg('clear_all', 15)}</button>
         </div>
       </div>
     `;
@@ -3761,6 +4322,35 @@
       closeAllPopovers();
     };
 
+    document.getElementById('alu-ct-magbtn').onclick = () => handleUtilityTool('magnet');
+    document.getElementById('alu-ct-staybtn').onclick = () => handleUtilityTool('stay_drawing');
+    document.getElementById('alu-ct-colcycle').onclick = () => {
+      if (!st.selectedId) return;
+      const d = getDrawings().find(x => x.id === st.selectedId);
+      if (!d) return;
+      const curIdx = PALETTE.indexOf(d.color || '#38bdf8');
+      d.color = PALETTE[(curIdx + 1) % PALETTE.length];
+      updateSelectionToolbar();
+      scheduleSaveDrawings();
+      renderCanvas();
+    };
+    document.getElementById('alu-ct-lwcycle').onclick = () => {
+      if (!st.selectedId) return;
+      const d = getDrawings().find(x => x.id === st.selectedId);
+      if (!d) return;
+      const curIdx = LINE_WIDTH_PRESETS.indexOf(Number(d.lineWidth) || 1.5);
+      d.lineWidth = LINE_WIDTH_PRESETS[(curIdx + 1) % LINE_WIDTH_PRESETS.length];
+      scheduleSaveDrawings();
+      renderCanvas();
+    };
+    document.getElementById('alu-ct-lockbtn').onclick = () => {
+      if (!st.selectedId) return;
+      const d = getDrawings().find(x => x.id === st.selectedId);
+      if (!d) return;
+      d.locked = !d.locked;
+      updateSelectionToolbar();
+      scheduleSaveDrawings();
+    };
     document.getElementById('alu-ct-editbtn').onclick = openEditToolModal;
     document.getElementById('alu-ct-clonebtn').onclick = cloneSelectedTool;
     document.getElementById('alu-ct-del').onclick = () => {
