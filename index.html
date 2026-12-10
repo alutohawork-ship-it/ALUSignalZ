@@ -5454,8 +5454,8 @@ async function runBotCycle() {
 
   botBusy = true;
   try {
-    if (displayRows(sym, '1m').length < 26) {
-      await fetchSeries(sym, '1m', true).catch(() => {});
+    if (displayRows(sym, '1m').length < 26 && !ser(sym, '1m').p) {
+      fetchSeries(sym, '1m', false).catch(() => {});
     }
     const execMode = $('botExecMode') ? $('botExecMode').value : 'NOW';
     const rr = Number($('botRR') ? $('botRR').value : 2) || 2;
@@ -5592,15 +5592,15 @@ function refreshBotPanel() {
 }
 
 setInterval(() => {
-  watchdog();
-  pump();
-  expirePending();
-  replayMissed();
-  drawChart();
-  drawSMC();
-  drawBotChart();
-  refreshBotPanel();
-  if (market !== 'VISION') refreshCard();
+  try { watchdog(); } catch (_) {}
+  try { pump(); } catch (_) {}
+  try { expirePending(); } catch (_) {}
+  try { replayMissed(); } catch (_) {}
+  try { drawChart(); } catch (_) {}
+  try { drawSMC(); } catch (_) {}
+  try { drawBotChart(); } catch (_) {}
+  try { refreshBotPanel(); } catch (_) {}
+  try { if (market !== 'VISION') refreshCard(); } catch (_) {}
 }, 1000);
 
 window.addEventListener('load', async () => {
