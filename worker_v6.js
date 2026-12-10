@@ -7067,13 +7067,13 @@ function analyzeTfMap(rows, label, price, f) {
 
 function findOpposingSmcZone(smcMap, dir, px, atrVal) {
   if (!smcMap || !Number.isFinite(px)) return null;
-  const pad = atrVal * 0.15;
-  for (const tk of ['M15', 'M5', 'M1', 'M30']) {
+  const pad = atrVal * 0.12;
+  for (const tk of ['M15', 'M5']) {
     const m = smcMap[tk];
     if (!m) continue;
     const opp = dir === -1
-      ? [...(m.internalDemandOB || []), ...(m.swingDemandOB || []), ...(m.bullFVG || [])]
-      : [...(m.internalSupplyOB || []), ...(m.swingSupplyOB || []), ...(m.bearFVG || [])];
+      ? [...(m.internalDemandOB || []), ...(m.swingDemandOB || [])]
+      : [...(m.internalSupplyOB || []), ...(m.swingSupplyOB || [])];
     const hit = opp.find(z => z && Number.isFinite(z.lo) && Number.isFinite(z.hi) && px >= z.lo - pad && px <= z.hi + pad);
     if (hit) return { ...hit, tf: tk };
   }
@@ -7103,7 +7103,7 @@ function guardManualAI_v255(raw, ctx, style, smcMap) {
   let entrySnapped = false;
   let snappedZone = null;
   if (orderType === 'LIMIT' && Math.abs(entry - price) > maxLimitDist && smcMap) {
-    const searchTfs = style === 'Swing' ? ['H1', 'M30', 'H4'] : style === 'Intraday' ? ['M15', 'M30', 'M5'] : ['M5', 'M1', 'M15'];
+    const searchTfs = style === 'Swing' ? ['H1', 'M30', 'H4'] : style === 'Intraday' ? ['M15', 'M5', 'M30'] : ['M5', 'M15', 'M1'];
     for (const tk of searchTfs) {
       const m = smcMap[tk];
       if (!m) continue;
@@ -7135,7 +7135,10 @@ function guardManualAI_v255(raw, ctx, style, smcMap) {
   entry = f(entry);
 
   let sl = Number(raw.sl);
-  const minSL = Math.max(atrVal * 0.25, ctx.pip * 2);
+  const ps = (typeof __m !== 'undefined' && __m['lib/framework-manual.js'] && __m['lib/framework-manual.js'].pairSpec)
+    ? __m['lib/framework-manual.js'].pairSpec(ctx.symbol, price, ctx.pip, style)
+    : null;
+  const minSL = Math.max(ps ? ps.slMin : atrVal * 0.8, atrVal * 0.6, ctx.pip * 8);
   const maxReasonableSL = style === 'Swing' ? atrVal * 6.0 : style === 'Intraday' ? atrVal * 4.5 : atrVal * 3.5;
   if (entrySnapped) {
     if (snappedZone) {
@@ -7167,10 +7170,10 @@ function guardManualAI_v255(raw, ctx, style, smcMap) {
     tp1 = f(tp1); tp2 = f(tp2); tp3 = f(tp3);
   }
 
-  // Cek struktur kiri & kanan: jangan SELL di dalam Demand atau BUY di dalam Supply
+  // Cek struktur kiri & kanan: jika entry persis di dalam OB lawan M15/M5, geser ke LIMIT searah terdekat yang bersih (JANGAN membalik arah BUY/SELL AI!)
   const oppHit = findOpposingSmcZone(smcMap, dir, entry, atrVal);
   if (oppHit) {
-    const searchTfs = style === 'Swing' ? ['H1', 'M30', 'H4'] : style === 'Intraday' ? ['M15', 'M30', 'M5'] : ['M5', 'M1', 'M15'];
+    const searchTfs = style === 'Swing' ? ['H1', 'M30', 'H4'] : style === 'Intraday' ? ['M15', 'M5', 'M30'] : ['M5', 'M15', 'M1'];
     let safeLimit = null;
     for (const tk of searchTfs) {
       const m = smcMap && smcMap[tk];
@@ -7187,28 +7190,16 @@ function guardManualAI_v255(raw, ctx, style, smcMap) {
     if (safeLimit) {
       entry = f(safeLimit.edge);
       orderType = 'LIMIT';
-      const buf = style === 'Scalping' ? atrVal * 0.2 : atrVal * 0.35;
+      const buf = style === 'Scalping' ? atrVal * 0.25 : atrVal * 0.35;
       const zSl = dir === 1 ? (safeLimit.z.lo - buf) : (safeLimit.z.hi + buf);
       dist = Math.max(minSL, Math.min(maxReasonableSL, Math.abs(entry - zSl)));
       sl = f(entry - dir * dist);
       tp1 = f(entry + dir * dist * 1.2);
       tp2 = f(entry + dir * dist * 2.0);
       tp3 = f(entry + dir * dist * 3.0);
-    } else {
-      const oppDir = -dir;
-      const buf = style === 'Scalping' ? atrVal * 0.2 : atrVal * 0.35;
-      const oppSl = oppDir === 1 ? (oppHit.lo - buf) : (oppHit.hi + buf);
-      dist = Math.max(minSL, Math.min(maxReasonableSL, Math.abs(price - oppSl)));
-      entry = f(price);
-      orderType = 'MARKET';
-      sl = f(entry - oppDir * dist);
-      tp1 = f(entry + oppDir * dist * 1.2);
-      tp2 = f(entry + oppDir * dist * 2.0);
-      tp3 = f(entry + oppDir * dist * 3.0);
-      flippedByOpp = oppDir;
     }
   }
-  const finalDir = flippedByOpp || dir;
+  const finalDir = dir;
   const finalSig = finalDir === 1 ? 'BUY' : 'SELL';
   const conv = Math.max(45, Math.min(92, Math.round(Number(raw.conviction) || 68)));
   return {
@@ -7385,7 +7376,7 @@ ATURAN MUTLAK:
     let dir = biasScore > 0 ? 1 : biasScore < 0 ? -1 : (isDiscount ? 1 : isPremium ? -1 : 1);
     if (biasScore === 0 && refMap && refMap.lastInternalEvent && refMap.lastInternalEvent.includes('BEAR')) dir = -1;
 
-    const refineTfs = style === 'Swing' ? ['H1', 'M30', 'H4'] : style === 'Intraday' ? ['M15', 'M5', 'M30'] : ['M5', 'M1', 'M15'];
+    const refineTfs = style === 'Swing' ? ['H1', 'M30', 'H4'] : style === 'Intraday' ? ['M15', 'M5', 'M30'] : ['M5', 'M15', 'M1'];
     const maxZoneDist = style === 'Swing' ? atrRef * 7.0 : style === 'Intraday' ? atrRef * 4.5 : atrRef * 2.5;
     const sortByDist = (arr) => [...arr]
       .filter(z => z && Number.isFinite(z.lo) && Number.isFinite(z.hi))
@@ -7474,7 +7465,10 @@ ATURAN MUTLAK:
       const slBuf = style === 'Scalping' ? atrRef * 0.2 : atrRef * 0.35;
       const rawSl = dir === 1 ? (pickedZone.lo - slBuf) : (pickedZone.hi + slBuf);
       const dSl = Math.abs(entry - rawSl);
-      const minD = Math.max(atrRef * 0.25, ctx.pip * 2);
+      const psDet = (typeof __m !== 'undefined' && __m['lib/framework-manual.js'] && __m['lib/framework-manual.js'].pairSpec)
+        ? __m['lib/framework-manual.js'].pairSpec(ctx.symbol, ctx.price, ctx.pip, style)
+        : null;
+      const minD = Math.max(psDet ? psDet.slMin : atrRef * 0.8, atrRef * 0.6, ctx.pip * 8);
       const finalD = Math.max(minD, dSl);
       sl = f(entry - dir * finalD);
     } else {
@@ -7482,17 +7476,7 @@ ATURAN MUTLAK:
       sl = f(entry - dir * finalD);
     }
 
-    const oppDet = findOpposingSmcZone(smcMap, dir, entry, atrRef);
-    if (oppDet && orderType === 'MARKET') {
-      dir = -dir;
-      const slBuf2 = style === 'Scalping' ? atrRef * 0.2 : atrRef * 0.35;
-      const rawSl2 = dir === 1 ? (oppDet.lo - slBuf2) : (oppDet.hi + slBuf2);
-      const minD2 = Math.max(atrRef * 0.25, ctx.pip * 2);
-      const finalD2 = Math.max(minD2, Math.abs(entry - rawSl2));
-      sl = f(entry - dir * finalD2);
-      pickedTf = oppDet.tf;
-      pickedKind = `${dir === 1 ? 'Demand' : 'Supply'} ${oppDet.tf} (${oppDet.lo}–${oppDet.hi})`;
-    }
+
     const r = Math.abs(entry - sl);
     const sigStr = dir === 1 ? 'BUY' : 'SELL';
     const d1Bias = smcMap.D1 ? smcMap.D1.swingTrend : 'NETRAL';
