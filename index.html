@@ -2563,9 +2563,11 @@ function evalTrade(t, p, lo = p, hi = p, now = Date.now()) {
   }
   const stop = t.trailSL != null ? t.trailSL : (hitKeys(t).length ? t.entry : t.sl);
   const stopActive = hitKeys(t).length > 0 || t.trailSL != null;
-  // Saat sudah kena TP1 atau trailing SL aktif, BE/TRAIL dieksekusi jika harga LIVE (p) menyentuh stop
+  const tp1At = (t.hits && t.hits.tp1 && t.hits.tp1.at) ? t.hits.tp1.at : 0;
+  const beGraceOk = !hitNow && (!tp1At || now - tp1At >= 1500);
+  // Saat sudah kena TP1 atau trailing SL aktif, BE/TRAIL dieksekusi hanya setelah grace & harga LIVE (p) menyentuh stop
   const stopLost = stopActive
-    ? (!hitNow && (d > 0 ? p <= stop : p >= stop))
+    ? (beGraceOk && (d > 0 ? p <= stop : p >= stop))
     : lost(stop);
   if (stopLost) {
     closeTrade(t, stopActive ? 'BE' : 'SL', stop);
@@ -2598,11 +2600,13 @@ function replayMissed() {
       if (t.filledAt && c.t <= Math.floor(t.filledAt / 60000) * 60000) { t.scanAt = end; continue; }
       const path = c.c >= c.o ? [c.o, c.l, c.h, c.c] : [c.o, c.h, c.l, c.c];
       const wasPending = t.status === 'PENDING';
+      const hadTp1Before = !!(t.hits && t.hits.tp1);
       for (const pt of path) {
         if (t.status === 'CLOSED') break;
         if (evalTrade(t, pt, pt, pt, end)) ch = true;
-        // Limit terisi di candle ini: urutan intra-candle tidak diketahui, jadi TP/SL candle ini dilewati
+        // Limit terisi di candle ini: lewati TP/SL candle ini; TP1 baru kena di candle ini: jangan langsung BE di candle yang sama
         if (wasPending && t.status !== 'PENDING') break;
+        if (!hadTp1Before && t.hits && t.hits.tp1) break;
       }
       t.scanAt = end;
     }
@@ -5158,21 +5162,22 @@ function runPureSmcBotScan(sym, livePx, execMode, rr) {
     ...(smc1.fvgs || []).map(z => ({ ...z, kind: 'FVG M1', zType: 'FVG', tf: 'M1' }))
   ];
   const allZones = [...obsAll, ...fvgsAll];
-  // Cek struktur kiri lengkap (M15 + M5 + M1) agar tidak SELL di dalam area Demand atau BUY di dalam area Supply
-  const leftStructZones = [...obs15, ...fvgs15, ...obsAll, ...fvgsAll];
+  // Cek OB lawan (M15 + M5 + M1) agar tidak SELL di dalam Demand OB atau BUY di dalam Supply OB, tanpa memblokir FVG lebar
+  const leftOppObs = [...obs15, ...obsAll];
   const insideOpposingZone = (dir, px) => {
-    const pad = buf * 0.45;
-    return leftStructZones.some(z => z.dir === -dir && px >= (z.bottom - pad) && px <= (z.top + pad));
+    const pad = buf * 0.15;
+    const maxW = isBtc ? Math.max(450, atrM1 * 4.5) : 10.0;
+    return leftOppObs.some(z => z.dir === -dir && Math.abs(z.top - z.bottom) <= maxW && px >= (z.bottom - pad) && px <= (z.top + pad));
   };
   const hasCleanRoom = (dir, entry, risk) => {
     if (insideOpposingZone(dir, entry)) return false;
     let minRoom = Infinity;
-    for (const o of leftStructZones) {
+    for (const o of obsAll) {
       if (o.dir !== -dir) continue;
       const d = dir === 1 ? (o.bottom - entry) : (entry - o.top);
       if (d > 0 && d < minRoom) minRoom = d;
     }
-    return minRoom >= risk * 1.15;
+    return minRoom >= risk * 0.9;
   };
   const overlaps = (a, b) => a && b && a.dir === b.dir && Math.max(a.bottom, b.bottom) <= Math.min(a.top, b.top) + buf * 0.5;
   const sweeps = (smc1.liq && smc1.liq.sweeps) ? smc1.liq.sweeps : [];
@@ -5189,11 +5194,11 @@ function runPureSmcBotScan(sym, livePx, execMode, rr) {
       };
     }
 
-    const dirsToScan = biasDir !== 0 ? [biasDir] : [1, -1];
+    const dirsToScan = biasDir !== 0 ? [biasDir, -biasDir] : [1, -1];
     for (const dir of dirsToScan) {
       const inZone = allZones.filter(z => {
         if (z.dir !== dir) return false;
-        const pad = buf * 0.45;
+        const pad = buf * 0.65;
         const touched = livePx >= (z.bottom - pad) && livePx <= (z.top + pad);
         const wickTouched = dir === 1 ? (c1.l <= z.top + pad && c1.c >= z.bottom - pad) : (c1.h >= z.bottom - pad && c1.c <= z.top + pad);
         return touched || wickTouched;
@@ -5208,6 +5213,8 @@ function runPureSmcBotScan(sym, livePx, execMode, rr) {
       const candleReact = dir === 1 ? (c0.c > c0.o || c1.c > c1.o) : (c0.c < c0.o || c1.c < c1.o);
 
       if (!candleReact && !cisdOk) continue;
+      // Arah berlawanan bias hanya diambil jika ada konfluensi kuat (OB+FVG atau Sweep+CISD)
+      if (biasDir !== 0 && dir !== biasDir && !hasConfluence && !(hasSweep && cisdOk)) continue;
 
       const zk = zoneKeyOf(dir, obZone);
       if (usedZones.has(zk)) continue;
