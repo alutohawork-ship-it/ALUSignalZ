@@ -3278,7 +3278,7 @@ async function fetchFallbackLiveSnapshot(syms) {
   }));
   return out;
 }
-const LIVE_TTL_MS = 1500;
+const LIVE_TTL_MS = 2500;
 const LIVE_SYMS = ['XAUUSD', 'BTCUSD', ...ADDED_PAIRS, 'BTCUSDT', 'ETHUSDT'];
 const LIVE_ALIAS = { ...SYMBOL_ALIAS };
 let liveSnap = { exp: 0, rows: [], at: 0, source: 'fallback-live' };
@@ -3299,8 +3299,6 @@ async function liveFresh() {
       const fbRows = await fetchFallbackLiveSnapshot(LIVE_SYMS);
       if (fbRows.length) {
         liveSnap = { exp: Date.now() + LIVE_TTL_MS, rows: fbRows, at: Date.now(), source: 'fallback-live' };
-      } else if (Date.now() - liveSnap.at > 20000) {
-        liveSnap = { exp: 0, rows: [], at: 0, source: 'empty-live' };
       }
       return liveSnap;
     })().finally(() => { liveInflight = null; });
