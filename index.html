@@ -470,7 +470,7 @@ function setAdminTab(t) {
                     <span id="botStats" class="text-[8px] font-mono text-gray-400">Total: 0 | Win: 0 | Loss: 0</span>
                   </div>
                   <div id="botStructBadges" class="flex flex-wrap gap-1 text-[8px] font-mono">
-                    <span class="px-1.5 py-0.5 rounded bg-darkbg border border-panelborder text-gray-400">M15 EMA50: --</span>
+                    <span class="px-1.5 py-0.5 rounded bg-darkbg border border-panelborder text-emerald-400">MODE: FULL M1</span>
                     <span class="px-1.5 py-0.5 rounded bg-darkbg border border-panelborder text-gray-400">ATR(14): --</span>
                     <span class="px-1.5 py-0.5 rounded bg-darkbg border border-panelborder text-gray-400">RANGE 20: --</span>
                   </div>
@@ -5102,9 +5102,7 @@ function updateBotStructBadges(sym) {
   const s = sym || botPair();
   const dec = (MARKETS[s] && MARKETS[s].dec) ?? 2;
   const m1 = displayRows(s, '1m');
-  const m15 = displayRows(s, '15m');
   const atr = calcBotAtr(m1, 14);
-  const htf = calcBotEma(m15, 50);
   let rTxt = '--';
   if (m1.length >= 22) {
     const sl = m1.slice(-22, -2);
@@ -5112,11 +5110,8 @@ function updateBotStructBadges(sym) {
     const lo = Math.min(...sl.map(c => c.l));
     rTxt = `${lo.toFixed(dec)}–${hi.toFixed(dec)}`;
   }
-  const htfCls = !htf ? 'text-gray-500 border-panelborder bg-darkbg'
-    : (htf.close > htf.ema ? 'text-emerald-400 border-emerald-500/40 bg-emerald-500/10' : 'text-red-400 border-red-500/40 bg-red-500/10');
-  const htfLbl = !htf ? 'M15 EMA50: --' : `M15 EMA50: ${htf.close > htf.ema ? 'BULL ▲' : 'BEAR ▼'}`;
   box.innerHTML = [
-    `<span class="px-1.5 py-0.5 rounded border ${htfCls}">${htfLbl}</span>`,
+    `<span class="px-1.5 py-0.5 rounded border text-emerald-400 border-emerald-500/40 bg-emerald-500/10">MODE: FULL M1</span>`,
     `<span class="px-1.5 py-0.5 rounded bg-darkbg border border-panelborder text-sky-300">ATR(14): ${atr > 0 ? atr.toFixed(dec) : '--'}</span>`,
     `<span class="px-1.5 py-0.5 rounded bg-darkbg border border-panelborder text-gray-300">R20: ${rTxt}</span>`
   ].join('');
@@ -5210,8 +5205,6 @@ function runPureSmcBotScan(sym, livePx, execMode, rr) {
   const isBtc = sym === 'BTCUSD';
   const dec = (MARKETS[sym] && MARKETS[sym].dec) ?? 2;
   const m1 = displayRows(sym, '1m');
-  const m5 = displayRows(sym, '5m');
-  const m15 = displayRows(sym, '15m');
   updateBotStructBadges(sym);
 
   const EA = {
@@ -5223,8 +5216,7 @@ function runPureSmcBotScan(sym, livePx, execMode, rr) {
     cisdMaxSeries: 8,
     minBodyATR: 0.20,
     atrPeriod: 14,
-    useHTF: true,
-    htfEMA: 50,
+    useHTF: false,
     slStructBars: 10,
     slBufATR: 0.15,
     maxSLATR: 3.0,
@@ -5361,8 +5353,8 @@ function runPureSmcBotScan(sym, livePx, execMode, rr) {
         ? `Scanning ${stratMode.replace('MODE_', '')} (${sym}) · Range ${fmt(rngNow.lo)}–${fmt(rngNow.hi)}`
         : `Memindai ${stratMode.replace('MODE_', '')} (${sym}) · Range ${fmt(rngNow.lo)}–${fmt(rngNow.hi)}`,
       reason: isEn
-        ? `Breakout + CISD EA (${sym}): Monitoring 20-bar M1 range (${fmt(rngNow.lo)}–${fmt(rngNow.hi)}), ATR(14)=${atr.toFixed(dec)}, Window K=${EA.windowK}, HTF M15 EMA(50) filter.`
-        : `EA Breakout + CISD (${sym}): Memantau range 20-bar M1 (${fmt(rngNow.lo)}–${fmt(rngNow.hi)}), ATR(14)=${atr.toFixed(dec)}, Jendela K=${EA.windowK}, filter EMA(50) M15.`
+        ? `Breakout + CISD EA (${sym}): Monitoring 20-bar M1 range (${fmt(rngNow.lo)}–${fmt(rngNow.hi)}), ATR(14)=${atr.toFixed(dec)}, Window K=${EA.windowK}, Full M1 (no HTF filter).`
+        : `EA Breakout + CISD (${sym}): Memantau range 20-bar M1 (${fmt(rngNow.lo)}–${fmt(rngNow.hi)}), ATR(14)=${atr.toFixed(dec)}, Jendela K=${EA.windowK}, Full M1 (tanpa filter HTF).`
     };
   }
 
@@ -5374,18 +5366,6 @@ function runPureSmcBotScan(sym, livePx, execMode, rr) {
       msg: `Sinyal ${sig === 1 ? 'BUY' : 'SELL'} ditahan: body candle < ${EA.minBodyATR}x ATR`,
       reason: `Filter Displacement: Body candle M1 (${body.toFixed(dec)}) lebih kecil dari ${EA.minBodyATR}x ATR (${(atr * EA.minBodyATR).toFixed(dec)}).`
     };
-  }
-
-  // Filter HTF M15 EMA(50)
-  if (EA.useHTF) {
-    const htf = calcBotEma(m15, EA.htfEMA);
-    if (htf && ((sig === 1 && htf.close <= htf.ema) || (sig === -1 && htf.close >= htf.ema))) {
-      return {
-        status: 'WAIT',
-        msg: `Filter HTF M15 EMA50 menolak ${sig === 1 ? 'BUY' : 'SELL'} (M15 ${htf.close > htf.ema ? 'Bullish' : 'Bearish'})`,
-        reason: `Filter Tren M15: Harga close M15 (${fmt(htf.close)}) berada di ${htf.close > htf.ema ? 'atas' : 'bawah'} EMA50 (${fmt(htf.ema)}), berlawanan dengan sinyal ${sig === 1 ? 'BUY' : 'SELL'}.`
-      };
-    }
   }
 
   // Referensi Struktur SL (10 bar M1 terakhir + buffer 0.15x ATR)
@@ -5421,8 +5401,8 @@ function runPureSmcBotScan(sym, livePx, execMode, rr) {
   const sideWord = sig === 1 ? 'BUY' : 'SELL';
   const modeWord = isLimit ? 'LIMIT' : 'NOW';
 
-  const descId = `${sideWord} ${modeWord} (${triggerTag}): Breakout/Sweep range 20-bar (${fmt(rngNow.lo)}–${fmt(rngNow.hi)}) terkonfirmasi ${sig === 1 ? '+CISD' : '-CISD'} & EMA50 M15. SL Struktur (${fmt(sl)}), TP RR 1:${rr} (${fmt(tp1)}).`;
-  const descEn = `${sideWord} ${modeWord} (${triggerTag}): 20-bar range (${fmt(rngNow.lo)}–${fmt(rngNow.hi)}) confirmed by ${sig === 1 ? '+CISD' : '-CISD'} & M15 EMA50. Structural SL (${fmt(sl)}), TP RR 1:${rr} (${fmt(tp1)}).`;
+  const descId = `${sideWord} ${modeWord} (${triggerTag} Full M1): Breakout/Sweep range 20-bar (${fmt(rngNow.lo)}–${fmt(rngNow.hi)}) terkonfirmasi ${sig === 1 ? '+CISD' : '-CISD'}. SL Struktur (${fmt(sl)}), TP RR 1:${rr} (${fmt(tp1)}).`;
+  const descEn = `${sideWord} ${modeWord} (${triggerTag} Full M1): 20-bar range (${fmt(rngNow.lo)}–${fmt(rngNow.hi)}) confirmed by ${sig === 1 ? '+CISD' : '-CISD'}. Structural SL (${fmt(sl)}), TP RR 1:${rr} (${fmt(tp1)}).`;
 
   return {
     status: 'SIGNAL',
