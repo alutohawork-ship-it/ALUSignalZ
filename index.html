@@ -625,6 +625,18 @@ function setAdminTab(t) {
           </div>
         </div>
 
+        <!-- SIGNAL AKTIF KHUSUS SIGNAL Z -->
+        <div id="szActiveSignalsPanel" class="bg-cardbg border border-panelborder rounded-xl p-3 shadow-lg shrink-0 space-y-2">
+          <div class="flex justify-between items-center border-b border-gray-800 pb-1.5">
+            <span data-i18n="szActiveTitle" class="text-[10px] font-extrabold text-sky-400 tracking-wider">ACTIVE SIGNALS · SIGNAL Z</span>
+            <span id="szActiveCountBadge" class="text-[9px] font-mono text-gray-400">0 active</span>
+          </div>
+          <div id="szActiveSummaryLine" class="text-[9px] font-mono text-gray-400">Floating 0 pip · Today 0W/0L · 0 pip</div>
+          <div id="szActiveSignalsList" class="space-y-1.5 text-[10px]"></div>
+        </div>
+
+
+
         <!-- Clean Vision Candle Chart (di bawah Card Signal) -->
         <div id="szVisionCleanChartBox" class="hidden bg-cardbg border border-panelborder rounded-xl p-3 shadow-lg shrink-0 space-y-2">
           <div class="flex justify-between items-center border-b border-gray-800 pb-1.5">
@@ -642,15 +654,6 @@ function setAdminTab(t) {
           </div>
           <div id="biasGrid" class="grid grid-cols-3 gap-2 text-center"></div>
           <p id="biasInfo" class="text-[8px] font-mono text-gray-500">memuat...</p>
-        </div>
-
-        <!-- SIGNAL AKTIF KHUSUS SIGNAL Z -->
-        <div id="szActiveSignalsPanel" class="bg-cardbg border border-panelborder rounded-xl p-3 shadow-lg shrink-0 space-y-2">
-          <div class="flex justify-between items-center border-b border-gray-800 pb-1.5">
-            <span data-i18n="szActiveTitle" class="text-[10px] font-extrabold text-emerald-400 tracking-wider">SIGNAL AKTIF SIGNAL Z</span>
-            <span id="szActiveCountBadge" class="text-[9px] font-mono text-gray-400">0 aktif</span>
-          </div>
-          <div id="szActiveSignalsList" class="space-y-1.5 text-[10px]"></div>
         </div>
 
       </div>
@@ -1943,8 +1946,11 @@ function syncMarket(tradeId) {
   const sel = $('marketSelect').value;
   const isBot = sel === 'AUTOBOT';
   const isChatBot = sel === 'CHATBOT';
+  if (!isBot && !isChatBot && sel && sel !== 'VISION') {
+    window.__szMarket = sel;
+  }
   const activeBotPair = (typeof botPair === 'function') ? botPair() : 'XAUUSD';
-  market = isBot ? activeBotPair : (isChatBot ? 'XAUUSD' : sel);
+  market = isBot ? activeBotPair : (isChatBot ? (window.__szMarket || 'XAUUSD') : sel);
   setTxt('selectedPairBadge', isBot ? `AUTOBOT · ${activeBotPair}` : market);
 
   const isVision = market === 'VISION';
@@ -2001,6 +2007,7 @@ function viewTrade(id) {
   if (!t) return;
   if (t.src === 'bot' || String(t.id || '').startsWith('bot_')) {
     botActiveId = id;
+    window.__botExplicitViewId = id;
     $('marketSelect').value = 'AUTOBOT';
     syncMarket();
     refreshBotPanel();
@@ -2451,7 +2458,8 @@ function checkTrades(k, p) {
     if (t.key !== k || t.status === 'CLOSED') continue;
     // Trade yang baru terisi (limit kesentuh) hanya dicek TP/SL dari tick setelah fill,
     // bukan dari rentang harga sebelum fill
-    const fillFresh = t.filledAt && (!prev || t.filledAt >= prev.at);
+    const justCreated = (now - (t.createdAt || 0)) < 1500;
+    const fillFresh = justCreated || (t.filledAt && (!prev || t.filledAt >= prev.at));
     const tlo = fillFresh ? p : lo, thi = fillFresh ? p : hi;
     if (evalTrade(t, p, tlo, thi, now)) ch = true;
   }
@@ -2770,12 +2778,25 @@ function renderTradeRowsHtml(list) {
 }
 
 function renderSignalZActive() {
-  const panel = $('szActiveSignalsPanel'), box = $('szActiveSignalsList'), badge = $('szActiveCountBadge');
+  const panel = $('szActiveSignalsPanel'), box = $('szActiveSignalsList'), badge = $('szActiveCountBadge'), sumEl = $('szActiveSummaryLine');
   if (!panel || !box) return;
   const hide = market === 'VISION' || isBotView() || isChatBotView();
   panel.classList.toggle('hidden', hide);
   if (hide) return;
-  const openSz = trades.filter(t => t.src !== 'bot' && t.key !== 'VISION' && t.status !== 'CLOSED');
+  const isBotT = t => !!(t && (t.src === 'bot' || String(t.id || '').startsWith('bot_')));
+  const allSz = trades.filter(t => !isBotT(t) && t.key !== 'VISION');
+  const openSz = allSz.filter(t => t.status !== 'CLOSED');
+  const stToday = calcTradeStats(allSz, 'today');
+  let floatPips = 0;
+  for (const t of openSz) {
+    const f = tradeFlow(t);
+    if (Number.isFinite(f.pips)) floatPips += f.pips;
+  }
+  const netToday = stToday.wp + stToday.lp;
+  if (sumEl) {
+    const todayLbl = lang === 'en' ? 'Today' : 'Hari ini';
+    sumEl.textContent = `Floating ${fmtPips(floatPips)} · ${todayLbl} ${stToday.wins.length}W/${stToday.losses.length}L · ${fmtPips(netToday)}`;
+  }
   if (badge) badge.textContent = `${openSz.length} ${lang === 'en' ? 'active' : 'aktif'}`;
   if (!openSz.length) {
     box.innerHTML = `<p class="text-center text-[9px] text-gray-500 py-2">${lang === 'en' ? 'No active Signal Z trades.' : 'Belum ada sinyal Signal Z aktif.'}</p>`;
@@ -3716,7 +3737,7 @@ function drawBotMap(cv, cx, t, k) {
 
 
 
-  const showLv = !!t && (t.status !== 'CLOSED' || t.id === botActiveId);
+  const showLv = !!t && (t.status !== 'CLOSED' || t.id === window.__botExplicitViewId);
   const L = showLv ? [
     { label: 'ENTRY', main: true, v: t.entry, c: '#93c5fd', bg: 'rgba(147,197,253,.14)', dash: [] },
     { label: slLabel(t), v: effSL(t), c: '#f87171', bg: 'rgba(248,113,113,.14)', dash: [4, 4], hit: t.result === 'SL' },
@@ -3893,7 +3914,9 @@ function botPair() {
 
 function drawBotChart() {
   if (!isBotView()) return;
-  const activeBotSig = botTrade();
+  const liveB = botLiveTrade();
+  const expB = window.__botExplicitViewId ? botTrades().find(x => x.id === window.__botExplicitViewId) : null;
+  const activeBotSig = liveB || expB || null;
   const sym = activeBotSig ? activeBotSig.key : botPair();
   drawBotMap(bcv, bcx, activeBotSig, sym);
 }
@@ -4609,6 +4632,10 @@ async function generateSignal() {
     return;
   }
 
+  const selMkt = $('marketSelect') ? $('marketSelect').value : '';
+  if (selMkt && !['AUTOBOT', 'CHATBOT', 'VISION'].includes(selMkt) && selMkt !== market) {
+    market = selMkt;
+  }
   const email = localStorage.getItem(K.email);
   if (!email) return alert('Sesi berakhir.');
 
@@ -4646,6 +4673,7 @@ async function generateSignal() {
         d1: rowsOf('1d')
       },
       lang: lang,
+      forceNew: !activeTrade(),
       prevSignal: prevSignalOf(activeTrade())
     };
 
@@ -4663,8 +4691,24 @@ async function generateSignal() {
     fetchUserStatus();
     const sig = data.signal;
     standbyNote = null;
-    if (sig && sig.sticky && activeTrade()) { stopThinkingInline(); renderAll(); return; }
+    if (sig && sig.sticky) { stopThinkingInline(); renderAll(); return; }
+    const resSym = norm(sig && (sig.symbol || sig.pair || data.symbol || market));
+    if (sig && resSym && resSym !== norm(market)) {
+      stopThinkingInline();
+      refreshCard();
+      alert((lang === 'en' ? 'Symbol mismatch: requested ' : 'Pair tidak cocok: diminta ') + market + ' ≠ ' + resSym);
+      return;
+    }
     if (sig && sig.reason) sig.reason = cleanReason(sig.reason);
+
+    const liveNow = prices[market] ? prices[market].price : null;
+    const isMktSig = sig && (sig.orderType === 'MARKET' || sig.mode === 'MARKET');
+    const slBreached = isMktSig && liveNow != null && Number.isFinite(Number(sig.sl)) && (sig.signal === 'BUY' ? liveNow <= Number(sig.sl) : liveNow >= Number(sig.sl));
+    if (slBreached) {
+      stopThinkingInline();
+      showManualStandby({ reason: (lang === 'en' ? 'Live price already passed setup SL. Waiting for fresh setup.' : 'Harga live sudah melewati SL setup. Menunggu setup baru.') });
+      return;
+    }
 
     if (!sig || sig.status === 'STANDBY' || sig.signal === 'NONE' || sig.entry == null || !Number.isFinite(Number(sig.entry))) {
       stopThinkingInline();
@@ -5313,6 +5357,7 @@ async function runBotCycle() {
     }
     if (scan.barT) window.__botLastSignalBarT = scan.barT;
     trades.push(trade);
+    window.__botExplicitViewId = null;
     botActiveId = trade.id;
     saveTrades();
     renderAll();
@@ -5338,7 +5383,9 @@ async function runBotCycle() {
 
 function refreshBotPanel() {
   if (!isBotView()) return;
-  const t = botTrade();
+  const liveB = botLiveTrade();
+  const expB = window.__botExplicitViewId ? botTrades().find(x => x.id === window.__botExplicitViewId) : null;
+  const t = liveB || expB || null;
   const st = $('botTradeStatus'), pnl = $('botPnl'), live = $('botLive'), lv = $('botLevels');
   if (!st || !pnl || !live || !lv) return;
 
@@ -5907,10 +5954,11 @@ mountAluSignalZLogo('#aluHeaderLogo', { showText: false, width: 42 });
       if (el.querySelector('#historyList, #szHistoryList, #botHistory, #smcPanel, #activeCard, #biasGrid')) return;
       const txt = (el.textContent || '').trim();
       const isMixedRekap = /REKAP HARIAN \(TODAY\)/i.test(txt) && /Kalender & Detail/i.test(txt) && txt.length < 400;
+      const isMixedActive = /ACTIVE SIGNALS/i.test(txt) && (/Floating\s+/i.test(txt) || /No active signals/i.test(txt)) && el.id !== 'szActiveSignalsPanel' && txt.length < 700;
       const isLiveTicker = (/RUNNING SIGNAL Z\s*[·•]\s*LIVE TICKER/i.test(txt) || (/\[(WIN|LOSS|READY|RUNNING|BE)\]/i.test(txt) && /(Live Bid:|TP1|TP2|SIGNAL Z)/i.test(txt))) && txt.length < 700;
       const isMarqueeNode = (el.closest('#mainApp') && !el.closest('header') && (mainEl ? !mainEl.contains(el) : true) && (!footerEl || !footerEl.contains(el)) && txt.length > 0 && txt.length < 700);
-      if (isMixedRekap || isLiveTicker || isMarqueeNode) {
-        el.style.display = 'none';
+      if (isMixedRekap || isMixedActive || isLiveTicker || isMarqueeNode) {
+        el.style.setProperty('display', 'none', 'important');
       }
     });
   }
