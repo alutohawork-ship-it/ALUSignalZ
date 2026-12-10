@@ -4506,8 +4506,8 @@ const __exp = {};
 // lib/framework-manual.js — Single Source of Truth: TF_ROLE, Kalibrasi Pair, & Market Structure Bias Resolver
 const TF_ROLE = {
   Scalping: { htf: 'm15', mtf: 'm5',  ltf: 'm1', exec: 'm1' },
-  Intraday: { htf: 'h4',  mtf: 'm30', ltf: 'm5', exec: null },
-  Swing:    { htf: 'd1',  mtf: 'h4',  ltf: 'h1', exec: null },
+  Intraday: { htf: 'h4',  mtf: 'm15', ltf: 'm5', exec: null },
+  Swing:    { htf: 'd1',  mtf: 'h1',  ltf: 'm30', exec: null },
 };
 
 const PROX = { Scalping: 55, Intraday: 95, Swing: 220 };
@@ -5679,13 +5679,13 @@ const TFSPAN = { m1: [1, 'minute', 1], m5: [5, 'minute', 5], m15: [15, 'minute',
 
 const TF_ROLE = {
   Scalping: { htf: 'm15', mtf: 'm5', ltf: 'm1', exec: null },
-  Intraday: { htf: 'h4', mtf: 'm30', ltf: 'm5', exec: null },
-  Swing:    { htf: 'd1', mtf: 'h4', ltf: 'h1', exec: null },
+  Intraday: { htf: 'h4', mtf: 'm15', ltf: 'm5', exec: null },
+  Swing:    { htf: 'd1', mtf: 'h1', ltf: 'm30', exec: null },
 };
 const SL_REF = {
   Scalping: { atrTf: 'm1', swingTf: 'm5', win: 10, smooth: true },
-  Intraday: { atrTf: 'm30', swingTf: 'm30', win: 8, smooth: false },
-  Swing:    { atrTf: 'h4', swingTf: 'h4', win: 8, smooth: false },
+  Intraday: { atrTf: 'm15', swingTf: 'm15', win: 8, smooth: false },
+  Swing:    { atrTf: 'h1', swingTf: 'm30', win: 8, smooth: false },
 };
 const NEED = {
   Scalping: ['d1', 'h4', 'h1', 'm30', 'm15', 'm5', 'm1'],
@@ -7255,9 +7255,9 @@ async function runManual(ctx, d, style, forceFresh = false) {
   } catch {}
 
   const STYLE_GUIDE = style === 'Intraday'
-    ? 'GAYA INTRADAY: Struktur besar D1 -> H4 -> H1, REFINE AREA di M30, EKSEKUSI utama di M15 + M5, dengan target hold minimal 1-2 jam (jangan pakai M1 sebagai penentu utama).'
+    ? 'GAYA INTRADAY: Struktur besar D1 -> H4 -> H1, KONFIRMASI ZONA ENTRY & EKSEKUSI utama di M15 (bukan M30; refine ke M5 bila perlu) dengan target hold 1-4 jam (jangan pakai M1 sebagai penentu utama).'
     : style === 'Swing'
-      ? 'GAYA SWING: Struktur besar D1 -> H4, REFINE AREA di H1, EKSEKUSI di M30 + M15 untuk hold multi-sesi / beberapa hari.'
+      ? 'GAYA SWING: Struktur besar D1 -> H4, VALIDASI & REFINE ZONA ENTRY di H1 / M30, EKSEKUSI di H1 / M30 untuk hold multi-sesi / beberapa hari.'
       : 'GAYA SCALPING: Struktur besar D1 -> H4 -> H1 -> M30, POI di M15, namun ENTRY & SL WAJIB di-refine ke OB/FVG/Swing M5 (atau M1) agar jarak SL ketat dan proporsional untuk Scalping (jangan pakai SL selebar 1 candle penuh M15).';
 
   const SYS_PROMPT = `Anda adalah Analis Kuantitatif SMC/ICT Profesional untuk Alu Signal Z.
@@ -7377,13 +7377,13 @@ ATURAN MUTLAK:
   const buildDeterministicTvSmc = () => {
     const scoreTf = (m, w) => !m ? 0 : ((m.swingTrend === 'BULLISH' ? 2 : m.swingTrend === 'BEARISH' ? -2 : 0) + (m.internalTrend === 'BULLISH' ? 1 : m.internalTrend === 'BEARISH' ? -1 : 0)) * w;
     const biasScore = scoreTf(smcMap.D1, 3) + scoreTf(smcMap.H4, 2.5) + scoreTf(smcMap.H1, 2) + scoreTf(smcMap.M30, 1.5) + scoreTf(smcMap.M15, 1);
-    const refMap = style === 'Swing' ? (smcMap.H1 || smcMap.H4 || smcMap.M30) : style === 'Intraday' ? (smcMap.M30 || smcMap.M15 || smcMap.H1) : (smcMap.M15 || smcMap.M5 || smcMap.M30);
+    const refMap = style === 'Swing' ? (smcMap.H1 || smcMap.M30 || smcMap.H4) : style === 'Intraday' ? (smcMap.M15 || smcMap.M5 || smcMap.H1) : (smcMap.M15 || smcMap.M5 || smcMap.M30);
     const isDiscount = refMap && String(refMap.priceZone || '').startsWith('DISCOUNT');
     const isPremium = refMap && String(refMap.priceZone || '').startsWith('PREMIUM');
     let dir = biasScore > 0 ? 1 : biasScore < 0 ? -1 : (isDiscount ? 1 : isPremium ? -1 : 1);
     if (biasScore === 0 && refMap && refMap.lastInternalEvent && refMap.lastInternalEvent.includes('BEAR')) dir = -1;
 
-    const refineTfs = style === 'Swing' ? ['H1', 'M30', 'H4'] : style === 'Intraday' ? ['M30', 'M15', 'M5'] : ['M5', 'M1', 'M15'];
+    const refineTfs = style === 'Swing' ? ['H1', 'M30', 'H4'] : style === 'Intraday' ? ['M15', 'M5', 'M30'] : ['M5', 'M1', 'M15'];
     const maxZoneDist = style === 'Swing' ? atrRef * 7.0 : style === 'Intraday' ? atrRef * 4.5 : atrRef * 2.5;
     const sortByDist = (arr) => [...arr]
       .filter(z => z && Number.isFinite(z.lo) && Number.isFinite(z.hi))
@@ -8309,14 +8309,17 @@ async function __xChartIndicatorAiHandler(req, res) {
       '    "signals": [',
       '      { "label": "BUY", "shape": "up", "color": "#10b981", "cond": "CROSS_OVER|CROSS_UNDER|ABOVE|BELOW", "a": "l1", "b": "l2" }',
       '    ],',
-      '    "zones": { "enabled": false, "type": "SWING_SR|FVG|OB", "lookback": 50 }',
+      '    "modules": ["SUPPLY_DEMAND", "MARKET_STRUCTURE", "FVG", "LIQUIDITY", "SWING_SR"],',
+      '    "zones": { "enabled": true, "type": "SUPPLY_DEMAND|OB|FVG|SWING_SR|SMC", "lookback": 80 },',
+      '    "structure": { "enabled": true, "bos": true, "choch": true }',
       '  }',
       '}',
       'Aturan penting:',
-      '- Jika indikator berupa garis di atas harga (MA, EMA, Bollinger, Donchian, Supertrend-like, Trendline/Zones), set "pane": "overlay".',
+      '- Jika user meminta indikator berbasis ZONA / KOTAK / STRUKTUR (Supply & Demand, Order Block, FVG, SMC, Market Structure / BOS / CHoCH, Liquidity / IDM, Support & Resistance), WAJIB set "pane": "overlay", isi "modules" sesuai kebutuhan (misal ["SUPPLY_DEMAND", "MARKET_STRUCTURE"]), dan set "zones": { "enabled": true, "type": "SUPPLY_DEMAND", "lookback": 80 }. JANGAN mengganti zona Supply/Demand dengan garis EMA/Donchian! Kosongkan "lines": [] kecuali user memang meminta tambahan garis MA/EMA.',
+      '- Jika indikator berupa garis di atas harga (MA, EMA, Bollinger, Donchian, Supertrend-like), set "pane": "overlay" dan isi "lines".',
       '- Jika indikator berupa osilator terpisah (RSI, Stochastic, MACD, Momentum, ATR), set "pane": "sub" dan sertakan "bands" bila perlu (misal [70, 30] untuk RSI, [80, 20] untuk Stoch, [0] untuk MACD).',
       '- Jika user meminta revisi ("revision"), perbaiki "prevSpec" sesuai catatan user.',
-      '- Untuk "convert_pine", baca logika Pine Script TradingView lalu terjemahkan seakurat mungkin ke kombinasi "lines", "bands", "signals", dan "zones" di atas.'
+      '- Untuk "convert_pine", baca logika Pine Script TradingView lalu terjemahkan seakurat mungkin ke kombinasi "modules", "zones", "structure", "lines", "bands", dan "signals" di atas.'
     ].join('\n');
 
     const baseKey = (process.env.AI_API_KEY || process.env.OPENAI_API_KEY || '').trim();
@@ -8357,9 +8360,33 @@ async function __xChartIndicatorAiHandler(req, res) {
       } catch (e) {}
     }
 
+    const reqSrc = (promptText + ' ' + pineInput + ' ' + revision).toLowerCase();
+    const wantsSnd = /supply|demand|s&d|\bsnd\b|order\s*block|\bob\b/.test(reqSrc);
+    const wantsStruct = /market\s*struct|struktur|\bsmc\b|\bbos\b|\bchoch\b/.test(reqSrc);
+    const wantsFvg = /\bfvg\b|fair\s*value|imbalance/.test(reqSrc);
+    const wantsLiq = /liquid|bsl|ssl|\bidm\b|sweep/.test(reqSrc);
+    const wantsSr = /support|resistance|\bsnr\b|s\/r/.test(reqSrc);
+    const wantsZoneAny = wantsSnd || wantsStruct || wantsFvg || wantsLiq || wantsSr;
+
+    // Pastikan jika user meminta zona/struktur, AI spec benar-benar mengaktifkan modules & zones (bukan cuma garis)
+    if (aiResult && aiResult.spec && wantsZoneAny) {
+      const sp = aiResult.spec;
+      sp.pane = 'overlay';
+      const mods = Array.isArray(sp.modules) ? [...sp.modules] : [];
+      if (wantsSnd && !mods.includes('SUPPLY_DEMAND')) mods.push('SUPPLY_DEMAND');
+      if (wantsStruct && !mods.includes('MARKET_STRUCTURE')) mods.push('MARKET_STRUCTURE');
+      if (wantsFvg && !mods.includes('FVG')) mods.push('FVG');
+      if (wantsLiq && !mods.includes('LIQUIDITY')) mods.push('LIQUIDITY');
+      if (wantsSr && !mods.includes('SWING_SR')) mods.push('SWING_SR');
+      sp.modules = mods;
+      sp.zones = Object.assign({ enabled: true, type: wantsSnd ? 'SUPPLY_DEMAND' : wantsFvg ? 'FVG' : wantsSr ? 'SWING_SR' : 'SMC', lookback: 80 }, sp.zones || {}, { enabled: true });
+      if (wantsStruct) sp.structure = Object.assign({ enabled: true, bos: true, choch: true }, sp.structure || {}, { enabled: true });
+      if (!/(ema|sma|ma\b|bollinger|bb\b|vwap)/i.test(reqSrc)) sp.lines = [];
+    }
+
     // Fallback deterministik jika API AI sedang timeout/error
     if (!aiResult || !aiResult.spec) {
-      const src = (promptText + ' ' + pineInput + ' ' + revision).toLowerCase();
+      const src = reqSrc;
       const isRsi = src.includes('rsi');
       const isStoch = src.includes('stoch');
       const isMacd = src.includes('macd');
@@ -8391,6 +8418,28 @@ async function __xChartIndicatorAiHandler(req, res) {
           summary: 'Bollinger Bands (20, 2) overlay pada chart.',
           pineCode: '//@version=5\nindicator("Custom BB", overlay=true)\n[m, u, l] = ta.bb(close, 20, 2)\nplot(u, "Upper", color=color.aqua)\nplot(m, "Basis", color=color.yellow)\nplot(l, "Lower", color=color.aqua)',
           spec: { pane: 'overlay', lines: [{ id: 'u1', label: 'BB Upper', type: 'BB_UPPER', period: 20, mult: 2, color: '#38bdf8', width: 1.4, style: 'solid' }, { id: 'b1', label: 'BB Basis', type: 'BB_BASIS', period: 20, mult: 2, color: '#fbbf24', width: 1.2, style: 'dashed' }, { id: 'l1', label: 'BB Lower', type: 'BB_LOWER', period: 20, mult: 2, color: '#38bdf8', width: 1.4, style: 'solid' }], signals: [] }
+        };
+      } else if (wantsZoneAny) {
+        const mods = [];
+        if (wantsSnd) mods.push('SUPPLY_DEMAND');
+        if (wantsStruct) mods.push('MARKET_STRUCTURE');
+        if (wantsFvg) mods.push('FVG');
+        if (wantsLiq) mods.push('LIQUIDITY');
+        if (wantsSr) mods.push('SWING_SR');
+        if (!mods.length) mods.push('SUPPLY_DEMAND');
+        const label = [wantsSnd ? 'Supply Demand' : '', wantsStruct ? 'Market Structure' : '', wantsFvg ? 'FVG' : '', wantsLiq ? 'Liquidity' : '', wantsSr ? 'S/R' : ''].filter(Boolean).join(' & ') || 'Supply Demand';
+        aiResult = {
+          name: label,
+          summary: `Zona ${label} otomatis berupa kotak area Supply/Demand dan struktur BOS/CHoCH pada chart.`,
+          pineCode: `//@version=5\nindicator("${label}", overlay=true)\n// Zona kotak Supply/Demand & Market Structure otomatis`,
+          spec: {
+            pane: 'overlay',
+            modules: mods,
+            zones: { enabled: true, type: wantsSnd ? 'SUPPLY_DEMAND' : wantsFvg ? 'FVG' : wantsSr ? 'SWING_SR' : 'SMC', lookback: 80 },
+            structure: { enabled: wantsStruct, bos: true, choch: true },
+            lines: [],
+            signals: []
+          }
         };
       } else {
         const nums = [...src.matchAll(/(?:ema|sma|ma)\s*(\d{1,3})/g)].map(m => Number(m[1])).filter(n => n >= 2 && n <= 500);
