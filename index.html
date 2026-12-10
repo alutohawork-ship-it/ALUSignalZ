@@ -447,12 +447,9 @@ function setAdminTab(t) {
                 </div>
 
                 <div>
-                  <label class="block text-[8px] font-bold text-gray-500 uppercase mb-0.5">Mode Strategi (EA Breakout + CISD)</label>
+                  <label class="block text-[8px] font-bold text-gray-500 uppercase mb-0.5">Strategi EA (Full M1)</label>
                   <select id="botStratMode" class="w-full bg-cardbg border border-panelborder text-[10px] font-bold text-sky-300 p-1.5 rounded-lg focus:outline-none focus:border-accentblue">
-                    <option value="MODE_BREAKOUT_CISD" selected>1. Breakout + CISD (Default)</option>
-                    <option value="MODE_SWEEP_CISD">2. Sweep + CISD (Reversal)</option>
-                    <option value="MODE_BREAKOUT_ONLY">3. Breakout Saja</option>
-                    <option value="MODE_CISD_ONLY">4. CISD Saja</option>
+                    <option value="MODE_FLEX_CISD_BREAKOUT" selected>CISD / Breakout (Flexible M1)</option>
                   </select>
                 </div>
 
@@ -1226,29 +1223,37 @@ function weightedPips(t, mark) {
   return sum;
 }
 const pnlPips = (t, mark) => (BOT_RECAP_SPLIT && t.src === 'bot' && TP_KEYS.every(k => t[k] != null) ? weightedPips(t, mark) : null);
-function updateBotHalfwayTrail(t, p, hi, lo) {
+function updateBotHalfwayTrail(t, p, hi, lo, now = Date.now()) {
   if (!t || t.src !== 'bot' || t.status !== 'RUNNING') return false;
   const tpTarget = t.tp1 ?? t.tp2 ?? t.tp3;
-  if (!Number.isFinite(tpTarget) || !Number.isFinite(t.entry) || !Number.isFinite(t.sl)) return false;
+  if (!Number.isFinite(tpTarget) || !Number.isFinite(t.entry) || !Number.isFinite(t.sl) || !Number.isFinite(p)) return false;
   const tpDist = Math.abs(tpTarget - t.entry);
   if (!(tpDist > 0)) return false;
-  const fav = t.dir > 0 ? Math.max(p - t.entry, (hi ?? p) - t.entry) : Math.max(t.entry - p, t.entry - (lo ?? p));
-  if (fav < tpDist * 0.5) return false;
+  // Gunakan harga live (p) saja agar trail tidak aktif saat harga sudah berbalik turun dari hi/lo
+  const liveFav = t.dir > 0 ? (p - t.entry) : (t.entry - p);
   const slDist = Math.abs(t.entry - t.sl);
-  const rr = Number(t.rr) || (slDist > 0 ? tpDist / slDist : 2);
+  const triggerDist = slDist > 0 ? Math.min(slDist, tpDist * 0.5) : tpDist * 0.5;
+  if (liveFav < triggerDist) return false;
+
   const pip = t.pip || (MARKETS[t.key] && MARKETS[t.key].pip) || (t.key === 'BTCUSD' ? 1 : 0.1);
-  let lockPips;
-  if (t.key === 'BTCUSD') {
-    lockPips = rr <= 1.2 ? 30 : rr <= 1.75 ? 60 : rr <= 2.5 ? 90 : 150;
-  } else {
-    lockPips = rr <= 1.2 ? 10 : rr <= 1.75 ? 20 : rr <= 2.5 ? 30 : 50;
+  const beOffset = t.key === 'BTCUSD' ? 20 : pip * 2;
+  let lockDist = beOffset;
+  if (liveFav >= tpDist * 0.75) {
+    lockDist = Math.max(beOffset, Math.min(liveFav * 0.5, tpDist * 0.45));
   }
-  const maxSafeDist = Math.max(pip, Math.min(tpDist * 0.48, fav - pip * 2));
-  const lockDist = Math.min(lockPips * pip, maxSafeDist);
-  const dec = (MARKETS[t.key] && Number.isInteger(MARKETS[t.key].dec)) ? MARKETS[t.key].dec : (t.key === 'BTCUSD' ? 2 : 2);
+  // Sisakan jarak aman di belakang harga live (p) agar tidak langsung kena close saat baru aktif
+  const minGap = Math.max(pip * 5, tpDist * 0.20);
+  const maxAllowed = liveFav - minGap;
+  if (maxAllowed <= pip) return false;
+  lockDist = Math.min(lockDist, maxAllowed);
+
+  const dec = (MARKETS[t.key] && Number.isInteger(MARKETS[t.key].dec)) ? MARKETS[t.key].dec : 2;
   const cand = Number((t.entry + t.dir * lockDist).toFixed(dec));
+  if (t.dir > 0 ? cand >= p : cand <= p) return false;
+
   if (t.trailSL == null || (t.dir > 0 ? cand > t.trailSL : cand < t.trailSL)) {
     t.trailSL = cand;
+    if (!t.trailArmedAt) t.trailArmedAt = now;
     return true;
   }
   return false;
@@ -2639,14 +2644,16 @@ function evalTrade(t, p, lo = p, hi = p, now = Date.now()) {
     return true;
   }
 
+  let trailArmedNow = false;
   if (t.src === 'bot') {
-    if (updateBotHalfwayTrail(t, p, hi, lo)) changed = true;
+    if (updateBotHalfwayTrail(t, p, hi, lo, now)) { changed = true; trailArmedNow = true; }
     if (t.hits.tp2 && !t.hits.tp3) updateTrail(t, p);
   }
   const stop = t.trailSL != null ? t.trailSL : (hitKeys(t).length ? t.entry : t.sl);
   const stopActive = hitKeys(t).length > 0 || t.trailSL != null;
   const tp1At = (t.hits && t.hits.tp1 && t.hits.tp1.at) ? t.hits.tp1.at : 0;
-  const beGraceOk = !hitNow && (!tp1At || now - tp1At >= 1500);
+  const trailAt = t.trailArmedAt || 0;
+  const beGraceOk = !hitNow && !trailArmedNow && (!tp1At || now - tp1At >= 1500) && (!trailAt || now - trailAt >= 2000);
   // Saat sudah kena TP1 atau trailing SL aktif, BE/TRAIL dieksekusi hanya setelah grace & harga LIVE (p) menyentuh stop
   const stopLost = stopActive
     ? (beGraceOk && (d > 0 ? p <= stop : p >= stop))
@@ -5316,7 +5323,6 @@ function runPureSmcBotScan(sym, livePx, execMode, rr) {
     return false;
   };
 
-  const stratMode = ($('botStratMode') && $('botStratMode').value) || 'MODE_BREAKOUT_CISD';
   let sig = 0;
   let cisdLevel = null;
   let triggerTag = '';
@@ -5324,24 +5330,15 @@ function runPureSmcBotScan(sym, livePx, execMode, rr) {
   for (let i = 0; i < 2; i++) {
     const bull = (i === 0);
     let ok = false;
-    if (stratMode === 'MODE_BREAKOUT_CISD') {
-      const bo1 = breakoutAt(bull, 1);
-      const cK = anyCISD(bull, 1, EA.windowK);
-      const c1Hit = cisdAt(bull, 1);
-      const boK = anyBreakout(bull, 1, EA.windowK);
-      if (bo1 && cK !== false) { ok = true; cisdLevel = cK; triggerTag = 'Breakout + CISD'; }
-      else if (c1Hit !== false && boK) { ok = true; cisdLevel = c1Hit; triggerTag = 'CISD + Breakout'; }
-    } else if (stratMode === 'MODE_SWEEP_CISD') {
-      const c1Hit = cisdAt(bull, 1);
-      if (c1Hit !== false && anySweep(bull, 1, EA.windowK)) {
-        ok = true; cisdLevel = c1Hit; triggerTag = 'Sweep + CISD';
-      }
-    } else if (stratMode === 'MODE_BREAKOUT_ONLY') {
-      if (breakoutAt(bull, 1)) { ok = true; triggerTag = 'Breakout M1'; }
-    } else if (stratMode === 'MODE_CISD_ONLY') {
-      const c1Hit = cisdAt(bull, 1);
-      if (c1Hit !== false) { ok = true; cisdLevel = c1Hit; triggerTag = 'CISD M1'; }
-    }
+    const bo1 = breakoutAt(bull, 1);
+    const cK = anyCISD(bull, 1, EA.windowK);
+    const c1Hit = cisdAt(bull, 1);
+    const boK = anyBreakout(bull, 1, EA.windowK);
+    if (bo1 && cK !== false) { ok = true; cisdLevel = cK; triggerTag = 'Breakout + CISD'; }
+    else if (c1Hit !== false && boK) { ok = true; cisdLevel = c1Hit; triggerTag = 'CISD + Breakout'; }
+    else if (c1Hit !== false && anySweep(bull, 1, EA.windowK)) { ok = true; cisdLevel = c1Hit; triggerTag = 'Sweep + CISD'; }
+    else if (c1Hit !== false) { ok = true; cisdLevel = c1Hit; triggerTag = 'CISD M1'; }
+    else if (bo1) { ok = true; triggerTag = 'Breakout M1'; }
     if (ok) { sig = bull ? 1 : -1; break; }
   }
 
@@ -5350,11 +5347,11 @@ function runPureSmcBotScan(sym, livePx, execMode, rr) {
     return {
       status: 'WAIT',
       msg: isEn
-        ? `Scanning ${stratMode.replace('MODE_', '')} (${sym}) · Range ${fmt(rngNow.lo)}–${fmt(rngNow.hi)}`
-        : `Memindai ${stratMode.replace('MODE_', '')} (${sym}) · Range ${fmt(rngNow.lo)}–${fmt(rngNow.hi)}`,
+        ? `Scanning CISD / Breakout (${sym}) · Range ${fmt(rngNow.lo)}–${fmt(rngNow.hi)}`
+        : `Memindai CISD / Breakout (${sym}) · Range ${fmt(rngNow.lo)}–${fmt(rngNow.hi)}`,
       reason: isEn
-        ? `Breakout + CISD EA (${sym}): Monitoring 20-bar M1 range (${fmt(rngNow.lo)}–${fmt(rngNow.hi)}), ATR(14)=${atr.toFixed(dec)}, Window K=${EA.windowK}, Full M1 (no HTF filter).`
-        : `EA Breakout + CISD (${sym}): Memantau range 20-bar M1 (${fmt(rngNow.lo)}–${fmt(rngNow.hi)}), ATR(14)=${atr.toFixed(dec)}, Jendela K=${EA.windowK}, Full M1 (tanpa filter HTF).`
+        ? `CISD / Breakout EA (${sym}): Flexible M1 mode — enters on valid CISD or 20-bar Breakout (${fmt(rngNow.lo)}–${fmt(rngNow.hi)}), ATR(14)=${atr.toFixed(dec)}, Full M1.`
+        : `EA CISD / Breakout (${sym}): Mode fleksibel M1 — entry saat ada CISD atau Breakout range 20-bar (${fmt(rngNow.lo)}–${fmt(rngNow.hi)}), ATR(14)=${atr.toFixed(dec)}, Full M1.`
     };
   }
 
