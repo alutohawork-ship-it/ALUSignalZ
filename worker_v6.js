@@ -3192,7 +3192,10 @@ const bqHeaders = () => (process.env.BIQUOTE_API_KEY ? { 'x-api-key': process.en
 async function fetchBiquoteCandles(sym, tfKey, need) {
   if (!BQ_ON || !BQ_IV[tfKey]) return [];
   const url = `${BQ_BASE}/${encodeURIComponent(sym)}/ohlc?interval=${BQ_IV[tfKey]}&limit=${Math.min(need + 5, 1000)}`;
-  const d = await fetchJsonSafe(url, bqHeaders(), 5000);
+  let d = await fetchJsonSafe(url, bqHeaders(), 9000);
+  if (!d || !Array.isArray(d.bars) || !d.bars.length) {
+    d = await fetchJsonSafe(url, bqHeaders(), 9000);
+  }
   const bars = d && Array.isArray(d.bars) ? d.bars : [];
   const rows = bars
     .map(b => ({ t: Date.parse(b.openTime), o: Number(b.open), h: Number(b.high), l: Number(b.low), c: Number(b.close) }))
@@ -3241,7 +3244,22 @@ async function fetchFallbackCandles(sym, tfKey, need) {
   const tlRows = await fetchTickerLayerCandles(sym, tfKey, need);
   if (tlRows.length >= 10) return { rows: tlRows, source: 'tickerlayer-fallback' };
   const yRows = await fetchYahooCandles(sym, tfKey, need);
-  if (yRows.length) return { rows: yRows, source: 'yahoo-fallback' };
+  if (yRows.length) {
+    // Selaraskan basis harga Yahoo (misal GC=F) ke harga live Spot agar candle tidak loncat ~200 pip
+    try {
+      const bqSpot = await fetchBiquoteLive([sym]).catch(() => new Map());
+      const spot = bqSpot.get(sym);
+      const lastY = yRows[yRows.length - 1];
+      if (spot && spot.bid > 0 && lastY && lastY.c > 0) {
+        const diff = spot.bid - lastY.c;
+        if (Math.abs(diff) > lastY.c * 0.0015) {
+          const aligned = yRows.map(r => ({ ...r, o: r.o + diff, h: r.h + diff, l: r.l + diff, c: r.c + diff }));
+          return { rows: aligned, source: 'yahoo-aligned' };
+        }
+      }
+    } catch {}
+    return { rows: yRows, source: 'yahoo-fallback' };
+  }
   return { rows: bRows.length ? bRows : tlRows, source: 'fallback-partial' };
 }
 async function fetchFallbackLiveSnapshot(syms) {
@@ -3639,7 +3657,8 @@ __exp.default = async function handler(req, res) {
   }
   const fb = await fetchFallbackCandles(canon, tfKey, lim).catch(e => { console.error('[candles] fallback gagal', canon, tfKey, e && e.message); return { rows: [] }; });
   if (fb.rows.length) {
-    await cacheSet(cacheKey, fb.rows, TTL[canonInterval] || 60);
+    const fbTtl = String(fb.source || '').startsWith('yahoo') ? 15 : (TTL[canonInterval] || 60);
+    await cacheSet(cacheKey, fb.rows, fbTtl);
     return res.status(200).json({ ok: true, candles: fb.rows.slice(-lim), source: fb.source, stale: false });
   }
   const st = stale(cacheKey, lim, 'Menampilkan data terakhir yang valid.', 15);
