@@ -3192,10 +3192,7 @@ const bqHeaders = () => (process.env.BIQUOTE_API_KEY ? { 'x-api-key': process.en
 async function fetchBiquoteCandles(sym, tfKey, need) {
   if (!BQ_ON || !BQ_IV[tfKey]) return [];
   const url = `${BQ_BASE}/${encodeURIComponent(sym)}/ohlc?interval=${BQ_IV[tfKey]}&limit=${Math.min(need + 5, 1000)}`;
-  let d = await fetchJsonSafe(url, bqHeaders(), 9000);
-  if (!d || !Array.isArray(d.bars) || !d.bars.length) {
-    d = await fetchJsonSafe(url, bqHeaders(), 9000);
-  }
+  const d = await fetchJsonSafe(url, bqHeaders(), 6000);
   const bars = d && Array.isArray(d.bars) ? d.bars : [];
   const rows = bars
     .map(b => ({ t: Date.parse(b.openTime), o: Number(b.open), h: Number(b.high), l: Number(b.low), c: Number(b.close) }))
