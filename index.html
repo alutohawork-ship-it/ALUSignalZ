@@ -2107,14 +2107,55 @@ function recompressDataUrl(dataUrl, maxSide = 960, quality = 0.58) {
   });
 }
 
+function loadImgEl(src) {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => resolve(img);
+    img.onerror = () => reject(new Error('img'));
+    img.src = src;
+  });
+}
+
 async function fitVisionImages(imgs) {
-  if (!Array.isArray(imgs) || imgs.length <= 1) return imgs || [];
-  let out = await Promise.all(imgs.map(u => recompressDataUrl(u, imgs.length >= 3 ? 920 : 1024, imgs.length >= 3 ? 0.56 : 0.62)));
-  const totalLen = () => out.reduce((s, u) => s + (u ? u.length : 0), 0);
-  if (totalLen() > 480000) {
-    out = await Promise.all(out.map(u => recompressDataUrl(u, 780, 0.48)));
+  if (!Array.isArray(imgs) || !imgs.length) return [];
+  if (imgs.length === 1) return [await recompressDataUrl(imgs[0], 1080, 0.66)];
+  try {
+    const els = await Promise.all(imgs.slice(0, 3).map(loadImgEl));
+    const avgPortrait = els.filter(im => im.height > im.width * 1.1).length >= Math.ceil(els.length / 2);
+    const pad = 10, hdr = 28;
+    const c = document.createElement('canvas');
+    const g = c.getContext('2d');
+    if (avgPortrait) {
+      const targetH = 920;
+      const rects = els.map(im => ({ im, w: Math.max(220, Math.round(im.width * (targetH / im.height))), h: targetH }));
+      c.width = rects.reduce((s, r) => s + r.w, 0) + pad * (rects.length + 1);
+      c.height = targetH + hdr + pad * 2;
+      g.fillStyle = '#0b0e14'; g.fillRect(0, 0, c.width, c.height);
+      let x = pad;
+      rects.forEach((r, idx) => {
+        g.fillStyle = '#facc15'; g.font = 'bold 16px sans-serif';
+        g.fillText('GAMBAR ' + (idx + 1), x + 6, pad + 18);
+        g.drawImage(r.im, x, pad + hdr, r.w, r.h);
+        x += r.w + pad;
+      });
+    } else {
+      const targetW = 920;
+      const rects = els.map(im => ({ im, w: targetW, h: Math.max(180, Math.round(im.height * (targetW / im.width))) }));
+      c.width = targetW + pad * 2;
+      c.height = rects.reduce((s, r) => s + r.h + hdr, 0) + pad * (rects.length + 1);
+      g.fillStyle = '#0b0e14'; g.fillRect(0, 0, c.width, c.height);
+      let y = pad;
+      rects.forEach((r, idx) => {
+        g.fillStyle = '#facc15'; g.font = 'bold 16px sans-serif';
+        g.fillText('GAMBAR ' + (idx + 1), pad + 6, y + 18);
+        g.drawImage(r.im, pad, y + hdr, r.w, r.h);
+        y += r.h + hdr + pad;
+      });
+    }
+    return [c.toDataURL('image/jpeg', 0.68)];
+  } catch (_) {
+    return Promise.all(imgs.slice(0, 3).map(u => recompressDataUrl(u, 820, 0.50)));
   }
-  return out;
 }
 
 function compressImage(file, maxSide = 1152, quality = 0.68) {
@@ -4678,6 +4719,7 @@ async function generateSignal() {
       email,
       symbol: 'VISION',
       mode: 'vision',
+      imageCount: visionImages.length,
       images: await fitVisionImages(visionImages),
       style: $('tradingStyleSelect').value,
       lang
