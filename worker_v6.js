@@ -1,4 +1,3 @@
-
 import zlib from 'node:zlib';
 // Bundel Worker alusignalz (satu file). Dibuat otomatis dari paket worker_full.
 const __m = {};
