@@ -659,6 +659,9 @@ function setAdminTab(t) {
             <span class="text-[10px] font-extrabold text-white" data-i18n="szHistTitle">HISTORY SIGNAL Z</span>
             <div class="flex items-center gap-1.5">
               <span id="szRekapWinLoseBadge" class="text-[9px] font-mono text-emerald-400 bg-emerald-500/10 px-1.5 py-0.5 rounded">0W / 0L</span>
+              <select id="szHistPairFilter" onchange="renderSignalZHistory()" class="bg-darkbg border border-panelborder text-[9px] font-bold text-amber-300 px-1 py-0.5 rounded focus:outline-none max-w-[85px]">
+                <option value="ALL">All Pair</option>
+              </select>
               <select id="szHistFilter" onchange="renderSignalZHistory()" class="bg-darkbg border border-panelborder text-[9px] font-bold text-white px-1 py-0.5 rounded focus:outline-none">
                 <option value="today" data-i18n="histToday"></option>
                 <option value="all" data-i18n="histAll"></option>
@@ -2730,13 +2733,26 @@ function renderSignalZActive() {
 }
 
 function renderSignalZHistory() {
-  const panel = $('szHistoryPanel'), filterEl = $('szHistFilter'), box = $('szHistoryList');
+  const panel = $('szHistoryPanel'), filterEl = $('szHistFilter'), pairEl = $('szHistPairFilter'), box = $('szHistoryList');
   if (!panel || !box) return;
   const hide = market === 'VISION' || isBotView() || isChatBotView();
   panel.classList.toggle('hidden', hide);
   if (hide) return;
   const filter = filterEl ? filterEl.value : 'today';
-  const szList = trades.filter(t => t.src !== 'bot' && t.key !== 'VISION');
+  const allSz = trades.filter(t => t.src !== 'bot' && !String(t.id || '').startsWith('bot_') && t.key !== 'VISION');
+  if (pairEl) {
+    const curPair = pairEl.value || 'ALL';
+    const pairSet = new Set([...KEYS.filter(k => k !== 'VISION'), ...allSz.map(t => t.key).filter(Boolean)]);
+    const allLabel = lang === 'en' ? 'All Pairs' : 'Semua Pair';
+    const opts = [`<option value="ALL">${allLabel}</option>`, ...Array.from(pairSet).map(k => `<option value="${esc(k)}">${esc(k)}</option>`)].join('');
+    if (pairEl.dataset.opts !== opts) {
+      pairEl.innerHTML = opts;
+      pairEl.dataset.opts = opts;
+    }
+    pairEl.value = pairSet.has(curPair) ? curPair : 'ALL';
+  }
+  const selPair = pairEl ? pairEl.value : 'ALL';
+  const szList = selPair === 'ALL' ? allSz : allSz.filter(t => t.key === selPair);
   const st = calcTradeStats(szList, filter);
   setTxt('szSumWin', fmtPips(st.wp));
   setTxt('szSumWinCount', st.wins.length + ' trade');
@@ -5817,11 +5833,17 @@ mountAluSignalZLogo('#aluHeaderLogo', { showText: false, width: 42 });
     }, 120);
   });
   function hideBottomMarqueeTicker() {
+    const mainEl = document.querySelector('#mainApp > main');
+    const footerEl = document.querySelector('#mainApp > footer');
     document.querySelectorAll('div, section').forEach(el => {
-      if (el.id === 'aluDynamicTickerBar' || el.id === 'szHistoryPanel' || el.id === 'szActiveSignalsPanel') return;
-      if (el.closest('#aluDynamicTickerBar') || el.closest('#szHistoryPanel')) return;
-      const txt = el.textContent || '';
-      if (/RUNNING SIGNAL Z\s*[·•]\s*LIVE TICKER/i.test(txt) && txt.length < 600) {
+      if (el.id === 'aluDynamicTickerBar' || el.id === 'szHistoryPanel' || el.id === 'szActiveSignalsPanel' || el.id === 'biasPanel' || el.id === 'mainApp') return;
+      if (el.closest('#aluDynamicTickerBar') || el.closest('#szHistoryPanel') || el.closest('#szActiveSignalsPanel')) return;
+      if (el.querySelector('#historyList, #szHistoryList, #botHistory, #smcPanel, #activeCard, #biasGrid')) return;
+      const txt = (el.textContent || '').trim();
+      const isMixedRekap = /REKAP HARIAN \(TODAY\)/i.test(txt) && /Kalender & Detail/i.test(txt) && txt.length < 400;
+      const isLiveTicker = (/RUNNING SIGNAL Z\s*[·•]\s*LIVE TICKER/i.test(txt) || (/\[(WIN|LOSS|READY|RUNNING|BE)\]/i.test(txt) && /(Live Bid:|TP1|TP2|SIGNAL Z)/i.test(txt))) && txt.length < 700;
+      const isMarqueeNode = (el.closest('#mainApp') && !el.closest('header') && (mainEl ? !mainEl.contains(el) : true) && (!footerEl || !footerEl.contains(el)) && txt.length > 0 && txt.length < 700);
+      if (isMixedRekap || isLiveTicker || isMarqueeNode) {
         el.style.display = 'none';
       }
     });
