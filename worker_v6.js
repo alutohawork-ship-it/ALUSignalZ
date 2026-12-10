@@ -6764,7 +6764,7 @@ function pivotLowAt(rows, idx, left, right, key = 'l') {
   return v;
 }
 
-function analyzeTfMap(rows, label, price, f) {
+function analyzeTfMap(rows, label, price, f, candleLimit = 6) {
   if (!Array.isArray(rows) || rows.length < 15) return null;
   const sub = rows.slice(-200);
   const n = sub.length;
@@ -7061,7 +7061,19 @@ function analyzeTfMap(rows, label, price, f) {
     sweeps: recentSweeps.slice(-2),
     close: f(last.c),
     atr: f(atr14),
-    candles: sub.slice(-6).map(c => ({ o: f(c.o), h: f(c.h), l: f(c.l), c: f(c.c) })),
+    marketRegime: (() => {
+      const seg = sub.slice(-Math.min(16, n));
+      if (seg.length < 4) return 'NORMAL';
+      const hi = Math.max(...seg.map(r => r.h));
+      const lo = Math.min(...seg.map(r => r.l));
+      const spanR = hi - lo;
+      const net = seg[seg.length - 1].c - seg[0].o;
+      const eff = spanR > 0 ? Math.abs(net) / spanR : 0;
+      if (eff < 0.25) return 'CHOPPY_SIDEWAYS';
+      if (eff >= 0.55) return net >= 0 ? 'TRENDING_UP' : 'TRENDING_DOWN';
+      return net >= 0 ? 'SWING_BULLISH' : 'SWING_BEARISH';
+    })(),
+    candles: sub.slice(-Math.max(4, Math.min(30, candleLimit))).map(c => ({ o: f(c.o), h: f(c.h), l: f(c.l), c: f(c.c) })),
   };
 }
 
@@ -7198,14 +7210,20 @@ async function runManual(ctx, d, style, forceFresh = false) {
   const atrRef = ictAtrOf(atrRows || [], 14) || atr(atrRows || [], 14) || ctx.pip * 20;
   const mCtx = { ...ctx, atr: atrRef };
 
+  const tfLim = style === 'Swing'
+    ? { D1: 18, H4: 18, H1: 20, M30: 8, M15: 6, M5: 6, M1: 4 }
+    : style === 'Intraday'
+      ? { D1: 6, H4: 6, H1: 18, M30: 8, M15: 24, M5: 16, M1: 4 }
+      : { D1: 6, H4: 6, H1: 6, M30: 6, M15: 18, M5: 24, M1: 4 };
+
   const smcMap = {
-    D1: analyzeTfMap(d.d1, 'D1', ctx.price, f),
-    H4: analyzeTfMap(d.h4, 'H4', ctx.price, f),
-    H1: analyzeTfMap(d.h1, 'H1', ctx.price, f),
-    M30: analyzeTfMap(d.m30, 'M30', ctx.price, f),
-    M15: analyzeTfMap(d.m15, 'M15', ctx.price, f),
-    M5: analyzeTfMap(d.m5, 'M5', ctx.price, f),
-    M1: analyzeTfMap(d.m1, 'M1', ctx.price, f),
+    D1: analyzeTfMap(d.d1, 'D1', ctx.price, f, tfLim.D1),
+    H4: analyzeTfMap(d.h4, 'H4', ctx.price, f, tfLim.H4),
+    H1: analyzeTfMap(d.h1, 'H1', ctx.price, f, tfLim.H1),
+    M30: analyzeTfMap(d.m30, 'M30', ctx.price, f, tfLim.M30),
+    M15: analyzeTfMap(d.m15, 'M15', ctx.price, f, tfLim.M15),
+    M5: analyzeTfMap(d.m5, 'M5', ctx.price, f, tfLim.M5),
+    M1: analyzeTfMap(d.m1, 'M1', ctx.price, f, tfLim.M1),
   };
 
   let poolsSummary = [];
@@ -7229,7 +7247,7 @@ async function runManual(ctx, d, style, forceFresh = false) {
 ${STYLE_GUIDE}
 
 ATURAN MUTLAK:
-1. Analisa WAJIB menggunakan data nyata pada "smc_map" + key levels (swingTrend, internalTrend, BOS/CHoCH/MSS, priceZone PREMIUM/DISCOUNT/EQUILIBRIUM, swing/internal OB, MSNR FVG, msnrA/msnrV, cisd +CISD/-CISD, bsl/ssl, eqh/eql, retracementIDM, grabs $$$ [Turtle Soup], sweeps $, pdh/pdl, pivot_levels [S1/S2/S3/Pivot/R1/R2/R3], tdo_1100_wib, dan candles terbaru). Gunakan pivot_levels (S1-S3, P, R1-R3) dan PDH/PDL sebagai area konfluensi key level S/R dan target TP bila cocok.
+1. Analisa WAJIB menggunakan data nyata pada "smc_map" + key levels (swingTrend, internalTrend, BOS/CHoCH/MSS, priceZone PREMIUM/DISCOUNT/EQUILIBRIUM, swing/internal OB, MSNR FVG, msnrA/msnrV, cisd +CISD/-CISD, bsl/ssl, eqh/eql, retracementIDM, grabs $$$ [Turtle Soup], sweeps $, pdh/pdl, pivot_levels [S1/S2/S3/Pivot/R1/R2/R3], tdo_1100_wib, marketRegime [TRENDING_UP/TRENDING_DOWN/CHOPPY_SIDEWAYS], dan deretan candles OHLC terbaru yang diperbanyak pada TF utama). Gunakan pivot_levels (S1-S3, P, R1-R3) dan PDH/PDL sebagai area konfluensi key level S/R dan target TP bila cocok.
 2. Prioritaskan BUY saat harga berada di DISCOUNT (<50% range) di sekitar Demand OB / Bullish FVG dengan konfirmasi internal CHoCH/BOS Bullish; prioritaskan SELL saat harga di PREMIUM (>50% range) di sekitar Supply OB / Bearish FVG dengan konfirmasi internal CHoCH/BOS Bearish.
 3. WAJIB selalu memberikan sinyal "BUY" atau "SELL" (DILARANG mengembalikan STANDBY/NONE). Jika harga sedang berada/memantul di zona OB/FVG/CISD/Sweep dengan konfirmasi TF eksekusi, pilih orderType "MARKET" (entry = live_price). Jika harga belum menyentuh OB/FVG terbaik, pilih orderType "LIMIT" tepat di tepi zona OB/FVG terdekat.
 3. JANGAN pernah memaksakan angka pip baku (misal max 50 pip). Letakkan SL murni di titik invalidasi struktur terdekat (di balik Supply/Demand OB atau swing high/low) sesuai volatilitas ATR pair tersebut; nilai pip hanyalah hasil ukur jarak ke invalidasi.
@@ -7238,18 +7256,23 @@ ATURAN MUTLAK:
    - ANALISA DINAMIS ZONA BUY & ZONA SELL (TANPA M1): Gunakan M5 (untuk Scalping) atau M15 (untuk Intraday) dan H1/M30 (untuk Swing) sebagai penentu zona & trigger. Boleh BUY di Zona Demand OB/Bullish FVG atau SELL di Zona Supply OB/Bearish FVG terdekat yang jelas dan terkonfirmasi BOS/CHoCH/CISD/Sweep M5/M15.
    - CEK STRUKTUR KIRI & KANAN: DILARANG SELL MARKET di dalam Demand OB / Bullish FVG (M15/M5) dan DILARANG BUY MARKET di dalam Supply OB / Bearish FVG (M15/M5). Jika memasang LIMIT, pastikan harga LIMIT benar-benar menunggu pullback di zona yang belum terlewat oleh live_price.
    - DILARANG MARKET SELL di area DISCOUNT (<35%) atau MARKET BUY di area PREMIUM (>65%) kecuali baru saja terjadi Sweep/Grab + CISD/CHoCH terkonfirmasi di M5/M15. Aturan IDM hanya berlaku jika OB di balik IDM masih dekat (<= 2.5x ATR).
-   - Field "reason" HANYA berisi kesimpulan ringkas setup (area entry, skenario, SL invalidasi, TP)—JANGAN mengulang rincian D1-M1 yang sudah ada di thinking_steps.
-   - Field "scenario" (atau "setup") wajib menjelaskan skenario aktif: "Pro-Trend Pullback Continuation" / "Liquidity Sweep + CISD" / "Counter-Trend Rebound ke POI", beserta syarat invalidasinya.
-5. Field "thinking_steps" WAJIB array string berurutan berbahasa Indonesia:
-   - "Hallo Boss ayo kita cari profit."
-   - "D1: ..." (wajib sebutkan Swing/Internal BOS/CHoCH, CISD, Liquidity BSL/SSL/IDM/Grab/Sweep, OB/FVG, dan MSNR jika ada)
-   - "H4: ..." (struktur BOS/CHoCH & zona dari smc_map.H4)
-   - "H1: ..." (struktur & likuiditas H1 — untuk Swing ini area refine)
-   - "M30: ..." (kondisi M30 — untuk Intraday ini area refine)
-   - "M15: ..." (untuk Scalping ini area refine; untuk Intraday/Swing ini area eksekusi)
-   - "M5: ..." (untuk Scalping & Intraday ini area eksekusi)
-   - "M1: ..." (hanya info konteks mikro; trigger & SL tidak memakai M1)
-   - "Kesimpulan: ..." (arah, MARKET/LIMIT, harga entry, SL invalidasi, TP1-TP3, dan alasan zona)
+   - Field "reason" berisi cerita singkat & lugas: apa yang sedang terjadi di candle sekarang, kenapa zona ini dipilih, serta titik entry, SL invalidasi, dan target TP—JANGAN menulis daftar data kaku.
+   - Field "scenario" (atau "setup") wajib menjelaskan skenario REAL LOGIC sesuai kondisi candle & struktur nyata (bukan label tempelan), beserta syarat invalidasinya.
+5. GAYA PENULISAN & ALUR BERPIKIR "thinking_steps" (WAJIB array string berurutan berbahasa Indonesia):
+   - JANGAN sekadar menyalin atau menjabarkan daftar data matematis (hindari format tag kaku seperti "Swing BULLISH | Int BEARISH | CISD -").
+   - Ceritakan "WHAT HAPPENED" di balik pergerakan candle: siapa yang pegang kendali (buyer/seller), bagaimana karakter candle terbaru (dorongan impulsif, ekor penolakan/sweep, atau konsolidasi), apa yang memicu harga bereaksi di area penting, dan ke mana harga mengarah selanjutnya.
+   - Ikuti alur berpikir berurutan ini (setiap item adalah 1 string di array):
+     1. "Hallo Boss, kita baca data D1-M5 dulu, ayo kita cari profit."
+     2. "Ayo kita lihat ada apa di market sekarang:"
+     3. "D1: ..." (cerita besar harian: siapa yang pegang kendali dan di area mahal/murah mana harga bergerak)
+     4. "H4: ..." (cerita sesi menengah: dorongan buyer/seller dan reaksi di zona kunci)
+     5. "H1: ..." (cerita per jam: transisi momentum & area likuiditas yang baru diambil atau diincar)
+     6. "M30: ..." (jembatan struktur: apakah pullback mulai melemah atau lanjut)
+     7. "M15: ..." (cerita area POI utama: bagaimana reaksi candle saat mendekati zona entry)
+     8. "M5: ..." (cerita eksekusi dari deretan candle terbaru: pemicu candle nyata seperti rejection, sweep, atau perubahan arah di zona; tanpa memakai M1)
+     9. "Cek Ulang Tujuan (${style}): ..." (analisa ulang apakah setup & target jaraknya sudah cocok untuk gaya ${style})
+     10. "Validasi Struktur + Harga Running (${f(ctx.price)}): ..." (validasi struktur gabungan [${style === 'Swing' ? 'H1 + M30' : style === 'Intraday' ? 'H1 + M15 + M5' : 'M15 + M5'}] terhadap posisi live_price saat ini—pastikan tidak menabrak zona lawan dan tentukan MARKET atau LIMIT secara real logic)
+     11. "Kesimpulan: ..." (prediksi ke mana market akan bergerak selanjutnya, lalu keputusan final BUY/SELL MARKET atau LIMIT @ entry, SL invalidasi, TP1-TP3, dan rangkuman cerita kenapa skenario ini paling masuk akal)
 5. Output HANYA JSON valid:
 {
   "signal": "BUY" | "SELL",
@@ -7305,36 +7328,56 @@ ATURAN MUTLAK:
     smc_map: smcMap,
   };
 
-  const buildSmcSummarySteps = (dirHint = 0, conclusion = '') => {
-    const out = ['Hallo Boss ayo kita cari profit.'];
-    for (const tfKey of ['D1', 'H4', 'H1', 'M30', 'M15', 'M5', 'M1']) {
+  const buildSmcSummarySteps = (dirHint = 0, conclusion = '', meta = {}) => {
+    const out = [
+      'Hallo Boss, kita baca data D1-M5 dulu, ayo kita cari profit.',
+      'Ayo kita lihat ada apa di market sekarang:',
+    ];
+    for (const tfKey of ['D1', 'H4', 'H1', 'M30', 'M15', 'M5']) {
       const m = smcMap[tfKey];
       if (!m) continue;
       const dOB = (m.internalDemandOB && m.internalDemandOB[0]) || (m.swingDemandOB && m.swingDemandOB[0]);
       const sOB = (m.internalSupplyOB && m.internalSupplyOB[0]) || (m.swingSupplyOB && m.swingSupplyOB[0]);
-      const obTxt = dirHint > 0
-        ? (dOB ? `Demand OB ${dOB.lo}–${dOB.hi}` : 'Demand OB kosong')
+      const ctrl = m.swingTrend === 'BULLISH'
+        ? 'Buyer masih memegang kendali struktur utama'
+        : m.swingTrend === 'BEARISH'
+          ? 'Seller masih menekan struktur utama'
+          : 'Arah besar masih seimbang';
+      const intAct = m.internalTrend === 'BULLISH'
+        ? 'sementara dorongan jangka pendek mulai mengangkat harga'
+        : m.internalTrend === 'BEARISH'
+          ? 'dengan tekanan candle terbaru masih condong turun'
+          : 'dengan pergerakan candle cenderung tertahan';
+      const regTxt = m.marketRegime === 'CHOPPY_SIDEWAYS'
+        ? 'Harga terlihat bergerak rapat/sideways saling tumpang tindih.'
+        : (m.marketRegime === 'TRENDING_UP' || m.marketRegime === 'TRENDING_DOWN')
+          ? 'Candle bergerak satu arah dengan momentum yang cukup tegas.'
+          : '';
+      const liqAct = (m.grabs && m.grabs.length)
+        ? `Baru saja terjadi sapuan likuiditas (${m.grabs[m.grabs.length - 1]}) yang memicu reaksi.`
+        : (m.sweeps && m.sweeps.length)
+          ? `Terlihat sweep di area likuiditas (${m.sweeps[m.sweeps.length - 1]}).`
+          : '';
+      const areaTxt = dirHint > 0
+        ? (dOB ? `Area pantulan buyer terdekat ada di Demand ${dOB.lo}–${dOB.hi}.` : '')
         : dirHint < 0
-          ? (sOB ? `Supply OB ${sOB.lo}–${sOB.hi}` : 'Supply OB kosong')
-          : `${dOB ? `Demand ${dOB.lo}–${dOB.hi}` : '-'} / ${sOB ? `Supply ${sOB.lo}–${sOB.hi}` : '-'}`;
-      const fvgTxt = (m.bullFVG && m.bullFVG[0]) ? `Bull FVG ${m.bullFVG[0].lo}–${m.bullFVG[0].hi}` : ((m.bearFVG && m.bearFVG[0]) ? `Bear FVG ${m.bearFVG[0].lo}–${m.bearFVG[0].hi}` : 'FVG -');
-      const cisdParts = [];
-      if (m.cisd && m.cisd.plus) cisdParts.push(`+CISD ${m.cisd.plus}`);
-      if (m.cisd && m.cisd.minus) cisdParts.push(`-CISD ${m.cisd.minus}`);
-      const cisdTxt = cisdParts.length ? cisdParts.join(', ') : 'CISD -';
-      const liqParts = [];
-      if (m.bsl && m.bsl.length) liqParts.push(`BSL ${m.bsl[m.bsl.length - 1]}`);
-      if (m.ssl && m.ssl.length) liqParts.push(`SSL ${m.ssl[m.ssl.length - 1]}`);
-      if (m.retracementIDM) liqParts.push(`IDM ${m.retracementIDM.price}`);
-      if (m.grabs && m.grabs.length) liqParts.push(m.grabs[m.grabs.length - 1]);
-      if (m.sweeps && m.sweeps.length) liqParts.push(m.sweeps[m.sweeps.length - 1]);
-      const liqTxt = liqParts.length ? liqParts.join(', ') : 'Liq/IDM -';
-      const msnrParts = [];
-      if (m.msnrA && m.msnrA.length) msnrParts.push(`A:${m.msnrA[m.msnrA.length - 1].price}(${m.msnrA[m.msnrA.length - 1].tag})`);
-      if (m.msnrV && m.msnrV.length) msnrParts.push(`V:${m.msnrV[m.msnrV.length - 1].price}(${m.msnrV[m.msnrV.length - 1].tag})`);
-      const msnrTxt = msnrParts.length ? ` | MSNR ${msnrParts.join('/')}` : '';
-      out.push(`${tfKey}: Swing ${m.swingTrend} (${m.lastSwingEvent}) | Int ${m.internalTrend} (${m.lastInternalEvent}) | ${m.priceZone} | ${cisdTxt} | ${liqTxt} | ${obTxt} | ${fvgTxt}${msnrTxt}.`);
+          ? (sOB ? `Area tahanan seller terdekat ada di Supply ${sOB.lo}–${sOB.hi}.` : '')
+          : '';
+      out.push(`${tfKey}: ${ctrl}, ${intAct} di area ${String(m.priceZone || '').toLowerCase()}. ${regTxt} ${liqAct} ${areaTxt}`.replace(/\s+/g, ' ').trim());
     }
+    const goalDesc = style === 'Swing'
+      ? 'Fokus hold multi-sesi dengan validasi utama H1 / M30 tanpa noise timeframe kecil.'
+      : style === 'Intraday'
+        ? 'Fokus gerak sesi harian dengan konfirmasi zona di H1 + M15 (refine M5 bila perlu).'
+        : 'Fokus gerak cepat dengan POI M15 dan pemicu bersih di M5 (tanpa M1 agar terhindar noise).';
+    out.push(`Cek Ulang Tujuan (${style}): ${goalDesc}`);
+    const valTf = style === 'Swing' ? 'H1 + M30' : style === 'Intraday' ? 'H1 + M15 + M5' : 'M15 + M5';
+    const pickedKindTxt = meta.pickedKind || 'zona struktur aktif';
+    const otTxt = meta.orderType || 'MARKET';
+    const actTxt = otTxt === 'MARKET'
+      ? `Harga running ${f(ctx.price)} sudah berada di area reaksi ${pickedKindTxt} tanpa menabrak zona lawan sehingga layak eksekusi langsung.`
+      : `Harga running ${f(ctx.price)} belum menyentuh ${pickedKindTxt}, jadi dipasang LIMIT menunggu pullback bersih ke tepi zona.`;
+    out.push(`Validasi Struktur + Harga Running (${f(ctx.price)}) [${valTf}]: ${actTxt}`);
     if (conclusion) out.push(conclusion);
     return out;
   };
@@ -7452,7 +7495,8 @@ ATURAN MUTLAK:
       ? (hasSweepOrCisd ? 'Liquidity Sweep + CISD Execution' : (isCounter ? 'Counter-Trend Rebound Terkonfirmasi' : 'Pro-Trend Structure Execution'))
       : (isCounter ? 'Counter-Trend Rebound ke POI' : (behindIdm ? 'Pullback Sweep IDM → Continuation' : 'Pro-Trend Pullback Continuation'));
     const invDesc = dir === 1 ? `Close ${pickedTf} tembus di bawah ${sl}` : `Close ${pickedTf} tembus di atas ${sl}`;
-    const steps = buildSmcSummarySteps(dir, `Kesimpulan: [${scenarioDesc}] Area ${pickedKind} → ${sigStr} ${orderType} @ ${entry} | SL ${sl} (Batal: ${invDesc}) | TP1 ${f(entry + dir * r * 1.2)}.`);
+    const moveDirTxt = dir === 1 ? 'berpeluang melanjutkan dorongan naik menuju area likuiditas atas' : 'berpeluang melanjutkan tekanan turun menuju area likuiditas bawah';
+    const steps = buildSmcSummarySteps(dir, `Kesimpulan: Market ${moveDirTxt}. Eksekusi ${sigStr} ${orderType} @ ${entry} pada ${pickedKind} | SL ${sl} (Batal: ${invDesc}) | TP1 ${f(entry + dir * r * 1.2)} | TP2 ${f(entry + dir * r * 2.0)} | TP3 ${f(entry + dir * r * 3.0)}.`, { pickedKind, orderType });
     return {
       signal: sigStr,
       dir,
