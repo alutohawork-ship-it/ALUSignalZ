@@ -7080,44 +7080,59 @@ function guardManualAI_v255(raw, ctx, style, smcMap) {
   if (!Number.isFinite(entry) || entry <= 0) entry = price;
   if (orderType === 'MARKET') entry = price;
 
-  // Tanpa pembatasan pip (termasuk >50 pip): entry & SL murni mengikuti struktur pair
-  // Snap-to-Map Scalping: jika AI memberi LIMIT terlalu jauh (> 2.5x ATR) padahal struktur kanan M5/M1 punya OB/FVG searah yang dekat & terkonfirmasi, tarik ke zona kanan terdekat
-  if (style === 'Scalping' && orderType === 'LIMIT' && Math.abs(entry - price) > atrVal * 2.5 && smcMap) {
-    for (const tk of ['M5', 'M1']) {
+  // Batas jarak LIMIT per gaya agar tidak memasang LIMIT ratusan pip jauhnya
+  const maxLimitDist = style === 'Swing' ? atrVal * 7.0 : style === 'Intraday' ? atrVal * 4.5 : atrVal * 2.5;
+  let entrySnapped = false;
+  let snappedZone = null;
+  if (orderType === 'LIMIT' && Math.abs(entry - price) > maxLimitDist && smcMap) {
+    const searchTfs = style === 'Swing' ? ['H1', 'M30', 'H4'] : style === 'Intraday' ? ['M15', 'M30', 'M5'] : ['M5', 'M1', 'M15'];
+    for (const tk of searchTfs) {
       const m = smcMap[tk];
       if (!m) continue;
-      const rightConf = dir === 1
-        ? ((m.cisd && m.cisd.plus) || (m.lastInternalEvent || '').includes('BULL'))
-        : ((m.cisd && m.cisd.minus) || (m.lastInternalEvent || '').includes('BEAR'));
-      if (!rightConf) continue;
-      const zones = dir === 1
-        ? [...(m.internalDemandOB || []), ...(m.bullFVG || [])]
-        : [...(m.internalSupplyOB || []), ...(m.bearFVG || [])];
-      const nearZ = zones.find(z => {
-        const edge = dir === 1 ? z.hi : z.lo;
-        return Math.abs(edge - price) <= atrVal * 1.5;
-      });
-      if (nearZ) {
-        const edge = dir === 1 ? nearZ.hi : nearZ.lo;
-        const nearLive = dir === 1 ? (price <= nearZ.hi + atrVal * 0.25 && price >= nearZ.lo - atrVal * 0.2) : (price >= nearZ.lo - atrVal * 0.25 && price <= nearZ.hi + atrVal * 0.2);
-        entry = nearLive ? price : edge;
+      const zones = (dir === 1
+        ? [...(m.internalDemandOB || []), ...(m.bullFVG || []), ...(m.swingDemandOB || [])]
+        : [...(m.internalSupplyOB || []), ...(m.bearFVG || []), ...(m.swingSupplyOB || [])])
+        .filter(z => Number.isFinite(z.lo) && Number.isFinite(z.hi))
+        .map(z => ({ z, edge: dir === 1 ? z.hi : z.lo, dist: Math.abs((dir === 1 ? z.hi : z.lo) - price) }))
+        .filter(item => item.dist <= maxLimitDist)
+        .sort((a, b) => a.dist - b.dist);
+      if (zones.length) {
+        const best = zones[0];
+        snappedZone = best.z;
+        const nearLive = dir === 1
+          ? (price <= best.z.hi + atrVal * 0.28 && price >= best.z.lo - atrVal * 0.2)
+          : (price >= best.z.lo - atrVal * 0.28 && price <= best.z.hi + atrVal * 0.2);
+        entry = nearLive ? price : best.edge;
         orderType = nearLive ? 'MARKET' : 'LIMIT';
+        entrySnapped = true;
         break;
       }
     }
   }
-  if (orderType === 'LIMIT' && Math.abs(entry - price) > atrVal * 15) {
+  if (orderType === 'LIMIT' && Math.abs(entry - price) > maxLimitDist) {
     entry = price;
     orderType = 'MARKET';
+    entrySnapped = true;
   }
   entry = f(entry);
 
   let sl = Number(raw.sl);
   const minSL = Math.max(atrVal * 0.25, ctx.pip * 2);
+  const maxReasonableSL = style === 'Swing' ? atrVal * 6.0 : style === 'Intraday' ? atrVal * 4.5 : atrVal * 3.5;
+  if (entrySnapped) {
+    if (snappedZone) {
+      const buf = style === 'Scalping' ? atrVal * 0.2 : atrVal * 0.35;
+      const zSl = dir === 1 ? (snappedZone.lo - buf) : (snappedZone.hi + buf);
+      const zDist = Math.max(minSL, Math.min(maxReasonableSL, Math.abs(entry - zSl)));
+      sl = f(entry - dir * zDist);
+    } else {
+      sl = f(entry - dir * Math.max(minSL, atrVal * 1.4));
+    }
+  }
   const validSide = Number.isFinite(sl) && (dir === 1 ? sl < entry : sl > entry);
   let dist = validSide ? Math.abs(entry - sl) : 0;
-  if (!validSide || dist < minSL) {
-    const defDist = Math.max(minSL, atrVal * 1.4);
+  if (!validSide || dist < minSL || dist > maxReasonableSL * 1.6) {
+    const defDist = Math.max(minSL, Math.min(maxReasonableSL, atrVal * 1.4));
     sl = f(entry - dir * defDist);
     dist = Math.abs(entry - sl);
   } else {
@@ -7125,7 +7140,7 @@ function guardManualAI_v255(raw, ctx, style, smcMap) {
   }
 
   let tp1 = Number(raw.tp1), tp2 = Number(raw.tp2), tp3 = Number(raw.tp3);
-  const tpValid = [tp1, tp2, tp3].every(v => Number.isFinite(v) && (dir === 1 ? v > entry : v < entry));
+  const tpValid = !entrySnapped && [tp1, tp2, tp3].every(v => Number.isFinite(v) && (dir === 1 ? v > entry : v < entry));
   if (!tpValid) {
     tp1 = f(entry + dir * dist * 1.2);
     tp2 = f(entry + dir * dist * 2.0);
@@ -7309,32 +7324,34 @@ ATURAN MUTLAK:
     if (biasScore === 0 && refMap && refMap.lastInternalEvent && refMap.lastInternalEvent.includes('BEAR')) dir = -1;
 
     const refineTfs = style === 'Swing' ? ['H1', 'M30', 'H4'] : style === 'Intraday' ? ['M30', 'M15', 'M5'] : ['M5', 'M1', 'M15'];
+    const maxZoneDist = style === 'Swing' ? atrRef * 7.0 : style === 'Intraday' ? atrRef * 4.5 : atrRef * 2.5;
+    const sortByDist = (arr) => [...arr]
+      .filter(z => z && Number.isFinite(z.lo) && Number.isFinite(z.hi))
+      .sort((a, b) => Math.abs((dir === 1 ? a.hi : a.lo) - ctx.price) - Math.abs((dir === 1 ? b.hi : b.lo) - ctx.price));
     let pickedZone = null, pickedTf = refineTfs[0], pickedKind = 'SMC Structure', behindIdm = false;
     for (const tk of refineTfs) {
       const m = smcMap[tk];
       if (!m) continue;
       const idmPx = m.retracementIDM ? m.retracementIDM.price : null;
-      const obs = dir === 1
+      const obs = sortByDist(dir === 1
         ? [...(m.internalDemandOB || []), ...(m.swingDemandOB || [])]
-        : [...(m.internalSupplyOB || []), ...(m.swingSupplyOB || [])];
+        : [...(m.internalSupplyOB || []), ...(m.swingSupplyOB || [])]);
+      const inRangeObs = obs.filter(z => Math.abs((dir === 1 ? z.hi : z.lo) - ctx.price) <= maxZoneDist);
+      const poolObs = inRangeObs.length ? inRangeObs : [];
       const safeObs = idmPx
-        ? obs.filter(z => dir === 1 ? z.hi <= idmPx : z.lo >= idmPx)
-        : obs;
-      const nearOb = obs[0] || null;
+        ? poolObs.filter(z => dir === 1 ? z.hi <= idmPx : z.lo >= idmPx)
+        : poolObs;
+      const nearOb = poolObs[0] || null;
       const safeOb = safeObs[0] || null;
-      const safeDist = safeOb ? Math.abs((dir === 1 ? safeOb.hi : safeOb.lo) - ctx.price) : Infinity;
-      const nearDist = nearOb ? Math.abs((dir === 1 ? nearOb.hi : nearOb.lo) - ctx.price) : Infinity;
-      const hasRightConf = !!((dir === 1 ? ((m.cisd && m.cisd.plus) || (m.lastInternalEvent || '').includes('BULL')) : ((m.cisd && m.cisd.minus) || (m.lastInternalEvent || '').includes('BEAR'))));
-      const chosenOb = (style === 'Scalping' && nearOb && safeDist > atrRef * 1.5 && nearDist <= atrRef * 1.2 && hasRightConf)
-        ? nearOb
-        : (safeOb || nearOb);
+      const chosenOb = safeOb || nearOb;
       if (chosenOb) {
         pickedZone = chosenOb; pickedTf = tk;
         pickedKind = `${dir === 1 ? 'Demand OB' : 'Supply OB'} ${tk} (${chosenOb.lo}–${chosenOb.hi})`;
         behindIdm = !!(idmPx && (dir === 1 ? chosenOb.hi <= idmPx : chosenOb.lo >= idmPx));
         break;
       }
-      const fvgs = dir === 1 ? (m.bullFVG || []) : (m.bearFVG || []);
+      const fvgs = sortByDist(dir === 1 ? (m.bullFVG || []) : (m.bearFVG || []))
+        .filter(z => Math.abs((dir === 1 ? z.hi : z.lo) - ctx.price) <= maxZoneDist);
       if (fvgs.length) {
         pickedZone = fvgs[0]; pickedTf = tk;
         pickedKind = `${dir === 1 ? 'Bullish FVG' : 'Bearish FVG'} ${tk} (${fvgs[0].lo}–${fvgs[0].hi})`;
@@ -7383,12 +7400,14 @@ ATURAN MUTLAK:
       const insideOrNear = dir === 1
         ? (ctx.price <= pickedZone.hi + atrRef * 0.35 && ctx.price >= pickedZone.lo - atrRef * 0.2)
         : (ctx.price >= pickedZone.lo - atrRef * 0.35 && ctx.price <= pickedZone.hi + atrRef * 0.2);
-      if (insideOrNear && !badExtreme) {
+      const edgePx = f(dir === 1 ? pickedZone.hi : pickedZone.lo);
+      const edgeDist = Math.abs(edgePx - ctx.price);
+      if ((insideOrNear && !badExtreme) || edgeDist > maxZoneDist) {
         orderType = 'MARKET';
         entry = f(ctx.price);
       } else {
         orderType = 'LIMIT';
-        entry = f(dir === 1 ? pickedZone.hi : pickedZone.lo);
+        entry = edgePx;
       }
       const slBuf = style === 'Scalping' ? atrRef * 0.2 : atrRef * 0.35;
       const rawSl = dir === 1 ? (pickedZone.lo - slBuf) : (pickedZone.hi + slBuf);
