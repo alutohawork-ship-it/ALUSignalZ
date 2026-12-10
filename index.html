@@ -6226,6 +6226,25 @@ mountAluSignalZLogo('#aluHeaderLogo', { showText: false, width: 42 });
   setInterval(() => {
     hideBottomMarqueeTicker();
     syncSzBottomVis();
+    if (typeof prices !== 'undefined') {
+      const btcPx = prices.BTCUSD && prices.BTCUSD.price ? Number(prices.BTCUSD.price) : 0;
+      const xauPx = prices.XAUUSD && prices.XAUUSD.price ? Number(prices.XAUUSD.price) : 0;
+      const sigPx = btcPx + '|' + xauPx;
+      const nowMs = Date.now();
+      if (!window.__aluFeedWatch) window.__aluFeedWatch = { sig: sigPx, at: nowMs, lastRecon: 0 };
+      if (sigPx !== window.__aluFeedWatch.sig && (btcPx > 0 || xauPx > 0)) {
+        window.__aluFeedWatch.sig = sigPx;
+        window.__aluFeedWatch.at = nowMs;
+      } else if ((btcPx > 0 || xauPx > 0) && nowMs - window.__aluFeedWatch.at > 25000 && nowMs - window.__aluFeedWatch.lastRecon > 30000) {
+        const wsEl = document.getElementById('wsStatus');
+        const wsTxt = wsEl ? (wsEl.textContent || '') : '';
+        if (/LIVE|PUB/i.test(wsTxt) && typeof connect === 'function') {
+          window.__aluFeedWatch.lastRecon = nowMs;
+          window.__aluFeedWatch.at = nowMs;
+          try { connect(); } catch (_) {}
+        }
+      }
+    }
     if (typeof trades !== 'undefined' && typeof prices !== 'undefined' && typeof checkTrades === 'function') {
       const openKeys = [...new Set(trades.filter(t => t && t.status !== 'CLOSED' && t.key && t.key !== 'VISION').map(t => t.key))];
       for (const k of openKeys) {
