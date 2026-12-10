@@ -1,3 +1,4 @@
+
 import zlib from 'node:zlib';
 // Bundel Worker alusignalz (satu file). Dibuat otomatis dari paket worker_full.
 const __m = {};
@@ -7251,6 +7252,17 @@ async function runManual(ctx, d, style, forceFresh = false) {
     }
   } catch {}
 
+  const recentSeg = Array.isArray(atrRows) ? atrRows.slice(-6) : [];
+  const avgRecentRng = recentSeg.length ? (recentSeg.reduce((s, r) => s + Math.max(0, (r.h || 0) - (r.l || 0)), 0) / recentSeg.length) : atrRef;
+  const volRatio = atrRef > 0 ? Number((avgRecentRng / atrRef).toFixed(2)) : 1;
+  const isHighVol = (sess && sess.liq >= 1.1) || volRatio >= 1.25;
+  const volLabel = volRatio >= 1.25 || (sess && sess.liq >= 1.3)
+    ? 'TINGGI (VOLATIL)'
+    : (volRatio <= 0.7 || (sess && sess.liq <= 0.6))
+      ? 'RENDAH (RANGE SEMPIT)'
+      : 'NORMAL';
+  const sessDesc = sess ? `${sess.key} (${sess.wib} WIB, mode ${sess.mode}, likuiditas ${sess.liq}x — ${sess.note})` : 'GLOBAL';
+
   const STYLE_GUIDE = style === 'Intraday'
     ? 'GAYA INTRADAY: Struktur besar D1 -> H4 -> H1, KONFIRMASI ZONA ENTRY & EKSEKUSI utama di M15 (bukan M30; refine ke M5 bila perlu, TANPA M1) dengan target hold 1-4 jam.'
     : style === 'Swing'
@@ -7277,14 +7289,14 @@ ATURAN MUTLAK:
    - Ceritakan "WHAT HAPPENED" di balik pergerakan candle: siapa yang pegang kendali (buyer/seller), bagaimana karakter candle terbaru (dorongan impulsif, ekor penolakan/sweep, atau konsolidasi), apa yang memicu harga bereaksi di area penting, dan ke mana harga mengarah selanjutnya.
    - Ikuti alur berpikir berurutan ini (setiap item adalah 1 string di array):
      1. "Hallo Boss, kita baca data D1-M5 dulu, ayo kita cari profit."
-     2. "Ayo kita lihat ada apa di market sekarang:"
+     2. "Ayo kita lihat ada apa di market sekarang (Sesi ${sess ? sess.key : 'GLOBAL'} | Volatilitas ${volLabel}): ..." (jelaskan singkat kondisi sesi saat ini, karakter volatilitasnya, dan efeknya ke lebar wick/pergerakan harga)
      3. "D1: ..." (cerita besar harian: siapa yang pegang kendali dan di area mahal/murah mana harga bergerak)
      4. "H4: ..." (cerita sesi menengah: dorongan buyer/seller dan reaksi di zona kunci)
      5. "H1: ..." (cerita per jam: transisi momentum & area likuiditas yang baru diambil atau diincar)
      6. "M30: ..." (jembatan struktur: apakah pullback mulai melemah atau lanjut)
      7. "M15: ..." (cerita area POI utama: bagaimana reaksi candle saat mendekati zona entry)
      8. "M5: ..." (cerita eksekusi dari deretan candle terbaru: pemicu candle nyata seperti rejection, sweep, atau perubahan arah di zona; tanpa memakai M1)
-     9. "Cek Ulang Tujuan (${style}): ..." (analisa ulang apakah setup & target jaraknya sudah cocok untuk gaya ${style})
+     9. "Cek Ulang Tujuan (${style}): ..." (analisa ulang apakah setup, jarak SL/TP, dan pilihan MARKET/LIMIT sudah cocok dengan gaya ${style} serta kondisi sesi & volatilitas saat ini)
      10. "Validasi Struktur + Harga Running (${f(ctx.price)}): ..." (validasi struktur gabungan [${style === 'Swing' ? 'H1 + M30' : style === 'Intraday' ? 'H1 + M15 + M5' : 'M15 + M5'}] terhadap posisi live_price saat ini—pastikan tidak menabrak zona lawan dan tentukan MARKET atau LIMIT secara real logic)
      11. "Kesimpulan: ..." (prediksi ke mana market akan bergerak selanjutnya, lalu keputusan final BUY/SELL MARKET atau LIMIT @ entry, SL invalidasi, TP1-TP3, dan rangkuman cerita kenapa skenario ini paling masuk akal)
 5. Output HANYA JSON valid:
@@ -7333,6 +7345,15 @@ ATURAN MUTLAK:
     style,
     live_price: f(ctx.price),
     session: sess ? sess.key : 'GLOBAL',
+    session_info: {
+      key: sess ? sess.key : 'GLOBAL',
+      wib: sess ? sess.wib : '-',
+      mode: sess ? sess.mode : 'NORMAL',
+      liquidity_factor: sess ? sess.liq : 1,
+      volatility: volLabel,
+      volatility_ratio: volRatio,
+      note: sess ? sess.note : '',
+    },
     atr_ref: f(atrRef),
     pdh,
     pdl,
@@ -7345,7 +7366,7 @@ ATURAN MUTLAK:
   const buildSmcSummarySteps = (dirHint = 0, conclusion = '', meta = {}) => {
     const out = [
       'Hallo Boss, kita baca data D1-M5 dulu, ayo kita cari profit.',
-      'Ayo kita lihat ada apa di market sekarang:',
+      `Ayo kita lihat ada apa di market sekarang (Sesi ${sessDesc} | Volatilitas ${volLabel}, rasio ${volRatio}x): ${isHighVol ? 'Gerakan candle sedang lebar dan rawan sapuan wick cepat, sehingga jarak SL dijaga lebih aman.' : 'Gerakan harga relatif terkendali dan terukur sesuai range sesi.'}`,
     ];
     for (const tfKey of ['D1', 'H4', 'H1', 'M30', 'M15', 'M5']) {
       const m = smcMap[tfKey];
@@ -7486,7 +7507,7 @@ ATURAN MUTLAK:
         orderType = 'LIMIT';
         entry = edgePx;
       }
-      const slBuf = style === 'Scalping' ? atrRef * 0.2 : atrRef * 0.35;
+      const slBuf = (style === 'Scalping' ? atrRef * 0.2 : atrRef * 0.35) * (isHighVol ? 1.25 : 1.0);
       const rawSl = dir === 1 ? (pickedZone.lo - slBuf) : (pickedZone.hi + slBuf);
       const dSl = Math.abs(entry - rawSl);
       const psDet = (typeof __m !== 'undefined' && __m['lib/framework-manual.js'] && __m['lib/framework-manual.js'].pairSpec)
@@ -7735,6 +7756,7 @@ const SYS_VIS = 'Kamu analis S&D/OB/SMC dari 1-3 gambar chart. Jika lebih dari 1
 async function handleVision(body, lang, res) {
   const imgs = (Array.isArray(body.images) ? body.images : []).filter(s => typeof s === 'string' && s.startsWith('data:image/')).slice(0, 3);
   if (!imgs.length) return res.status(200).json({ ok: false, reason: 'Gambar tidak valid.' });
+  const panelCount = Math.max(imgs.length, Number(body.imageCount) || imgs.length);
   const style = normStyle(body.style);
   const vPrice = Number(body.price ?? body.livePrice ?? body.last ?? 0);
   const hintSym = normSymbol(body.pair || body.symbol || 'XAUUSD');
@@ -7742,15 +7764,18 @@ async function handleVision(body, lang, res) {
   let j = null;
   let visErr = '';
   if (VIS_KEYS.length) {
+    const panelNote = panelCount > 1 && imgs.length === 1
+      ? ('Gambar ini adalah gabungan ' + panelCount + ' panel chart (GAMBAR 1 s/d GAMBAR ' + panelCount + '). Analisa setiap panel secara berurutan di perImageAnalyses.')
+      : ('Jumlah gambar: ' + panelCount + '.');
     const content = [
-      { type: 'text', text: 'Jumlah gambar: ' + imgs.length + '. Style: ' + style + (vPrice > 0 ? '. Harga live: ' + vPrice : '') + '. Analisa semua gambar lalu balas HANYA 1 JSON valid BUY atau SELL.' },
-      ...imgs.flatMap((u, i) => [{ type: 'text', text: 'Gambar ' + (i + 1) + ':' }, { type: 'image_url', image_url: { url: u, detail: imgs.length >= 2 ? 'auto' : 'high' } }]),
+      { type: 'text', text: panelNote + ' Style: ' + style + (vPrice > 0 ? '. Harga live: ' + vPrice : '') + '. Balas HANYA 1 JSON valid BUY atau SELL.' },
+      ...imgs.flatMap((u, i) => [{ type: 'text', text: (imgs.length > 1 ? 'Gambar ' + (i + 1) + ':' : 'Chart:') }, { type: 'image_url', image_url: { url: u, detail: 'auto' } }]),
     ];
-    const tokLim = imgs.length >= 2 ? 2400 : 1600;
-    const visTimeout = imgs.length >= 2 ? 45000 : 32000;
+    const tokLim = panelCount >= 2 ? 1800 : 1400;
+    const visTimeout = 35000;
     const tryModels = [...VIS_MODELS, ...(typeof AI_MODELS !== 'undefined' ? AI_MODELS.filter(m => !VIS_MODELS.includes(m)).slice(0, 1) : [])];
     outer: for (const model of tryModels) {
-      for (const key of VIS_KEYS.slice(0, 2)) {
+      for (const key of VIS_KEYS.slice(0, 1)) {
         try {
           const r = await httpJson(VIS_BASE + '/chat/completions', {
             method: 'POST',
