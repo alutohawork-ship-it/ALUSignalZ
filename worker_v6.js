@@ -5680,12 +5680,12 @@ const TFIV = { m1: '1m', m5: '5m', m15: '15m', m30: '30m', h1: '1h', h4: '4h', d
 const TFSPAN = { m1: [1, 'minute', 1], m5: [5, 'minute', 5], m15: [15, 'minute', 15], m30: [30, 'minute', 30], h1: [1, 'hour', 60], h4: [4, 'hour', 240], d1: [1, 'day', 1440] };
 
 const TF_ROLE = {
-  Scalping: { htf: 'm15', mtf: 'm5', ltf: 'm1', exec: null },
+  Scalping: { htf: 'm15', mtf: 'm5', ltf: 'm5', exec: null },
   Intraday: { htf: 'h4', mtf: 'm15', ltf: 'm5', exec: null },
   Swing:    { htf: 'd1', mtf: 'h1', ltf: 'm30', exec: null },
 };
 const SL_REF = {
-  Scalping: { atrTf: 'm1', swingTf: 'm5', win: 10, smooth: true },
+  Scalping: { atrTf: 'm5', swingTf: 'm5', win: 10, smooth: true },
   Intraday: { atrTf: 'm15', swingTf: 'm15', win: 8, smooth: false },
   Swing:    { atrTf: 'h1', swingTf: 'm30', win: 8, smooth: false },
 };
@@ -7099,11 +7099,11 @@ function guardManualAI_v255(raw, ctx, style, smcMap) {
   let flippedByOpp = 0;
 
   // Batas jarak LIMIT per gaya agar tidak memasang LIMIT ratusan pip jauhnya
-  const maxLimitDist = style === 'Swing' ? atrVal * 7.0 : style === 'Intraday' ? atrVal * 4.5 : atrVal * 2.5;
+  const maxLimitDist = style === 'Swing' ? atrVal * 8.0 : style === 'Intraday' ? atrVal * 5.0 : atrVal * 3.5;
   let entrySnapped = false;
   let snappedZone = null;
   if (orderType === 'LIMIT' && Math.abs(entry - price) > maxLimitDist && smcMap) {
-    const searchTfs = style === 'Swing' ? ['H1', 'M30', 'H4'] : style === 'Intraday' ? ['M15', 'M5', 'M30'] : ['M5', 'M15', 'M1'];
+    const searchTfs = style === 'Swing' ? ['H1', 'M30', 'H4'] : style === 'Intraday' ? ['M15', 'M5', 'M30'] : ['M5', 'M15'];
     for (const tk of searchTfs) {
       const m = smcMap[tk];
       if (!m) continue;
@@ -7170,35 +7170,7 @@ function guardManualAI_v255(raw, ctx, style, smcMap) {
     tp1 = f(tp1); tp2 = f(tp2); tp3 = f(tp3);
   }
 
-  // Cek struktur kiri & kanan: jika entry persis di dalam OB lawan M15/M5, geser ke LIMIT searah terdekat yang bersih (JANGAN membalik arah BUY/SELL AI!)
-  const oppHit = findOpposingSmcZone(smcMap, dir, entry, atrVal);
-  if (oppHit) {
-    const searchTfs = style === 'Swing' ? ['H1', 'M30', 'H4'] : style === 'Intraday' ? ['M15', 'M5', 'M30'] : ['M5', 'M15', 'M1'];
-    let safeLimit = null;
-    for (const tk of searchTfs) {
-      const m = smcMap && smcMap[tk];
-      if (!m) continue;
-      const sameZones = (dir === 1
-        ? [...(m.internalDemandOB || []), ...(m.bullFVG || []), ...(m.swingDemandOB || [])]
-        : [...(m.internalSupplyOB || []), ...(m.bearFVG || []), ...(m.swingSupplyOB || [])])
-        .filter(z => z && Number.isFinite(z.lo) && Number.isFinite(z.hi))
-        .map(z => ({ z, edge: dir === 1 ? z.hi : z.lo, dist: Math.abs((dir === 1 ? z.hi : z.lo) - price) }))
-        .filter(item => item.dist <= maxLimitDist && item.dist >= atrVal * 0.25 && !findOpposingSmcZone(smcMap, dir, item.edge, atrVal))
-        .sort((a, b) => a.dist - b.dist);
-      if (sameZones.length) { safeLimit = sameZones[0]; break; }
-    }
-    if (safeLimit) {
-      entry = f(safeLimit.edge);
-      orderType = 'LIMIT';
-      const buf = style === 'Scalping' ? atrVal * 0.25 : atrVal * 0.35;
-      const zSl = dir === 1 ? (safeLimit.z.lo - buf) : (safeLimit.z.hi + buf);
-      dist = Math.max(minSL, Math.min(maxReasonableSL, Math.abs(entry - zSl)));
-      sl = f(entry - dir * dist);
-      tp1 = f(entry + dir * dist * 1.2);
-      tp2 = f(entry + dir * dist * 2.0);
-      tp3 = f(entry + dir * dist * 3.0);
-    }
-  }
+  // Pertahankan keputusan MARKET/LIMIT dari AI agar sinkron dengan reason & thinking_steps
   const finalDir = dir;
   const finalSig = finalDir === 1 ? 'BUY' : 'SELL';
   const conv = Math.max(45, Math.min(92, Math.round(Number(raw.conviction) || 68)));
@@ -7248,10 +7220,10 @@ async function runManual(ctx, d, style, forceFresh = false) {
   } catch {}
 
   const STYLE_GUIDE = style === 'Intraday'
-    ? 'GAYA INTRADAY: Struktur besar D1 -> H4 -> H1, KONFIRMASI ZONA ENTRY & EKSEKUSI utama di M15 (bukan M30; refine ke M5 bila perlu) dengan target hold 1-4 jam (jangan pakai M1 sebagai penentu utama).'
+    ? 'GAYA INTRADAY: Struktur besar D1 -> H4 -> H1, KONFIRMASI ZONA ENTRY & EKSEKUSI utama di M15 (bukan M30; refine ke M5 bila perlu, TANPA M1) dengan target hold 1-4 jam.'
     : style === 'Swing'
-      ? 'GAYA SWING: Struktur besar D1 -> H4, VALIDASI & REFINE ZONA ENTRY di H1 / M30, EKSEKUSI di H1 / M30 untuk hold multi-sesi / beberapa hari.'
-      : 'GAYA SCALPING: Struktur besar D1 -> H4 -> H1 -> M30, POI di M15, namun ENTRY & SL WAJIB di-refine ke OB/FVG/Swing M5 (atau M1) agar jarak SL ketat dan proporsional untuk Scalping (jangan pakai SL selebar 1 candle penuh M15).';
+      ? 'GAYA SWING: Struktur besar D1 -> H4, VALIDASI & REFINE ZONA ENTRY di H1 / M30, EKSEKUSI di H1 / M30 (TANPA M1) untuk hold multi-sesi / beberapa hari.'
+      : 'GAYA SCALPING: Struktur besar D1 -> H4 -> H1 -> M30, POI utama di M15, dan KONFIRMASI ZONA ENTRY, TRIGGER & SL WAJIB di OB/FVG/Swing M5 (TANPA M1 agar zona jelas dan tahan noise). Analisa dinamis: ikuti Zona BUY (Demand OB/Bullish FVG) atau Zona SELL (Supply OB/Bearish FVG) terdekat yang terkonfirmasi M5/M15.';
 
   const SYS_PROMPT = `Anda adalah Analis Kuantitatif SMC/ICT Profesional untuk Alu Signal Z.
 ${STYLE_GUIDE}
@@ -7263,9 +7235,9 @@ ATURAN MUTLAK:
 3. JANGAN pernah memaksakan angka pip baku (misal max 50 pip). Letakkan SL murni di titik invalidasi struktur terdekat (di balik Supply/Demand OB atau swing high/low) sesuai volatilitas ATR pair tersebut; nilai pip hanyalah hasil ukur jarak ke invalidasi.
 4. ANTI-SALAH KEPUTUSAN & PEMETAAN SKENARIO WAJIB:
    - Tentukan dengan tegas AREA eksekusi (misal: "Refine M5 Supply OB 3754.17-3760.20 di bawah POI M15").
-   - PRIORITASKAN STRUKTUR KANAN TERDEKAT: Untuk Scalping, utamakan zona OB/FVG terbaru di ujung kanan (M5/M1) yang dekat dengan live_price dan sudah terkonfirmasi BOS/CHoCH/CISD. Aturan IDM hanya berlaku jika OB di balik IDM masih dekat (<= 1.5x ATR); JANGAN memaksa LIMIT jauh (> 1.5x ATR) jika di sisi kanan dekat harga berjalan sudah ada setup struktur valid.
-   - CEK STRUKTUR KIRI & KANAN: DILARANG SELL MARKET di dalam Demand OB / Bullish FVG (M15/M5/M1) dan DILARANG BUY MARKET di dalam Supply OB / Bearish FVG. Setelah membaca seluruh struktur, validasi ulang posisi live_price terhadap struktur real saat ini sebelum memutuskan MARKET (NOW) atau LIMIT sesuai skenario.
-   - DILARANG MARKET SELL di area DISCOUNT (<35%) atau MARKET BUY di area PREMIUM (>65%) kecuali baru saja terjadi Sweep/Grab + CISD/CHoCH di M5/M1. Jika belum, cek dulu apakah struktur berjalan saat ini punya setup valid (CHoCH/CISD + OB/FVG) untuk scalping menuju zona utama; jika tidak ada yang valid, baru pasang LIMIT di zona utama searah tren.
+   - ANALISA DINAMIS ZONA BUY & ZONA SELL (TANPA M1): Gunakan M5 (untuk Scalping) atau M15 (untuk Intraday) dan H1/M30 (untuk Swing) sebagai penentu zona & trigger. Boleh BUY di Zona Demand OB/Bullish FVG atau SELL di Zona Supply OB/Bearish FVG terdekat yang jelas dan terkonfirmasi BOS/CHoCH/CISD/Sweep M5/M15.
+   - CEK STRUKTUR KIRI & KANAN: DILARANG SELL MARKET di dalam Demand OB / Bullish FVG (M15/M5) dan DILARANG BUY MARKET di dalam Supply OB / Bearish FVG (M15/M5). Jika memasang LIMIT, pastikan harga LIMIT benar-benar menunggu pullback di zona yang belum terlewat oleh live_price.
+   - DILARANG MARKET SELL di area DISCOUNT (<35%) atau MARKET BUY di area PREMIUM (>65%) kecuali baru saja terjadi Sweep/Grab + CISD/CHoCH terkonfirmasi di M5/M15. Aturan IDM hanya berlaku jika OB di balik IDM masih dekat (<= 2.5x ATR).
    - Field "reason" HANYA berisi kesimpulan ringkas setup (area entry, skenario, SL invalidasi, TP)—JANGAN mengulang rincian D1-M1 yang sudah ada di thinking_steps.
    - Field "scenario" (atau "setup") wajib menjelaskan skenario aktif: "Pro-Trend Pullback Continuation" / "Liquidity Sweep + CISD" / "Counter-Trend Rebound ke POI", beserta syarat invalidasinya.
 5. Field "thinking_steps" WAJIB array string berurutan berbahasa Indonesia:
@@ -7276,7 +7248,7 @@ ATURAN MUTLAK:
    - "M30: ..." (kondisi M30 — untuk Intraday ini area refine)
    - "M15: ..." (untuk Scalping ini area refine; untuk Intraday/Swing ini area eksekusi)
    - "M5: ..." (untuk Scalping & Intraday ini area eksekusi)
-   - "M1: ..." (khusus pemicu/trigger konfirmasi, bukan arah utama)
+   - "M1: ..." (hanya info konteks mikro; trigger & SL tidak memakai M1)
    - "Kesimpulan: ..." (arah, MARKET/LIMIT, harga entry, SL invalidasi, TP1-TP3, dan alasan zona)
 5. Output HANYA JSON valid:
 {
@@ -7376,86 +7348,81 @@ ATURAN MUTLAK:
     let dir = biasScore > 0 ? 1 : biasScore < 0 ? -1 : (isDiscount ? 1 : isPremium ? -1 : 1);
     if (biasScore === 0 && refMap && refMap.lastInternalEvent && refMap.lastInternalEvent.includes('BEAR')) dir = -1;
 
-    const refineTfs = style === 'Swing' ? ['H1', 'M30', 'H4'] : style === 'Intraday' ? ['M15', 'M5', 'M30'] : ['M5', 'M15', 'M1'];
-    const maxZoneDist = style === 'Swing' ? atrRef * 7.0 : style === 'Intraday' ? atrRef * 4.5 : atrRef * 2.5;
-    const sortByDist = (arr) => [...arr]
-      .filter(z => z && Number.isFinite(z.lo) && Number.isFinite(z.hi))
-      .sort((a, b) => Math.abs((dir === 1 ? a.hi : a.lo) - ctx.price) - Math.abs((dir === 1 ? b.hi : b.lo) - ctx.price));
-    let pickedZone = null, pickedTf = refineTfs[0], pickedKind = 'SMC Structure', behindIdm = false;
-    for (const tk of refineTfs) {
+    const refineTfs = style === 'Swing' ? ['H1', 'M30', 'H4'] : style === 'Intraday' ? ['M15', 'M5', 'M30'] : ['M5', 'M15'];
+    const maxZoneDist = style === 'Swing' ? atrRef * 8.0 : style === 'Intraday' ? atrRef * 5.0 : atrRef * 3.5;
+    const findBestZoneForDir = (dSide) => {
+      const sortByD = (arr) => [...arr]
+        .filter(z => z && Number.isFinite(z.lo) && Number.isFinite(z.hi))
+        .sort((a, b) => Math.abs((dSide === 1 ? a.hi : a.lo) - ctx.price) - Math.abs((dSide === 1 ? b.hi : b.lo) - ctx.price));
+      for (const tk of refineTfs) {
+        const m = smcMap[tk];
+        if (!m) continue;
+        const idmPx = m.retracementIDM ? m.retracementIDM.price : null;
+        const obs = sortByD(dSide === 1
+          ? [...(m.internalDemandOB || []), ...(m.swingDemandOB || [])]
+          : [...(m.internalSupplyOB || []), ...(m.swingSupplyOB || [])]);
+        const poolObs = obs.filter(z => Math.abs((dSide === 1 ? z.hi : z.lo) - ctx.price) <= maxZoneDist);
+        const safeObs = idmPx
+          ? poolObs.filter(z => dSide === 1 ? z.hi <= idmPx : z.lo >= idmPx)
+          : poolObs;
+        const chosenOb = safeObs[0] || poolObs[0];
+        if (chosenOb) {
+          return {
+            zone: chosenOb,
+            tf: tk,
+            kind: `${dSide === 1 ? 'Demand OB' : 'Supply OB'} ${tk} (${chosenOb.lo}–${chosenOb.hi})`,
+            behindIdm: !!(idmPx && (dSide === 1 ? chosenOb.hi <= idmPx : chosenOb.lo >= idmPx)),
+          };
+        }
+        const fvgs = sortByD(dSide === 1 ? (m.bullFVG || []) : (m.bearFVG || []))
+          .filter(z => Math.abs((dSide === 1 ? z.hi : z.lo) - ctx.price) <= maxZoneDist);
+        if (fvgs.length) {
+          return {
+            zone: fvgs[0],
+            tf: tk,
+            kind: `${dSide === 1 ? 'Bullish FVG' : 'Bearish FVG'} ${tk} (${fvgs[0].lo}–${fvgs[0].hi})`,
+            behindIdm: false,
+          };
+        }
+      }
+      return null;
+    };
+
+    const isInsideOrNear = (z, dSide) => !!z && (dSide === 1
+      ? (ctx.price <= z.hi + atrRef * 0.35 && ctx.price >= z.lo - atrRef * 0.2)
+      : (ctx.price >= z.lo - atrRef * 0.35 && ctx.price <= z.hi + atrRef * 0.2));
+    const hasDirConf = (tk, dSide) => {
       const m = smcMap[tk];
-      if (!m) continue;
-      const idmPx = m.retracementIDM ? m.retracementIDM.price : null;
-      const obs = sortByDist(dir === 1
-        ? [...(m.internalDemandOB || []), ...(m.swingDemandOB || [])]
-        : [...(m.internalSupplyOB || []), ...(m.swingSupplyOB || [])]);
-      const inRangeObs = obs.filter(z => Math.abs((dir === 1 ? z.hi : z.lo) - ctx.price) <= maxZoneDist);
-      const poolObs = inRangeObs.length ? inRangeObs : [];
-      const safeObs = idmPx
-        ? poolObs.filter(z => dir === 1 ? z.hi <= idmPx : z.lo >= idmPx)
-        : poolObs;
-      const nearOb = poolObs[0] || null;
-      const safeOb = safeObs[0] || null;
-      const chosenOb = safeOb || nearOb;
-      if (chosenOb) {
-        pickedZone = chosenOb; pickedTf = tk;
-        pickedKind = `${dir === 1 ? 'Demand OB' : 'Supply OB'} ${tk} (${chosenOb.lo}–${chosenOb.hi})`;
-        behindIdm = !!(idmPx && (dir === 1 ? chosenOb.hi <= idmPx : chosenOb.lo >= idmPx));
-        break;
-      }
-      const fvgs = sortByDist(dir === 1 ? (m.bullFVG || []) : (m.bearFVG || []))
-        .filter(z => Math.abs((dir === 1 ? z.hi : z.lo) - ctx.price) <= maxZoneDist);
-      if (fvgs.length) {
-        pickedZone = fvgs[0]; pickedTf = tk;
-        pickedKind = `${dir === 1 ? 'Bullish FVG' : 'Bearish FVG'} ${tk} (${fvgs[0].lo}–${fvgs[0].hi})`;
-        break;
-      }
+      if (!m) return false;
+      const ev = String(m.lastInternalEvent || '');
+      return !!((m.grabs && m.grabs.length) || (m.sweeps && m.sweeps.length)
+        || (dSide === 1 ? ((m.cisd && m.cisd.plus) || ev.includes('BULL')) : ((m.cisd && m.cisd.minus) || ev.includes('BEAR'))));
+    };
+
+    // Dinamis: cek zona BUY & zona SELL; jika harga sedang di zona lawan yang terkonfirmasi M5/M15, ikut zona aktif
+    let candMain = findBestZoneForDir(dir);
+    const candOpp = findBestZoneForDir(-dir);
+    if (candOpp && isInsideOrNear(candOpp.zone, -dir) && hasDirConf(candOpp.tf, -dir) && (!candMain || !isInsideOrNear(candMain.zone, dir))) {
+      dir = -dir;
+      candMain = candOpp;
     }
+
+    let pickedZone = candMain ? candMain.zone : null;
+    let pickedTf = candMain ? candMain.tf : refineTfs[0];
+    let pickedKind = candMain ? candMain.kind : 'SMC Structure';
+    let behindIdm = candMain ? candMain.behindIdm : false;
 
     const execMap = smcMap[pickedTf] || refMap;
     const hasSweepOrCisd = !!(execMap && ((execMap.grabs && execMap.grabs.length) || (execMap.sweeps && execMap.sweeps.length) || (dir === 1 ? (execMap.cisd && execMap.cisd.plus) : (execMap.cisd && execMap.cisd.minus))));
     const badExtreme = (dir === -1 && isDiscount && !hasSweepOrCisd) || (dir === 1 && isPremium && !hasSweepOrCisd);
 
-    // Jika zona utama jauh (> 1.5x ATR), cek dulu apakah struktur berjalan (M5/M1) punya setup valid menuju zona utama tersebut
-    if (style === 'Scalping' && pickedZone) {
-      const distToZone = dir === 1 ? (ctx.price - pickedZone.hi) : (pickedZone.lo - ctx.price);
-      if (distToZone > atrRef * 1.2) {
-        const oppDir = -dir;
-        const m5 = smcMap.M5, m15 = smcMap.M15;
-        const oppConfirmed = (m5 && ((oppDir === 1 && ((m5.cisd && m5.cisd.plus) || (m5.lastInternalEvent || '').includes('BULL'))) || (oppDir === -1 && ((m5.cisd && m5.cisd.minus) || (m5.lastInternalEvent || '').includes('BEAR')))))
-          || (m15 && ((oppDir === 1 && (m15.lastInternalEvent || '').includes('BULL')) || (oppDir === -1 && (m15.lastInternalEvent || '').includes('BEAR'))));
-        if (oppConfirmed) {
-          for (const tk of ['M5', 'M1']) {
-            const m = smcMap[tk];
-            if (!m) continue;
-            const oppObs = oppDir === 1
-              ? [...(m.internalDemandOB || []), ...(m.bullFVG || [])]
-              : [...(m.internalSupplyOB || []), ...(m.bearFVG || [])];
-            const cand = oppObs.find(z => oppDir === 1 ? (ctx.price >= z.lo - atrRef * 0.2 && ctx.price <= z.hi + atrRef * 0.8) : (ctx.price <= z.hi + atrRef * 0.2 && ctx.price >= z.lo - atrRef * 0.8));
-            if (cand) {
-              const roomToMain = oppDir === 1 ? (pickedZone.lo - ctx.price) : (ctx.price - pickedZone.hi);
-              const candRisk = Math.max(atrRef * 0.4, Math.abs((oppDir === 1 ? cand.hi : cand.lo) - (oppDir === 1 ? cand.lo - atrRef * 0.2 : cand.hi + atrRef * 0.2)));
-              if (roomToMain >= candRisk * 1.4) {
-                dir = oppDir;
-                pickedZone = cand;
-                pickedTf = tk;
-                pickedKind = `${oppDir === 1 ? 'Demand/FVG' : 'Supply/FVG'} ${tk} (${cand.lo}–${cand.hi}) menuju POI utama`;
-                break;
-              }
-            }
-          }
-        }
-      }
-    }
-
     let orderType = 'MARKET', entry = f(ctx.price), sl;
     if (pickedZone) {
-      const insideOrNear = dir === 1
-        ? (ctx.price <= pickedZone.hi + atrRef * 0.35 && ctx.price >= pickedZone.lo - atrRef * 0.2)
-        : (ctx.price >= pickedZone.lo - atrRef * 0.35 && ctx.price <= pickedZone.hi + atrRef * 0.2);
+      const insideOrNear = isInsideOrNear(pickedZone, dir);
       const edgePx = f(dir === 1 ? pickedZone.hi : pickedZone.lo);
       const edgeDist = Math.abs(edgePx - ctx.price);
-      if ((insideOrNear && !badExtreme) || edgeDist > maxZoneDist) {
+      const canLimitPullback = dir === 1 ? (edgePx < ctx.price) : (edgePx > ctx.price);
+      if ((insideOrNear && !badExtreme) || !canLimitPullback || edgeDist > maxZoneDist) {
         orderType = 'MARKET';
         entry = f(ctx.price);
       } else {
