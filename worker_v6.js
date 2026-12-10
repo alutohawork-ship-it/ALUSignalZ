@@ -4909,9 +4909,10 @@ function planTPs({ style, entry, dir, risk, pip, wall, draw, dp, sym }) {
   if (wallPrice != null) {
     const safeWall = wallPrice - dir * Math.max(2 * u, risk * 0.06);
     const wallRunway = (safeWall - entry) * dir;
-    if (wallRunway >= risk * 1.15 && wallRunway < Math.abs(tps[tps.length - 1] - entry)) {
-      const ratios = [0.45, 0.72, 1.0];
-      tps = ratios.map(r => entry + dir * wallRunway * r);
+    if (wallRunway >= risk * 1.8 && wallRunway < Math.abs(tps[tps.length - 1] - entry)) {
+      const ratios = [0.55, 0.78, 1.0];
+      const minR = [1.0, 1.5, 2.0];
+      tps = ratios.map((r, i) => entry + dir * Math.max(wallRunway * r, risk * minR[i]));
       mode = 'WALL_ALIGNED';
     }
   }
@@ -5659,6 +5660,8 @@ const PIP_DISPLAY = { BTCUSD: 0.1 };
 const pipOf = (s, d) => PIP[s] ?? Math.pow(10, -(d - 1));
 const pipScaleOf = s => PIP_DISPLAY[s] ?? 1;
 const isGold = s => s === 'XAUUSD' || s === 'XAUUSDX';
+const FOREX_SYMS = new Set(['EURUSD', 'GBPUSD', 'USDJPY', 'GBPJPY', 'AUDUSD', 'USDCAD', 'USDCHF', 'NZDUSD', 'EURJPY', 'EURGBP', 'AUDJPY', 'CHFJPY']);
+const isForex = s => FOREX_SYMS.has(s);
 
 function normSymbol(raw) {
   let s = String(raw || 'XAUUSD').toUpperCase().trim();
@@ -5726,16 +5729,21 @@ function enforceSide(s) {
   s.entry = e;
   s.entryPrice = e;
   let sl = f(Number(s.sl));
-  if (!Number.isFinite(sl) || (dir === 1 ? sl >= e : sl <= e) || Math.abs(e - sl) < 10 * pip) {
-    sl = f(e - dir * 30 * pip);
+  const minEnfPip = isForex(s.symbol) ? 6 : 10;
+  const defEnfPip = isForex(s.symbol) ? 15 : (s.symbol === 'ETHUSD' ? 60 : 30);
+  let slRepaired = false;
+  if (!Number.isFinite(sl) || (dir === 1 ? sl >= e : sl <= e) || Math.abs(e - sl) < minEnfPip * pip) {
+    sl = f(e - dir * defEnfPip * pip);
     s.sl = sl;
+    slRepaired = true;
   }
-  const r = Math.abs(e - sl) || 30 * pip;
+  const r = Math.abs(e - sl) || defEnfPip * pip;
   s.riskPips = Math.max(1, Math.round((r / pip) * pipScaleOf(s.symbol)));
   const raw = [Number(s.tp1), Number(s.tp2), Number(s.tp3)];
   const mults = [1.2, 2.0, 3.0];
+  const tp1TooTight = !Number.isFinite(raw[0]) || Math.abs(raw[0] - e) < r * 0.95;
   const fixed = raw.map((v, i) => {
-    const ok = Number.isFinite(v) && (dir === 1 ? v > e : v < e);
+    const ok = !slRepaired && !tp1TooTight && Number.isFinite(v) && (dir === 1 ? v > e : v < e);
     return ok ? f(v) : f(e + dir * r * mults[i]);
   });
   for (let i = 1; i < 3; i++) {
@@ -5973,7 +5981,24 @@ function dedupeZones(list) {
 }
 function bounds(entry, ctx, style) {
   const r = RULES[style] || RULES.Scalping;
-  return isGold(ctx.symbol) ? { min: r.gMin * ctx.pip, max: r.gMax * ctx.pip } : { min: entry * r.bMin, max: entry * r.bMax };
+  if (isGold(ctx.symbol)) return { min: r.gMin * ctx.pip, max: r.gMax * ctx.pip };
+  if (isForex(ctx.symbol)) {
+    const fx = {
+      Scalping: { min: 8, max: 35 },
+      Intraday: { min: 15, max: 65 },
+      Swing:    { min: 30, max: 140 },
+    }[style] || { min: 8, max: 35 };
+    return { min: fx.min * ctx.pip, max: fx.max * ctx.pip };
+  }
+  if (ctx.symbol === 'ETHUSD') {
+    const eth = {
+      Scalping: { min: 40, max: 140 },
+      Intraday: { min: 80, max: 280 },
+      Swing:    { min: 150, max: 550 },
+    }[style] || { min: 40, max: 140 };
+    return { min: eth.min * ctx.pip, max: eth.max * ctx.pip };
+  }
+  return { min: entry * r.bMin, max: entry * r.bMax };
 }
 function swingLevel(rows, dir, win = 8) {
   if (!Array.isArray(rows) || rows.length < 5) return NaN;
@@ -6303,11 +6328,14 @@ function guardVision(v, ctx, style, b, live, sess) {
     }
   } else if (Math.abs(entry - live) / ctx.pip > 8) entry = live;
 
-  if (dir === 1 ? sl >= entry : sl <= entry) sl = entry - dir * Math.max((b.min / ctx.pip) * 0.8, 25) * ctx.pip;
+  const fallbackPips = isForex(ctx.symbol) ? 14 : (ctx.symbol === 'ETHUSD' ? 60 : 25);
+  if (dir === 1 ? sl >= entry : sl <= entry) sl = entry - dir * Math.max((b.min / ctx.pip) * 0.9, fallbackPips) * ctx.pip;
   let slDist = Math.abs(entry - sl) / ctx.pip;
   const sessCap = !sess ? 1 : (sess.liq <= 0.6 ? 0.6 : sess.liq < 1 ? 0.8 : 1.0);
-  const minSL = Math.max(20, (b.min / ctx.pip) * 0.6);
-  const maxSL = (b.max / ctx.pip) * 1.3 * sessCap;
+  const minSL = isForex(ctx.symbol)
+    ? Math.max(8, b.min / ctx.pip)
+    : (ctx.symbol === 'ETHUSD' ? Math.max(35, b.min / ctx.pip) : Math.max(20, (b.min / ctx.pip) * 0.6));
+  const maxSL = Math.max(minSL + 5, (isForex(ctx.symbol) || ctx.symbol === 'ETHUSD' ? (b.max / ctx.pip) : (b.max / ctx.pip) * 1.3) * sessCap);
   if (zone) {
     const farEdge = dir === 1 ? zone.lo : zone.hi;
     const minStruct = (Math.abs(entry - farEdge) + Math.max(2 * ctx.pip, 0.15 * (zone.hi - zone.lo))) / ctx.pip;
@@ -6486,7 +6514,8 @@ async function runManualCore(ctx, d, style, forcedDir = null, forceFresh = false
   let slReason = slp ? 'di luar kolam ' + slp.pool.type + ' + buffer' : (sessSweep ? 'di balik titik sweep' : 'di luar swing ' + slRef.swingTf.toUpperCase());
 
   const psl = calculatePreciseSL(p.entry, p.dir, ltfMonRows0, ctx, 1.5);
-  if (psl && psl.distancePips >= 20 && psl.distancePips < rr.riskPips) {
+  const minPrecisePips = isForex(ctx.symbol) ? 8 : (ctx.symbol === 'ETHUSD' ? 35 : 20);
+  if (psl && psl.distancePips >= minPrecisePips && psl.distancePips < rr.riskPips) {
     p.sl = psl.sl; p.riskPips = ctx.dp(psl.distancePips); p.slCapped = false; slReason = psl.reason;
   }
 
