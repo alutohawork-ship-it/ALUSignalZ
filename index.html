@@ -469,7 +469,21 @@ function setAdminTab(t) {
                 </div>
 
                 <div class="bg-cardbg/50 border border-panelborder rounded-xl p-2 space-y-1.5">
-                  <p data-i18n="botHistTitle" class="text-[8px] font-bold text-gray-400 tracking-wider uppercase">Riwayat Scanner</p>
+                  <div class="flex items-center justify-between">
+                    <p data-i18n="botActiveTitle" class="text-[8px] font-bold text-emerald-400 tracking-wider uppercase">Signal Aktif Bot</p>
+                    <span id="botActiveCount" class="text-[8px] font-mono text-gray-400">0</span>
+                  </div>
+                  <div id="botActiveSignalsBox" class="space-y-1"></div>
+                </div>
+
+                <div class="bg-cardbg/50 border border-panelborder rounded-xl p-2 space-y-1.5">
+                  <div class="flex items-center justify-between gap-1">
+                    <p data-i18n="botHistTitle" class="text-[8px] font-bold text-gray-400 tracking-wider uppercase">Riwayat Scanner</p>
+                    <div class="flex items-center gap-1.5">
+                      <span id="botHistRecap" class="text-[8px] font-mono text-sky-400">0W / 0L · 0%</span>
+                      <button onclick="clearHistoryTab('botz', 'today')" title="Hapus history Bot hari ini" class="text-[9px] text-gray-500 hover:text-red-400 px-0.5"><i class="fa-solid fa-trash"></i></button>
+                    </div>
+                  </div>
                   <div id="botHistory" class="space-y-1 max-h-[160px] lg:max-h-[210px] overflow-y-auto pr-1"></div>
                 </div>
               </div>
@@ -552,7 +566,7 @@ function setAdminTab(t) {
           <div id="standbyView" class="py-3 text-center text-xs text-gray-400" data-i18n="standby1"></div>
           <div id="styleTabs" class="flex gap-1"></div>
           <div class="flex justify-end -mb-1">
-            <button id="btnDelSig" onclick="deleteActiveSignal()" class="text-gray-500 hover:text-red-400 transition text-[10px] px-2 py-0.5 rounded border border-panelborder" title="Hapus sinyal aktif"><i class="fa-solid fa-trash"></i> Hapus</button>
+            <button id="btnDelSig" data-i18n="btnDelSig" onclick="deleteActiveSignal()" class="text-gray-500 hover:text-red-400 transition text-[10px] px-2 py-0.5 rounded border border-panelborder" title="Hapus sinyal aktif"><i class="fa-solid fa-trash"></i> Hapus</button>
           </div>
           <div id="activeCard" class="hidden space-y-3">
             <div class="bg-darkbg/80 border border-panelborder rounded-xl p-3 text-center space-y-1">
@@ -629,6 +643,55 @@ function setAdminTab(t) {
           <div id="biasGrid" class="grid grid-cols-3 gap-2 text-center"></div>
           <p id="biasInfo" class="text-[8px] font-mono text-gray-500">memuat...</p>
         </div>
+
+        <!-- SIGNAL AKTIF KHUSUS SIGNAL Z -->
+        <div id="szActiveSignalsPanel" class="bg-cardbg border border-panelborder rounded-xl p-3 shadow-lg shrink-0 space-y-2">
+          <div class="flex justify-between items-center border-b border-gray-800 pb-1.5">
+            <span data-i18n="szActiveTitle" class="text-[10px] font-extrabold text-emerald-400 tracking-wider">SIGNAL AKTIF SIGNAL Z</span>
+            <span id="szActiveCountBadge" class="text-[9px] font-mono text-gray-400">0 aktif</span>
+          </div>
+          <div id="szActiveSignalsList" class="space-y-1.5 text-[10px]"></div>
+        </div>
+
+        <!-- HISTORY HARIAN KHUSUS SIGNAL Z (PALING BAWAH TAB SIGNAL Z) -->
+        <div id="szHistoryPanel" class="bg-cardbg border border-panelborder rounded-xl p-3 shadow-lg shrink-0 space-y-2">
+          <div class="flex justify-between items-center border-b border-gray-800 pb-2">
+            <span class="text-[10px] font-extrabold text-white" data-i18n="szHistTitle">HISTORY SIGNAL Z</span>
+            <div class="flex items-center gap-1.5">
+              <span id="szRekapWinLoseBadge" class="text-[9px] font-mono text-emerald-400 bg-emerald-500/10 px-1.5 py-0.5 rounded">0W / 0L</span>
+              <select id="szHistFilter" onchange="renderSignalZHistory()" class="bg-darkbg border border-panelborder text-[9px] font-bold text-white px-1 py-0.5 rounded focus:outline-none">
+                <option value="today" data-i18n="histToday"></option>
+                <option value="all" data-i18n="histAll"></option>
+              </select>
+              <button onclick="clearHistoryTab('signalz', $('szHistFilter') ? $('szHistFilter').value : 'today')" title="Hapus history Signal Z" class="text-[10px] text-gray-500 hover:text-red-400 px-1"><i class="fa-solid fa-trash"></i></button>
+            </div>
+          </div>
+
+          <div class="grid grid-cols-2 gap-1.5 text-center">
+            <div class="bg-darkbg/70 border border-emerald-500/30 rounded-lg p-1.5">
+              <p data-i18n="winLbl" class="text-[8px] font-bold text-emerald-400"></p>
+              <p id="szSumWin" class="text-[11px] font-extrabold text-emerald-400 font-mono">+0 pip</p>
+              <p id="szSumWinCount" class="text-[7px] text-gray-500 font-mono">0 trade</p>
+            </div>
+            <div class="bg-darkbg/70 border border-red-500/30 rounded-lg p-1.5">
+              <p data-i18n="loseLbl" class="text-[8px] font-bold text-red-400"></p>
+              <p id="szSumLose" class="text-[11px] font-extrabold text-red-400 font-mono">-0 pip</p>
+              <p id="szSumLoseCount" class="text-[7px] text-gray-500 font-mono">0 trade</p>
+            </div>
+            <div class="bg-darkbg/70 border border-panelborder rounded-lg p-1.5">
+              <p data-i18n="totalLbl" class="text-[8px] font-bold text-gray-400"></p>
+              <p id="szSumTotal" class="text-[11px] font-extrabold text-white font-mono">0 pip</p>
+              <p id="szSumOpen" class="text-[7px] text-gray-500 font-mono">0 berjalan</p>
+            </div>
+            <div class="bg-darkbg/70 border border-panelborder rounded-lg p-1.5">
+              <p data-i18n="ratioLbl" class="text-[8px] font-bold text-gray-400"></p>
+              <p id="szSumRatio" class="text-[11px] font-extrabold text-accentblue font-mono">0%</p>
+              <p id="szSumRatioSub" class="text-[7px] text-gray-500 font-mono">0W / 0L</p>
+            </div>
+          </div>
+
+          <div id="szHistoryList" class="overflow-y-auto max-h-[260px] text-[10px] space-y-1 pr-1"></div>
+        </div>
       </div>
 
       <!-- ═══════════════ KOLOM 3 (KANAN): REKAP & LIVE TRACKING ═══════════════ -->
@@ -648,6 +711,13 @@ function setAdminTab(t) {
               <button onclick="clearHistory()" title="Hapus history" class="text-[10px] text-gray-500 hover:text-red-400 px-1"><i class="fa-solid fa-trash"></i></button>
             </div>
           </div>
+
+          <div class="grid grid-cols-3 gap-1 bg-darkbg border border-panelborder rounded-lg p-0.5 shrink-0" id="histTabBar">
+            <button type="button" data-hist-tab="all" onclick="setHistTab('all')" class="text-[9px] font-bold py-1 rounded bg-accentblue text-white" data-i18n="histTabAll">ALL HISTORY</button>
+            <button type="button" data-hist-tab="signalz" onclick="setHistTab('signalz')" class="text-[9px] font-bold py-1 rounded text-gray-400 hover:text-white">SIGNAL Z</button>
+            <button type="button" data-hist-tab="botz" onclick="setHistTab('botz')" class="text-[9px] font-bold py-1 rounded text-gray-400 hover:text-white">BOT Z</button>
+          </div>
+          <div id="histPerTabBar" class="text-[8px] font-mono text-gray-400 bg-darkbg/60 border border-panelborder/60 rounded px-2 py-1 flex flex-wrap justify-between gap-1 shrink-0"></div>
 
           <div class="grid grid-cols-2 gap-1.5 text-center shrink-0">
             <div class="bg-darkbg/70 border border-emerald-500/30 rounded-lg p-1.5">
@@ -877,7 +947,7 @@ Object.assign(I18N.id, {
   botInfoTitle: 'Informasi & Analisa Bot', botHistTitle: 'Riwayat Scanner',
   botStartBtn: 'START SCANNER BOT', botStopBtn: 'STOP SCANNER BOT',
   botNoHist: 'Belum ada riwayat scanner bot.', botOffMsg: 'Scanner bot nonaktif.',
-  waitSignalTitle: '⌛ TUNGGU SIGNAL',
+  btnDelSig: 'Hapus', waitSignalTitle: '⌛ TUNGGU SIGNAL', szActiveTitle: 'SIGNAL AKTIF SIGNAL Z', szHistTitle: 'HISTORY SIGNAL Z', histTabAll: 'ALL HISTORY', botActiveTitle: 'SIGNAL AKTIF BOT',
   tickerUnlim: 'Kuota Unlimited ∞', tickerSync: 'Menunggu sinkronisasi kuota server',
   tickerLife: 'Akses Selamanya ∞', tickerActive: 'Aktif:',
   thinkWaitVis: 'Hallo Boss, ayo kita analisa gambar chart kamu.\n\nMembaca struktur candle, zona S&D, dan setup dari screenshot...',
@@ -890,7 +960,7 @@ Object.assign(I18N.en, {
   botInfoTitle: 'Bot Info & Analysis', botHistTitle: 'Scanner History',
   botStartBtn: 'START SCANNER BOT', botStopBtn: 'STOP SCANNER BOT',
   botNoHist: 'No bot scanner history yet.', botOffMsg: 'Scanner bot is inactive.',
-  waitSignalTitle: '⌛ WAITING FOR SIGNAL',
+  btnDelSig: 'Delete', waitSignalTitle: '⌛ WAITING FOR SIGNAL', szActiveTitle: 'ACTIVE SIGNAL Z SIGNALS', szHistTitle: 'SIGNAL Z HISTORY', histTabAll: 'ALL HISTORY', botActiveTitle: 'ACTIVE BOT SIGNALS',
   tickerUnlim: 'Unlimited Quota ∞', tickerSync: 'Syncing server quota',
   tickerLife: 'Lifetime Access ∞', tickerActive: 'Active:',
   thinkWaitVis: 'Hello Boss, let\'s analyze your chart image.\n\nReading candle structure, S&D zones, and setups from your screenshot...',
@@ -967,13 +1037,67 @@ window.__aluTranslateText = function (text, targetLang) {
     ['kuat', 'strong'],
     ['lemah', 'weak']
   ];
+  const extraPairs = [
+    ['Sinyal siap dieksekusi.', 'Signal ready for execution.'],
+    ['Analisa selesai.', 'Analysis complete.'],
+    ['Tetap jaga manajemen risiko.', 'Always manage your risk.'],
+    ['Gunakan lot sesuai manajemen risiko.', 'Use lot size according to risk management.'],
+    ['Selesai.', 'Done.'],
+    ['dengan SL invalidasi', 'with invalidation SL'],
+    ['Eksekusi BUY MARKET @', 'Execute BUY MARKET @'],
+    ['Eksekusi SELL MARKET @', 'Execute SELL MARKET @'],
+    ['Eksekusi BUY LIMIT @', 'Execute BUY LIMIT @'],
+    ['Eksekusi SELL LIMIT @', 'Execute SELL LIMIT @'],
+    ['pada area Demand OB', 'at Demand OB zone'],
+    ['pada area Supply OB', 'at Supply OB zone'],
+    ['pada area Demand', 'at Demand zone'],
+    ['pada area Supply', 'at Supply zone'],
+    ['pada area', 'at'],
+    ['di area', 'in the area of'],
+    ['searah struktur', 'aligned with structure'],
+    ['searah EMA Ribbon Bullish', 'aligned with Bullish EMA Ribbon'],
+    ['searah EMA Ribbon Bearish', 'aligned with Bearish EMA Ribbon'],
+    ['SL struktural di luar zona', 'Structural SL outside zone'],
+    ['Konfirmasi +CISD @', '+CISD confirmation @'],
+    ['Konfirmasi -CISD @', '-CISD confirmation @'],
+    ['Struktur masih netral/konsolidasi, belum ada arah BOS/CHoCH dominan.', 'Structure is still neutral/consolidating, no dominant BOS/CHoCH direction yet.'],
+    ['Scanner Bot aktif', 'Scanner Bot active'],
+    ['Memindai struktur SMC M15/M5/M1...', 'Scanning SMC M15/M5/M1 structure...'],
+    ['Di luar sesi London/NY (07-21 UTC). Scanner bot menunggu...', 'Outside London/NY session (07-21 UTC). Scanner bot waiting...'],
+    ['Menunggu harga live', 'Waiting for live price'],
+    ['Menunggu candle M1 baru', 'Waiting for new M1 candle'],
+    ['Anti-Spam: 1 sinyal maksimal per candle M1. Menunggu penutupan candle M1 berikutnya.', 'Anti-Spam: Max 1 signal per M1 candle. Waiting for next M1 candle close.'],
+    ['Anti-FOMO aktif: Candle M1 terakhir spike (> 2.2x ATR M1). Bot menahan entry agar tidak mengejar harga.', 'Anti-FOMO active: Last M1 candle spiked (> 2.2x M1 ATR). Bot holds entry to avoid chasing price.'],
+    ['menunggu tenang...', 'waiting for calm...'],
+    ['sehingga sinyal', 'so the signal'],
+    ['berpotensi', 'has potential to'],
+    ['menuju target', 'toward target'],
+    ['validasi', 'validation'],
+    ['penolakan', 'rejection'],
+    ['perubahan karakter', 'change of character'],
+    ['penembusan struktur', 'break of structure'],
+    ['Area Demand', 'Demand Zone'],
+    ['Area Supply', 'Supply Zone'],
+    ['Netral', 'Neutral']
+  ];
   let out = text;
-  for (const [idStr, enStr] of pairs) {
+  for (const [idStr, enStr] of [...pairs, ...extraPairs]) {
     const src = toEn ? idStr : enStr;
     const dst = toEn ? enStr : idStr;
     if (out.includes(src)) {
       out = out.split(src).join(dst);
     }
+  }
+  if (toEn) {
+    out = out
+      .replace(/\bskor\s*([+-]?\d+)/gi, 'score $1')
+      .replace(/\bCooldown pasca-(SL|TP): menunggu (\d+) dtk agar tidak FOMO\.\.\./gi, 'Post-$1 cooldown: waiting $2s to avoid FOMO...')
+      .replace(/\bBot menahan entry selama (\d+) detik setelah posisi sebelumnya ditutup/gi, 'Bot holds entry for $1 seconds after previous position closed');
+  } else {
+    out = out
+      .replace(/\bscore\s*([+-]?\d+)/gi, 'skor $1')
+      .replace(/\bPost-(SL|TP) cooldown: waiting (\d+)s to avoid FOMO\.\.\./gi, 'Cooldown pasca-$1: menunggu $2 dtk agar tidak FOMO...')
+      .replace(/\bBot holds entry for (\d+) seconds after previous position closed/gi, 'Bot menahan entry selama $1 detik setelah posisi sebelumnya ditutup');
   }
   return out;
 };
@@ -1837,6 +1961,8 @@ function viewTrade(id) {
     botActiveId = id;
     $('marketSelect').value = 'AUTOBOT';
     syncMarket();
+    refreshBotPanel();
+    drawBotChart();
     return;
   }
   pickMarket(t.key, id);
@@ -2397,13 +2523,77 @@ function expirePending() {
   }
   if (ch) { saveTrades(); renderAll(); }
 }
-function clearHistory() {
-  if (!confirm('Hapus semua history?')) return;
-  trades = [];
-  activeId = null;
-  botActiveId = null;
+function clearHistoryTab(tab, scope) {
+  const tTab = tab || __histTab || 'all';
+  const tScope = scope || ($('histFilter') ? $('histFilter').value : 'today');
+  const todayStr = new Date().toDateString();
+  const todayYmd = ymd(new Date());
+  const isEn = lang === 'en';
+  const tabLabel = tTab === 'signalz' ? 'Signal Z' : (tTab === 'botz' ? 'Bot Z' : (isEn ? 'All Tabs' : 'Semua Tab'));
+  const scopeLabel = tScope === 'today' ? (isEn ? 'today' : 'hari ini') : (isEn ? 'all dates' : 'semua tanggal');
+  const msg = isEn
+    ? `Delete ${tabLabel} history (${scopeLabel})? Calendar PnL for this tab will also be deducted.`
+    : `Hapus history ${tabLabel} (${scopeLabel})? PnL Kalender dari tab ini juga otomatis dikurangi.`;
+  if (!confirm(msg)) return;
+
+  const matchTab = t => tTab === 'all' ? true : (tTab === 'botz' ? t.src === 'bot' : t.src !== 'bot');
+  const matchDay = t => {
+    if (tScope !== 'today') return true;
+    const ts = t.closedAt || t.createdAt || Date.now();
+    return new Date(ts).toDateString() === todayStr || ymd(new Date(ts)) === todayYmd;
+  };
+
+  const removedIds = new Set();
+  trades = trades.filter(t => {
+    if (t.key === 'VISION') return true;
+    if (matchTab(t) && matchDay(t)) {
+      removedIds.add(t.id);
+      return false;
+    }
+    return true;
+  });
+
+  if (activeId && removedIds.has(activeId)) activeId = null;
+  if (botActiveId && removedIds.has(botActiveId)) botActiveId = null;
+
+  // Kurangi PnL di Kalender secara otomatis untuk entri tab & hari yang dihapus
+  const cal = calLoad();
+  let calChanged = false;
+  for (const id of removedIds) {
+    if (cal[id]) { delete cal[id]; calChanged = true; }
+  }
+  if (tScope === 'today') {
+    for (const [cid, ce] of Object.entries(cal)) {
+      if (!ce || ce.date !== todayYmd) continue;
+      const isBotCe = ce.style === 'BOT' || String(cid).startsWith('bot_');
+      if (tTab === 'all' || (tTab === 'botz' && isBotCe) || (tTab === 'signalz' && !isBotCe)) {
+        delete cal[cid];
+        calChanged = true;
+      }
+    }
+  } else if (tTab !== 'all') {
+    for (const [cid, ce] of Object.entries(cal)) {
+      if (!ce) continue;
+      const isBotCe = ce.style === 'BOT' || String(cid).startsWith('bot_');
+      if ((tTab === 'botz' && isBotCe) || (tTab === 'signalz' && !isBotCe)) {
+        delete cal[cid];
+        calChanged = true;
+      }
+    }
+  } else {
+    for (const cid of Object.keys(cal)) { delete cal[cid]; calChanged = true; }
+  }
+  if (calChanged) calSave(cal);
+
   saveTrades();
   renderAll();
+  if (typeof refreshBotPanel === 'function') refreshBotPanel();
+  if (typeof drawBotChart === 'function') drawBotChart();
+}
+
+function clearHistory() {
+  const scope = $('histFilter') ? $('histFilter').value : 'today';
+  clearHistoryTab(__histTab || 'all', scope);
 }
 
 function renderAll() {
@@ -2417,7 +2607,7 @@ function renderTickers() {
   el.innerHTML = KEYS.filter(k => k !== 'VISION').map(k => {
     const p = prices[k];
     const fresh = !!p && Date.now() - p.recv < STALE_MS;
-    const st = p ? (fresh ? 'LIVE' : 'SEPI') : (subAt[k] ? 'SUB' : 'MENUNGGU');
+    const st = p ? (fresh ? 'LIVE' : (lang === 'en' ? 'QUIET' : 'SEPI')) : (subAt[k] ? 'SUB' : (lang === 'en' ? 'WAITING' : 'MENUNGGU'));
     const pc = !p ? TXT.gray : p.dir > 0 ? TXT.green : p.dir < 0 ? TXT.red : 'text-white';
     const run = openOf(k).length;
     const runBadge = run ? `<span class="text-[7px] font-mono font-bold px-1 rounded bg-blue-500/20 text-blue-400 border border-blue-500/40">${run} RUN</span>` : '';
@@ -2450,31 +2640,32 @@ function renderHighlights() {
   }).join('');
 }
 
-function renderHistory() {
-  const filterEl = $('histFilter');
-  if (!filterEl) return;
-  const filter = filterEl.value;
+let __histTab = 'all';
+function setHistTab(tab) {
+  __histTab = tab || 'all';
+  document.querySelectorAll('#histTabBar button').forEach(b => {
+    const on = b.dataset.histTab === __histTab;
+    b.className = on
+      ? 'text-[9px] font-bold py-1 rounded bg-accentblue text-white'
+      : 'text-[9px] font-bold py-1 rounded text-gray-400 hover:text-white';
+  });
+  renderHistory();
+}
+
+function calcTradeStats(list, filterMode) {
   const today = new Date().toDateString();
-  const closed = trades.filter(t => t.status === 'CLOSED' && t.key !== 'VISION' && (filter === 'all' || new Date(t.closedAt).toDateString() === today));
+  const closed = list.filter(t => t.status === 'CLOSED' && t.key !== 'VISION' && (filterMode === 'all' || new Date(t.closedAt).toDateString() === today));
   const wins = closed.filter(t => t.pips > 0);
   const losses = closed.filter(t => t.pips < 0);
   const wp = wins.reduce((s, t) => s + t.pips, 0);
   const lp = losses.reduce((s, t) => s + t.pips, 0);
   const ratio = wins.length + losses.length ? wins.length / (wins.length + losses.length) * 100 : 0;
-  const running = trades.filter(t => t.status !== 'CLOSED' && t.key !== 'VISION').length;
-  setTxt('sumWin', fmtPips(wp));
-  setTxt('sumWinCount', wins.length + ' trade');
-  setTxt('sumLose', fmtPips(lp));
-  setTxt('sumLoseCount', losses.length + ' trade');
-  setTxt('sumTotal', fmtPips(wp + lp));
-  setTxt('sumOpen', running + ' ' + T('running'));
-  setTxt('sumRatio', ratio.toFixed(1) + '%');
-  setTxt('sumRatioSub', wins.length + 'W / ' + losses.length + 'L');
-  setTxt('rekapWinLoseBadge', wins.length + 'W / ' + losses.length + 'L');
-  const box = $('historyList');
-  if (!box) return;
-  if (!trades.length) { box.innerHTML = `<p class="text-center text-[10px] text-gray-500 py-3">${T('noHistory')}</p>`; return; }
-  box.innerHTML = trades.slice().reverse().filter(t => t.key !== 'VISION').map(t => {
+  const running = list.filter(t => t.status !== 'CLOSED' && t.key !== 'VISION').length;
+  return { wins, losses, wp, lp, ratio, running };
+}
+
+function renderTradeRowsHtml(list) {
+  return list.slice().reverse().filter(t => t.key !== 'VISION').map(t => {
     const f = tradeFlow(t), s = statusOf(t);
     const hits = hitKeys(t).map(k => '✓' + k.toUpperCase()).join(' ');
     const ocoTag = (t.ocoId ? ' · OCO' : '') + (t.src === 'bot' ? ' · BOT' : '');
@@ -2488,6 +2679,94 @@ function renderHistory() {
       ${hits ? `<div class="font-mono text-[8px] text-emerald-400">${hits}</div>` : ''}
     </div>`;
   }).join('');
+}
+
+function renderSignalZActive() {
+  const panel = $('szActiveSignalsPanel'), box = $('szActiveSignalsList'), badge = $('szActiveCountBadge');
+  if (!panel || !box) return;
+  const hide = market === 'VISION' || isBotView() || isChatBotView();
+  panel.classList.toggle('hidden', hide);
+  if (hide) return;
+  const openSz = trades.filter(t => t.src !== 'bot' && t.key !== 'VISION' && t.status !== 'CLOSED');
+  if (badge) badge.textContent = `${openSz.length} ${lang === 'en' ? 'active' : 'aktif'}`;
+  if (!openSz.length) {
+    box.innerHTML = `<p class="text-center text-[9px] text-gray-500 py-2">${lang === 'en' ? 'No active Signal Z trades.' : 'Belum ada sinyal Signal Z aktif.'}</p>`;
+    return;
+  }
+  box.innerHTML = openSz.slice().reverse().map(t => {
+    const f = tradeFlow(t), s = statusOf(t);
+    const tps = [t.tp1, t.tp2, t.tp3].filter(v => v != null).map((v, i) => `TP${i + 1} ${fmt(v)}`).join(' · ');
+    return `<div data-tap="${esc(t.id)}" class="bg-darkbg hover:bg-panelborder/60 border ${t.id === activeId ? 'border-accentblue' : 'border-panelborder'} rounded-lg px-2.5 py-1.5 cursor-pointer select-none space-y-0.5">
+      <div class="flex justify-between items-center text-[9px] font-bold">
+        <span class="text-white">${esc(t.key)} <span class="${t.signal === 'BUY' ? 'text-sky-400' : 'text-red-400'}">${esc(t.signal)}</span> · <span class="text-gray-400">${esc(optOf(t.style))}</span></span>
+        <span class="font-mono ${pipColor(f.pips)}">${esc(fmtPips(f.pips))}</span>
+      </div>
+      <div class="text-[8px] font-mono text-gray-400">${esc(s.text)} · Entry ${fmt(t.entry)} · SL ${fmt(t.sl)}</div>
+      ${tps ? `<div class="text-[8px] font-mono text-emerald-400/90">${tps}</div>` : ''}
+    </div>`;
+  }).join('');
+}
+
+function renderSignalZHistory() {
+  const panel = $('szHistoryPanel'), filterEl = $('szHistFilter'), box = $('szHistoryList');
+  if (!panel || !box) return;
+  const hide = market === 'VISION' || isBotView() || isChatBotView();
+  panel.classList.toggle('hidden', hide);
+  if (hide) return;
+  const filter = filterEl ? filterEl.value : 'today';
+  const szList = trades.filter(t => t.src !== 'bot' && t.key !== 'VISION');
+  const st = calcTradeStats(szList, filter);
+  setTxt('szSumWin', fmtPips(st.wp));
+  setTxt('szSumWinCount', st.wins.length + ' trade');
+  setTxt('szSumLose', fmtPips(st.lp));
+  setTxt('szSumLoseCount', st.losses.length + ' trade');
+  setTxt('szSumTotal', fmtPips(st.wp + st.lp));
+  setTxt('szSumOpen', st.running + ' ' + T('running'));
+  setTxt('szSumRatio', st.ratio.toFixed(1) + '%');
+  setTxt('szSumRatioSub', st.wins.length + 'W / ' + st.losses.length + 'L');
+  setTxt('szRekapWinLoseBadge', st.wins.length + 'W / ' + st.losses.length + 'L');
+  if (!szList.length) {
+    box.innerHTML = `<p class="text-center text-[10px] text-gray-500 py-3">${T('noHistory')}</p>`;
+    return;
+  }
+  box.innerHTML = renderTradeRowsHtml(szList);
+}
+
+function renderHistory() {
+  renderSignalZActive();
+  renderSignalZHistory();
+  const filterEl = $('histFilter');
+  if (!filterEl) return;
+  const filter = filterEl.value;
+  const allList = trades.filter(t => t.key !== 'VISION');
+  const szList = allList.filter(t => t.src !== 'bot');
+  const botList = allList.filter(t => t.src === 'bot');
+  const activeList = __histTab === 'signalz' ? szList : (__histTab === 'botz' ? botList : allList);
+
+  const stAll = calcTradeStats(allList, filter);
+  const stSz = calcTradeStats(szList, filter);
+  const stBot = calcTradeStats(botList, filter);
+  const perTabEl = $('histPerTabBar');
+  if (perTabEl) {
+    perTabEl.innerHTML = `<span>All: <b class="text-white">${stAll.wins.length}W/${stAll.losses.length}L</b> (${stAll.ratio.toFixed(0)}%)</span>`
+      + `<span>Signal Z: <b class="text-sky-400">${stSz.wins.length}W/${stSz.losses.length}L</b> (${stSz.ratio.toFixed(0)}%)</span>`
+      + `<span>Bot Z: <b class="text-amber-400">${stBot.wins.length}W/${stBot.losses.length}L</b> (${stBot.ratio.toFixed(0)}%)</span>`;
+  }
+
+  const st = calcTradeStats(activeList, filter);
+  setTxt('sumWin', fmtPips(st.wp));
+  setTxt('sumWinCount', st.wins.length + ' trade');
+  setTxt('sumLose', fmtPips(st.lp));
+  setTxt('sumLoseCount', st.losses.length + ' trade');
+  setTxt('sumTotal', fmtPips(st.wp + st.lp));
+  setTxt('sumOpen', st.running + ' ' + T('running'));
+  setTxt('sumRatio', st.ratio.toFixed(1) + '%');
+  setTxt('sumRatioSub', st.wins.length + 'W / ' + st.losses.length + 'L');
+  setTxt('rekapWinLoseBadge', st.wins.length + 'W / ' + st.losses.length + 'L');
+  const box = $('historyList');
+  if (!box) return;
+  if (!activeList.length) { box.innerHTML = `<p class="text-center text-[10px] text-gray-500 py-3">${T('noHistory')}</p>`; return; }
+  box.innerHTML = renderTradeRowsHtml(activeList);
 }
 
 const BADGE = 'text-[8px] font-mono font-bold px-2 py-0.5 rounded border ';
@@ -2725,10 +3004,10 @@ function renderBias() {
   const list = BIAS_TF.map(tf => calcBias(seriesRows(market, tf.iv)));
   el.innerHTML = BIAS_TF.map((tf, i) => {
     const b = list[i];
-    const sc = b.bias !== 'WAIT' ? `skor ${b.score > 0 ? '+' : ''}${b.score}` : '';
+    const sc = b.bias !== 'WAIT' ? `${lang === 'en' ? 'score' : 'skor'} ${b.score > 0 ? '+' : ''}${b.score}` : '';
     return `<div class="bg-darkbg border border-panelborder rounded-lg p-1.5 text-center space-y-0.5">
       <p class="text-[8px] font-bold text-gray-400">${tf.label}</p>
-      <span class="inline-block text-[9px] font-black px-2 py-0.5 rounded border ${BIAS_CLS[b.bias]}">${BIAS_TXT[b.bias]}</span>
+      <span class="inline-block text-[9px] font-black px-2 py-0.5 rounded border ${BIAS_CLS[b.bias]}">${(b.bias === 'NETRAL' && lang === 'en') ? 'Neutral' : BIAS_TXT[b.bias]}</span>
       <p class="text-[7px] text-gray-500 font-mono">${sc}</p></div>`;
   }).join('');
   const cnt = v => list.filter(b => b.bias === v).length;
@@ -3326,7 +3605,7 @@ function drawBotMap(cv, cx, t, k) {
 
 
 
-  const showLv = !!t && t.status !== 'CLOSED';
+  const showLv = !!t && (t.status !== 'CLOSED' || t.id === botActiveId);
   const L = showLv ? [
     { label: 'ENTRY', main: true, v: t.entry, c: '#93c5fd', bg: 'rgba(147,197,253,.14)', dash: [] },
     { label: slLabel(t), v: effSL(t), c: '#f87171', bg: 'rgba(248,113,113,.14)', dash: [4, 4], hit: t.result === 'SL' },
@@ -3503,7 +3782,7 @@ function botPair() {
 
 function drawBotChart() {
   if (!isBotView()) return;
-  const activeBotSig = botRunning ? botLiveTrade() : null;
+  const activeBotSig = botTrade();
   const sym = activeBotSig ? activeBotSig.key : botPair();
   drawBotMap(bcv, bcx, activeBotSig, sym);
 }
@@ -3605,7 +3884,7 @@ function drawLiveMap(cv, cx, t, k) {
   const smcData = getSmc(k, iv);
 
   // Level trade hanya tampil saat trade belum CLOSED
-  const showLv = !!t && t.status !== 'CLOSED';
+  const showLv = !!t && (t.status !== 'CLOSED' || t.id === activeId);
   const pre = t && t.ocoId ? (t.signal === 'BUY' ? 'B ' : 'S ') : '';
   const L = showLv ? [
     { label: pre + 'ENTRY', main: true, v: t.entry, c: '#93c5fd', bg: 'rgba(147,197,253,.14)', dash: [] },
@@ -4480,7 +4759,7 @@ setInterval(() => {
   const nextClose = Math.ceil(now / tfMs) * tfMs;
   if (!botRunning) { el.textContent = ''; return; }
   const s = Math.max(0, Math.floor((nextClose - now) / 1000));
-  el.textContent = `⏱ Close M1 berikutnya: ${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+  el.textContent = `${lang === 'en' ? '⏱ Next M1 close:' : '⏱ Close M1 berikutnya:'} ${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
 }, 1000);
 
 document.addEventListener('change', e => {
@@ -4530,7 +4809,7 @@ async function toggleBot(resume = false) {
   const execMode = $('botExecMode') ? $('botExecMode').value : 'NOW';
   const rr = $('botRR') ? $('botRR').value : '2';
   if ($('botPairTitle')) $('botPairTitle').textContent = sym;
-  if ($('botMsg')) $('botMsg').textContent = `Scanner Bot aktif [${sym} · ${execMode} · RR 1:${rr}]. Memindai struktur SMC M15/M5/M1...`;
+  if ($('botMsg')) $('botMsg').textContent = lang === 'en' ? `Scanner Bot active [${sym} · ${execMode} · RR 1:${rr}]. Scanning SMC S&D & FVG (M15/M5/M1)...` : `Scanner Bot aktif [${sym} · ${execMode} · RR 1:${rr}]. Memindai area Supply/Demand & FVG SMC (M15/M5/M1)...`;
 
   await runBotCycle();
 
@@ -4567,13 +4846,17 @@ function updateBotInteractiveReason() {
     const obCount = (smc1.obs ? smc1.obs.length : 0) + (smc5.obs ? smc5.obs.length : 0);
     const sweepCount = (smc1.liq && smc1.liq.sweeps ? smc1.liq.sweeps.length : 0);
     const lastEv = smc1.ev && smc1.ev.length ? smc1.ev[smc1.ev.length - 1] : null;
-    const trendText = lastEv ? `${lastEv.type} ${lastEv.dir > 0 ? 'Bullish ▲' : 'Bearish ▼'}` : 'Konsolidasi / Range';
+    const trendText = lastEv ? `${lastEv.type} ${lastEv.dir > 0 ? 'Bullish ▲' : 'Bearish ▼'}` : (lang === 'en' ? 'Consolidation / Range' : 'Konsolidasi / Range');
     if (msgEl && !botTrades().some(x => x.status !== 'CLOSED')) {
-      msgEl.textContent = `Struktur M1: ${trendText} | OB: ${obCount} · FVG: ${fvgCount}` + (sweepCount > 0 ? ' | ⚡ Turtle Soup Sweep!' : '');
+      msgEl.textContent = (lang === 'en'
+        ? `SMC M1 Structure: ${trendText} | S&D/OB: ${obCount} · FVG: ${fvgCount}`
+        : `Struktur SMC M1: ${trendText} | S&D/OB: ${obCount} · FVG: ${fvgCount}`) + (sweepCount > 0 ? ' | ⚡ Sweep!' : '');
     }
     const active = botLiveTrade();
-    if (reasonEl && active && active.card && active.card.reason) {
-      reasonEl.textContent = active.card.reason;
+    if (reasonEl && active && active.card) {
+      const rMap = active.card.reasons || {};
+      const rTxt = rMap[lang] || window.__aluTranslateText(active.card.reason || '', lang);
+      reasonEl.textContent = rTxt;
     }
   }
 }
@@ -4602,6 +4885,7 @@ function detectBotCisd(rows) {
 }
 
 function runPureSmcBotScan(sym, livePx, execMode, rr) {
+  const isEn = lang === 'en';
   const isBtc = sym === 'BTCUSD';
   const m1 = displayRows(sym, '1m');
   const m5 = displayRows(sym, '5m');
@@ -4611,7 +4895,13 @@ function runPureSmcBotScan(sym, livePx, execMode, rr) {
   updateBotStructBadges(smc15, smc5, smc1);
 
   if (m1.length < 25 || smc1.status !== 'ok') {
-    return { status: 'WAIT', msg: `Menunggu data candle SMC M1 ${sym}...`, reason: `Mengumpulkan minimal 25 candle M1 ${sym} untuk pemetaan OB, FVG, dan Liquidity.` };
+    return {
+      status: 'WAIT',
+      msg: isEn ? `Waiting for M1 SMC candles (${sym})...` : `Menunggu data candle SMC M1 ${sym}...`,
+      reason: isEn
+        ? `Collecting at least 25 M1 candles for ${sym} to map Supply/Demand (OB), FVG, and Liquidity.`
+        : `Mengumpulkan minimal 25 candle M1 ${sym} untuk pemetaan Supply/Demand (OB), FVG, dan Liquidity.`
+    };
   }
 
   const lastEv15 = smc15.status === 'ok' && smc15.ev && smc15.ev.length ? smc15.ev[smc15.ev.length - 1] : null;
@@ -4621,8 +4911,7 @@ function runPureSmcBotScan(sym, livePx, execMode, rr) {
   const dir15 = lastEv15 ? lastEv15.dir : 0;
   const dir5 = lastEv5 ? lastEv5.dir : 0;
   const dir1 = lastEv1 ? lastEv1.dir : 0;
-  const scalpDir = dir5 !== 0 ? dir5 : dir1;
-  const biasDir = scalpDir;
+  const biasDir = dir5 !== 0 ? dir5 : (dir1 !== 0 ? dir1 : dir15);
 
   const recentM1 = m1.slice(-14);
   const atrM1 = recentM1.reduce((acc, c) => acc + Math.max(isBtc ? 1 : 0.1, c.h - c.l), 0) / recentM1.length;
@@ -4643,8 +4932,10 @@ function runPureSmcBotScan(sym, livePx, execMode, rr) {
   if (execMode === 'NOW' && window.__botLastSignalBarT === c0.t) {
     return {
       status: 'WAIT',
-      msg: `Menunggu candle M1 baru (${sym})...`,
-      reason: `Anti-Spam: 1 sinyal maksimal per candle M1. Menunggu penutupan candle M1 berikutnya.`
+      msg: isEn ? `Waiting for new M1 candle (${sym})...` : `Menunggu candle M1 baru (${sym})...`,
+      reason: isEn
+        ? `Anti-Spam: Max 1 signal per M1 candle. Waiting for the next M1 candle close.`
+        : `Anti-Spam: 1 sinyal maksimal per candle M1. Menunggu penutupan candle M1 berikutnya.`
     };
   }
 
@@ -4672,137 +4963,122 @@ function runPureSmcBotScan(sym, livePx, execMode, rr) {
     return room >= risk * 1.15;
   };
 
-  const allZones1 = [
-    ...(smc1.obs || []).map(z => ({ ...z, kind: 'OB M1' })),
-    ...(smc1.fvgs || []).map(z => ({ ...z, kind: 'FVG M1' }))
+  const obsAll = [
+    ...(smc5.status === 'ok' ? (smc5.obs || []).map(z => ({ ...z, kind: z.dir === 1 ? 'Demand OB M5' : 'Supply OB M5', zType: 'OB', tf: 'M5' })) : []),
+    ...(smc1.obs || []).map(z => ({ ...z, kind: z.dir === 1 ? 'Demand OB M1' : 'Supply OB M1', zType: 'OB', tf: 'M1' }))
   ];
-  const allZones5 = smc5.status === 'ok' ? [
-    ...(smc5.obs || []).map(z => ({ ...z, kind: 'OB M5' })),
-    ...(smc5.fvgs || []).map(z => ({ ...z, kind: 'FVG M5' }))
-  ] : [];
-  const allZones = [...allZones5, ...allZones1];
+  const fvgsAll = [
+    ...(smc5.status === 'ok' ? (smc5.fvgs || []).map(z => ({ ...z, kind: 'FVG M5', zType: 'FVG', tf: 'M5' })) : []),
+    ...(smc1.fvgs || []).map(z => ({ ...z, kind: 'FVG M1', zType: 'FVG', tf: 'M1' }))
+  ];
+  const allZones = [...obsAll, ...fvgsAll];
+  const overlaps = (a, b) => a && b && a.dir === b.dir && Math.max(a.bottom, b.bottom) <= Math.min(a.top, b.top) + buf * 0.5;
+  const sweeps = (smc1.liq && smc1.liq.sweeps) ? smc1.liq.sweeps : [];
 
   if (execMode === 'NOW') {
-    if (m1.length < 40) {
-      return {
-        status: 'WAIT',
-        msg: `Menunggu data EMA Ribbon M1 ${sym} (${m1.length}/40)...`,
-        reason: `Alu Algo Ribbon membutuhkan minimal 40 candle M1 untuk menghitung 8-EMA Stack (EMA 9–30).`
-      };
-    }
-
     const c1Range = Math.max(0.01, c1.h - c1.l);
     if (c1Range > atrM1 * 2.2) {
       return {
         status: 'WAIT',
-        msg: `Anti-FOMO (${sym}): Candle M1 spike (${fmt(c1Range)}), menunggu tenang...`,
-        reason: `Filter Anti-FOMO aktif: Candle M1 terakhir spike (> 2.2x ATR M1). Bot menahan entry agar tidak mengejar harga.`
+        msg: isEn ? `Anti-FOMO (${sym}): M1 candle spike (${fmt(c1Range)}), waiting...` : `Anti-FOMO (${sym}): Candle M1 spike (${fmt(c1Range)}), menunggu tenang...`,
+        reason: isEn
+          ? `Anti-FOMO Filter: Last M1 candle spiked (> 2.2x M1 ATR). Bot holds entry until price stabilizes in S&D/FVG.`
+          : `Filter Anti-FOMO: Candle M1 terakhir spike (> 2.2x ATR M1). Bot menahan entry hingga harga tenang di area S&D/FVG.`
       };
     }
 
-    const calcEmaArr = (arr, len) => {
-      const k = 2 / (len + 1);
-      const out = new Array(arr.length).fill(null);
-      let prev = null;
-      for (let i = 0; i < arr.length; i++) {
-        if (i < len - 1) continue;
-        if (prev === null) {
-          let sum = 0;
-          for (let j = i - len + 1; j <= i; j++) sum += arr[j];
-          prev = sum / len;
-        } else {
-          prev = arr[i] * k + prev * (1 - k);
-        }
-        out[i] = prev;
+    const dirsToScan = biasDir !== 0 ? [biasDir] : [1, -1];
+    for (const dir of dirsToScan) {
+      const inZone = allZones.filter(z => {
+        if (z.dir !== dir) return false;
+        const pad = buf * 0.45;
+        const touched = livePx >= (z.bottom - pad) && livePx <= (z.top + pad);
+        const wickTouched = dir === 1 ? (c1.l <= z.top + pad && c1.c >= z.bottom - pad) : (c1.h >= z.bottom - pad && c1.c <= z.top + pad);
+        return touched || wickTouched;
+      });
+      if (!inZone.length) continue;
+
+      const obZone = inZone.find(z => z.zType === 'OB') || inZone[0];
+      const fvgZone = inZone.find(z => z.zType === 'FVG');
+      const hasConfluence = obZone && fvgZone && overlaps(obZone, fvgZone);
+      const hasSweep = sweeps.some(sw => sw.dir === dir) || (dir === 1 ? (cisd.bull && c1.c > c1.o) : (cisd.bear && c1.c < c1.o));
+      const cisdOk = dir === 1 ? cisd.bull : cisd.bear;
+      const candleReact = dir === 1 ? (c0.c > c0.o || c1.c > c1.o) : (c0.c < c0.o || c1.c < c1.o);
+
+      if (!candleReact && !cisdOk) continue;
+
+      const zk = zoneKeyOf(dir, obZone);
+      if (usedZones.has(zk)) continue;
+
+      const entry = livePx;
+      const rawSl = dir === 1 ? obZone.bottom - buf : obZone.top + buf;
+      const lv = buildLevels(dir, entry, rawSl);
+      if (!hasCleanRoom(dir, entry, lv.risk)) continue;
+
+      const sideWord = dir === 1 ? 'BUY' : 'SELL';
+      const areaWord = dir === 1 ? 'Demand' : 'Supply';
+      let scId, scEn, descId, descEn;
+      if (hasConfluence) {
+        scId = `Skenario 1: Konfluensi ${obZone.kind} + ${fvgZone.kind}`;
+        scEn = `Scenario 1: ${obZone.kind} + ${fvgZone.kind} Confluence`;
+        descId = `${sideWord} NOW (${scId}): Harga masuk zona ${areaWord} (${fmt(obZone.bottom)}–${fmt(obZone.top)}) berhimpitan FVG searah struktur ${dir5 !== 0 ? 'M5' : 'M1'}${cisdOk ? ' + konfirmasi CISD' : ''}. SL (${fmt(lv.sl)}), TP RR 1:${rr} (${fmt(lv.tp1)}).`;
+        descEn = `${sideWord} NOW (${scEn}): Price entered ${areaWord} zone (${fmt(obZone.bottom)}–${fmt(obZone.top)}) overlapping FVG aligned with ${dir5 !== 0 ? 'M5' : 'M1'} structure${cisdOk ? ' + CISD confirmation' : ''}. SL (${fmt(lv.sl)}), TP RR 1:${rr} (${fmt(lv.tp1)}).`;
+      } else if (hasSweep && cisdOk) {
+        scId = `Skenario 2: Liquidity Sweep + ${obZone.kind} + CISD`;
+        scEn = `Scenario 2: Liquidity Sweep + ${obZone.kind} + CISD`;
+        descId = `${sideWord} NOW (${scId}): Terjadi sweep likuiditas lalu pantulan dari ${obZone.kind} (${fmt(obZone.bottom)}–${fmt(obZone.top)}) terkonfirmasi ${dir === 1 ? '+CISD' : '-CISD'}. SL (${fmt(lv.sl)}), TP RR 1:${rr} (${fmt(lv.tp1)}).`;
+        descEn = `${sideWord} NOW (${scEn}): Liquidity sweep followed by bounce from ${obZone.kind} (${fmt(obZone.bottom)}–${fmt(obZone.top)}) confirmed by ${dir === 1 ? '+CISD' : '-CISD'}. SL (${fmt(lv.sl)}), TP RR 1:${rr} (${fmt(lv.tp1)}).`;
+      } else {
+        scId = `Skenario 3: Mitigasi ${obZone.kind} (${zonePos})`;
+        scEn = `Scenario 3: ${obZone.kind} Mitigation (${zonePos})`;
+        descId = `${sideWord} NOW (${scId}): Harga memitigasi area ${obZone.kind} (${fmt(obZone.bottom)}–${fmt(obZone.top)}) di zona ${zonePos} dengan penolakan candle searah. SL (${fmt(lv.sl)}), TP RR 1:${rr} (${fmt(lv.tp1)}).`;
+        descEn = `${sideWord} NOW (${scEn}): Price mitigated ${obZone.kind} (${fmt(obZone.bottom)}–${fmt(obZone.top)}) in ${zonePos} with directional candle rejection. SL (${fmt(lv.sl)}), TP RR 1:${rr} (${fmt(lv.tp1)}).`;
       }
-      return out;
-    };
 
-    const closes = m1.map(c => c.c);
-    const emas = [];
-    for (let k = 0; k < 8; k++) emas.push(calcEmaArr(closes, 9 + 3 * k)); // EMA 9,12,15,18,21,24,27,30
-    const ema20 = calcEmaArr(closes, 20);
-    const ema55 = calcEmaArr(closes, 55);
-
-    const idx1 = m1.length - 2; // candle M1 terakhir yang sudah tutup
-    const idx2 = m1.length - 3;
-
-    const isStackAt = (idx, dir) => {
-      for (let k = 0; k < 7; k++) {
-        const a = emas[k][idx], b = emas[k + 1][idx];
-        if (a == null || b == null) return false;
-        if (dir === 1 ? !(a > b) : !(a < b)) return false;
-      }
-      return true;
-    };
-
-    const bull1 = isStackAt(idx1, 1), bull2 = isStackAt(idx2, 1);
-    const bear1 = isStackAt(idx1, -1), bear2 = isStackAt(idx2, -1);
-    const bullStreak = bull1 && bull2 && isStackAt(idx1 - 2, 1);
-    const bearStreak = bear1 && bear2 && isStackAt(idx1 - 2, -1);
-
-    const eFast = emas[0][idx1], eMid = emas[1][idx1], eSlow = emas[7][idx1];
-    const swBars = m1.slice(Math.max(0, idx1 - 4), idx1 + 1);
-    const swL = Math.min(...swBars.map(x => x.l));
-    const swH = Math.max(...swBars.map(x => x.h));
-
-    const trend20_55 = (ema20[idx1] != null && ema55[idx1] != null)
-      ? (ema20[idx1] > ema55[idx1] ? 'BULL ▲' : 'BEAR ▼')
-      : 'NETRAL';
-
-    const bullEmaTrend = bull1 || (ema20[idx1] != null && ema55[idx1] != null && ema20[idx1] > ema55[idx1] && eFast > eSlow);
-    const bearEmaTrend = bear1 || (ema20[idx1] != null && ema55[idx1] != null && ema20[idx1] < ema55[idx1] && eFast < eSlow);
-
-    // Fokus Utama: Entry saat +CISD / -CISD terkonfirmasi searah EMA Ribbon (Anti-FOMO jarak EMA9)
-    if (bullEmaTrend && cisd.bull && (cisd.bullFresh || !bull2 || c1.l <= eMid + buf * 0.4) && Math.abs(livePx - eFast) <= atrM1 * 1.6) {
-      const zk = `${sym}_1_CISD_${Math.round((cisd.bullLevel || eFast) * 10)}`;
-      if (!usedZones.has(zk)) {
-        const entry = livePx;
-        const rawSl = Math.min(swL, eSlow) - atrM1 * 0.2;
-        const lv = buildLevels(1, entry, rawSl);
-        return {
-          status: 'SIGNAL', signal: 'BUY', mode: 'NOW', entry, ...lv,
-          zoneKey: zk, barT: c0.t,
-          setup: 'EMA Ribbon + +CISD',
-          zoneLabel: '+CISD ▲',
-          reason: `BUY NOW (+CISD + EMA Ribbon): Konfirmasi +CISD @ ${fmt(cisd.bullLevel || eFast)} searah EMA Ribbon Bullish (${bull1 ? '8-EMA Stack ▲' : 'EMA20/55 ▲'}). SL (${fmt(lv.sl)}), TP RR 1:${rr} (${fmt(lv.tp1)}).`
-        };
-      }
-    }
-    if (bearEmaTrend && cisd.bear && (cisd.bearFresh || !bear2 || c1.h >= eMid - buf * 0.4) && Math.abs(livePx - eFast) <= atrM1 * 1.6) {
-      const zk = `${sym}_-1_CISD_${Math.round((cisd.bearLevel || eFast) * 10)}`;
-      if (!usedZones.has(zk)) {
-        const entry = livePx;
-        const rawSl = Math.max(swH, eSlow) + atrM1 * 0.2;
-        const lv = buildLevels(-1, entry, rawSl);
-        return {
-          status: 'SIGNAL', signal: 'SELL', mode: 'NOW', entry, ...lv,
-          zoneKey: zk, barT: c0.t,
-          setup: 'EMA Ribbon + -CISD',
-          zoneLabel: '-CISD ▼',
-          reason: `SELL NOW (-CISD + EMA Ribbon): Konfirmasi -CISD @ ${fmt(cisd.bearLevel || eFast)} searah EMA Ribbon Bearish (${bear1 ? '8-EMA Stack ▼' : 'EMA20/55 ▼'}). SL (${fmt(lv.sl)}), TP RR 1:${rr} (${fmt(lv.tp1)}).`
-        };
-      }
+      return {
+        status: 'SIGNAL', signal: sideWord, mode: 'NOW', entry, ...lv,
+        zoneKey: zk, barT: c0.t,
+        setup: isEn ? scEn : scId,
+        zoneLabel: obZone.kind,
+        reason: isEn ? descEn : descId,
+        reasonId: descId,
+        reasonEn: descEn
+      };
     }
 
-    const stackTxt = bull1 ? 'BULL STACK ▲' : bear1 ? 'BEAR STACK ▼' : 'TRANSISI / FLAT';
-    const cisdTxt = cisd.bull ? '+CISD ▲' : cisd.bear ? '-CISD ▼' : 'MENUNGGU';
+    const nearDem = obsAll.filter(z => z.dir === 1).length + fvgsAll.filter(z => z.dir === 1).length;
+    const nearSup = obsAll.filter(z => z.dir === -1).length + fvgsAll.filter(z => z.dir === -1).length;
     return {
       status: 'WAIT',
-      msg: `Ribbon + CISD (${sym}) · ${stackTxt} · CISD: ${cisdTxt}`,
-      reason: [
-        `Mode NOW: Alu Algo Ribbon (8-EMA 9–30) + CISD M1:`,
-        `• Ribbon: ${stackTxt} | EMA 20/55: ${trend20_55} | CISD: ${cisdTxt}`,
-        `• R1: 8-EMA baru tersusun searah + konfirmasi ${bull1 ? '+CISD' : bear1 ? '-CISD' : '+/-CISD'} dekat EMA9`,
-        `• R2: Pullback sentuh pita EMA12 + memantul dengan konfirmasi CISD`
-      ].join('\n')
+      msg: isEn
+        ? `SMC S&D + FVG (${sym}) · ${zonePos} · Dem:${nearDem} Sup:${nearSup}`
+        : `SMC S&D + FVG (${sym}) · ${zonePos} · Dem:${nearDem} Sup:${nearSup}`,
+      reason: isEn
+        ? [
+            `SMC Supply/Demand & FVG Scenarios (${sym}):`,
+            `• Scenario 1 (OB + FVG Confluence): Entry when price reaches overlapping OB + FVG in ${biasDir === 1 ? 'Discount (Demand)' : biasDir === -1 ? 'Premium (Supply)' : 'S&D'}.`,
+            `• Scenario 2 (Liquidity Sweep + S&D + CISD): Wait for sweep + rejection in S&D/FVG with CISD confirmation.`,
+            `• Scenario 3 (Fresh FVG Mitigation): Wait for pullback into fresh M5/M1 FVG with clean room.`
+          ].join('\n')
+        : [
+            `Skenario SMC Supply/Demand & FVG (${sym}):`,
+            `• Skenario 1 (Konfluensi OB + FVG): Entry saat harga menyentuh area OB + FVG searah di ${biasDir === 1 ? 'Discount (Demand)' : biasDir === -1 ? 'Premium (Supply)' : 'area S&D'}.`,
+            `• Skenario 2 (Liquidity Sweep + S&D + CISD): Tunggu sweep likuiditas + pantulan di area S&D/FVG dengan konfirmasi CISD.`,
+            `• Skenario 3 (Mitigasi FVG Fresh): Tunggu pullback ke FVG M5/M1 yang masih fresh dengan ruang TP bersih.`
+          ].join('\n')
     };
   }
 
-  // MODE LIMIT ORDER (LIMIT) — Sama seperti Signal Z
+  // MODE LIMIT ORDER (LIMIT) — SMC Supply/Demand & FVG
   const limitDir = biasDir !== 0 ? biasDir : dir1;
   if (limitDir === 0) {
-    return { status: 'WAIT', msg: 'Menunggu kejelasan bias SMC M15/M5/M1...', reason: 'Mode Limit Order: Struktur masih netral/konsolidasi, belum ada arah BOS/CHoCH dominan.' };
+    return {
+      status: 'WAIT',
+      msg: isEn ? 'Waiting for SMC M15/M5/M1 bias clarity...' : 'Menunggu kejelasan bias SMC M15/M5/M1...',
+      reason: isEn
+        ? 'Limit Order Mode: Market structure is still neutral/consolidating, no dominant BOS/CHoCH direction yet.'
+        : 'Mode Limit Order: Struktur masih netral/konsolidasi, belum ada arah BOS/CHoCH dominan.'
+    };
   }
 
   const candidates = allZones
@@ -4810,20 +5086,23 @@ function runPureSmcBotScan(sym, livePx, execMode, rr) {
     .map(z => {
       const entry = limitDir === 1 ? z.top : z.bottom;
       const dist = limitDir === 1 ? (livePx - entry) : (entry - livePx);
-      return { z, entry, dist };
+      const hasFvgPair = z.zType === 'OB' && fvgsAll.some(f => overlaps(z, f));
+      return { z, entry, dist, hasFvgPair };
     })
     .filter(item => {
       const minD = isBtc ? 10 : 0.5;
       const maxD = isBtc ? Math.max(450, atrM1 * 6) : 12.0;
-      return item.dist >= minD && item.dist <= maxD;
+      return item.dist >= minD && item.dist <= maxD && !usedZones.has(zoneKeyOf(limitDir, item.z));
     })
-    .sort((a, b) => a.dist - b.dist);
+    .sort((a, b) => (b.hasFvgPair - a.hasFvgPair) || (a.dist - b.dist));
 
   if (!candidates.length) {
     return {
       status: 'WAIT',
       msg: `Scanning LIMIT ${sym} (${limitDir === 1 ? 'BUY' : 'SELL'} · ${zonePos})`,
-      reason: `Mode Limit Order ${sym} (${limitDir === 1 ? 'BUY LIMIT' : 'SELL LIMIT'}): Belum ada zona OB/FVG ${limitDir === 1 ? 'Discount' : 'Premium'} fresh di sekitar harga live (${fmt(livePx)}).`
+      reason: isEn
+        ? `Limit Order Mode ${sym} (${limitDir === 1 ? 'BUY LIMIT' : 'SELL LIMIT'}): No fresh ${limitDir === 1 ? 'Demand OB/FVG' : 'Supply OB/FVG'} zone near live price (${fmt(livePx)}).`
+        : `Mode Limit Order ${sym} (${limitDir === 1 ? 'BUY LIMIT' : 'SELL LIMIT'}): Belum ada zona ${limitDir === 1 ? 'Demand OB/FVG' : 'Supply OB/FVG'} fresh di sekitar harga live (${fmt(livePx)}).`
     };
   }
 
@@ -4831,15 +5110,23 @@ function runPureSmcBotScan(sym, livePx, execMode, rr) {
   const entry = Number(best.entry.toFixed(2));
   const rawSl = limitDir === 1 ? best.z.bottom - buf : best.z.top + buf;
   const lv = buildLevels(limitDir, entry, rawSl);
+  const sideWord = limitDir === 1 ? 'BUY' : 'SELL';
+  const scId = best.hasFvgPair ? `Skenario 1: LIMIT OB + FVG Confluence` : `Skenario 3: LIMIT Retest ${best.z.kind}`;
+  const scEn = best.hasFvgPair ? `Scenario 1: LIMIT OB + FVG Confluence` : `Scenario 3: LIMIT Retest ${best.z.kind}`;
+  const descId = `${sideWord} LIMIT (${scId}) di ${best.z.kind} (${fmt(best.z.bottom)}–${fmt(best.z.top)}) searah struktur ${dir15 !== 0 ? 'M15/M5' : 'M1'}. SL struktural di luar zona (${fmt(lv.sl)}), TP RR 1:${rr} (${fmt(lv.tp1)}).`;
+  const descEn = `${sideWord} LIMIT (${scEn}) at ${best.z.kind} (${fmt(best.z.bottom)}–${fmt(best.z.top)}) aligned with ${dir15 !== 0 ? 'M15/M5' : 'M1'} structure. Structural SL outside zone (${fmt(lv.sl)}), TP RR 1:${rr} (${fmt(lv.tp1)}).`;
   return {
     status: 'SIGNAL',
-    signal: limitDir === 1 ? 'BUY' : 'SELL',
+    signal: sideWord,
     mode: 'LIMIT',
     entry,
     ...lv,
-    setup: `${limitDir === 1 ? 'BUY' : 'SELL'} LIMIT @ ${best.z.kind}`,
+    zoneKey: zoneKeyOf(limitDir, best.z),
+    setup: `${sideWord} LIMIT @ ${best.z.kind}`,
     zoneLabel: best.z.kind,
-    reason: `Setup ${limitDir === 1 ? 'BUY' : 'SELL'} LIMIT pada ${best.z.kind} (${fmt(best.z.bottom)}–${fmt(best.z.top)}) searah struktur ${dir15 !== 0 ? 'M15/M5' : 'M1'}. SL struktural di luar zona (${fmt(lv.sl)}), TP RR 1:${rr} (${fmt(lv.tp1)}).`
+    reason: isEn ? descEn : descId,
+    reasonId: descId,
+    reasonEn: descEn
   };
 }
 
@@ -4906,7 +5193,7 @@ async function runBotCycle() {
       risk: 'CONTROLLED',
       pip: (MARKETS[sym] && MARKETS[sym].pip) || (sym === 'BTCUSD' ? 1 : 0.1),
       hits: {},
-      card: { reason: scan.reason, reasons: [scan.reason], reasonLang: lang }
+      card: { reason: scan.reason, reasons: { id: scan.reasonId || scan.reason, en: scan.reasonEn || scan.reason }, reasonLang: lang }
     };
 
     if (scan.zoneKey) {
@@ -4940,11 +5227,27 @@ async function runBotCycle() {
 
 function refreshBotPanel() {
   if (!isBotView()) return;
-  const t = botRunning ? botLiveTrade() : null;
+  const t = botTrade();
   const st = $('botTradeStatus'), pnl = $('botPnl'), live = $('botLive'), lv = $('botLevels');
   if (!st || !pnl || !live || !lv) return;
 
-  if (!botRunning || !t) {
+  const actBox = $('botActiveSignalsBox'), actCnt = $('botActiveCount');
+  const openBots = botTrades().filter(x => x.status !== 'CLOSED');
+  if (actCnt) actCnt.textContent = String(openBots.length);
+  if (actBox) {
+    actBox.innerHTML = openBots.length ? openBots.slice().reverse().map(x => {
+      const f = tradeFlow(x), s = statusOf(x);
+      return `<div data-tap="${esc(x.id)}" class="bg-darkbg border ${t && x.id === t.id ? 'border-accentblue' : 'border-emerald-500/40'} px-2 py-1 rounded cursor-pointer select-none">
+        <div class="flex justify-between text-[9px] font-bold"><span class="text-white">${esc(x.key)} · ${esc(x.signal)} ${x.mode === 'LIMIT' ? 'LIMIT' : 'NOW'}</span><span class="font-mono ${pipColor(f.pips)}">${esc(fmtPips(f.pips))}</span></div>
+        <div class="text-[8px] font-mono text-gray-400">${esc(s.text)} · Entry ${fmt(x.entry)} · SL ${fmt(x.sl)} · TP ${fmt(x.tp1)}</div>
+      </div>`;
+    }).join('') : `<p class="text-center text-[8px] text-gray-500 py-1">${lang === 'en' ? 'No active bot signals.' : 'Belum ada sinyal bot aktif.'}</p>`;
+  }
+
+  const botSt = calcTradeStats(botTrades(), 'all');
+  setTxt('botHistRecap', `${botSt.wins.length}W / ${botSt.losses.length}L · ${botSt.ratio.toFixed(0)}%`);
+
+  if (!t) {
     st.classList.add('hidden');
     pnl.textContent = '';
     live.textContent = '';
@@ -4963,6 +5266,11 @@ function refreshBotPanel() {
     pnl.className = `text-[10px] font-mono font-bold ${pipColor(f.pips)}`;
     live.textContent = f.sub;
     const part = (lab, v, cls, hit) => v != null ? `<span class="${cls}">${hit ? '✓ ' : ''}${lab} ${fmt(v)}</span>` : '';
+    const reasonEl = $('botAiReason');
+    if (reasonEl && t.card) {
+      const rMap = t.card.reasons || {};
+      reasonEl.textContent = rMap[lang] || window.__aluTranslateText(t.card.reason || '', lang);
+    }
     lv.innerHTML = [
       `<span class="text-sky-300 font-bold">${esc(t.signal)} ${t.mode === 'LIMIT' ? 'LIMIT' : 'NOW'} ${fmt(t.entry)}</span>`,
       part('SL', t.sl, TXT.red, t.result === 'SL'),
@@ -4974,7 +5282,7 @@ function refreshBotPanel() {
 
   const box = $('botHistory');
   if (box) {
-    const list = botTrades().slice(-8).reverse();
+    const list = botTrades().slice(-20).reverse();
     box.innerHTML = list.length ? list.map(x => {
       const f = tradeFlow(x), s = statusOf(x);
       return `<div data-tap="${esc(x.id)}" class="bg-darkbg border ${t && x.id === t.id ? 'border-accentblue' : 'border-panelborder'} px-2 py-1 rounded cursor-pointer select-none">
@@ -5260,20 +5568,24 @@ window.addEventListener('load', async () => {
 
   function getStepsFromResponse(data) {
     if (!data || typeof data !== 'object') return [];
+    const curLang = (typeof lang === 'string' ? lang : 'id');
+    const tr = txt => (typeof window.__aluTranslateText === 'function' ? window.__aluTranslateText(txt, curLang) : txt);
     if (data.signal && Array.isArray(data.signal.thinking_steps) && data.signal.thinking_steps.length) {
-      return data.signal.thinking_steps;
+      return data.signal.thinking_steps.map(tr);
     }
     if (data.facts && Array.isArray(data.facts.thinking_steps) && data.facts.thinking_steps.length) {
-      return data.facts.thinking_steps;
+      return data.facts.thinking_steps.map(tr);
     }
     const s = data.signal;
     if (s && (s.signal === 'BUY' || s.signal === 'SELL')) {
-      const out = ['Hallo Boss ayo kita cari profit.'];
-      if (s.setup) out.push('Setup & Struktur: ' + cleanVisionText(s.setup));
-      if (s.scenarioName) out.push('Skenario: ' + s.scenarioName + (s.scenarioWhy ? ' — ' + s.scenarioWhy : ''));
-      if (s.orderReason) out.push('Eksekusi: ' + s.signal + ' ' + (s.orderType === 'MARKET' ? 'NOW' : 'LIMIT') + ' @ ' + s.entry + ' — ' + s.orderReason);
-      if (s.reason) out.push(cleanVisionText(s.reason).slice(0, 420));
-      out.push('Kesimpulan: ' + s.signal + ' @ ' + s.entry + ' | SL ' + s.sl + ' | TP1 ' + s.tp1);
+      const isEn = curLang === 'en';
+      const out = [isEn ? "Hello Boss, let's find profit." : 'Hallo Boss ayo kita cari profit.'];
+      if (s.setup) out.push((isEn ? 'Setup & Structure: ' : 'Setup & Struktur: ') + tr(cleanVisionText(s.setup)));
+      if (s.scenarioName) out.push((isEn ? 'Scenario: ' : 'Skenario: ') + tr(s.scenarioName + (s.scenarioWhy ? ' — ' + s.scenarioWhy : '')));
+      if (s.orderReason) out.push((isEn ? 'Execution: ' : 'Eksekusi: ') + s.signal + ' ' + (s.orderType === 'MARKET' ? 'NOW' : 'LIMIT') + ' @ ' + s.entry + ' — ' + tr(s.orderReason));
+      const rTxt = (isEn && s.reasonEn) ? s.reasonEn : (s.reason || '');
+      if (rTxt) out.push(tr(cleanVisionText(rTxt).slice(0, 420)));
+      out.push((isEn ? 'Conclusion: ' : 'Kesimpulan: ') + s.signal + ' @ ' + s.entry + ' | SL ' + s.sl + ' | TP1 ' + s.tp1);
       return out;
     }
     return [];
