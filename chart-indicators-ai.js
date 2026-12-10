@@ -14,6 +14,7 @@
     { id: 'vip-liq-idm', name: 'Liquidity & Inducements', vipType: 'liq_idm', isVip: true },
     { id: 'vip-aplus-snd', name: 'A+ Supply & Demand (Refined)', vipType: 'aplus_snd', isVip: true },
     { id: 'vip-alu-ribbon', name: 'Alu Algo Ribbon Strategy', vipType: 'alu_ribbon', isVip: true },
+    { id: 'vip-mm-algo-v5', name: 'Million Moves Algo V5 [Replica]', vipType: 'mm_algo_v5', isVip: true },
   ];
 
   const COMMON_TV_STYLE = {
@@ -103,6 +104,51 @@
       showSignal: true, rrRatio: 1.5, tpSteps: 7, swingLookback: 5,
       showMtfDash: true, bullColor: '#10b981', bearColor: '#ef4444',
       entryColor: '#38bdf8', slColor: '#ef4444', tpColor: '#10b981',
+    }),
+    'vip-mm-algo-v5': Object.assign({}, COMMON_TV_STYLE, {
+      sens: 2.5,
+      sigType: 'Smart Signals',
+      hawksMode: false,
+      showTPX: true,
+      showCloud: true,
+      showSR: false,
+      srStrength: 10,
+      showChaos: false,
+      showOB: true,
+      obLookback: 5,
+      showMA: true,
+      maLen: 200,
+      maType: 'EMA',
+      showVLines: false,
+      vDensity: 4,
+      candleMode: 'Gradient Cloud',
+      showSLTP: false,
+      sltpMult: 1.5,
+      showDash: true,
+      dashPosIn: 'Top Right',
+      dashSizeIn: 'Small',
+      dashMaType: 'EMA',
+      dashMaLen: 200,
+      useMaCross: false,
+      showCrossLn: false,
+      showTFs: true,
+      showAvg: true,
+      showVol: true,
+      tf1m: true,
+      tf2m: true,
+      tf3m: false,
+      tf5m: true,
+      tf10m: false,
+      tf15m: true,
+      tf30m: true,
+      tf1h: true,
+      tf4h: true,
+      tf1d: true,
+      colBull: '#00E676',
+      colBear: '#FF1744',
+      colNeut: '#9C27B0',
+      colDashBg: '#12151E',
+      colDashTxt: '#E0E3EB',
     }),
   };
 
@@ -1354,6 +1400,517 @@
         ctx.fillText(`PnL: ${pnlSign}${fmtPrice(pnl)}`, w - 129, 41);
         ctx.restore();
       }
+    } else if (vipType === 'mm_algo_v5') {
+      const cfg = getVipCfg('vip-mm-algo-v5');
+      if (!isVipVisibleOnTf(cfg, bars)) return;
+      const showBoxes = cfg.corakBoxes !== false;
+      const showLabels = cfg.corakLabels !== false;
+      const showLines = cfg.corakLines !== false;
+      const colBull = cfg.colBull || '#00E676';
+      const colBear = cfg.colBear || '#FF1744';
+      const colNeut = cfg.colNeut || '#9C27B0';
+      const colDashBg = cfg.colDashBg || '#12151E';
+      const colDashTxt = cfg.colDashTxt || '#E0E3EB';
+
+      const closes = bars.map(b => b.c);
+      const vols = bars.map(b => Number(b.v) || Math.abs(b.c - b.o) * 100 || 1);
+      const atr14Arr = calcAtrSeries(bars, 14);
+      const atr10Arr = calcAtrSeries(bars, 10);
+
+      const calcSma = (arr, len) => {
+        const L = Math.max(1, Math.round(len));
+        const out = new Array(arr.length).fill(null);
+        let sum = 0;
+        for (let i = 0; i < arr.length; i++) {
+          sum += arr[i];
+          if (i >= L) sum -= arr[i - L];
+          if (i >= L - 1) out[i] = sum / L;
+        }
+        return out;
+      };
+      const calcWma = (arr, len) => {
+        const L = Math.max(1, Math.round(len));
+        const out = new Array(arr.length).fill(null);
+        const den = (L * (L + 1)) / 2;
+        for (let i = L - 1; i < arr.length; i++) {
+          let num = 0;
+          for (let k = 0; k < L; k++) num += arr[i - k] * (L - k);
+          out[i] = num / den;
+        }
+        return out;
+      };
+      const calcRma = (arr, len) => {
+        const L = Math.max(1, Math.round(len));
+        const out = new Array(arr.length).fill(null);
+        let prev = null;
+        for (let i = 0; i < arr.length; i++) {
+          if (i < L - 1) continue;
+          if (i === L - 1) {
+            let s = 0; for (let k = 0; k < L; k++) s += arr[i - k];
+            prev = s / L;
+          } else {
+            prev = (prev * (L - 1) + arr[i]) / L;
+          }
+          out[i] = prev;
+        }
+        return out;
+      };
+      const calcMaType = (arr, len, mType) => {
+        if (mType === 'SMA') return calcSma(arr, len);
+        if (mType === 'WMA') return calcWma(arr, len);
+        if (mType === 'RMA') return calcRma(arr, len);
+        return calcEMA(arr, Math.max(1, Math.round(len)));
+      };
+      const calcRsi = (arr, len = 14) => {
+        const out = new Array(arr.length).fill(50);
+        let avgG = 0, avgL = 0;
+        for (let i = 1; i < arr.length; i++) {
+          const ch = arr[i] - arr[i - 1];
+          const g = ch > 0 ? ch : 0, l = ch < 0 ? -ch : 0;
+          if (i <= len) {
+            avgG += g / len; avgL += l / len;
+            if (i === len) out[i] = avgL === 0 ? 100 : 100 - 100 / (1 + avgG / avgL);
+          } else {
+            avgG = (avgG * (len - 1) + g) / len;
+            avgL = (avgL * (len - 1) + l) / len;
+            out[i] = avgL === 0 ? 100 : 100 - 100 / (1 + avgG / avgL);
+          }
+        }
+        return out;
+      };
+
+      const sens = Math.max(0.5, Number(cfg.sens) || 2.5);
+      const xATRTrail = new Array(n).fill(0);
+      const trailDir = new Array(n).fill(1);
+      for (let i = 0; i < n; i++) {
+        const c = closes[i], cPrev = i > 0 ? closes[i - 1] : c;
+        const nLoss = sens * (atr14Arr[i] || (bars[i].h - bars[i].l));
+        const prevT = i > 0 ? xATRTrail[i - 1] : 0;
+        let tVal = 0;
+        if (c > prevT && cPrev > prevT) tVal = Math.max(prevT, c - nLoss);
+        else if (c < prevT && cPrev < prevT) tVal = Math.min(prevT, c + nLoss);
+        else if (c > prevT) tVal = c - nLoss;
+        else tVal = c + nLoss;
+        xATRTrail[i] = tVal;
+        trailDir[i] = c > tVal ? 1 : c < tVal ? -1 : (i > 0 ? trailDir[i - 1] : 1);
+      }
+
+      const maFilter = calcMaType(closes, Number(cfg.maLen) || 200, cfg.maType || 'EMA');
+      const cloudFast = calcEMA(closes, 13);
+      const cloudSlow = calcEMA(closes, 34);
+      const cloudMid = closes.map((_, i) => (cloudFast[i] != null && cloudSlow[i] != null) ? (cloudFast[i] + cloudSlow[i]) / 2 : null);
+
+      const vDensity = Math.max(1, Math.min(10, Number(cfg.vDensity) || 4));
+      const vMult = (11 - vDensity) * 0.45;
+      const vLine = new Array(n).fill(closes[0]);
+      const vDir = new Array(n).fill(1);
+      for (let i = 0; i < n; i++) {
+        const vAtr = (atr10Arr[i] || (bars[i].h - bars[i].l)) * vMult;
+        const prevV = i > 0 ? vLine[i - 1] : closes[i];
+        if (closes[i] > prevV) {
+          vDir[i] = 1;
+          vLine[i] = Math.max(prevV, closes[i] - vAtr);
+        } else {
+          vDir[i] = -1;
+          vLine[i] = Math.min(prevV, closes[i] + vAtr);
+        }
+      }
+
+      const ema21 = calcEMA(closes, 21);
+      const chaosLine = new Array(n).fill(closes[0]);
+      for (let i = 0; i < n; i++) {
+        const cAtr = (atr14Arr[i] || (bars[i].h - bars[i].l)) * 1.2;
+        const prevC = i > 0 ? chaosLine[i - 1] : closes[i];
+        chaosLine[i] = Math.abs(closes[i] - prevC) > cAtr ? (ema21[i] ?? closes[i]) : prevC;
+      }
+
+      const volSma = calcSma(vols, 20);
+      const rsiArr = calcRsi(closes, 14);
+
+      // 1. Gradient Cloud
+      if (cfg.showCloud !== false && showBoxes) {
+        for (let i = Math.max(1, vr.startIdx); i <= vr.endIdx; i++) {
+          if (cloudFast[i] == null || cloudSlow[i] == null || cloudFast[i - 1] == null || cloudSlow[i - 1] == null) continue;
+          const bullC = cloudFast[i] >= cloudSlow[i];
+          const baseCol = bullC ? colBull : colBear;
+          const x0 = indexToX(i - 1), x1 = indexToX(i);
+          // Inner fill (fast - mid)
+          ctx.save();
+          ctx.fillStyle = hexToRgba(baseCol, 0.16);
+          ctx.beginPath();
+          ctx.moveTo(x0, priceToY(cloudFast[i - 1]));
+          ctx.lineTo(x1, priceToY(cloudFast[i]));
+          ctx.lineTo(x1, priceToY(cloudMid[i]));
+          ctx.lineTo(x0, priceToY(cloudMid[i - 1]));
+          ctx.closePath();
+          ctx.fill();
+          // Outer fill (mid - slow)
+          ctx.fillStyle = hexToRgba(baseCol, 0.30);
+          ctx.beginPath();
+          ctx.moveTo(x0, priceToY(cloudMid[i - 1]));
+          ctx.lineTo(x1, priceToY(cloudMid[i]));
+          ctx.lineTo(x1, priceToY(cloudSlow[i]));
+          ctx.lineTo(x0, priceToY(cloudSlow[i - 1]));
+          ctx.closePath();
+          ctx.fill();
+          ctx.restore();
+        }
+        if (showLines) {
+          for (let i = Math.max(1, vr.startIdx); i <= vr.endIdx; i++) {
+            if (cloudSlow[i] == null || cloudSlow[i - 1] == null) continue;
+            ctx.save();
+            ctx.strokeStyle = hexToRgba(cloudFast[i] >= cloudSlow[i] ? colBull : colBear, 0.65);
+            ctx.lineWidth = 1.1;
+            ctx.beginPath();
+            ctx.moveTo(indexToX(i - 1), priceToY(cloudSlow[i - 1]));
+            ctx.lineTo(indexToX(i), priceToY(cloudSlow[i]));
+            ctx.stroke();
+            ctx.restore();
+          }
+        }
+      }
+
+      // 2. Order Blocks (Dynamic Flip)
+      if (cfg.showOB !== false && showBoxes) {
+        const obLb = Math.max(2, Math.min(20, Number(cfg.obLookback) || 5));
+        const obs = [];
+        for (let i = obLb * 2; i < n; i++) {
+          const pivIdx = i - obLb;
+          let isH = true, isL = true;
+          for (let j = pivIdx - obLb; j <= pivIdx + obLb; j++) {
+            if (j === pivIdx || j < 0 || j >= n) continue;
+            if (bars[j].h >= bars[pivIdx].h) isH = false;
+            if (bars[j].l <= bars[pivIdx].l) isL = false;
+          }
+          if (isL) {
+            const top = Math.max(bars[pivIdx].o, bars[pivIdx].c);
+            const bot = bars[pivIdx].l;
+            obs.push({ start: pivIdx, top, bot, isBull: true });
+            if (obs.length > 12) obs.shift();
+          }
+          if (isH) {
+            const top = bars[pivIdx].h;
+            const bot = Math.min(bars[pivIdx].o, bars[pivIdx].c);
+            obs.push({ start: pivIdx, top, bot, isBull: false });
+            if (obs.length > 12) obs.shift();
+          }
+          for (const ob of obs) {
+            if (ob.isBull && bars[i].c < ob.bot) ob.isBull = false;
+            else if (!ob.isBull && bars[i].c > ob.top) ob.isBull = true;
+          }
+        }
+        const xRight = indexToX(Math.min(n - 1, vr.endIdx)) + 16;
+        for (const ob of obs) {
+          const xL = Math.max(0, indexToX(ob.start));
+          const yT = priceToY(ob.top), yB = priceToY(ob.bot);
+          const cHex = ob.isBull ? colBull : colBear;
+          ctx.save();
+          ctx.fillStyle = hexToRgba(cHex, 0.16);
+          ctx.strokeStyle = hexToRgba(cHex, 0.65);
+          ctx.lineWidth = 1;
+          ctx.fillRect(xL, yT, Math.max(6, xRight - xL), Math.max(2, yB - yT));
+          ctx.strokeRect(xL, yT, Math.max(6, xRight - xL), Math.max(2, yB - yT));
+          ctx.restore();
+        }
+      }
+
+      // 3. S/R Lines
+      if (cfg.showSR && showLines) {
+        const srStr = Math.max(3, Math.min(30, Number(cfg.srStrength) || 10));
+        const resL = [], supL = [];
+        for (let i = srStr * 2; i < n; i++) {
+          const pIdx = i - srStr;
+          let isH = true, isL = true;
+          for (let j = pIdx - srStr; j <= pIdx + srStr; j++) {
+            if (j === pIdx || j < 0 || j >= n) continue;
+            if (bars[j].h >= bars[pIdx].h) isH = false;
+            if (bars[j].l <= bars[pIdx].l) isL = false;
+          }
+          if (isH) { resL.push({ i: pIdx, p: bars[pIdx].h }); if (resL.length > 6) resL.shift(); }
+          if (isL) { supL.push({ i: pIdx, p: bars[pIdx].l }); if (supL.length > 6) supL.shift(); }
+        }
+        const xRight = indexToX(Math.min(n - 1, vr.endIdx)) + 14;
+        for (const ln of [...resL.map(x => ({ ...x, c: colBear })), ...supL.map(x => ({ ...x, c: colBull }))]) {
+          const y = priceToY(ln.p);
+          ctx.save();
+          ctx.strokeStyle = hexToRgba(ln.c, 0.72);
+          ctx.lineWidth = 1;
+          ctx.setLineDash([5, 4]);
+          ctx.beginPath();
+          ctx.moveTo(Math.max(0, indexToX(ln.i)), y);
+          ctx.lineTo(xRight, y);
+          ctx.stroke();
+          ctx.restore();
+        }
+      }
+
+      // 4. Trend Moving Average & Dashboard Cross Lines
+      if (cfg.showMA !== false && showLines) {
+        for (let i = Math.max(1, vr.startIdx); i <= vr.endIdx; i++) {
+          if (maFilter[i] == null || maFilter[i - 1] == null) continue;
+          ctx.save();
+          ctx.strokeStyle = hexToRgba(closes[i] >= maFilter[i] ? colBull : colBear, 0.85);
+          ctx.lineWidth = 1.8;
+          ctx.beginPath();
+          ctx.moveTo(indexToX(i - 1), priceToY(maFilter[i - 1]));
+          ctx.lineTo(indexToX(i), priceToY(maFilter[i]));
+          ctx.stroke();
+          ctx.restore();
+        }
+      }
+      if (cfg.showCrossLn && cfg.useMaCross && showLines) {
+        const dFast = calcMaType(closes, 20, cfg.dashMaType || 'EMA');
+        const dSlow = calcMaType(closes, Number(cfg.dashMaLen) || 200, cfg.dashMaType || 'EMA');
+        for (const [arr, col, lw] of [[dFast, '#38bdf8', 1.1], [dSlow, '#f59e0b', 1.7]]) {
+          ctx.save();
+          ctx.strokeStyle = col;
+          ctx.lineWidth = lw;
+          ctx.beginPath();
+          let st = false;
+          for (let i = vr.startIdx; i <= vr.endIdx; i++) {
+            if (arr[i] == null) continue;
+            const x = indexToX(i), y = priceToY(arr[i]);
+            if (!st) { ctx.moveTo(x, y); st = true; } else ctx.lineTo(x, y);
+          }
+          ctx.stroke();
+          ctx.restore();
+        }
+      }
+
+      // 5. V-Lines & Chaos Trend Line
+      if (cfg.showVLines && showLines) {
+        for (let i = Math.max(1, vr.startIdx); i <= vr.endIdx; i++) {
+          if (vDir[i] !== vDir[i - 1]) continue;
+          ctx.save();
+          ctx.strokeStyle = vDir[i] === 1 ? colBull : colBear;
+          ctx.lineWidth = 1.8;
+          ctx.beginPath();
+          ctx.moveTo(indexToX(i - 1), priceToY(vLine[i - 1]));
+          ctx.lineTo(indexToX(i), priceToY(vLine[i]));
+          ctx.stroke();
+          ctx.restore();
+        }
+      }
+      if (cfg.showChaos && showLines) {
+        for (let i = Math.max(1, vr.startIdx); i <= vr.endIdx; i++) {
+          ctx.save();
+          ctx.strokeStyle = closes[i] >= chaosLine[i] ? colBull : colBear;
+          ctx.lineWidth = 1.8;
+          ctx.beginPath();
+          ctx.moveTo(indexToX(i - 1), priceToY(chaosLine[i - 1]));
+          ctx.lineTo(indexToX(i), priceToY(chaosLine[i]));
+          ctx.stroke();
+          ctx.restore();
+        }
+      }
+
+      // 6. Candlestick Colors Overlay
+      const candleMode = cfg.candleMode || 'Gradient Cloud';
+      if (candleMode !== 'Off') {
+        const barStep = vr.endIdx > vr.startIdx ? Math.abs(indexToX(vr.endIdx) - indexToX(vr.startIdx)) / (vr.endIdx - vr.startIdx) : 6;
+        const bodyW = Math.max(2, Math.min(12, barStep * 0.62));
+        for (let i = vr.startIdx; i <= vr.endIdx; i++) {
+          const b = bars[i];
+          const isCloudBull = (cloudFast[i] ?? b.c) >= (cloudSlow[i] ?? b.c);
+          let col = null;
+          if (candleMode === 'Gradient Cloud') col = isCloudBull ? colBull : colBear;
+          else if (candleMode === 'V-Lines') col = vDir[i] === 1 ? colBull : colBear;
+          else if (candleMode === 'Clean Scalper') {
+            const cBull = cloudFast[i] != null && b.c > cloudFast[i] && rsiArr[i] > 53;
+            const cBear = cloudFast[i] != null && b.c < cloudFast[i] && rsiArr[i] < 47;
+            col = cBull ? colBull : cBear ? colBear : colNeut;
+          }
+          if (!col) continue;
+          const x = indexToX(i), yH = priceToY(b.h), yL = priceToY(b.l), yO = priceToY(b.o), yC = priceToY(b.c);
+          ctx.save();
+          ctx.strokeStyle = col;
+          ctx.fillStyle = col;
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.moveTo(x, yH);
+          ctx.lineTo(x, yL);
+          ctx.stroke();
+          const topY = Math.min(yO, yC), hBody = Math.max(1.5, Math.abs(yC - yO));
+          ctx.fillRect(x - bodyW / 2, topY, bodyW, hBody);
+          ctx.restore();
+        }
+      }
+
+      // 7. Signals (All / Smart / Smart+ / Off) + TP-X + SL/TP Assistant
+      const sigType = cfg.sigType || 'Smart Signals';
+      const hawksMode = !!cfg.hawksMode;
+      let lastSig = null;
+      for (let i = 1; i < n; i++) {
+        const rawBuy = closes[i - 1] <= xATRTrail[i - 1] && closes[i] > xATRTrail[i];
+        const rawSell = closes[i - 1] >= xATRTrail[i - 1] && closes[i] < xATRTrail[i];
+        const maOk = maFilter[i] != null;
+        const smartBuy = rawBuy && (!maOk || closes[i] > maFilter[i]);
+        const smartSell = rawSell && (!maOk || closes[i] < maFilter[i]);
+        const cBull = cloudFast[i] != null && cloudSlow[i] != null ? cloudFast[i] >= cloudSlow[i] : true;
+        const hasVol = volSma[i] == null || vols[i] >= volSma[i] * 0.8;
+        const smartPlusBuy = smartBuy && cBull && closes[i] > vLine[i] && hasVol;
+        const smartPlusSell = smartSell && !cBull && closes[i] < vLine[i] && hasVol;
+        const hawksBuy = !hawksMode || (bars[i].c > bars[i].o && rsiArr[i] > 50 && rsiArr[i] < 75 && hasVol);
+        const hawksSell = !hawksMode || (bars[i].c < bars[i].o && rsiArr[i] < 50 && rsiArr[i] > 25 && hasVol);
+
+        let fBuy = false, fSell = false;
+        if (sigType === 'All Signals') { fBuy = rawBuy && hawksBuy; fSell = rawSell && hawksSell; }
+        else if (sigType === 'Smart Signals') { fBuy = smartBuy && hawksBuy; fSell = smartSell && hawksSell; }
+        else if (sigType === 'Smart+ Signals') { fBuy = smartPlusBuy && hawksBuy; fSell = smartPlusSell && hawksSell; }
+
+        if (fBuy || fSell) {
+          lastSig = { i, buy: fBuy, entry: closes[i], atr: atr14Arr[i] || (bars[i].h - bars[i].l) };
+          if (showLabels && i >= vr.startIdx && i <= vr.endIdx) {
+            const x = indexToX(i);
+            const y = fBuy ? priceToY(bars[i].l) + 14 : priceToY(bars[i].h) - 10;
+            const txt = sigType === 'Smart+ Signals' ? 'Smart+' : (fBuy ? 'Buy' : 'Sell');
+            ctx.save();
+            ctx.font = 'bold 8.5px sans-serif';
+            const tw = ctx.measureText(txt).width + 10;
+            ctx.fillStyle = fBuy ? colBull : colBear;
+            ctx.beginPath();
+            if (ctx.roundRect) ctx.roundRect(x - tw / 2, y - 8, tw, 15, 4);
+            else ctx.rect(x - tw / 2, y - 8, tw, 15);
+            ctx.fill();
+            ctx.fillStyle = fBuy ? '#000000' : '#ffffff';
+            ctx.fillText(txt, x - tw / 2 + 5, y + 3);
+            ctx.restore();
+          }
+        }
+
+        if (cfg.showTPX !== false && showLabels && i >= vr.startIdx && i <= vr.endIdx) {
+          const spanBar = Math.max(1e-9, bars[i].h - bars[i].l);
+          const tpxBear = trailDir[i] === 1 && rsiArr[i] > 72 && bars[i].c < bars[i].h - spanBar * 0.3;
+          const tpxBull = trailDir[i] === -1 && rsiArr[i] < 28 && bars[i].c > bars[i].l + spanBar * 0.3;
+          if (tpxBear || tpxBull) {
+            const x = indexToX(i), y = tpxBear ? priceToY(bars[i].h) - 14 : priceToY(bars[i].l) + 16;
+            ctx.save();
+            ctx.fillStyle = tpxBear ? '#fb923c' : '#22d3ee';
+            ctx.font = 'bold 8px monospace';
+            ctx.fillText('✕TP', x - 9, y);
+            ctx.restore();
+          }
+        }
+      }
+
+      if (cfg.showSLTP && lastSig) {
+        const mult = Math.max(0.5, Math.min(5, Number(cfg.sltpMult) || 1.5));
+        const slDist = lastSig.atr * mult;
+        const entryP = lastSig.entry;
+        const slP = lastSig.buy ? entryP - slDist : entryP + slDist;
+        const tp1P = lastSig.buy ? entryP + slDist : entryP - slDist;
+        const tp2P = lastSig.buy ? entryP + slDist * 2 : entryP - slDist * 2;
+        const x1 = Math.max(0, indexToX(lastSig.i));
+        const x2 = Math.min(w - 50, indexToX(Math.min(n - 1, vr.endIdx)) + 36);
+        const yE = priceToY(entryP), ySL = priceToY(slP), yTP1 = priceToY(tp1P), yTP2 = priceToY(tp2P);
+        if (x2 > x1) {
+          ctx.save();
+          if (showBoxes) {
+            ctx.fillStyle = hexToRgba(colBear, 0.12);
+            ctx.fillRect(x1, Math.min(yE, ySL), x2 - x1, Math.abs(ySL - yE));
+            ctx.fillStyle = hexToRgba(colBull, 0.12);
+            ctx.fillRect(x1, Math.min(yE, yTP2), x2 - x1, Math.abs(yTP2 - yE));
+          }
+          if (showLines) {
+            for (const [yy, cc, dash] of [[yE, '#94a3b8', []], [ySL, colBear, []], [yTP1, colBull, [4, 3]], [yTP2, colBull, []]]) {
+              ctx.strokeStyle = cc; ctx.lineWidth = 1.3; ctx.setLineDash(dash);
+              ctx.beginPath(); ctx.moveTo(x1, yy); ctx.lineTo(x2, yy); ctx.stroke();
+            }
+            ctx.setLineDash([]);
+          }
+          if (showLabels) {
+            ctx.font = 'bold 8px monospace';
+            for (const [yy, lbl, cc] of [[yE, 'Entry ' + fmtPrice(entryP), '#cbd5e1'], [ySL, 'SL ' + fmtPrice(slP), colBear], [yTP1, 'TP1 ' + fmtPrice(tp1P), colBull], [yTP2, 'TP2 ' + fmtPrice(tp2P), colBull]]) {
+              ctx.fillStyle = cc; ctx.fillText(lbl, x2 + 3, yy + 3);
+            }
+          }
+          ctx.restore();
+        }
+      }
+
+      // 8. Trend Dashboard (MTF + Average + Volume)
+      if (cfg.showDash !== false) {
+        const dMaType = cfg.dashMaType || 'EMA';
+        const dMaLen = Math.max(1, Number(cfg.dashMaLen) || 200);
+        const useCross = !!cfg.useMaCross;
+        const tfMsBase = n >= 2 ? Math.max(60000, Math.abs(bars[n - 1].t - bars[n - 2].t)) : 900000;
+        const aggTrend = (targetMin) => {
+          const factor = Math.max(1, Math.round((targetMin * 60000) / tfMsBase));
+          const agg = [];
+          for (let i = 0; i < n; i += factor) {
+            const slice = bars.slice(i, i + factor);
+            if (slice.length) agg.push(slice[slice.length - 1].c);
+          }
+          const seq = agg.length >= 25 ? agg : closes;
+          const sMa = calcMaType(seq, Math.min(dMaLen, Math.max(5, seq.length - 1)), dMaType);
+          const fMa = calcMaType(seq, Math.min(20, Math.max(3, seq.length - 1)), dMaType);
+          const li = seq.length - 1;
+          if (useCross) return (fMa[li] ?? seq[li]) >= (sMa[li] ?? seq[li]) ? 1 : -1;
+          return seq[li] >= (sMa[li] ?? seq[li]) ? 1 : -1;
+        };
+        const tfCfgList = [
+          ['tf1m', '1 Minute', 1], ['tf2m', '2 Minutes', 2], ['tf3m', '3 Minutes', 3],
+          ['tf5m', '5 Minutes', 5], ['tf10m', '10 Minutes', 10], ['tf15m', '15 Minutes', 15],
+          ['tf30m', '30 Minutes', 30], ['tf1h', '1 Hour', 60], ['tf4h', '4 Hours', 240], ['tf1d', 'Daily', 1440],
+        ];
+        const rowsDash = [];
+        let bullCnt = 0, totCnt = 0;
+        for (const [key, lbl, mins] of tfCfgList) {
+          if (!cfg[key]) continue;
+          const dirT = aggTrend(mins);
+          totCnt++;
+          if (dirT === 1) bullCnt++;
+          if (cfg.showTFs !== false) rowsDash.push({ k: lbl, v: dirT === 1 ? '▲ Bullish' : '▼ Bearish', c: dirT === 1 ? colBull : colBear });
+        }
+        if (cfg.showAvg !== false && totCnt > 0) {
+          const avgDir = bullCnt > totCnt / 2 ? 1 : bullCnt < totCnt / 2 ? -1 : 0;
+          rowsDash.push({
+            k: 'Average',
+            v: avgDir === 1 ? `▲ UP (${bullCnt}/${totCnt})` : avgDir === -1 ? `▼ DOWN (${totCnt - bullCnt}/${totCnt})` : '— NEUTRAL',
+            c: avgDir === 1 ? colBull : avgDir === -1 ? colBear : '#94a3b8',
+          });
+        }
+        if (cfg.showVol !== false) {
+          const vrLast = volSma[n - 1] > 0 ? vols[n - 1] / volSma[n - 1] : 1;
+          const dots = vrLast >= 1.8 ? 4 : vrLast >= 1.3 ? 3 : vrLast >= 0.95 ? 2 : vrLast >= 0.65 ? 1 : 0;
+          rowsDash.push({ k: 'Volume', v: dots > 0 ? '● '.repeat(dots).trim() : '—', c: dots > 0 ? colBull : '#94a3b8' });
+        }
+
+        const sz = cfg.dashSizeIn || 'Small';
+        const rowH = sz === 'Tiny' ? 12 : sz === 'Normal' ? 16 : sz === 'Large' ? 18 : 14;
+        const fontPx = sz === 'Tiny' ? 7.5 : sz === 'Normal' ? 9.5 : sz === 'Large' ? 10.5 : 8.5;
+        const boxW = sz === 'Tiny' ? 132 : sz === 'Normal' ? 164 : sz === 'Large' ? 182 : 148;
+        const boxH = 18 + rowsDash.length * rowH + 6;
+        const chH = ctx.canvas ? ctx.canvas.height : 320;
+        const pos = cfg.dashPosIn || 'Top Right';
+        const dx = pos.includes('Left') ? 8 : Math.max(8, w - boxW - 56);
+        const dy = pos.includes('Bottom') ? Math.max(8, chH - boxH - 26) : 8;
+
+        ctx.save();
+        ctx.fillStyle = hexToRgba(colDashBg, 0.90);
+        ctx.strokeStyle = 'rgba(148,163,184,0.35)';
+        ctx.lineWidth = 1;
+        if (ctx.roundRect) { ctx.beginPath(); ctx.roundRect(dx, dy, boxW, boxH, 6); ctx.fill(); ctx.stroke(); }
+        else { ctx.fillRect(dx, dy, boxW, boxH); ctx.strokeRect(dx, dy, boxW, boxH); }
+        ctx.fillStyle = '#ffffff';
+        ctx.font = `bold ${fontPx}px sans-serif`;
+        ctx.fillText('Million Moves V5', dx + 7, dy + 13);
+        ctx.fillStyle = '#94a3b8';
+        ctx.font = `${fontPx - 1}px monospace`;
+        const hdrR = useCross ? 'MA Cross' : `${dMaLen} ${dMaType}`;
+        ctx.fillText(hdrR, dx + boxW - ctx.measureText(hdrR).width - 6, dy + 13);
+
+        rowsDash.forEach((rw, idx) => {
+          const ry = dy + 24 + idx * rowH;
+          ctx.fillStyle = colDashTxt;
+          ctx.font = `${fontPx}px sans-serif`;
+          ctx.fillText(rw.k, dx + 7, ry);
+          ctx.fillStyle = rw.c;
+          ctx.font = `bold ${fontPx}px monospace`;
+          ctx.fillText(rw.v, dx + boxW - ctx.measureText(rw.v).width - 6, ry);
+        });
+        ctx.restore();
+      }
     }
   }
 
@@ -1982,6 +2539,61 @@
         row('Entry Line Color', col('entryColor', cfg.entryColor)),
         row('Stop Loss Color', col('slColor', cfg.slColor)),
         row('Target TP Color', col('tpColor', cfg.tpColor)),
+      ].join('');
+    } else if (vipId === 'vip-mm-algo-v5') {
+      inputFields = [
+        grp('═══ Signal Settings ═══'),
+        row('Sensitivity', num('sens', cfg.sens, 0.1, 0.5, 10.0)),
+        row('Signal Type', sel('sigType', ['All Signals', 'Smart Signals', 'Smart+ Signals', 'Turn Signals Off'], cfg.sigType)),
+        chk('hawksMode', '1M Hawks Strategy (Scalping Filter)', cfg.hawksMode),
+        chk('showTPX', 'Show TP-X (Take Profit Exhaustion)', cfg.showTPX),
+
+        grp('═══ Overlays & Visuals ═══'),
+        chk('showCloud', 'Gradient Cloud', cfg.showCloud),
+        chk('showSR', 'S/R Lines (Support & Resistance)', cfg.showSR),
+        row('S/R Pivot Strength', num('srStrength', cfg.srStrength, 1, 3, 30)),
+        chk('showChaos', 'Chaos Trend Line', cfg.showChaos),
+        chk('showOB', 'Order Blocks (Dynamic Flip)', cfg.showOB),
+        row('Order Block Pivot Length', num('obLookback', cfg.obLookback, 1, 2, 20)),
+        chk('showMA', 'Moving Average (Trend Filter)', cfg.showMA),
+        row('MA Length', num('maLen', cfg.maLen, 1, 1, 500)),
+        row('MA Type', sel('maType', ['EMA', 'SMA', 'WMA', 'RMA'], cfg.maType)),
+        chk('showVLines', 'V-Lines', cfg.showVLines),
+        row('V-Lines Density', num('vDensity', cfg.vDensity, 1, 1, 10)),
+        row('Candlestick Colors', sel('candleMode', ['Off', 'Gradient Cloud', 'V-Lines', 'Clean Scalper'], cfg.candleMode)),
+
+        grp('═══ SL / Take Profit Lines ═══'),
+        chk('showSLTP', 'Enable SL/Take Profit Lines', cfg.showSLTP),
+        row('SL/TP Range Multiplier', num('sltpMult', cfg.sltpMult, 0.1, 0.5, 5.0)),
+
+        grp('═══ Trend Dashboard ═══'),
+        chk('showDash', 'Show Dashboard', cfg.showDash),
+        row('Dashboard Position', sel('dashPosIn', ['Top Right', 'Top Left', 'Bottom Right', 'Bottom Left'], cfg.dashPosIn)),
+        row('Dashboard Size', sel('dashSizeIn', ['Tiny', 'Small', 'Normal', 'Large'], cfg.dashSizeIn)),
+        row('Dashboard MA Type', sel('dashMaType', ['EMA', 'SMA', 'WMA', 'RMA'], cfg.dashMaType)),
+        row('Dashboard MA Length', num('dashMaLen', cfg.dashMaLen, 1, 1, 500)),
+        chk('useMaCross', 'Use MA Cross', cfg.useMaCross),
+        chk('showCrossLn', 'Show MA Cross Lines on Chart', cfg.showCrossLn),
+        chk('showTFs', 'Show Timeframes', cfg.showTFs),
+        chk('showAvg', 'Show Average', cfg.showAvg),
+        chk('showVol', 'Show Volume', cfg.showVol),
+        chk('tf1m', 'TF 1m', cfg.tf1m),
+        chk('tf2m', 'TF 2m', cfg.tf2m),
+        chk('tf3m', 'TF 3m', cfg.tf3m),
+        chk('tf5m', 'TF 5m', cfg.tf5m),
+        chk('tf10m', 'TF 10m', cfg.tf10m),
+        chk('tf15m', 'TF 15m', cfg.tf15m),
+        chk('tf30m', 'TF 30m', cfg.tf30m),
+        chk('tf1h', 'TF 1H', cfg.tf1h),
+        chk('tf4h', 'TF 4H', cfg.tf4h),
+        chk('tf1d', 'TF 1D', cfg.tf1d),
+
+        grp('═══ Style & Colors ═══'),
+        row('Bullish Color', col('colBull', cfg.colBull)),
+        row('Bearish Color', col('colBear', cfg.colBear)),
+        row('Neutral / Undecided Color', col('colNeut', cfg.colNeut)),
+        row('Dashboard Background', col('colDashBg', cfg.colDashBg)),
+        row('Dashboard Text', col('colDashTxt', cfg.colDashTxt)),
       ].join('');
     }
 
