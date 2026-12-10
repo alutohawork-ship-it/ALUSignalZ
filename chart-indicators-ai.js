@@ -1367,6 +1367,30 @@
         continue;
       }
       const spec = item.spec || {};
+      const mods = new Set(Array.isArray(spec.modules) ? spec.modules.map((m) => String(m).toUpperCase()) : []);
+      if (spec.zones && spec.zones.enabled) {
+        const zt = String(spec.zones.type || '').toUpperCase();
+        if (zt === 'SUPPLY_DEMAND' || zt === 'OB' || zt === 'SD' || zt === 'SND') mods.add('SUPPLY_DEMAND');
+        else if (zt === 'FVG') mods.add('FVG');
+        else if (zt === 'SWING_SR' || zt === 'SR' || zt === 'SNR') mods.add('SWING_SR');
+        else if (zt === 'SMC') mods.add('MARKET_STRUCTURE');
+      }
+      if (spec.structure && spec.structure.enabled) mods.add('MARKET_STRUCTURE');
+      // Kompatibilitas mundur untuk My Indi lama yang sudah tersimpan dengan nama zona/struktur
+      if (!mods.size) {
+        const nm = String(item.name || '').toLowerCase();
+        if (/supply|demand|order\s*block|\bsnd\b|s&d/.test(nm)) mods.add('SUPPLY_DEMAND');
+        if (/market\s*struct|struktur|\bsmc\b|\bbos\b|\bchoch\b/.test(nm)) mods.add('MARKET_STRUCTURE');
+        if (/\bfvg\b|fair\s*value/.test(nm)) mods.add('FVG');
+        if (/liquid|bsl|ssl|\bidm\b/.test(nm)) mods.add('LIQUIDITY');
+        if (/support|resistance|\bsnr\b/.test(nm)) mods.add('SWING_SR');
+      }
+      if (mods.has('SUPPLY_DEMAND')) renderVipIndicator(ctx, 'aplus_snd', bars, vr, helpers);
+      if (mods.has('MARKET_STRUCTURE')) renderVipIndicator(ctx, 'lux_smc', bars, vr, helpers);
+      if (mods.has('FVG')) renderVipIndicator(ctx, 'msnr_cisd', bars, vr, helpers);
+      if (mods.has('LIQUIDITY')) renderVipIndicator(ctx, 'liq_idm', bars, vr, helpers);
+      if (mods.has('SWING_SR')) renderVipIndicator(ctx, 'snr_mtf', bars, vr, helpers);
+
       const seriesMap = {};
       (spec.lines || []).forEach((ln) => {
         const series = computeLineSeries(bars, ln);
