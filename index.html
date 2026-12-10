@@ -405,7 +405,7 @@ function setAdminTab(t) {
             <div class="flex flex-wrap justify-between items-center gap-2 border-b border-panelborder pb-2">
               <div class="flex items-center gap-2">
                 <span class="text-[10px] font-extrabold text-white flex items-center gap-1.5 tracking-wide"><i class="fa-solid fa-robot text-accentblue"></i> AUTOBOT · <span id="botPairTitle" class="text-amber-300">XAUUSD</span></span>
-                <span class="text-[8px] font-mono font-bold px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-400 border border-sky-500/30">SMC M1 SCALPER</span>
+                <span class="text-[8px] font-mono font-bold px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-400 border border-sky-500/30">BREAKOUT + CISD M1</span>
               </div>
               <span id="botBadge" class="text-[8px] font-mono font-bold px-2 py-0.5 rounded border">OFF</span>
             </div>
@@ -444,6 +444,16 @@ function setAdminTab(t) {
                       <option value="once" data-i18n="botOptOnce">Sekali (lanjut manual)</option>
                     </select>
                   </div>
+                </div>
+
+                <div>
+                  <label class="block text-[8px] font-bold text-gray-500 uppercase mb-0.5">Mode Strategi (EA Breakout + CISD)</label>
+                  <select id="botStratMode" class="w-full bg-cardbg border border-panelborder text-[10px] font-bold text-sky-300 p-1.5 rounded-lg focus:outline-none focus:border-accentblue">
+                    <option value="MODE_BREAKOUT_CISD" selected>1. Breakout + CISD (Default)</option>
+                    <option value="MODE_SWEEP_CISD">2. Sweep + CISD (Reversal)</option>
+                    <option value="MODE_BREAKOUT_ONLY">3. Breakout Saja</option>
+                    <option value="MODE_CISD_ONLY">4. CISD Saja</option>
+                  </select>
                 </div>
 
                 <div class="flex flex-wrap items-center justify-between gap-2">
@@ -3150,6 +3160,21 @@ function refreshCard() {
   }
   if (tsEl) tsEl.classList.toggle('hidden', !t);
 
+  // Auto Break-Even (EA InpUseBE=true, trigger 1.0R, offset 10 pts)
+  if (t && t.status === 'RUNNING' && !t.beApplied && prices[t.key]) {
+    const px = prices[t.key].price;
+    const risk = Math.abs(t.entry - t.sl);
+    const prof = (px - t.entry) * t.dir;
+    if (risk > 0 && prof >= risk * 1.0) {
+      const pt = t.key === 'BTCUSD' ? 1.0 : 0.1;
+      const newSl = Number((t.entry + t.dir * pt).toFixed((MARKETS[t.key] && MARKETS[t.key].dec) ?? 2));
+      if ((t.dir === 1 && newSl > t.sl) || (t.dir === -1 && newSl < t.sl)) {
+        t.sl = newSl;
+        t.beApplied = true;
+        saveTrades();
+      }
+    }
+  }
   if (!t) { setTxt('tradePnl', ''); setTxt('tradeLive', ''); return; }
 
   const oco = ocoPending(t);
@@ -5133,316 +5158,308 @@ function updateBotInteractiveReason() {
   }
 }
 
-function detectBotCisd(rows) {
-  if (!rows || rows.length < 6) return { bull: false, bear: false, bullFresh: false, bearFresh: false, bullLevel: null, bearLevel: null };
-  const c0 = rows[rows.length - 1];
-  const c1 = rows[rows.length - 2];
-  const c2 = rows[rows.length - 3];
-  let bull = false, bear = false, bullFresh = false, bearFresh = false;
-  let bullLevel = null, bearLevel = null;
-  for (let i = rows.length - 3; i >= Math.max(0, rows.length - 7); i--) {
-    const b = rows[i];
-    if (!bull && b.c < b.o && (c1.c > b.o || (c0.c > b.o && c0.c > c0.o))) {
-      bull = true;
-      bullLevel = b.o;
-      if (c2.c <= b.o) bullFresh = true;
-    }
-    if (!bear && b.c > b.o && (c1.c < b.o || (c0.c < b.o && c0.c < c0.o))) {
-      bear = true;
-      bearLevel = b.o;
-      if (c2.c >= b.o) bearFresh = true;
-    }
+function calcBotAtr(rows, period = 14) {
+  if (!rows || rows.length < period + 2) return 0;
+  // Hitung ATR pada bar closed (abaikan bar 0 yang masih berjalan)
+  const end = rows.length - 2;
+  const start = Math.max(1, end - period + 1);
+  let sum = 0, cnt = 0;
+  for (let i = start; i <= end; i++) {
+    const cur = rows[i], prev = rows[i - 1];
+    const tr = Math.max(cur.h - cur.l, Math.abs(cur.h - prev.c), Math.abs(cur.l - prev.c));
+    sum += tr;
+    cnt++;
   }
-  return { bull, bear, bullFresh, bearFresh, bullLevel, bearLevel };
+  return cnt > 0 ? sum / cnt : 0;
+}
+
+function calcBotEma(rows, period = 50) {
+  if (!rows || rows.length < 2) return null;
+  const closed = rows.slice(0, -1);
+  if (closed.length < 10) return null;
+  const p = Math.min(period, closed.length);
+  const k = 2 / (p + 1);
+  let ema = closed.slice(0, p).reduce((a, b) => a + b.c, 0) / p;
+  for (let i = p; i < closed.length; i++) {
+    ema = closed[i].c * k + ema * (1 - k);
+  }
+  return { ema, close: closed[closed.length - 1].c };
+}
+
+// Implementasi mekanis 1:1 BreakoutCISD_EA_MT5.mq5
+function detectBotCisd(rows) {
+  const res = { bull: false, bear: false, bullFresh: false, bearFresh: false, bullLevel: null, bearLevel: null };
+  if (!rows || rows.length < 12) return res;
+  const r = s => rows[rows.length - 1 - s];
+  const maxCheck = Math.min(8, rows.length - 3);
+  const minSeries = 2;
+
+  const checkDir = (bull, s) => {
+    const bar = r(s);
+    if (!bar) return null;
+    if (bull && bar.c <= bar.o) return null;
+    if (!bull && bar.c >= bar.o) return null;
+    let j = s + 1, cnt = 0;
+    while (j < rows.length && cnt < maxCheck) {
+      const bj = r(j);
+      if (!bj) break;
+      const opp = bull ? (bj.c < bj.o) : (bj.c > bj.o);
+      if (!opp) break;
+      cnt++;
+      j++;
+    }
+    if (cnt < minSeries) return null;
+    const oldest = r(j - 1);
+    const prev = r(s + 1);
+    if (!oldest || !prev) return null;
+    const level = oldest.o;
+    const hit = bull ? (bar.c > level && prev.c <= level) : (bar.c < level && prev.c >= level);
+    return hit ? level : null;
+  };
+
+  const bLvl = checkDir(true, 1);
+  if (bLvl !== null) { res.bull = true; res.bullFresh = true; res.bullLevel = bLvl; }
+  const sLvl = checkDir(false, 1);
+  if (sLvl !== null) { res.bear = true; res.bearFresh = true; res.bearLevel = sLvl; }
+  return res;
 }
 
 function runPureSmcBotScan(sym, livePx, execMode, rr) {
   const isEn = lang === 'en';
   const isBtc = sym === 'BTCUSD';
+  const dec = (MARKETS[sym] && MARKETS[sym].dec) ?? 2;
   const m1 = displayRows(sym, '1m');
   const m5 = displayRows(sym, '5m');
+  const m15 = displayRows(sym, '15m');
   const smc15 = getSmc(sym, '15m');
   const smc5 = getSmc(sym, '5m');
   const smc1 = getSmc(sym, '1m');
   updateBotStructBadges(smc15, smc5, smc1);
 
-  if (m1.length < 25 || smc1.status !== 'ok') {
+  const EA = {
+    rangeN: 20,
+    bufferATR: 0.10,
+    maxRangeATR: 0.0,
+    windowK: 6,
+    cisdMinCandles: 2,
+    cisdMaxSeries: 8,
+    minBodyATR: 0.20,
+    atrPeriod: 14,
+    useHTF: true,
+    htfEMA: 50,
+    slStructBars: 10,
+    slBufATR: 0.15,
+    maxSLATR: 3.0,
+  };
+
+  const needBars = EA.rangeN + EA.windowK + EA.cisdMaxSeries + EA.slStructBars + 5;
+  if (m1.length < needBars) {
     return {
       status: 'WAIT',
-      msg: isEn ? `Waiting for M1 SMC candles (${sym})...` : `Menunggu data candle SMC M1 ${sym}...`,
+      msg: isEn ? `Collecting M1 candles (${m1.length}/${needBars}) for Breakout+CISD...` : `Mengumpulkan candle M1 (${m1.length}/${needBars}) untuk Breakout+CISD...`,
       reason: isEn
-        ? `Collecting at least 25 M1 candles for ${sym} to map Supply/Demand (OB), FVG, and Liquidity.`
-        : `Mengumpulkan minimal 25 candle M1 ${sym} untuk pemetaan Supply/Demand (OB), FVG, dan Liquidity.`
+        ? `Breakout + CISD EA requires at least ${needBars} M1 bars to compute 20-bar range, ATR(14), and CISD series.`
+        : `EA Breakout + CISD membutuhkan minimal ${needBars} candle M1 untuk menghitung range 20-bar, ATR(14), dan deret CISD.`
     };
   }
 
-  const lastEv15 = smc15.status === 'ok' && smc15.ev && smc15.ev.length ? smc15.ev[smc15.ev.length - 1] : null;
-  const lastEv5 = smc5.status === 'ok' && smc5.ev && smc5.ev.length ? smc5.ev[smc5.ev.length - 1] : null;
-  const lastEv1 = smc1.ev && smc1.ev.length ? smc1.ev[smc1.ev.length - 1] : null;
+  const atr = calcBotAtr(m1, EA.atrPeriod);
+  if (!(atr > 0)) {
+    return { status: 'WAIT', msg: `Menghitung ATR(14) ${sym}...`, reason: 'ATR M1 belum valid.' };
+  }
 
-  const dir15 = lastEv15 ? lastEv15.dir : 0;
-  const dir5 = lastEv5 ? lastEv5.dir : 0;
-  const dir1 = lastEv1 ? lastEv1.dir : 0;
-  const biasDir = dir5 !== 0 ? dir5 : (dir1 !== 0 ? dir1 : dir15);
+  // r(s): 0 = bar berjalan, 1 = bar baru close
+  const g_n = m1.length;
+  const r = s => m1[g_n - 1 - s];
+  const c0 = r(0);
+  const c1 = r(1);
 
-  const recentM1 = m1.slice(-14);
-  const atrM1 = recentM1.reduce((acc, c) => acc + Math.max(isBtc ? 1 : 0.1, c.h - c.l), 0) / recentM1.length;
-  const buf = isBtc
-    ? Math.max(5, Math.min(40, atrM1 * 0.25))
-    : Math.max(0.45, Math.min(1.6, atrM1 * 0.25));
-
-  const m5Slice = (m5.length >= 20 ? m5 : m1).slice(-30);
-  const hiRange = Math.max(...m5Slice.map(c => c.h));
-  const loRange = Math.min(...m5Slice.map(c => c.l));
-  const eq = (hiRange + loRange) / 2;
-  const zonePos = livePx <= eq ? 'DISCOUNT' : 'PREMIUM';
-
-  const c1 = m1[m1.length - 2];
-  const c0 = m1[m1.length - 1];
-  const cisd = detectBotCisd(m1);
-
-  if (execMode === 'NOW' && window.__botLastSignalBarT === c0.t) {
+  if (execMode === 'NOW' && window.__botLastSignalBarT === c1.t) {
     return {
       status: 'WAIT',
-      msg: isEn ? `Waiting for new M1 candle (${sym})...` : `Menunggu candle M1 baru (${sym})...`,
+      msg: isEn ? `Waiting for next M1 bar close (${sym})...` : `Menunggu candle M1 baru close (${sym})...`,
       reason: isEn
-        ? `Anti-Spam: Max 1 signal per M1 candle. Waiting for the next M1 candle close.`
-        : `Anti-Spam: 1 sinyal maksimal per candle M1. Menunggu penutupan candle M1 berikutnya.`
+        ? `IsNewBar(): Signal already evaluated on closed M1 bar. Waiting for the next M1 bar close.`
+        : `IsNewBar(): Sinyal sudah dievaluasi pada bar M1 yang baru close. Menunggu close bar M1 berikutnya.`
     };
   }
 
-  const usedZones = window.__botUsedZoneKeys || (window.__botUsedZoneKeys = new Set());
-  const zoneKeyOf = (dir, z) => `${sym}_${dir}_${Math.round(z.bottom * 10)}_${Math.round(z.top * 10)}`;
-
-  const buildLevels = (dir, entry, rawSl) => {
-    const minRisk = isBtc ? Math.max(25, atrM1 * 0.8) : 1.5;
-    const maxRisk = isBtc ? Math.max(350, atrM1 * 3.5) : 7.0;
-    let sl = dir === 1 ? Math.min(rawSl, entry - minRisk) : Math.max(rawSl, entry + minRisk);
-    if (Math.abs(entry - sl) > maxRisk) sl = entry - dir * maxRisk;
-    const risk = Math.abs(entry - sl);
-    return {
-      sl: Number(sl.toFixed(2)),
-      tp1: Number((entry + dir * risk * rr).toFixed(2)),
-      tp2: null,
-      tp3: null,
-      risk: Number(risk.toFixed(2))
-    };
-  };
-
-  const obs15 = smc15.status === 'ok' ? (smc15.obs || []).map(z => ({ ...z, kind: z.dir === 1 ? 'Demand OB M15' : 'Supply OB M15', zType: 'OB', tf: 'M15' })) : [];
-  const fvgs15 = smc15.status === 'ok' ? (smc15.fvgs || []).map(z => ({ ...z, kind: 'FVG M15', zType: 'FVG', tf: 'M15' })) : [];
-  const obsAll = [
-    ...(smc5.status === 'ok' ? (smc5.obs || []).map(z => ({ ...z, kind: z.dir === 1 ? 'Demand OB M5' : 'Supply OB M5', zType: 'OB', tf: 'M5' })) : []),
-    ...(smc1.obs || []).map(z => ({ ...z, kind: z.dir === 1 ? 'Demand OB M1' : 'Supply OB M1', zType: 'OB', tf: 'M1' }))
-  ];
-  const fvgsAll = [
-    ...(smc5.status === 'ok' ? (smc5.fvgs || []).map(z => ({ ...z, kind: 'FVG M5', zType: 'FVG', tf: 'M5' })) : []),
-    ...(smc1.fvgs || []).map(z => ({ ...z, kind: 'FVG M1', zType: 'FVG', tf: 'M1' }))
-  ];
-  const allZones = [...obsAll, ...fvgsAll];
-  // Cek OB lawan (M15 + M5 + M1) agar tidak SELL di dalam Demand OB atau BUY di dalam Supply OB, tanpa memblokir FVG lebar
-  const leftOppObs = [...obs15, ...obsAll];
-  const insideOpposingZone = (dir, px) => {
-    const pad = buf * 0.15;
-    const maxW = isBtc ? Math.max(450, atrM1 * 4.5) : 10.0;
-    return leftOppObs.some(z => z.dir === -dir && Math.abs(z.top - z.bottom) <= maxW && px >= (z.bottom - pad) && px <= (z.top + pad));
-  };
-  const hasCleanRoom = (dir, entry, risk) => {
-    if (insideOpposingZone(dir, entry)) return false;
-    let minRoom = Infinity;
-    for (const o of obsAll) {
-      if (o.dir !== -dir || o.tf === 'M1') continue;
-      const d = dir === 1 ? (o.bottom - entry) : (entry - o.top);
-      if (d > 0 && d < minRoom) minRoom = d;
+  const rangeOf = (s) => {
+    let hi = -Infinity, lo = Infinity;
+    for (let k = s + 1; k <= s + EA.rangeN; k++) {
+      const rk = r(k);
+      if (!rk) continue;
+      if (rk.h > hi) hi = rk.h;
+      if (rk.l < lo) lo = rk.l;
     }
-    return minRoom >= risk * 0.65;
+    return { hi, lo };
   };
-  const overlaps = (a, b) => a && b && a.dir === b.dir && Math.max(a.bottom, b.bottom) <= Math.min(a.top, b.top) + buf * 0.5;
-  const sweeps = (smc1.liq && smc1.liq.sweeps) ? smc1.liq.sweeps : [];
 
-  if (execMode === 'NOW') {
-    const c1Range = Math.max(0.01, c1.h - c1.l);
-    if (c1Range > atrM1 * 2.2) {
-      return {
-        status: 'WAIT',
-        msg: isEn ? `Anti-FOMO (${sym}): M1 candle spike (${fmt(c1Range)}), waiting...` : `Anti-FOMO (${sym}): Candle M1 spike (${fmt(c1Range)}), menunggu tenang...`,
-        reason: isEn
-          ? `Anti-FOMO Filter: Last M1 candle spiked (> 2.2x M1 ATR). Bot holds entry until price stabilizes in S&D/FVG.`
-          : `Filter Anti-FOMO: Candle M1 terakhir spike (> 2.2x ATR M1). Bot menahan entry hingga harga tenang di area S&D/FVG.`
-      };
+  const breakoutAt = (bull, s) => {
+    if (s + EA.rangeN >= g_n) return false;
+    const { hi, lo } = rangeOf(s);
+    if (EA.maxRangeATR > 0 && (hi - lo) > atr * EA.maxRangeATR) return false;
+    const buf = atr * EA.bufferATR;
+    const rs = r(s);
+    return bull ? (rs.c > hi + buf) : (rs.c < lo - buf);
+  };
+
+  const sweepAt = (bull, s) => {
+    if (s + EA.rangeN >= g_n) return false;
+    const { hi, lo } = rangeOf(s);
+    const rs = r(s);
+    return bull ? (rs.l < lo) : (rs.h > hi);
+  };
+
+  const cisdAt = (bull, s) => {
+    if (s + 2 >= g_n) return false;
+    const rs = r(s), rs1 = r(s + 1);
+    if (bull && rs.c <= rs.o) return false;
+    if (!bull && rs.c >= rs.o) return false;
+    let j = s + 1, cnt = 0;
+    while (j < g_n && cnt < EA.cisdMaxSeries) {
+      const rj = r(j);
+      const opp = bull ? (rj.c < rj.o) : (rj.c > rj.o);
+      if (!opp) break;
+      cnt++;
+      j++;
     }
+    if (cnt < EA.cisdMinCandles) return false;
+    const level = r(j - 1).o;
+    const hit = bull ? (rs.c > level && rs1.c <= level) : (rs.c < level && rs1.c >= level);
+    return hit ? level : false;
+  };
 
-    const dirsToScan = biasDir !== 0 ? [biasDir, -biasDir] : [1, -1];
-    for (const dir of dirsToScan) {
-      const inZone = allZones.filter(z => {
-        if (z.dir !== dir) return false;
-        const pad = buf * 0.65;
-        const touched = livePx >= (z.bottom - pad) && livePx <= (z.top + pad);
-        const wickTouched = dir === 1 ? (c1.l <= z.top + pad && c1.c >= z.bottom - pad) : (c1.h >= z.bottom - pad && c1.c <= z.top + pad);
-        return touched || wickTouched;
-      });
-      if (!inZone.length) continue;
+  const anyBreakout = (bull, from, to) => {
+    for (let s = from; s <= to; s++) if (breakoutAt(bull, s)) return true;
+    return false;
+  };
+  const anySweep = (bull, from, to) => {
+    for (let s = from; s <= to; s++) if (sweepAt(bull, s)) return true;
+    return false;
+  };
+  const anyCISD = (bull, from, to) => {
+    for (let s = from; s <= to; s++) {
+      const lv = cisdAt(bull, s);
+      if (lv !== false) return lv;
+    }
+    return false;
+  };
 
-      const obZone = inZone.find(z => z.zType === 'OB') || inZone[0];
-      const fvgZone = inZone.find(z => z.zType === 'FVG');
-      const hasConfluence = obZone && fvgZone && overlaps(obZone, fvgZone);
-      const hasSweep = sweeps.some(sw => sw.dir === dir) || (dir === 1 ? (cisd.bull && c1.c > c1.o) : (cisd.bear && c1.c < c1.o));
-      const cisdOk = dir === 1 ? cisd.bull : cisd.bear;
-      const candleReact = dir === 1 ? (c0.c > c0.o || c1.c > c1.o) : (c0.c < c0.o || c1.c < c1.o);
+  const stratMode = ($('botStratMode') && $('botStratMode').value) || 'MODE_BREAKOUT_CISD';
+  let sig = 0;
+  let cisdLevel = null;
+  let triggerTag = '';
 
-      if (!candleReact && !cisdOk) continue;
-      // Arah berlawanan bias hanya diambil jika ada konfluensi kuat (OB+FVG atau Sweep+CISD)
-      if (biasDir !== 0 && dir !== biasDir && !hasConfluence && !(hasSweep && cisdOk)) continue;
-
-      const zk = zoneKeyOf(dir, obZone);
-      if (usedZones.has(zk)) continue;
-
-      const entry = livePx;
-      const rawSl = dir === 1 ? obZone.bottom - buf : obZone.top + buf;
-      const lv = buildLevels(dir, entry, rawSl);
-      if (!hasCleanRoom(dir, entry, lv.risk)) continue;
-
-      const sideWord = dir === 1 ? 'BUY' : 'SELL';
-      const areaWord = dir === 1 ? 'Demand' : 'Supply';
-      let scId, scEn, descId, descEn;
-      if (hasConfluence) {
-        scId = `Skenario 1: Konfluensi ${obZone.kind} + ${fvgZone.kind}`;
-        scEn = `Scenario 1: ${obZone.kind} + ${fvgZone.kind} Confluence`;
-        descId = `${sideWord} NOW (${scId}): Harga masuk zona ${areaWord} (${fmt(obZone.bottom)}–${fmt(obZone.top)}) berhimpitan FVG searah struktur ${dir5 !== 0 ? 'M5' : 'M1'}${cisdOk ? ' + konfirmasi CISD' : ''}. SL (${fmt(lv.sl)}), TP RR 1:${rr} (${fmt(lv.tp1)}).`;
-        descEn = `${sideWord} NOW (${scEn}): Price entered ${areaWord} zone (${fmt(obZone.bottom)}–${fmt(obZone.top)}) overlapping FVG aligned with ${dir5 !== 0 ? 'M5' : 'M1'} structure${cisdOk ? ' + CISD confirmation' : ''}. SL (${fmt(lv.sl)}), TP RR 1:${rr} (${fmt(lv.tp1)}).`;
-      } else if (hasSweep && cisdOk) {
-        scId = `Skenario 2: Liquidity Sweep + ${obZone.kind} + CISD`;
-        scEn = `Scenario 2: Liquidity Sweep + ${obZone.kind} + CISD`;
-        descId = `${sideWord} NOW (${scId}): Terjadi sweep likuiditas lalu pantulan dari ${obZone.kind} (${fmt(obZone.bottom)}–${fmt(obZone.top)}) terkonfirmasi ${dir === 1 ? '+CISD' : '-CISD'}. SL (${fmt(lv.sl)}), TP RR 1:${rr} (${fmt(lv.tp1)}).`;
-        descEn = `${sideWord} NOW (${scEn}): Liquidity sweep followed by bounce from ${obZone.kind} (${fmt(obZone.bottom)}–${fmt(obZone.top)}) confirmed by ${dir === 1 ? '+CISD' : '-CISD'}. SL (${fmt(lv.sl)}), TP RR 1:${rr} (${fmt(lv.tp1)}).`;
-      } else {
-        scId = `Skenario 3: Mitigasi ${obZone.kind} (${zonePos})`;
-        scEn = `Scenario 3: ${obZone.kind} Mitigation (${zonePos})`;
-        descId = `${sideWord} NOW (${scId}): Harga memitigasi area ${obZone.kind} (${fmt(obZone.bottom)}–${fmt(obZone.top)}) di zona ${zonePos} dengan penolakan candle searah. SL (${fmt(lv.sl)}), TP RR 1:${rr} (${fmt(lv.tp1)}).`;
-        descEn = `${sideWord} NOW (${scEn}): Price mitigated ${obZone.kind} (${fmt(obZone.bottom)}–${fmt(obZone.top)}) in ${zonePos} with directional candle rejection. SL (${fmt(lv.sl)}), TP RR 1:${rr} (${fmt(lv.tp1)}).`;
+  for (let i = 0; i < 2; i++) {
+    const bull = (i === 0);
+    let ok = false;
+    if (stratMode === 'MODE_BREAKOUT_CISD') {
+      const bo1 = breakoutAt(bull, 1);
+      const cK = anyCISD(bull, 1, EA.windowK);
+      const c1Hit = cisdAt(bull, 1);
+      const boK = anyBreakout(bull, 1, EA.windowK);
+      if (bo1 && cK !== false) { ok = true; cisdLevel = cK; triggerTag = 'Breakout + CISD'; }
+      else if (c1Hit !== false && boK) { ok = true; cisdLevel = c1Hit; triggerTag = 'CISD + Breakout'; }
+    } else if (stratMode === 'MODE_SWEEP_CISD') {
+      const c1Hit = cisdAt(bull, 1);
+      if (c1Hit !== false && anySweep(bull, 1, EA.windowK)) {
+        ok = true; cisdLevel = c1Hit; triggerTag = 'Sweep + CISD';
       }
-
-      return {
-        status: 'SIGNAL', signal: sideWord, mode: 'NOW', entry, ...lv,
-        zoneKey: zk, barT: c0.t,
-        setup: isEn ? scEn : scId,
-        zoneLabel: obZone.kind,
-        reason: isEn ? descEn : descId,
-        reasonId: descId,
-        reasonEn: descEn
-      };
+    } else if (stratMode === 'MODE_BREAKOUT_ONLY') {
+      if (breakoutAt(bull, 1)) { ok = true; triggerTag = 'Breakout M1'; }
+    } else if (stratMode === 'MODE_CISD_ONLY') {
+      const c1Hit = cisdAt(bull, 1);
+      if (c1Hit !== false) { ok = true; cisdLevel = c1Hit; triggerTag = 'CISD M1'; }
     }
+    if (ok) { sig = bull ? 1 : -1; break; }
+  }
 
-    // Skenario 4 (SMC Momentum CISD / BOS M1-M5): agar Bot aktif entry searah struktur SMC meski tidak pas di dalam kotak OB
-    for (const dir of dirsToScan) {
-      const cisdOk = dir === 1 ? cisd.bull : cisd.bear;
-      const structOk = dir === 1 ? (dir1 === 1 || dir5 === 1) : (dir1 === -1 || dir5 === -1);
-      const candleOk = dir === 1 ? (c1.c > c1.o || c0.c > c0.o) : (c1.c < c1.o || c0.c < c0.o);
-      if (!(cisdOk && candleOk) && !(structOk && candleOk && ((dir === 1 && c0.c >= c1.h) || (dir === -1 && c0.c <= c1.l)))) continue;
-      if (insideOpposingZone(dir, livePx)) continue;
-      const swingBars = m1.slice(-5);
-      const rawSl = dir === 1
-        ? Math.min(...swingBars.map(x => x.l)) - buf
-        : Math.max(...swingBars.map(x => x.h)) + buf;
-      const lv = buildLevels(dir, livePx, rawSl);
-      if (!hasCleanRoom(dir, livePx, lv.risk)) continue;
-      const sideWord = dir === 1 ? 'BUY' : 'SELL';
-      const scId = cisdOk ? 'Skenario 4: SMC CISD + Struktur M1/M5' : 'Skenario 4: SMC BOS/CHoCH Momentum';
-      const scEn = cisdOk ? 'Scenario 4: SMC CISD + M1/M5 Structure' : 'Scenario 4: SMC BOS/CHoCH Momentum';
-      const descId = `${sideWord} NOW (${scId}): Konfirmasi ${cisdOk ? (dir === 1 ? '+CISD' : '-CISD') : 'BOS/CHoCH'} searah struktur ${dir5 === dir ? 'M5' : 'M1'} di ${zonePos}. SL (${fmt(lv.sl)}), TP RR 1:${rr} (${fmt(lv.tp1)}).`;
-      const descEn = `${sideWord} NOW (${scEn}): Confirmed ${cisdOk ? (dir === 1 ? '+CISD' : '-CISD') : 'BOS/CHoCH'} aligned with ${dir5 === dir ? 'M5' : 'M1'} structure in ${zonePos}. SL (${fmt(lv.sl)}), TP RR 1:${rr} (${fmt(lv.tp1)}).`;
-      return {
-        status: 'SIGNAL', signal: sideWord, mode: 'NOW', entry: livePx, ...lv,
-        zoneKey: `${sym}_smc_${dir}_${Math.floor(c0.t / 180000)}`, barT: c0.t,
-        setup: isEn ? scEn : scId,
-        zoneLabel: cisdOk ? 'CISD M1' : 'SMC M1/M5',
-        reason: isEn ? descEn : descId,
-        reasonId: descId,
-        reasonEn: descEn
-      };
-    }
-
-    const nearDem = obsAll.filter(z => z.dir === 1).length + fvgsAll.filter(z => z.dir === 1).length;
-    const nearSup = obsAll.filter(z => z.dir === -1).length + fvgsAll.filter(z => z.dir === -1).length;
+  const rngNow = rangeOf(1);
+  if (sig === 0) {
     return {
       status: 'WAIT',
       msg: isEn
-        ? `SMC S&D + FVG (${sym}) · ${zonePos} · Dem:${nearDem} Sup:${nearSup}`
-        : `SMC S&D + FVG (${sym}) · ${zonePos} · Dem:${nearDem} Sup:${nearSup}`,
+        ? `Scanning ${stratMode.replace('MODE_', '')} (${sym}) · Range ${fmt(rngNow.lo)}–${fmt(rngNow.hi)}`
+        : `Memindai ${stratMode.replace('MODE_', '')} (${sym}) · Range ${fmt(rngNow.lo)}–${fmt(rngNow.hi)}`,
       reason: isEn
-        ? [
-            `SMC Supply/Demand & FVG Scenarios (${sym}):`,
-            `• Scenario 1 (OB + FVG Confluence): Entry when price reaches overlapping OB + FVG in ${biasDir === 1 ? 'Discount (Demand)' : biasDir === -1 ? 'Premium (Supply)' : 'S&D'}.`,
-            `• Scenario 2 (Liquidity Sweep + S&D + CISD): Wait for sweep + rejection in S&D/FVG with CISD confirmation.`,
-            `• Scenario 3 (Fresh FVG Mitigation): Wait for pullback into fresh M5/M1 FVG with clean room.`
-          ].join('\n')
-        : [
-            `Skenario SMC Supply/Demand & FVG (${sym}):`,
-            `• Skenario 1 (Konfluensi OB + FVG): Entry saat harga menyentuh area OB + FVG searah di ${biasDir === 1 ? 'Discount (Demand)' : biasDir === -1 ? 'Premium (Supply)' : 'area S&D'}.`,
-            `• Skenario 2 (Liquidity Sweep + S&D + CISD): Tunggu sweep likuiditas + pantulan di area S&D/FVG dengan konfirmasi CISD.`,
-            `• Skenario 3 (Mitigasi FVG Fresh): Tunggu pullback ke FVG M5/M1 yang masih fresh dengan ruang TP bersih.`
-          ].join('\n')
+        ? `Breakout + CISD EA (${sym}): Monitoring 20-bar M1 range (${fmt(rngNow.lo)}–${fmt(rngNow.hi)}), ATR(14)=${atr.toFixed(dec)}, Window K=${EA.windowK}, HTF M15 EMA(50) filter.`
+        : `EA Breakout + CISD (${sym}): Memantau range 20-bar M1 (${fmt(rngNow.lo)}–${fmt(rngNow.hi)}), ATR(14)=${atr.toFixed(dec)}, Jendela K=${EA.windowK}, filter EMA(50) M15.`
     };
   }
 
-  // MODE LIMIT ORDER (LIMIT) — SMC Supply/Demand & FVG
-  const limitDir = biasDir !== 0 ? biasDir : dir1;
-  if (limitDir === 0) {
+  // Validasi candle sinyal (c1) searah & displacement minimal 0.20 * ATR
+  const body = Math.abs(c1.c - c1.o);
+  if ((sig === 1 && c1.c <= c1.o) || (sig === -1 && c1.c >= c1.o) || (EA.minBodyATR > 0 && body < atr * EA.minBodyATR)) {
     return {
       status: 'WAIT',
-      msg: isEn ? 'Waiting for SMC M15/M5/M1 bias clarity...' : 'Menunggu kejelasan bias SMC M15/M5/M1...',
-      reason: isEn
-        ? 'Limit Order Mode: Market structure is still neutral/consolidating, no dominant BOS/CHoCH direction yet.'
-        : 'Mode Limit Order: Struktur masih netral/konsolidasi, belum ada arah BOS/CHoCH dominan.'
+      msg: `Sinyal ${sig === 1 ? 'BUY' : 'SELL'} ditahan: body candle < ${EA.minBodyATR}x ATR`,
+      reason: `Filter Displacement: Body candle M1 (${body.toFixed(dec)}) lebih kecil dari ${EA.minBodyATR}x ATR (${(atr * EA.minBodyATR).toFixed(dec)}).`
     };
   }
 
-  const candidates = allZones
-    .filter(z => z.dir === limitDir)
-    .map(z => {
-      const entry = limitDir === 1 ? z.top : z.bottom;
-      const dist = limitDir === 1 ? (livePx - entry) : (entry - livePx);
-      const hasFvgPair = z.zType === 'OB' && fvgsAll.some(f => overlaps(z, f));
-      return { z, entry, dist, hasFvgPair };
-    })
-    .filter(item => {
-      const minD = isBtc ? 10 : 0.5;
-      const maxD = isBtc ? Math.max(450, atrM1 * 6) : 12.0;
-      if (item.dist < minD || item.dist > maxD || usedZones.has(zoneKeyOf(limitDir, item.z))) return false;
-      const rawSlTest = limitDir === 1 ? item.z.bottom - buf : item.z.top + buf;
-      const lvTest = buildLevels(limitDir, item.entry, rawSlTest);
-      return hasCleanRoom(limitDir, item.entry, lvTest.risk);
-    })
-    .sort((a, b) => (b.hasFvgPair - a.hasFvgPair) || (a.dist - b.dist));
+  // Filter HTF M15 EMA(50)
+  if (EA.useHTF) {
+    const htf = calcBotEma(m15, EA.htfEMA);
+    if (htf && ((sig === 1 && htf.close <= htf.ema) || (sig === -1 && htf.close >= htf.ema))) {
+      return {
+        status: 'WAIT',
+        msg: `Filter HTF M15 EMA50 menolak ${sig === 1 ? 'BUY' : 'SELL'} (M15 ${htf.close > htf.ema ? 'Bullish' : 'Bearish'})`,
+        reason: `Filter Tren M15: Harga close M15 (${fmt(htf.close)}) berada di ${htf.close > htf.ema ? 'atas' : 'bawah'} EMA50 (${fmt(htf.ema)}), berlawanan dengan sinyal ${sig === 1 ? 'BUY' : 'SELL'}.`
+      };
+    }
+  }
 
-  if (!candidates.length) {
+  // Referensi Struktur SL (10 bar M1 terakhir + buffer 0.15x ATR)
+  const nb = Math.min(EA.slStructBars, g_n - 2);
+  let slRef = sig === 1 ? Infinity : -Infinity;
+  for (let k = 1; k <= nb; k++) {
+    const rk = r(k);
+    if (sig === 1) slRef = Math.min(slRef, rk.l);
+    else slRef = Math.max(slRef, rk.h);
+  }
+
+  const isLimit = execMode === 'LIMIT';
+  const entry = isLimit
+    ? Number((cisdLevel !== null ? cisdLevel : (c1.o + c1.c) / 2).toFixed(dec))
+    : livePx;
+
+  let slDist = sig === 1
+    ? entry - (slRef - atr * EA.slBufATR)
+    : (slRef + atr * EA.slBufATR) - entry;
+  const minDist = isBtc ? Math.max(15, atr * 0.5) : Math.max(0.5, atr * 0.5);
+  slDist = Math.max(slDist, minDist);
+
+  if (EA.maxSLATR > 0 && slDist > atr * EA.maxSLATR) {
     return {
       status: 'WAIT',
-      msg: `Scanning LIMIT ${sym} (${limitDir === 1 ? 'BUY' : 'SELL'} · ${zonePos})`,
-      reason: isEn
-        ? `Limit Order Mode ${sym} (${limitDir === 1 ? 'BUY LIMIT' : 'SELL LIMIT'}): No fresh ${limitDir === 1 ? 'Demand OB/FVG' : 'Supply OB/FVG'} zone near live price (${fmt(livePx)}).`
-        : `Mode Limit Order ${sym} (${limitDir === 1 ? 'BUY LIMIT' : 'SELL LIMIT'}): Belum ada zona ${limitDir === 1 ? 'Demand OB/FVG' : 'Supply OB/FVG'} fresh di sekitar harga live (${fmt(livePx)}).`
+      msg: `SL terlalu lebar (${slDist.toFixed(dec)} > ${EA.maxSLATR}x ATR), dilewati`,
+      reason: `Filter InpMaxSLATR: Jarak SL (${slDist.toFixed(dec)}) melebihi batas ${EA.maxSLATR}x ATR (${(atr * EA.maxSLATR).toFixed(dec)}).`
     };
   }
 
-  const best = candidates[0];
-  const entry = Number(best.entry.toFixed(2));
-  const rawSl = limitDir === 1 ? best.z.bottom - buf : best.z.top + buf;
-  const lv = buildLevels(limitDir, entry, rawSl);
-  const sideWord = limitDir === 1 ? 'BUY' : 'SELL';
-  const scId = best.hasFvgPair ? `Skenario 1: LIMIT OB + FVG Confluence` : `Skenario 3: LIMIT Retest ${best.z.kind}`;
-  const scEn = best.hasFvgPair ? `Scenario 1: LIMIT OB + FVG Confluence` : `Scenario 3: LIMIT Retest ${best.z.kind}`;
-  const descId = `${sideWord} LIMIT (${scId}) di ${best.z.kind} (${fmt(best.z.bottom)}–${fmt(best.z.top)}) searah struktur ${dir15 !== 0 ? 'M15/M5' : 'M1'}. SL struktural di luar zona (${fmt(lv.sl)}), TP RR 1:${rr} (${fmt(lv.tp1)}).`;
-  const descEn = `${sideWord} LIMIT (${scEn}) at ${best.z.kind} (${fmt(best.z.bottom)}–${fmt(best.z.top)}) aligned with ${dir15 !== 0 ? 'M15/M5' : 'M1'} structure. Structural SL outside zone (${fmt(lv.sl)}), TP RR 1:${rr} (${fmt(lv.tp1)}).`;
+  const sl = Number((entry - sig * slDist).toFixed(dec));
+  const tp1 = Number((entry + sig * slDist * rr).toFixed(dec));
+  const sideWord = sig === 1 ? 'BUY' : 'SELL';
+  const modeWord = isLimit ? 'LIMIT' : 'NOW';
+
+  const descId = `${sideWord} ${modeWord} (${triggerTag}): Breakout/Sweep range 20-bar (${fmt(rngNow.lo)}–${fmt(rngNow.hi)}) terkonfirmasi ${sig === 1 ? '+CISD' : '-CISD'} & EMA50 M15. SL Struktur (${fmt(sl)}), TP RR 1:${rr} (${fmt(tp1)}).`;
+  const descEn = `${sideWord} ${modeWord} (${triggerTag}): 20-bar range (${fmt(rngNow.lo)}–${fmt(rngNow.hi)}) confirmed by ${sig === 1 ? '+CISD' : '-CISD'} & M15 EMA50. Structural SL (${fmt(sl)}), TP RR 1:${rr} (${fmt(tp1)}).`;
+
   return {
     status: 'SIGNAL',
     signal: sideWord,
-    mode: 'LIMIT',
+    mode: modeWord,
     entry,
-    ...lv,
-    zoneKey: zoneKeyOf(limitDir, best.z),
-    setup: `${sideWord} LIMIT @ ${best.z.kind}`,
-    zoneLabel: best.z.kind,
+    sl,
+    tp1,
+    tp2: null,
+    tp3: null,
+    risk: Number(slDist.toFixed(dec)),
+    zoneKey: `${sym}_bocisd_${sig}_${c1.t}`,
+    barT: c1.t,
+    setup: `${triggerTag} (M1)`,
+    zoneLabel: triggerTag,
     reason: isEn ? descEn : descId,
     reasonId: descId,
     reasonEn: descEn
