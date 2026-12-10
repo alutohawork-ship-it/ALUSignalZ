@@ -653,48 +653,6 @@ function setAdminTab(t) {
           <div id="szActiveSignalsList" class="space-y-1.5 text-[10px]"></div>
         </div>
 
-        <!-- HISTORY HARIAN KHUSUS SIGNAL Z (PALING BAWAH TAB SIGNAL Z) -->
-        <div id="szHistoryPanel" class="bg-cardbg border border-panelborder rounded-xl p-3 shadow-lg shrink-0 space-y-2">
-          <div class="flex justify-between items-center border-b border-gray-800 pb-2">
-            <span class="text-[10px] font-extrabold text-white" data-i18n="szHistTitle">HISTORY SIGNAL Z</span>
-            <div class="flex items-center gap-1.5">
-              <span id="szRekapWinLoseBadge" class="text-[9px] font-mono text-emerald-400 bg-emerald-500/10 px-1.5 py-0.5 rounded">0W / 0L</span>
-              <select id="szHistPairFilter" onchange="renderSignalZHistory()" class="bg-darkbg border border-panelborder text-[9px] font-bold text-amber-300 px-1 py-0.5 rounded focus:outline-none max-w-[85px]">
-                <option value="ALL">All Pair</option>
-              </select>
-              <select id="szHistFilter" onchange="renderSignalZHistory()" class="bg-darkbg border border-panelborder text-[9px] font-bold text-white px-1 py-0.5 rounded focus:outline-none">
-                <option value="today" data-i18n="histToday"></option>
-                <option value="all" data-i18n="histAll"></option>
-              </select>
-              <button onclick="clearHistoryTab('signalz', $('szHistFilter') ? $('szHistFilter').value : 'today')" title="Hapus history Signal Z" class="text-[10px] text-gray-500 hover:text-red-400 px-1"><i class="fa-solid fa-trash"></i></button>
-            </div>
-          </div>
-
-          <div class="grid grid-cols-2 gap-1.5 text-center">
-            <div class="bg-darkbg/70 border border-emerald-500/30 rounded-lg p-1.5">
-              <p data-i18n="winLbl" class="text-[8px] font-bold text-emerald-400"></p>
-              <p id="szSumWin" class="text-[11px] font-extrabold text-emerald-400 font-mono">+0 pip</p>
-              <p id="szSumWinCount" class="text-[7px] text-gray-500 font-mono">0 trade</p>
-            </div>
-            <div class="bg-darkbg/70 border border-red-500/30 rounded-lg p-1.5">
-              <p data-i18n="loseLbl" class="text-[8px] font-bold text-red-400"></p>
-              <p id="szSumLose" class="text-[11px] font-extrabold text-red-400 font-mono">-0 pip</p>
-              <p id="szSumLoseCount" class="text-[7px] text-gray-500 font-mono">0 trade</p>
-            </div>
-            <div class="bg-darkbg/70 border border-panelborder rounded-lg p-1.5">
-              <p data-i18n="totalLbl" class="text-[8px] font-bold text-gray-400"></p>
-              <p id="szSumTotal" class="text-[11px] font-extrabold text-white font-mono">0 pip</p>
-              <p id="szSumOpen" class="text-[7px] text-gray-500 font-mono">0 berjalan</p>
-            </div>
-            <div class="bg-darkbg/70 border border-panelborder rounded-lg p-1.5">
-              <p data-i18n="ratioLbl" class="text-[8px] font-bold text-gray-400"></p>
-              <p id="szSumRatio" class="text-[11px] font-extrabold text-accentblue font-mono">0%</p>
-              <p id="szSumRatioSub" class="text-[7px] text-gray-500 font-mono">0W / 0L</p>
-            </div>
-          </div>
-
-          <div id="szHistoryList" class="overflow-y-auto max-h-[260px] text-[10px] space-y-1 pr-1"></div>
-        </div>
       </div>
 
       <!-- ═══════════════ KOLOM 3 (KANAN): REKAP & LIVE TRACKING ═══════════════ -->
@@ -830,6 +788,87 @@ function setAdminTab(t) {
       </div>
     </div>
   </main>
+
+  <div id="szBottomHistoryWrap" class="hidden max-w-[1700px] mx-auto w-full px-2 lg:px-4 mt-3">
+        <!-- HISTORY HARIAN KHUSUS SIGNAL Z (PALING BAWAH TAB SIGNAL Z) -->
+        <div id="szHistoryPanel" class="bg-cardbg border border-panelborder rounded-xl p-3 shadow-lg shrink-0 space-y-2">
+          <div class="flex justify-between items-center border-b border-gray-800 pb-2">
+            <span class="text-[10px] font-extrabold text-white" data-i18n="szHistTitle">HISTORY SIGNAL Z</span>
+            <div class="flex items-center gap-1.5">
+              <span id="szRekapWinLoseBadge" class="text-[9px] font-mono text-emerald-400 bg-emerald-500/10 px-1.5 py-0.5 rounded">0W / 0L</span>
+              <select id="szHistPairFilter" onchange="renderSignalZHistory()" class="bg-darkbg border border-panelborder text-[9px] font-bold text-amber-300 px-1 py-0.5 rounded focus:outline-none max-w-[85px]">
+                <option value="ALL">All Pair</option>
+              </select>
+              <select id="szHistFilter" onchange="renderSignalZHistory()" class="bg-darkbg border border-panelborder text-[9px] font-bold text-white px-1 py-0.5 rounded focus:outline-none">
+                <option value="today" data-i18n="histToday"></option>
+                <option value="all" data-i18n="histAll"></option>
+              </select>
+              <button onclick="clearHistoryTab('signalz', $('szHistFilter') ? $('szHistFilter').value : 'today')" title="Hapus history Signal Z" class="text-[10px] text-gray-500 hover:text-red-400 px-1"><i class="fa-solid fa-trash"></i></button>
+            </div>
+          </div>
+
+          <div class="grid grid-cols-2 gap-1.5 text-center">
+            <div class="bg-darkbg/70 border border-emerald-500/30 rounded-lg p-1.5">
+              <p data-i18n="winLbl" class="text-[8px] font-bold text-emerald-400"></p>
+              <p id="szSumWin" class="text-[11px] font-extrabold text-emerald-400 font-mono">+0 pip</p>
+              <p id="szSumWinCount" class="text-[7px] text-gray-500 font-mono">0 trade</p>
+            </div>
+            <div class="bg-darkbg/70 border border-red-500/30 rounded-lg p-1.5">
+              <p data-i18n="loseLbl" class="text-[8px] font-bold text-red-400"></p>
+              <p id="szSumLose" class="text-[11px] font-extrabold text-red-400 font-mono">-0 pip</p>
+              <p id="szSumLoseCount" class="text-[7px] text-gray-500 font-mono">0 trade</p>
+            </div>
+            <div class="bg-darkbg/70 border border-panelborder rounded-lg p-1.5">
+              <p data-i18n="totalLbl" class="text-[8px] font-bold text-gray-400"></p>
+              <p id="szSumTotal" class="text-[11px] font-extrabold text-white font-mono">0 pip</p>
+              <p id="szSumOpen" class="text-[7px] text-gray-500 font-mono">0 berjalan</p>
+            </div>
+            <div class="bg-darkbg/70 border border-panelborder rounded-lg p-1.5">
+              <p data-i18n="ratioLbl" class="text-[8px] font-bold text-gray-400"></p>
+              <p id="szSumRatio" class="text-[11px] font-extrabold text-accentblue font-mono">0%</p>
+              <p id="szSumRatioSub" class="text-[7px] text-gray-500 font-mono">0W / 0L</p>
+            </div>
+          </div>
+
+          <div id="szHistoryList" class="overflow-y-auto max-h-[260px] text-[10px] space-y-1 pr-1"></div>
+        </div>
+
+  </div>
+
+  <!-- MODAL DETAIL CARD + REASON SAAT KLIK HISTORY -->
+  <div id="szTradeDetailModal" class="hidden fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-3" onclick="if(event.target===this)this.classList.add('hidden')">
+    <div class="bg-cardbg border border-panelborder rounded-2xl max-w-md w-full p-4 space-y-3 shadow-2xl max-h-[85vh] overflow-y-auto">
+      <div class="flex items-center justify-between border-b border-panelborder pb-2">
+        <div class="flex items-center gap-2">
+          <span id="szDetPair" class="text-sm font-black text-white">XAUUSD</span>
+          <span id="szDetSig" class="px-2 py-0.5 rounded-full text-[10px] font-black bg-sky-500 text-white">BUY</span>
+          <span id="szDetStatus" class="text-[9px] font-mono font-bold px-2 py-0.5 rounded border border-panelborder text-gray-300">--</span>
+        </div>
+        <button type="button" onclick="$('szTradeDetailModal').classList.add('hidden')" class="text-gray-400 hover:text-white text-sm px-2 py-0.5">✕</button>
+      </div>
+      <div id="szDetSub" class="text-[10px] font-mono text-gray-400">--</div>
+      <div class="grid grid-cols-2 gap-2 text-[10px] font-mono">
+        <div class="bg-darkbg border border-panelborder rounded-lg p-2">
+          <p class="text-[8px] text-gray-500 font-bold">ENTRY</p>
+          <p id="szDetEntry" class="text-white font-bold">--</p>
+        </div>
+        <div class="bg-darkbg border border-panelborder rounded-lg p-2">
+          <p class="text-[8px] text-gray-500 font-bold">PNL</p>
+          <p id="szDetPnl" class="font-bold">--</p>
+        </div>
+      </div>
+      <div class="grid grid-cols-4 gap-1.5 text-center text-[9px] font-mono">
+        <div class="bg-darkbg border border-red-500/30 rounded-lg p-1.5"><p class="text-[7px] text-red-400 font-bold">SL</p><p id="szDetSl" class="text-red-400 font-bold">--</p></div>
+        <div class="bg-darkbg border border-emerald-500/30 rounded-lg p-1.5"><p class="text-[7px] text-emerald-400 font-bold">TP1</p><p id="szDetTp1" class="text-emerald-400 font-bold">--</p></div>
+        <div class="bg-darkbg border border-emerald-500/30 rounded-lg p-1.5"><p class="text-[7px] text-emerald-400 font-bold">TP2</p><p id="szDetTp2" class="text-emerald-400 font-bold">--</p></div>
+        <div class="bg-darkbg border border-sky-500/30 rounded-lg p-1.5"><p class="text-[7px] text-sky-400 font-bold">TP3</p><p id="szDetTp3" class="text-sky-400 font-bold">--</p></div>
+      </div>
+      <div class="bg-darkbg border border-panelborder rounded-lg p-2.5 text-[10px] text-gray-300 leading-relaxed space-y-1">
+        <p data-i18n="lblReason" class="font-bold text-gray-400 text-[9px]">ANALYSIS REASON:</p>
+        <div id="szDetReason" class="whitespace-pre-line text-gray-200">--</div>
+      </div>
+    </div>
+  </div>
 
   <footer class="mt-6 pb-4 text-center">
     <p class="text-[9px] text-gray-500 font-mono leading-relaxed px-4">
@@ -1971,9 +2010,33 @@ function viewTrade(id) {
   window.__szExplicitViewId = id;
   if (t.style && $('tradingStyleSelect')) $('tradingStyleSelect').value = t.style;
   pickMarket(t.key, id);
-  const card = $('activeCard');
-  if (card && !card.classList.contains('hidden')) {
-    try { card.scrollIntoView({ behavior: 'smooth', block: 'nearest' }); } catch (_) {}
+  const modal = $('szTradeDetailModal');
+  if (modal) {
+    const f = tradeFlow(t), s = statusOf(t);
+    setTxt('szDetPair', t.key || '--');
+    const sigEl = $('szDetSig');
+    if (sigEl) {
+      sigEl.textContent = t.signal || '--';
+      sigEl.className = 'px-2 py-0.5 rounded-full text-[10px] font-black text-white ' + (t.signal === 'BUY' ? 'bg-sky-500' : 'bg-red-500');
+    }
+    const stEl = $('szDetStatus');
+    if (stEl) {
+      stEl.textContent = s.text;
+      stEl.className = 'text-[9px] font-mono font-bold px-2 py-0.5 rounded border ' + PILL[s.color];
+    }
+    setTxt('szDetSub', `${optOf(t.style)} · ${t.mode === 'LIMIT' ? T('modeLimit') : T('modeMarket')} · ${new Date(t.createdAt || Date.now()).toLocaleString(lang === 'id' ? 'id-ID' : 'en-US')}`);
+    setTxt('szDetEntry', fmt(t.entry));
+    const pnlEl = $('szDetPnl');
+    if (pnlEl) {
+      pnlEl.textContent = f.main || fmtPips(f.pips);
+      pnlEl.className = 'font-bold ' + pipColor(f.pips);
+    }
+    setTxt('szDetSl', t.sl != null ? fmt(t.sl) : '--');
+    setTxt('szDetTp1', t.tp1 != null ? fmt(t.tp1) : '--');
+    setTxt('szDetTp2', t.tp2 != null ? fmt(t.tp2) : '--');
+    setTxt('szDetTp3', t.tp3 != null ? fmt(t.tp3) : '--');
+    setTxt('szDetReason', cleanReason(reasonFor(t)));
+    modal.classList.remove('hidden');
   }
 }
 
@@ -2733,9 +2796,12 @@ function renderSignalZActive() {
 }
 
 function renderSignalZHistory() {
-  const panel = $('szHistoryPanel'), filterEl = $('szHistFilter'), pairEl = $('szHistPairFilter'), box = $('szHistoryList');
+  const wrap = $('szBottomHistoryWrap'), panel = $('szHistoryPanel'), filterEl = $('szHistFilter'), pairEl = $('szHistPairFilter'), box = $('szHistoryList');
   if (!panel || !box) return;
-  const hide = market === 'VISION' || isBotView() || isChatBotView();
+  const sigCol = $('signalBtn');
+  const sigVisible = sigCol ? (sigCol.offsetParent !== null) : true;
+  const hide = market === 'VISION' || isBotView() || isChatBotView() || !sigVisible;
+  if (wrap) wrap.classList.toggle('hidden', hide);
   panel.classList.toggle('hidden', hide);
   if (hide) return;
   const filter = filterEl ? filterEl.value : 'today';
@@ -5848,8 +5914,17 @@ mountAluSignalZLogo('#aluHeaderLogo', { showText: false, width: 42 });
       }
     });
   }
+  function syncSzBottomVis() {
+    const wrap = $('szBottomHistoryWrap');
+    if (!wrap) return;
+    const sigCol = $('signalBtn');
+    const sigVisible = sigCol ? (sigCol.offsetParent !== null) : true;
+    const hide = (typeof market !== 'undefined' && market === 'VISION') || (typeof isBotView === 'function' && isBotView()) || (typeof isChatBotView === 'function' && isChatBotView()) || !sigVisible;
+    wrap.classList.toggle('hidden', hide);
+  }
   hideBottomMarqueeTicker();
-  setInterval(hideBottomMarqueeTicker, 900);
+  syncSzBottomVis();
+  setInterval(() => { hideBottomMarqueeTicker(); syncSzBottomVis(); }, 700);
   if (document.body) {
     window.__aluLangObs.observe(document.body, { childList: true, subtree: true });
   }
