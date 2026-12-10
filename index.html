@@ -8,7 +8,7 @@
 <title>Alu Signal Z</title>
 <script>
 function showErr(t){var b=document.getElementById('errBox');if(!b){b=document.createElement('div');b.id='errBox';b.style.cssText='position:fixed;top:0;left:0;right:0;z-index:99999;background:#7f1d1d;color:#fff;font:11px monospace;padding:8px;white-space:pre-wrap;word-break:break-all;max-height:40vh;overflow:auto';(document.body||document.documentElement).appendChild(b);}b.textContent+=(b.textContent?'\n':'')+t;}
-window.addEventListener('error',function(e){showErr('JS ERROR: '+e.message+(e.lineno?' (baris '+e.lineno+')':''));});
+window.addEventListener('error',function(e){if(e&&e.message&&/ResizeObserver loop/i.test(e.message))return;showErr('JS ERROR: '+e.message+(e.lineno?' (baris '+e.lineno+')':''));});
 window.addEventListener('unhandledrejection',function(e){showErr('PROMISE ERROR: '+(e.reason&&e.reason.message?e.reason.message:e.reason));});
 </script>
 <script src="https://cdn.tailwindcss.com"></script>
@@ -1129,7 +1129,11 @@ window.__aluTranslateText = function (text, targetLang) {
   for (const [idStr, enStr] of [...pairs, ...extraPairs]) {
     const src = toEn ? idStr : enStr;
     const dst = toEn ? enStr : idStr;
-    if (out.includes(src)) {
+    if (!src || !out.includes(src)) continue;
+    if (/^[a-z]{1,6}$/i.test(src)) {
+      const esc = src.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      out = out.replace(new RegExp('\\b' + esc + '\\b', 'g'), dst);
+    } else {
       out = out.split(src).join(dst);
     }
   }
@@ -1209,6 +1213,33 @@ function weightedPips(t, mark) {
   return sum;
 }
 const pnlPips = (t, mark) => (BOT_RECAP_SPLIT && t.src === 'bot' && TP_KEYS.every(k => t[k] != null) ? weightedPips(t, mark) : null);
+function updateBotHalfwayTrail(t, p, hi, lo) {
+  if (!t || t.src !== 'bot' || t.status !== 'RUNNING') return false;
+  const tpTarget = t.tp1 ?? t.tp2 ?? t.tp3;
+  if (!Number.isFinite(tpTarget) || !Number.isFinite(t.entry) || !Number.isFinite(t.sl)) return false;
+  const tpDist = Math.abs(tpTarget - t.entry);
+  if (!(tpDist > 0)) return false;
+  const fav = t.dir > 0 ? Math.max(p - t.entry, (hi ?? p) - t.entry) : Math.max(t.entry - p, t.entry - (lo ?? p));
+  if (fav < tpDist * 0.5) return false;
+  const slDist = Math.abs(t.entry - t.sl);
+  const rr = Number(t.rr) || (slDist > 0 ? tpDist / slDist : 2);
+  const pip = t.pip || (MARKETS[t.key] && MARKETS[t.key].pip) || (t.key === 'BTCUSD' ? 1 : 0.1);
+  let lockPips;
+  if (t.key === 'BTCUSD') {
+    lockPips = rr <= 1.2 ? 30 : rr <= 1.75 ? 60 : rr <= 2.5 ? 90 : 150;
+  } else {
+    lockPips = rr <= 1.2 ? 10 : rr <= 1.75 ? 20 : rr <= 2.5 ? 30 : 50;
+  }
+  const maxSafeDist = Math.max(pip, Math.min(tpDist * 0.48, fav - pip * 2));
+  const lockDist = Math.min(lockPips * pip, maxSafeDist);
+  const dec = (MARKETS[t.key] && Number.isInteger(MARKETS[t.key].dec)) ? MARKETS[t.key].dec : (t.key === 'BTCUSD' ? 2 : 2);
+  const cand = Number((t.entry + t.dir * lockDist).toFixed(dec));
+  if (t.trailSL == null || (t.dir > 0 ? cand > t.trailSL : cand < t.trailSL)) {
+    t.trailSL = cand;
+    return true;
+  }
+  return false;
+}
 function updateTrail(t, p) {
   const rows = seriesRows(t.key, '1m');
   if (!rows || rows.length < 8) return;
@@ -2412,7 +2443,7 @@ function resLabel(t) {
   if (t.stopByUser && t.result === 'BE') return t.maxTp ? `TP${t.maxTp} · STOP BOT` : 'STOP BOT';
   if (t.result === 'SL') return 'SL';
   if (t.result === 'TP') return `TP${t.maxTp} MAX`;
-  if (t.result === 'BE') return t.maxTp ? `TP${t.maxTp} → ${t.trailSL != null ? 'TRAIL' : 'BE'}` : 'BE';
+  if (t.result === 'BE') return t.maxTp ? `TP${t.maxTp} → ${t.trailSL != null ? 'TRAIL' : 'BE'}` : (t.trailSL != null ? 'TRAIL' : 'BE');
   return '';
 }
 function statusOf(t) {
@@ -2526,14 +2557,18 @@ function evalTrade(t, p, lo = p, hi = p, now = Date.now()) {
     return true;
   }
 
-  if (t.src === 'bot' && t.hits.tp2 && !t.hits.tp3) updateTrail(t, p);
+  if (t.src === 'bot') {
+    if (updateBotHalfwayTrail(t, p, hi, lo)) changed = true;
+    if (t.hits.tp2 && !t.hits.tp3) updateTrail(t, p);
+  }
   const stop = t.trailSL != null ? t.trailSL : (hitKeys(t).length ? t.entry : t.sl);
-  // Saat sudah kena TP1, BE hanya dieksekusi jika harga LIVE (p) benar-benar kembali menyentuh entry/trail
-  const stopLost = hitKeys(t).length
+  const stopActive = hitKeys(t).length > 0 || t.trailSL != null;
+  // Saat sudah kena TP1 atau trailing SL aktif, BE/TRAIL dieksekusi jika harga LIVE (p) menyentuh stop
+  const stopLost = stopActive
     ? (!hitNow && (d > 0 ? p <= stop : p >= stop))
     : lost(stop);
   if (stopLost) {
-    closeTrade(t, hitKeys(t).length ? 'BE' : 'SL', stop);
+    closeTrade(t, stopActive ? 'BE' : 'SL', stop);
     return true;
   }
 
@@ -5112,12 +5147,8 @@ function runPureSmcBotScan(sym, livePx, execMode, rr) {
     };
   };
 
-  const hasCleanRoom = (dir, entry, risk) => {
-    const oppWall = (smc1.obs || []).find(o => o.dir === -dir && (dir === 1 ? o.bottom > entry : o.top < entry));
-    const room = oppWall ? (dir === 1 ? oppWall.bottom - entry : entry - oppWall.top) : Infinity;
-    return room >= risk * 1.15;
-  };
-
+  const obs15 = smc15.status === 'ok' ? (smc15.obs || []).map(z => ({ ...z, kind: z.dir === 1 ? 'Demand OB M15' : 'Supply OB M15', zType: 'OB', tf: 'M15' })) : [];
+  const fvgs15 = smc15.status === 'ok' ? (smc15.fvgs || []).map(z => ({ ...z, kind: 'FVG M15', zType: 'FVG', tf: 'M15' })) : [];
   const obsAll = [
     ...(smc5.status === 'ok' ? (smc5.obs || []).map(z => ({ ...z, kind: z.dir === 1 ? 'Demand OB M5' : 'Supply OB M5', zType: 'OB', tf: 'M5' })) : []),
     ...(smc1.obs || []).map(z => ({ ...z, kind: z.dir === 1 ? 'Demand OB M1' : 'Supply OB M1', zType: 'OB', tf: 'M1' }))
@@ -5127,6 +5158,22 @@ function runPureSmcBotScan(sym, livePx, execMode, rr) {
     ...(smc1.fvgs || []).map(z => ({ ...z, kind: 'FVG M1', zType: 'FVG', tf: 'M1' }))
   ];
   const allZones = [...obsAll, ...fvgsAll];
+  // Cek struktur kiri lengkap (M15 + M5 + M1) agar tidak SELL di dalam area Demand atau BUY di dalam area Supply
+  const leftStructZones = [...obs15, ...fvgs15, ...obsAll, ...fvgsAll];
+  const insideOpposingZone = (dir, px) => {
+    const pad = buf * 0.45;
+    return leftStructZones.some(z => z.dir === -dir && px >= (z.bottom - pad) && px <= (z.top + pad));
+  };
+  const hasCleanRoom = (dir, entry, risk) => {
+    if (insideOpposingZone(dir, entry)) return false;
+    let minRoom = Infinity;
+    for (const o of leftStructZones) {
+      if (o.dir !== -dir) continue;
+      const d = dir === 1 ? (o.bottom - entry) : (entry - o.top);
+      if (d > 0 && d < minRoom) minRoom = d;
+    }
+    return minRoom >= risk * 1.15;
+  };
   const overlaps = (a, b) => a && b && a.dir === b.dir && Math.max(a.bottom, b.bottom) <= Math.min(a.top, b.top) + buf * 0.5;
   const sweeps = (smc1.liq && smc1.liq.sweeps) ? smc1.liq.sweeps : [];
 
@@ -5247,7 +5294,10 @@ function runPureSmcBotScan(sym, livePx, execMode, rr) {
     .filter(item => {
       const minD = isBtc ? 10 : 0.5;
       const maxD = isBtc ? Math.max(450, atrM1 * 6) : 12.0;
-      return item.dist >= minD && item.dist <= maxD && !usedZones.has(zoneKeyOf(limitDir, item.z));
+      if (item.dist < minD || item.dist > maxD || usedZones.has(zoneKeyOf(limitDir, item.z))) return false;
+      const rawSlTest = limitDir === 1 ? item.z.bottom - buf : item.z.top + buf;
+      const lvTest = buildLevels(limitDir, item.entry, rawSlTest);
+      return hasCleanRoom(limitDir, item.entry, lvTest.risk);
     })
     .sort((a, b) => (b.hasFvgPair - a.hasFvgPair) || (a.dist - b.dist));
 
@@ -5330,7 +5380,7 @@ async function runBotCycle() {
     const isLimit = scan.mode === 'LIMIT';
     const trade = {
       id: 'bot_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
-      src: 'bot',
+      src: 'bot', rr: rr,
       no: nextNo(), key: sym, style: 'Scalping', signal: scan.signal,
       dir: scan.signal === 'BUY' ? 1 : -1,
       mode: isLimit ? 'LIMIT' : 'MARKET',
@@ -5673,7 +5723,132 @@ window.addEventListener('load', async () => {
     setTimeout(() => { if (typeof refreshCard === 'function') refreshCard(); }, 0);
   }
 
-  function playSteps(steps) {
+  function validateSignalAgainstLivePrice(data) {
+    const sig = data && data.signal;
+    if (!sig || (sig.signal !== 'BUY' && sig.signal !== 'SELL')) return { checkStep: '', revised: false };
+    const sym = String(sig.symbol || sig.pair || data.symbol || (typeof market !== 'undefined' ? market : 'XAUUSD')).toUpperCase();
+    if (sym === 'VISION') return { checkStep: '', revised: false };
+    const liveObj = (typeof prices !== 'undefined' && prices && prices[sym]) ? prices[sym] : null;
+    const liveNow = liveObj && Number.isFinite(Number(liveObj.price)) && Number(liveObj.price) > 0 ? Number(liveObj.price) : null;
+    const oldEntry = Number(sig.entry);
+    const oldSl = Number(sig.sl);
+    const dir = sig.signal === 'BUY' ? 1 : -1;
+    const risk = Math.abs(oldEntry - oldSl);
+    const isEn = (typeof lang === 'string' && lang === 'en');
+    const dec = (typeof MARKETS !== 'undefined' && MARKETS[sym] && Number.isInteger(MARKETS[sym].dec))
+      ? MARKETS[sym].dec
+      : (Number.isInteger(sig.dec) ? sig.dec : 2);
+    const fmt = v => Number(Number(v).toFixed(dec));
+    const fmtS = v => Number(v).toFixed(dec);
+
+    if (!liveNow || !(risk > 0) || !Number.isFinite(oldEntry) || !Number.isFinite(oldSl)) {
+      return {
+        checkStep: isEn
+          ? 'Live Price Check: Using last reference price — setup remains valid.'
+          : 'Validasi Harga Live: Menggunakan harga referensi terakhir — setup tetap valid.',
+        revised: false
+      };
+    }
+
+    const isLimit = (sig.orderType === 'LIMIT' || sig.mode === 'LIMIT');
+    const driftTowardSL = dir === 1 ? (oldEntry - liveNow) : (liveNow - oldEntry);
+    const driftTowardTP = -driftTowardSL;
+    let revised = false;
+    let checkStep = '';
+
+    if (!isLimit) {
+      // MARKET: cek apakah harga live sudah masuk tengah range Entry-SL, tembus SL, atau lari jauh ke TP
+      if (driftTowardSL >= risk) {
+        const newEntry = fmt(liveNow);
+        const newSl = fmt(newEntry - dir * risk);
+        const newTp1 = fmt(newEntry + dir * risk * 1.2);
+        const newTp2 = fmt(newEntry + dir * risk * 2.0);
+        const newTp3 = fmt(newEntry + dir * risk * 3.0);
+        sig.entry = newEntry; sig.sl = newSl; sig.tp1 = newTp1; sig.tp2 = newTp2; sig.tp3 = newTp3;
+        revised = true;
+        checkStep = isEn
+          ? `Live Price Check (${fmtS(liveNow)}): Price passed initial SL (${fmtS(oldSl)}) during analysis. Revised to running price: ${sig.signal} MARKET @ ${fmtS(newEntry)} | SL ${fmtS(newSl)} | TP1 ${fmtS(newTp1)}.`
+          : `Validasi Harga Live (${fmtS(liveNow)}): Harga sudah melewati SL awal (${fmtS(oldSl)}) saat analisa berjalan. Revisi sesuai harga running: ${sig.signal} MARKET @ ${fmtS(newEntry)} | SL ${fmtS(newSl)} | TP1 ${fmtS(newTp1)}.`;
+      } else if (driftTowardSL >= risk * 0.25) {
+        const remRisk = Math.abs(liveNow - oldSl);
+        const newEntry = fmt(liveNow);
+        const newSl = remRisk >= risk * 0.65 ? fmt(oldSl) : fmt(newEntry - dir * risk);
+        const actualRisk = Math.abs(newEntry - newSl);
+        const newTp1 = fmt(newEntry + dir * actualRisk * 1.2);
+        const newTp2 = fmt(newEntry + dir * actualRisk * 2.0);
+        const newTp3 = fmt(newEntry + dir * actualRisk * 3.0);
+        sig.entry = newEntry; sig.sl = newSl; sig.tp1 = newTp1; sig.tp2 = newTp2; sig.tp3 = newTp3;
+        revised = true;
+        checkStep = isEn
+          ? `Live Price Check (${fmtS(liveNow)}): Running price is already mid-range between Entry–SL (${fmtS(oldEntry)}–${fmtS(oldSl)}). Auto-revised → ${sig.signal} MARKET @ ${fmtS(newEntry)} | SL ${fmtS(newSl)} | TP1 ${fmtS(newTp1)} to preserve healthy R:R.`
+          : `Validasi Harga Live (${fmtS(liveNow)}): Harga running sudah berada di tengah range Entry–SL (${fmtS(oldEntry)}–${fmtS(oldSl)}). Revisi otomatis → ${sig.signal} MARKET @ ${fmtS(newEntry)} | SL ${fmtS(newSl)} | TP1 ${fmtS(newTp1)} agar R:R tetap sehat.`;
+      } else if (driftTowardTP >= risk * 0.5) {
+        // Harga sudah lari jauh searah TP -> ubah ke LIMIT pullback di entry awal agar tidak kejar harga
+        sig.orderType = 'LIMIT'; sig.mode = 'LIMIT'; sig.fill = 'LIMIT'; sig.status = 'PENDING'; sig.state = 'LIMIT_PLACED';
+        revised = true;
+        checkStep = isEn
+          ? `Live Price Check (${fmtS(liveNow)}): Price already moved ${((driftTowardTP / risk) * 100).toFixed(0)}% toward TP. Revised to ${sig.signal} LIMIT @ ${fmtS(oldEntry)} | SL ${fmtS(oldSl)} to avoid chasing.`
+          : `Validasi Harga Live (${fmtS(liveNow)}): Harga sudah bergerak ${((driftTowardTP / risk) * 100).toFixed(0)}% menuju TP. Revisi ke ${sig.signal} LIMIT @ ${fmtS(oldEntry)} | SL ${fmtS(oldSl)} agar tidak mengejar harga.`;
+      } else {
+        if (Math.abs(liveNow - oldEntry) > 0) {
+          sig.entry = fmt(liveNow);
+        }
+        checkStep = isEn
+          ? `Live Price Check (${fmtS(liveNow)}): Price is still in ideal entry zone — ${sig.signal} MARKET setup is valid.`
+          : `Validasi Harga Live (${fmtS(liveNow)}): Harga masih di area entry ideal — setup ${sig.signal} MARKET layak diambil.`;
+      }
+    } else {
+      // LIMIT: cek apakah harga live sudah menyentuh area LIMIT atau tembus SL
+      const touchedEntry = dir === 1 ? (liveNow <= oldEntry && liveNow > oldSl) : (liveNow >= oldEntry && liveNow < oldSl);
+      const passedSl = dir === 1 ? (liveNow <= oldSl) : (liveNow >= oldSl);
+      if (passedSl) {
+        const newEntry = fmt(liveNow);
+        const newSl = fmt(newEntry - dir * risk);
+        const newTp1 = fmt(newEntry + dir * risk * 1.2);
+        const newTp2 = fmt(newEntry + dir * risk * 2.0);
+        const newTp3 = fmt(newEntry + dir * risk * 3.0);
+        sig.orderType = 'MARKET'; sig.mode = 'MARKET'; sig.fill = 'NOW'; sig.status = 'RUNNING'; sig.state = 'CONFIRMED';
+        sig.entry = newEntry; sig.sl = newSl; sig.tp1 = newTp1; sig.tp2 = newTp2; sig.tp3 = newTp3;
+        revised = true;
+        checkStep = isEn
+          ? `Live Price Check (${fmtS(liveNow)}): Price already crossed LIMIT & SL (${fmtS(oldSl)}). Re-anchored to ${sig.signal} MARKET @ ${fmtS(newEntry)} | SL ${fmtS(newSl)} | TP1 ${fmtS(newTp1)}.`
+          : `Validasi Harga Live (${fmtS(liveNow)}): Harga sudah melewati area LIMIT & SL (${fmtS(oldSl)}). Revisi mengikuti harga running: ${sig.signal} MARKET @ ${fmtS(newEntry)} | SL ${fmtS(newSl)} | TP1 ${fmtS(newTp1)}.`;
+      } else if (touchedEntry) {
+        const remRisk = Math.abs(liveNow - oldSl);
+        const newEntry = fmt(liveNow);
+        const newSl = remRisk >= risk * 0.6 ? fmt(oldSl) : fmt(newEntry - dir * risk);
+        const actualRisk = Math.abs(newEntry - newSl);
+        const newTp1 = fmt(newEntry + dir * actualRisk * 1.2);
+        const newTp2 = fmt(newEntry + dir * actualRisk * 2.0);
+        const newTp3 = fmt(newEntry + dir * actualRisk * 3.0);
+        sig.orderType = 'MARKET'; sig.mode = 'MARKET'; sig.fill = 'NOW'; sig.status = 'RUNNING'; sig.state = 'CONFIRMED';
+        sig.entry = newEntry; sig.sl = newSl; sig.tp1 = newTp1; sig.tp2 = newTp2; sig.tp3 = newTp3;
+        revised = true;
+        checkStep = isEn
+          ? `Live Price Check (${fmtS(liveNow)}): Price already entered LIMIT zone (${fmtS(oldEntry)}). Revised to ${sig.signal} MARKET @ ${fmtS(newEntry)} | SL ${fmtS(newSl)} | TP1 ${fmtS(newTp1)}.`
+          : `Validasi Harga Live (${fmtS(liveNow)}): Harga sudah masuk area LIMIT (${fmtS(oldEntry)}). Revisi menjadi ${sig.signal} MARKET @ ${fmtS(newEntry)} | SL ${fmtS(newSl)} | TP1 ${fmtS(newTp1)}.`;
+      } else {
+        checkStep = isEn
+          ? `Live Price Check (${fmtS(liveNow)}): Price has not reached LIMIT (${fmtS(oldEntry)}) — LIMIT setup remains valid.`
+          : `Validasi Harga Live (${fmtS(liveNow)}): Harga belum menyentuh area LIMIT (${fmtS(oldEntry)}) — setup LIMIT tetap valid.`;
+      }
+    }
+
+    if (revised) {
+      const otTxt = sig.orderType === 'LIMIT' ? 'LIMIT' : 'MARKET';
+      const noteId = `[Revisi Live @ ${fmtS(liveNow)}]: Eksekusi disesuaikan ke ${sig.signal} ${otTxt} @ ${fmtS(sig.entry)} | SL ${fmtS(sig.sl)} | TP1 ${fmtS(sig.tp1)}.`;
+      const noteEn = `[Live Revision @ ${fmtS(liveNow)}]: Adjusted to ${sig.signal} ${otTxt} @ ${fmtS(sig.entry)} | SL ${fmtS(sig.sl)} | TP1 ${fmtS(sig.tp1)}.`;
+      sig.reason = ((sig.reason || '') + ' ' + noteId).trim();
+      sig.reasonEn = ((sig.reasonEn || sig.reason || '') + ' ' + noteEn).trim();
+      if (sig.reasons && typeof sig.reasons === 'object') {
+        sig.reasons.id = sig.reason;
+        sig.reasons.en = sig.reasonEn;
+      }
+    }
+    return { checkStep, revised };
+  }
+
+  function playSteps(steps, onBeforeConclusion) {
     return new Promise(resolve => {
       if (cancelTyping) { cancelTyping(); cancelTyping = null; }
       hideOldHourglass();
@@ -5690,32 +5865,44 @@ window.addEventListener('load', async () => {
       let alive = true;
       cancelTyping = () => { alive = false; window.__aluThinkingPlaying = false; resolve(); };
       let cur = '', idx = 0;
+      const queue = [...steps];
+      let checkedBeforeConcl = false;
 
       function nextStep() {
         if (!alive) return;
-        if (idx >= steps.length) {
+        // Tepat sebelum langkah Kesimpulan terakhir, lakukan validasi harga live saat ini
+        if (!checkedBeforeConcl && typeof onBeforeConclusion === 'function' && idx === queue.length - 1) {
+          checkedBeforeConcl = true;
+          const extra = onBeforeConclusion(queue[idx]);
+          if (extra && Array.isArray(extra.insertSteps) && extra.insertSteps.length) {
+            if (extra.replaceLast != null) queue[queue.length - 1] = extra.replaceLast;
+            queue.splice(idx, 0, ...extra.insertSteps);
+          }
+        }
+        if (idx >= queue.length) {
           setTimeout(() => {
             if (!alive) return;
             window.__aluThinkingPlaying = false;
             card.classList.add('hidden');
             setTimeout(() => { if (typeof refreshCard === 'function') refreshCard(); }, 0);
             resolve();
-          }, 550);
+          }, 240);
           return;
         }
-        const line = window.__aluTranslateText(cleanVisionText(steps[idx]), lang) + '\n\n';
+        const line = window.__aluTranslateText(cleanVisionText(queue[idx]), lang) + '\n\n';
         textEl.dataset.rawText = (textEl.dataset.rawText || '') + line;
         let c = 0;
         function typeChar() {
           if (!alive) return;
           if (c < line.length) {
-            cur += line[c++];
+            cur += line.slice(c, c + 4);
+            c += 4;
             textEl.innerHTML = escH(cur) + '<span class="ai-cursor"></span>';
             textEl.scrollTop = textEl.scrollHeight;
-            setTimeout(typeChar, 10);
+            setTimeout(typeChar, 8);
           } else {
             idx++;
-            setTimeout(nextStep, 180);
+            setTimeout(nextStep, 65);
           }
         }
         typeChar();
@@ -5783,10 +5970,34 @@ window.addEventListener('load', async () => {
         return response;
       }
       const steps = getStepsFromResponse(data);
+      let revisedByLive = false;
       if (steps.length > 0) {
-        await playSteps(steps);
+        await playSteps(steps, lastStep => {
+          const check = validateSignalAgainstLivePrice(data);
+          revisedByLive = !!check.revised;
+          const s = data && data.signal;
+          const isEn = (typeof lang === 'string' && lang === 'en');
+          const dec = (s && typeof MARKETS !== 'undefined' && MARKETS[String(s.symbol || s.pair || '').toUpperCase()]?.dec) ?? (s && s.dec) ?? 2;
+          const fmtS = v => Number(v).toFixed(dec);
+          const updatedConcl = (revisedByLive && s)
+            ? (isEn
+                ? `Conclusion (Live Validated): ${s.signal} ${s.orderType || 'MARKET'} @ ${fmtS(s.entry)} | SL ${fmtS(s.sl)} | TP1 ${fmtS(s.tp1)} | TP2 ${fmtS(s.tp2)} | TP3 ${fmtS(s.tp3)}.`
+                : `Kesimpulan (Tervalidasi Live): ${s.signal} ${s.orderType || 'MARKET'} @ ${fmtS(s.entry)} | SL ${fmtS(s.sl)} | TP1 ${fmtS(s.tp1)} | TP2 ${fmtS(s.tp2)} | TP3 ${fmtS(s.tp3)}.`)
+            : lastStep;
+          return {
+            insertSteps: check.checkStep ? [check.checkStep] : [],
+            replaceLast: updatedConcl
+          };
+        });
       } else {
         hideThinking();
+      }
+      if (revisedByLive) {
+        return new Response(JSON.stringify(data), {
+          status: response.status,
+          statusText: response.statusText,
+          headers: response.headers
+        });
       }
     } catch (_) {
       hideThinking();
