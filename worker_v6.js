@@ -7164,11 +7164,14 @@ function guardManualAI_v255(raw, ctx, style, smcMap) {
   const ps = (typeof __m !== 'undefined' && __m['lib/framework-manual.js'] && __m['lib/framework-manual.js'].pairSpec)
     ? __m['lib/framework-manual.js'].pairSpec(ctx.symbol, price, ctx.pip, style)
     : null;
-  const minSL = Math.max(ps ? ps.slMin : atrVal * 0.8, atrVal * 0.6, ctx.pip * 8);
-  const maxReasonableSL = style === 'Swing' ? atrVal * 6.0 : style === 'Intraday' ? atrVal * 4.5 : atrVal * 3.5;
+  // Scalping M5: gunakan invalidasi Swing/FVG M5 terdekat tanpa floor 28 pip atau pelebaran volatilitas sesi
+  const minSL = style === 'Scalping'
+    ? Math.max(atrVal * 0.45, ctx.pip * 6)
+    : Math.max(ps ? ps.slMin : atrVal * 0.8, atrVal * 0.6, ctx.pip * 8);
+  const maxReasonableSL = style === 'Swing' ? atrVal * 6.0 : style === 'Intraday' ? atrVal * 4.5 : atrVal * 2.8;
   if (entrySnapped) {
     if (snappedZone) {
-      const buf = style === 'Scalping' ? atrVal * 0.2 : atrVal * 0.35;
+      const buf = style === 'Scalping' ? atrVal * 0.15 : atrVal * 0.35;
       const zSl = dir === 1 ? (snappedZone.lo - buf) : (snappedZone.hi + buf);
       const zDist = Math.max(minSL, Math.min(maxReasonableSL, Math.abs(entry - zSl)));
       sl = f(entry - dir * zDist);
@@ -7506,13 +7509,18 @@ ATURAN MUTLAK:
         orderType = 'LIMIT';
         entry = edgePx;
       }
-      const slBuf = (style === 'Scalping' ? atrRef * 0.2 : atrRef * 0.35) * (isHighVol ? 1.25 : 1.0);
+      // Scalping M5 pakai invalidasi M5 (FVG/OB/Swing terdekat) dengan buffer tipis; Intraday/Swing tetap pakai volatilitas sesi
+      const slBuf = style === 'Scalping'
+        ? (atrRef * 0.15)
+        : (atrRef * 0.35 * (isHighVol ? 1.25 : 1.0));
       const rawSl = dir === 1 ? (pickedZone.lo - slBuf) : (pickedZone.hi + slBuf);
       const dSl = Math.abs(entry - rawSl);
       const psDet = (typeof __m !== 'undefined' && __m['lib/framework-manual.js'] && __m['lib/framework-manual.js'].pairSpec)
         ? __m['lib/framework-manual.js'].pairSpec(ctx.symbol, ctx.price, ctx.pip, style)
         : null;
-      const minD = Math.max(psDet ? psDet.slMin : atrRef * 0.8, atrRef * 0.6, ctx.pip * 8);
+      const minD = style === 'Scalping'
+        ? Math.max(atrRef * 0.45, ctx.pip * 6)
+        : Math.max(psDet ? psDet.slMin : atrRef * 0.8, atrRef * 0.6, ctx.pip * 8);
       const finalD = Math.max(minD, dSl);
       sl = f(entry - dir * finalD);
     } else {
