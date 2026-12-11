@@ -7125,12 +7125,12 @@ function outerInvalidationEdge(smcMap, style, dir, entry, atrVal, maxDist) {
   const upd = (px, lbl) => {
     if (!Number.isFinite(px)) return;
     if (dir === 1) {
-      if (px < entry - atrVal * 0.15 && (entry - px) <= maxDist) {
-        if (!Number.isFinite(outer) || px < outer) { outer = px; label = lbl; }
+      if (px < entry - atrVal * 0.25 && (entry - px) <= maxDist) {
+        if (!Number.isFinite(outer) || px > outer) { outer = px; label = lbl; }
       }
     } else {
-      if (px > entry + atrVal * 0.15 && (px - entry) <= maxDist) {
-        if (!Number.isFinite(outer) || px > outer) { outer = px; label = lbl; }
+      if (px > entry + atrVal * 0.25 && (px - entry) <= maxDist) {
+        if (!Number.isFinite(outer) || px < outer) { outer = px; label = lbl; }
       }
     }
   };
@@ -7229,11 +7229,7 @@ function guardManualAI_v255(raw, ctx, style, smcMap) {
   if (entrySnapped) {
     if (snappedZone) {
       let zEdge = dir === 1 ? snappedZone.lo : snappedZone.hi;
-      invLabel = 'Zona POI';
-      if (Number.isFinite(nearSwing) && (dir === 1 ? nearSwing < zEdge : nearSwing > zEdge)) {
-        zEdge = nearSwing;
-        invLabel = invInfo.label || invLabel;
-      }
+      invLabel = 'Garis Akhir Zona POI';
       invPoint = zEdge;
       const bufPx = calcPctBuf(zEdge);
       const zSl = dir === 1 ? (zEdge - bufPx) : (zEdge + bufPx);
@@ -7630,14 +7626,8 @@ ATURAN MUTLAK:
         orderType = 'LIMIT';
         entry = edgePx;
       }
-      const maxSwD = style === 'Swing' ? atrRef * 4.0 : style === 'Intraday' ? atrRef * 3.0 : atrRef * 2.2;
-      const nearInfo = outerInvalidationEdge(smcMap, style, dir, entry, atrRef, maxSwD);
       let invEdge = dir === 1 ? pickedZone.lo : pickedZone.hi;
       invLabelUsed = pickedKind;
-      if (Number.isFinite(nearInfo.edge) && (dir === 1 ? nearInfo.edge < invEdge : nearInfo.edge > invEdge)) {
-        invEdge = nearInfo.edge;
-        invLabelUsed = nearInfo.label || pickedKind;
-      }
       invEdgeUsed = f(invEdge);
       const baseDist = Math.abs(entry - invEdge);
       const slBuf = Math.max(baseDist * 0.15, ctx.pip * 3);
