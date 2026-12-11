@@ -3997,6 +3997,7 @@
               <div style="display:flex;align-items:center;justify-content:space-between;padding:6px 8px;border-radius:8px;border:1px solid ${mi.active ? '#a855f7' : '#1e293b'};background:#090d16;font-size:10.5px;">
                 <span style="color:${mi.active ? '#e9d5ff' : '#cbd5e1'};font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:145px;">${mi.name}</span>
                 <div style="display:flex;gap:4px;">
+                  <button type="button" data-cfg-custom="${mi.id}" title="Setting" style="padding:3px 6px;border-radius:6px;border:1px solid #334155;background:#0f172a;color:#38bdf8;font-size:10px;font-weight:700;cursor:pointer;">⚙</button>
                   <button type="button" data-toggle-my="${mi.id}" style="padding:3px 7px;border-radius:6px;border:none;background:${mi.active ? '#10b981' : '#1e293b'};color:${mi.active ? '#052e16' : '#38bdf8'};font-size:10px;font-weight:800;cursor:pointer;">${mi.active ? 'ON' : '+'}</button>
                   <button type="button" data-del-my="${mi.id}" style="padding:3px 6px;border-radius:6px;border:none;background:#450a0a;color:#fca5a5;font-size:10px;font-weight:700;cursor:pointer;">✕</button>
                 </div>
@@ -4023,7 +4024,7 @@
               <div style="display:flex;align-items:center;justify-content:space-between;padding:5px 8px;border-radius:8px;background:${ci.isVip ? '#231c0d' : '#1e1b2e'};border:1px solid ${ci.isVip ? 'rgba(251,191,36,0.4)' : 'rgba(168,85,247,0.35)'};font-size:10.5px;">
                 <span style="color:${ci.isVip ? '#fde68a' : '#e9d5ff'};font-weight:700;font-family:monospace;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:135px;">${ci.isVip ? '👑' : '✨'} ${ci.name}</span>
                 <div style="display:flex;gap:4px;">
-                  ${ci.isVip ? `<button type="button" data-cfg-vip="${ci.id}" style="padding:3px 7px;border-radius:6px;border:none;background:#0f172a;color:#38bdf8;font-size:10px;font-weight:700;cursor:pointer;">⚙</button>` : ''}
+                  ${ci.isVip ? `<button type="button" data-cfg-vip="${ci.id}" style="padding:3px 7px;border-radius:6px;border:none;background:#0f172a;color:#38bdf8;font-size:10px;font-weight:700;cursor:pointer;">⚙</button>` : `<button type="button" data-cfg-custom="${ci.id}" style="padding:3px 7px;border-radius:6px;border:none;background:#0f172a;color:#38bdf8;font-size:10px;font-weight:700;cursor:pointer;">⚙</button>`}
                   <button type="button" data-rem-custom="${ci.id}" data-is-vip="${ci.isVip ? '1' : '0'}" style="padding:3px 7px;border-radius:6px;border:none;background:#450a0a;color:#fca5a5;font-size:10px;font-weight:700;cursor:pointer;">✕</button>
                 </div>
               </div>
@@ -4045,6 +4046,13 @@
           const vid = btn.dataset.cfgVip;
           closeAllPopovers();
           if (typeof window.__aluOpenVipSettingsModal === 'function') window.__aluOpenVipSettingsModal(vid);
+        };
+      });
+      pop.querySelectorAll('[data-cfg-custom]').forEach(btn => {
+        btn.onclick = () => {
+          const cid = btn.dataset.cfgCustom;
+          closeAllPopovers();
+          if (typeof window.__aluOpenCustomIndSettingsModal === 'function') window.__aluOpenCustomIndSettingsModal(cid);
         };
       });
       pop.querySelectorAll('[data-add-vip]').forEach(btn => {
