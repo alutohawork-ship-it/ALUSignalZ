@@ -7073,6 +7073,8 @@ function analyzeTfMap(rows, label, price, f, candleLimit = 6) {
     retracementIDM,
     grabs: recentGrabs.slice(-2),
     sweeps: recentSweeps.slice(-2),
+    pivotLows: p1L.slice(-8).map(x => f(x.p)),
+    pivotHighs: p1H.slice(-8).map(x => f(x.p)),
     close: f(last.c),
     atr: f(atr14),
     marketRegime: (() => {
@@ -7106,6 +7108,36 @@ function findOpposingSmcZone(smcMap, dir, px, atrVal) {
   return null;
 }
 
+function outerInvalidationEdge(smcMap, style, dir, entry, atrVal, maxDist) {
+  if (!smcMap || !Number.isFinite(entry) || !(atrVal > 0)) return NaN;
+  const tfs = style === 'Swing' ? ['H1', 'M30'] : style === 'Intraday' ? ['M15', 'M5'] : ['M5'];
+  let outer = NaN;
+  const upd = (px) => {
+    if (!Number.isFinite(px)) return;
+    if (dir === 1) {
+      if (px < entry - atrVal * 0.15 && (entry - px) <= maxDist) {
+        outer = Number.isFinite(outer) ? Math.min(outer, px) : px;
+      }
+    } else {
+      if (px > entry + atrVal * 0.15 && (px - entry) <= maxDist) {
+        outer = Number.isFinite(outer) ? Math.max(outer, px) : px;
+      }
+    }
+  };
+  for (const tf of tfs) {
+    const m = smcMap[tf];
+    if (!m) continue;
+    const pivots = dir === 1 ? (m.pivotLows || []) : (m.pivotHighs || []);
+    pivots.forEach(upd);
+    const obs = dir === 1
+      ? [...(m.swingDemandOB || []), ...(m.internalDemandOB || [])]
+      : [...(m.swingSupplyOB || []), ...(m.internalSupplyOB || [])];
+    obs.forEach(z => { if (z) upd(dir === 1 ? z.lo : z.hi); });
+    const fvgs = dir === 1 ? (m.bullFVG || []) : (m.bearFVG || []);
+    fvgs.forEach(z => { if (z) upd(dir === 1 ? z.lo : z.hi); });
+  }
+  return outer;
+}
 function guardManualAI_v255(raw, ctx, style, smcMap) {
   if (!raw || typeof raw !== 'object') return null;
   const sig = String(raw.signal || raw.direction || '').toUpperCase().trim();
@@ -7168,12 +7200,19 @@ function guardManualAI_v255(raw, ctx, style, smcMap) {
   const minSL = style === 'Scalping'
     ? Math.max(atrVal * 0.45, ctx.pip * 6)
     : Math.max(ps ? ps.slMin : atrVal * 0.8, atrVal * 0.6, ctx.pip * 8);
-  const maxReasonableSL = style === 'Swing' ? atrVal * 6.0 : style === 'Intraday' ? atrVal * 4.5 : atrVal * 2.8;
+  const maxReasonableSL = style === 'Swing' ? atrVal * 6.0 : style === 'Intraday' ? atrVal * 5.0 : atrVal * 4.0;
+  const nearSwing = outerInvalidationEdge(smcMap, style, dir, entry, atrVal, maxReasonableSL);
+  const swBuf = style === 'Scalping' ? atrVal * 0.15 : atrVal * 0.35;
+
   if (entrySnapped) {
     if (snappedZone) {
-      const buf = style === 'Scalping' ? atrVal * 0.15 : atrVal * 0.35;
-      const zSl = dir === 1 ? (snappedZone.lo - buf) : (snappedZone.hi + buf);
+      let zEdge = dir === 1 ? snappedZone.lo : snappedZone.hi;
+      if (Number.isFinite(nearSwing)) zEdge = dir === 1 ? Math.min(zEdge, nearSwing) : Math.max(zEdge, nearSwing);
+      const zSl = dir === 1 ? (zEdge - swBuf) : (zEdge + swBuf);
       const zDist = Math.max(minSL, Math.min(maxReasonableSL, Math.abs(entry - zSl)));
+      sl = f(entry - dir * zDist);
+    } else if (Number.isFinite(nearSwing)) {
+      const zDist = Math.max(minSL, Math.min(maxReasonableSL, Math.abs(entry - nearSwing) + swBuf));
       sl = f(entry - dir * zDist);
     } else {
       sl = f(entry - dir * Math.max(minSL, atrVal * 1.4));
@@ -7182,10 +7221,20 @@ function guardManualAI_v255(raw, ctx, style, smcMap) {
   const validSide = Number.isFinite(sl) && (dir === 1 ? sl < entry : sl > entry);
   let dist = validSide ? Math.abs(entry - sl) : 0;
   if (!validSide || dist < minSL || dist > maxReasonableSL * 1.6) {
-    const defDist = Math.max(minSL, Math.min(maxReasonableSL, atrVal * 1.4));
+    const defDist = Number.isFinite(nearSwing)
+      ? Math.max(minSL, Math.min(maxReasonableSL, Math.abs(entry - nearSwing) + swBuf))
+      : Math.max(minSL, Math.min(maxReasonableSL, atrVal * 1.4));
     sl = f(entry - dir * defDist);
     dist = Math.abs(entry - sl);
   } else {
+    // Pastikan SL tidak berada di dalam swing terdekat
+    if (Number.isFinite(nearSwing) && (dir === 1 ? sl >= nearSwing : sl <= nearSwing)) {
+      const pushed = dir === 1 ? (nearSwing - swBuf) : (nearSwing + swBuf);
+      if (Math.abs(entry - pushed) <= maxReasonableSL) {
+        sl = f(pushed);
+        dist = Math.abs(entry - sl);
+      }
+    }
     sl = f(sl);
   }
 
@@ -7513,7 +7562,11 @@ ATURAN MUTLAK:
       const slBuf = style === 'Scalping'
         ? (atrRef * 0.15)
         : (atrRef * 0.35 * (isHighVol ? 1.25 : 1.0));
-      const rawSl = dir === 1 ? (pickedZone.lo - slBuf) : (pickedZone.hi + slBuf);
+      const maxSwD = style === 'Swing' ? atrRef * 6.0 : style === 'Intraday' ? atrRef * 5.0 : atrRef * 4.0;
+      const nearSw = outerInvalidationEdge(smcMap, style, dir, entry, atrRef, maxSwD);
+      let invEdge = dir === 1 ? pickedZone.lo : pickedZone.hi;
+      if (Number.isFinite(nearSw)) invEdge = dir === 1 ? Math.min(invEdge, nearSw) : Math.max(invEdge, nearSw);
+      const rawSl = dir === 1 ? (invEdge - slBuf) : (invEdge + slBuf);
       const dSl = Math.abs(entry - rawSl);
       const psDet = (typeof __m !== 'undefined' && __m['lib/framework-manual.js'] && __m['lib/framework-manual.js'].pairSpec)
         ? __m['lib/framework-manual.js'].pairSpec(ctx.symbol, ctx.price, ctx.pip, style)
