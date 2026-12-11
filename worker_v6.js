@@ -7172,7 +7172,7 @@ function guardManualAI_v255(raw, ctx, style, smcMap) {
     orderType = 'MARKET';
   }
   // Batas jarak LIMIT per gaya agar tidak memasang LIMIT ratusan pip jauhnya
-  const maxLimitDist = style === 'Swing' ? atrVal * 8.0 : style === 'Intraday' ? atrVal * 5.0 : atrVal * 3.5;
+  const maxLimitDist = style === 'Swing' ? Math.min(atrVal * 4.0, ctx.pip * 220) : style === 'Intraday' ? Math.min(atrVal * 2.5, ctx.pip * 120) : Math.min(atrVal * 1.8, ctx.pip * 65);
   let entrySnapped = false;
   let snappedZone = null;
   if (orderType === 'LIMIT' && Math.abs(entry - price) > maxLimitDist && smcMap) {
@@ -7521,15 +7521,34 @@ ATURAN MUTLAK:
 
   const buildDeterministicTvSmc = () => {
     const scoreTf = (m, w) => !m ? 0 : ((m.swingTrend === 'BULLISH' ? 2 : m.swingTrend === 'BEARISH' ? -2 : 0) + (m.internalTrend === 'BULLISH' ? 1 : m.internalTrend === 'BEARISH' ? -1 : 0)) * w;
-    const biasScore = scoreTf(smcMap.D1, 3) + scoreTf(smcMap.H4, 2.5) + scoreTf(smcMap.H1, 2) + scoreTf(smcMap.M30, 1.5) + scoreTf(smcMap.M15, 1);
-    const refMap = style === 'Swing' ? (smcMap.H1 || smcMap.M30 || smcMap.H4) : style === 'Intraday' ? (smcMap.M15 || smcMap.M5 || smcMap.H1) : (smcMap.M15 || smcMap.M5 || smcMap.M30);
-    const isDiscount = refMap && String(refMap.priceZone || '').startsWith('DISCOUNT');
-    const isPremium = refMap && String(refMap.priceZone || '').startsWith('PREMIUM');
-    let dir = biasScore > 0 ? 1 : biasScore < 0 ? -1 : (isDiscount ? 1 : isPremium ? -1 : 1);
-    if (biasScore === 0 && refMap && refMap.lastInternalEvent && refMap.lastInternalEvent.includes('BEAR')) dir = -1;
+    const m5Map = smcMap.M5 || smcMap.M15;
+    const m5Weight = style === 'Scalping' ? 2.5 : style === 'Intraday' ? 1.0 : 0.5;
+    const biasScore = style === 'Scalping'
+      ? (scoreTf(smcMap.H1, 1.5) + scoreTf(smcMap.M30, 1.5) + scoreTf(smcMap.M15, 2.0) + scoreTf(smcMap.M5, m5Weight))
+      : (scoreTf(smcMap.D1, 3) + scoreTf(smcMap.H4, 2.5) + scoreTf(smcMap.H1, 2) + scoreTf(smcMap.M30, 1.5) + scoreTf(smcMap.M15, 1) + scoreTf(smcMap.M5, m5Weight));
+    const refMap = style === 'Swing' ? (smcMap.H1 || smcMap.M30 || smcMap.H4) : style === 'Intraday' ? (smcMap.M15 || smcMap.M5 || smcMap.H1) : (smcMap.M5 || smcMap.M15 || smcMap.M30);
+    const isDiscount = refMap && (String(refMap.priceZone || '').startsWith('DISCOUNT') || (refMap.fibonacci && refMap.fibonacci.inBullOTE));
+    const isPremium = refMap && (String(refMap.priceZone || '').startsWith('PREMIUM') || (refMap.fibonacci && refMap.fibonacci.inBearOTE));
+    const inBullOTE = !!(refMap && refMap.fibonacci && refMap.fibonacci.inBullOTE);
+    const inBearOTE = !!(refMap && refMap.fibonacci && refMap.fibonacci.inBearOTE);
+
+    // Cek kontinuitas M5 yang sedang berjalan (trending aktif / CISD / BOS-CHoCH M5)
+    const m5Reg = m5Map ? String(m5Map.marketRegime || '') : '';
+    const m5Ev = m5Map ? String(m5Map.lastInternalEvent || '') : '';
+    const m5RunningDir = m5Reg === 'TRENDING_UP' ? 1
+      : m5Reg === 'TRENDING_DOWN' ? -1
+      : (m5Map && m5Map.cisd && m5Map.cisd.plus && !(m5Map.cisd && m5Map.cisd.minus)) ? 1
+      : (m5Map && m5Map.cisd && m5Map.cisd.minus && !(m5Map.cisd && m5Map.cisd.plus)) ? -1
+      : m5Ev.includes('BULL') ? 1
+      : m5Ev.includes('BEAR') ? -1 : 0;
+
+    let dir = biasScore > 0 ? 1 : biasScore < 0 ? -1 : (m5RunningDir || (isDiscount ? 1 : isPremium ? -1 : 1));
+    if (style === 'Scalping' && m5RunningDir !== 0 && (m5Reg.startsWith('TRENDING_') || (m5Map && m5Map.internalTrend === (m5RunningDir === 1 ? 'BULLISH' : 'BEARISH')))) {
+      dir = m5RunningDir;
+    }
 
     const refineTfs = style === 'Swing' ? ['H1', 'M30', 'H4'] : style === 'Intraday' ? ['M15', 'M5', 'M30'] : ['M5', 'M15'];
-    const maxZoneDist = style === 'Swing' ? atrRef * 8.0 : style === 'Intraday' ? atrRef * 5.0 : atrRef * 3.5;
+    const maxZoneDist = style === 'Swing' ? Math.min(atrRef * 4.0, ctx.pip * 220) : style === 'Intraday' ? Math.min(atrRef * 2.5, ctx.pip * 120) : Math.min(atrRef * 1.8, ctx.pip * 65);
     const findBestZoneForDir = (dSide) => {
       const sortByD = (arr) => [...arr]
         .filter(z => z && Number.isFinite(z.lo) && Number.isFinite(z.hi))
@@ -7603,7 +7622,8 @@ ATURAN MUTLAK:
       const edgePx = f(dir === 1 ? pickedZone.hi : pickedZone.lo);
       const edgeDist = Math.abs(edgePx - ctx.price);
       const canLimitPullback = dir === 1 ? (edgePx < ctx.price) : (edgePx > ctx.price);
-      if ((insideOrNear && !badExtreme) || !canLimitPullback || edgeDist > maxZoneDist) {
+      const m5MomentumLive = style === 'Scalping' && m5RunningDir === dir && (m5Reg.startsWith('TRENDING_') || (inBullOTE && dir === 1) || (inBearOTE && dir === -1));
+      if ((insideOrNear && !badExtreme) || !canLimitPullback || edgeDist > maxZoneDist || (m5MomentumLive && edgeDist > atrRef * 0.6)) {
         orderType = 'MARKET';
         entry = f(ctx.price);
       } else {
@@ -7642,9 +7662,10 @@ ATURAN MUTLAK:
     const sigStr = dir === 1 ? 'BUY' : 'SELL';
     const d1Bias = smcMap.D1 ? smcMap.D1.swingTrend : 'NETRAL';
     const isCounter = (dir === 1 && d1Bias === 'BEARISH') || (dir === -1 && d1Bias === 'BULLISH');
+    const inOteDir = (dir === 1 && inBullOTE) || (dir === -1 && inBearOTE);
     const scenarioDesc = orderType === 'MARKET'
-      ? (hasSweepOrCisd ? 'Liquidity Sweep + CISD Execution' : (isCounter ? 'Counter-Trend Rebound Terkonfirmasi' : 'Pro-Trend Structure Execution'))
-      : (isCounter ? 'Counter-Trend Rebound ke POI' : (behindIdm ? 'Pullback Sweep IDM → Continuation' : 'Pro-Trend Pullback Continuation'));
+      ? (hasSweepOrCisd ? 'Liquidity Sweep + CISD Execution' : inOteDir ? 'Fibonacci OTE + Zona POI Bounce' : (m5RunningDir === dir ? 'M5 Kontinuitas Harga Berjalan' : (isCounter ? 'Counter-Trend Rebound Terkonfirmasi' : 'Pro-Trend Structure Execution')))
+      : (inOteDir ? 'Pullback Fibonacci OTE (0.618–0.786)' : (isCounter ? 'Counter-Trend Rebound ke POI' : (behindIdm ? 'Pullback Sweep IDM → Continuation' : 'Pro-Trend Pullback Continuation')));
     const invDesc = Number.isFinite(invEdgeUsed)
       ? `Invalidasi ${invLabelUsed} @ ${invEdgeUsed} + buffer 15% (${f(bufUsedPx)} / ${Number((bufUsedPx / ctx.pip).toFixed(1))} pip) → SL ${sl}`
       : (dir === 1 ? `Close ${pickedTf} tembus di bawah ${sl}` : `Close ${pickedTf} tembus di atas ${sl}`);
