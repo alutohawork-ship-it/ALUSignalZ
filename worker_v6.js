@@ -6874,6 +6874,13 @@ function analyzeTfMap(rows, label, price, f, candleLimit = 6) {
   const span = rngHi - rngLo;
   const posPct = span > 0 ? Math.round(((price - rngLo) / span) * 100) : 50;
   const priceZone = posPct >= 55 ? 'PREMIUM' : posPct <= 45 ? 'DISCOUNT' : 'EQUILIBRIUM';
+  const fibo = span > 0 ? {
+    eq50: f((rngLo + rngHi) / 2),
+    bullOTE: [f(rngHi - span * 0.786), f(rngHi - span * 0.618)],
+    bearOTE: [f(rngLo + span * 0.618), f(rngLo + span * 0.786)],
+    inBullOTE: posPct >= 18 && posPct <= 40,
+    inBearOTE: posPct >= 60 && posPct <= 82,
+  } : null;
 
   // ── 3. MSNR A/V Shapes (15M+ only, close-based pivot 5,5) ──
   const msnrA = [], msnrV = [];
@@ -7054,6 +7061,8 @@ function analyzeTfMap(rows, label, price, f, candleLimit = 6) {
     lastInternalEvent: fmtEv(intl.lastEvent),
     strongWeakRange: [f(rngLo), f(rngHi)],
     priceZone: `${priceZone} (${posPct}%)`,
+    posPct,
+    fibonacci: fibo,
     swingDemandOB: sw.freshBullOB,
     swingSupplyOB: sw.freshBearOB,
     internalDemandOB: intl.freshBullOB,
@@ -7157,6 +7166,11 @@ function guardManualAI_v255(raw, ctx, style, smcMap) {
   if (orderType === 'MARKET') entry = price;
   let flippedByOpp = 0;
 
+  // Jika LIMIT dipasang sangat dekat (<= 0.35 ATR) atau harga sedang di dalam zona OTE/OB/FVG searah + CISD, eksekusi MARKET
+  if (orderType === 'LIMIT' && Math.abs(entry - price) <= atrVal * 0.35) {
+    entry = price;
+    orderType = 'MARKET';
+  }
   // Batas jarak LIMIT per gaya agar tidak memasang LIMIT ratusan pip jauhnya
   const maxLimitDist = style === 'Swing' ? atrVal * 8.0 : style === 'Intraday' ? atrVal * 5.0 : atrVal * 3.5;
   let entrySnapped = false;
@@ -7354,8 +7368,16 @@ ${STYLE_GUIDE}
 
 ATURAN MUTLAK:
 1. Analisa WAJIB menggunakan data nyata pada "smc_map" + key levels (swingTrend, internalTrend, BOS/CHoCH/MSS, priceZone PREMIUM/DISCOUNT/EQUILIBRIUM, swing/internal OB, MSNR FVG, msnrA/msnrV, cisd +CISD/-CISD, bsl/ssl, eqh/eql, retracementIDM, grabs $$$ [Turtle Soup], sweeps $, pdh/pdl, pivot_levels [S1/S2/S3/Pivot/R1/R2/R3], tdo_1100_wib, marketRegime [TRENDING_UP/TRENDING_DOWN/CHOPPY_SIDEWAYS], dan deretan candles OHLC terbaru yang diperbanyak pada TF utama). Gunakan pivot_levels (S1-S3, P, R1-R3) dan PDH/PDL sebagai area konfluensi key level S/R dan target TP bila cocok.
-2. Prioritaskan BUY saat harga berada di DISCOUNT (<50% range) di sekitar Demand OB / Bullish FVG dengan konfirmasi internal CHoCH/BOS Bullish; prioritaskan SELL saat harga di PREMIUM (>50% range) di sekitar Supply OB / Bearish FVG dengan konfirmasi internal CHoCH/BOS Bearish.
-3. WAJIB selalu memberikan sinyal "BUY" atau "SELL" (DILARANG mengembalikan STANDBY/NONE). Jika harga sedang berada/memantul di zona OB/FVG/CISD/Sweep dengan konfirmasi TF eksekusi, pilih orderType "MARKET" (entry = live_price). Jika harga belum menyentuh OB/FVG terbaik, pilih orderType "LIMIT" tepat di tepi zona OB/FVG terdekat.
+2. ZONA DISKON/PREMIUM & FIBONACCI OTE (WAJIB DIPAKAI):
+   - Gunakan field "priceZone", "posPct", dan "fibonacci" (eq50 = 50%, bullOTE = 0.618–0.786 dari High→Low, bearOTE = 0.618–0.786 dari Low→High) pada smc_map.
+   - Prioritaskan BUY saat harga berada di area DISCOUNT (<50% range) atau masuk zona Fibonacci bullOTE (inBullOTE: true) di sekitar Demand OB / Bullish FVG; prioritaskan SELL saat harga di area PREMIUM (>50% range) atau masuk zona Fibonacci bearOTE (inBearOTE: true) di sekitar Supply OB / Bearish FVG.
+3. SKENARIO HARGA BERJALAN (MARKET) vs PULLBACK (LIMIT):
+   - WAJIB selalu memberikan sinyal "BUY" atau "SELL" (DILARANG mengembalikan STANDBY/NONE).
+   - JANGAN hanya memakai skenario "Pullback Continuation (LIMIT)". Analisa kondisi harga yang SEDANG BERJALAN (live_price) terlebih dahulu:
+     a) Skenario Running Price Reaction / OTE Bounce (MARKET): Jika live_price saat ini SUDAH berada di dalam/menyentuh zona OB/FVG atau Fibonacci OTE TF eksekusi (M5/M15) dan candle terbaru menunjukkan penolakan (wick rejection) atau konfirmasi +CISD/-CISD, WAJIB pilih orderType "MARKET" (entry = live_price).
+     b) Skenario Sweep & Reversal CISD (MARKET): Jika candle terbaru baru menyapu BSL/SSL/IDM lalu close membalik membentuk +CISD/-CISD atau CHoCH, pilih orderType "MARKET" mengikuti arah pembalikan saat ini.
+     c) Skenario Breakout Impulse (MARKET): Jika terjadi BOS/MSS dengan displacement kuat searah tren HTF menuju target likuiditas berikutnya tanpa pullback dalam, pilih orderType "MARKET".
+     d) Skenario Pullback Continuation (LIMIT): Hanya pilih "LIMIT" jika live_price masih di luar zona OB/FVG/OTE yang valid dan belum ada konfirmasi reaksi di harga sekarang.
 3. JANGAN pernah memaksakan angka pip baku (misal max 50 pip). Letakkan SL murni di titik invalidasi struktur terdekat (di balik Supply/Demand OB atau swing high/low) sesuai volatilitas ATR pair tersebut; nilai pip hanyalah hasil ukur jarak ke invalidasi.
 4. ANTI-SALAH KEPUTUSAN & PEMETAAN SKENARIO WAJIB:
    - Tentukan dengan tegas AREA eksekusi (misal: "Refine M5 Supply OB 3754.17-3760.20 di bawah POI M15").
