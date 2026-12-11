@@ -3771,7 +3771,7 @@ function smcPivotLowAt(rows, idx, left, right, key = 'l') {
 function detectSMC(rows) {
   const sub = rows.slice(-200);
   const n = sub.length;
-  if (n < 15) return { fvgs: [], obs: [], liq: { pools: [], sweeps: [] }, ev: [], cisd: { plus: null, minus: null } };
+  if (n < 15) return { fvgs: [], obs: [], liq: { pools: [], sweeps: [] }, ev: [], cisd: { plus: null, minus: null }, trend: 0 };
   const last = sub[n - 1];
   const refPrice = last.c;
 
@@ -3988,7 +3988,7 @@ function detectSMC(rows) {
   const pools = [...bsl.slice(-2), ...ssl.slice(-2), ...eqh.slice(-1), ...eql.slice(-1)];
   if (retracementIDM) pools.push(retracementIDM);
 
-  return { fvgs, obs, liq: { pools, sweeps: [] }, ev, cisd };
+  return { fvgs, obs, liq: { pools, sweeps: [] }, ev, cisd, trend: sw.trend || intl.trend || 0 };
 }
 
 function getSmc(k, iv) {
@@ -4857,9 +4857,8 @@ function toggleTV() {
 function calcBias(rows) {
   if (rows.length < 20) return { bias: 'WAIT', score: 0 };
   const last = rows[rows.length - 1].c, first = rows[0].c;
-  const sw = swings(rows);
-  const st = structure(rows, sw);
-  let score = st.trend * 2;
+  const smc = detectSMC(rows);
+  let score = (smc.trend || 0) * 2;
   const pct = (last - first) / first * 100;
   if (pct > 0.3) score += 2; else if (pct < -0.3) score -= 2;
   const bias = score > 1 ? 'BULLISH' : score < -1 ? 'BEARISH' : 'NETRAL';
