@@ -3732,262 +3732,313 @@ if (scv) {
   });
 }
 
-function smcAtrOf(rows, period = 14) {
-  if (!Array.isArray(rows) || rows.length < 2) return 0;
-  const p = Math.min(period, rows.length - 1);
-  let sum = 0;
-  for (let i = rows.length - p; i < rows.length; i++) {
-    const c = rows[i], prev = rows[i - 1];
-    const tr = Math.max(c.h - c.l, Math.abs(c.h - prev.c), Math.abs(c.l - prev.c));
-    sum += tr;
+// ── MARKET_MAP.JS ENGINE (1:1 dengan AI backend worker_v6.js) ──
+const MM_CFG = {
+  atrPeriod: 14, swingLeft: 3, swingRight: 3, eqTolAtr: 0.1,
+  fvgMinAtr: 0.1, dispBodyAtr: 1.2, maxZonesPerTf: 12, lookback: 300, dropForming: false, rangeFlips: 3
+};
+const MM_CAUSE_SCORE = { CHoCH: 20, BOS: 14, BREAKER: 16, IFVG: 10, FVG: 6 };
+const mmClamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const mmSigmoid = (x) => 1 / (1 + Math.exp(-x));
+
+function mmAtrSeries(c, period) {
+  const out = new Array(c.length).fill(null);
+  let prev = null, sum = 0;
+  for (let i = 0; i < c.length; i++) {
+    const tr = i === 0
+      ? c[i].high - c[i].low
+      : Math.max(c[i].high - c[i].low, Math.abs(c[i].high - c[i - 1].close), Math.abs(c[i].low - c[i - 1].close));
+    if (i < period) { sum += tr; if (i === period - 1) { prev = sum / period; out[i] = prev; } }
+    else { prev = (prev * (period - 1) + tr) / period; out[i] = prev; }
   }
-  return p > 0 ? sum / p : 0;
+  return out;
 }
 
-function smcPivotHighAt(rows, idx, left, right, key = 'h') {
-  if (idx - left < 0 || idx + right >= rows.length) return null;
-  const v = rows[idx][key];
-  for (let j = idx - left; j <= idx + right; j++) {
-    if (j === idx) continue;
-    if (rows[j][key] > v) return null;
+function mmRawSwings(c, left, right) {
+  const s = [];
+  for (let i = left; i < c.length - right; i++) {
+    let ph = true, pl = true;
+    for (let k = 1; k <= left; k++) {
+      if (c[i - k].high >= c[i].high) ph = false;
+      if (c[i - k].low <= c[i].low) pl = false;
+    }
+    for (let k = 1; k <= right; k++) {
+      if (c[i + k].high > c[i].high) ph = false;
+      if (c[i + k].low < c[i].low) pl = false;
+    }
+    if (ph) s.push({ idx: i, type: 'high', price: c[i].high, time: c[i].time, confirm: i + right });
+    if (pl) s.push({ idx: i, type: 'low', price: c[i].low, time: c[i].time, confirm: i + right });
   }
-  return v;
+  return s;
 }
 
-function smcPivotLowAt(rows, idx, left, right, key = 'l') {
-  if (idx - left < 0 || idx + right >= rows.length) return null;
-  const v = rows[idx][key];
-  for (let j = idx - left; j <= idx + right; j++) {
-    if (j === idx) continue;
-    if (rows[j][key] < v) return null;
+function mmAlternate(sw) {
+  const out = [];
+  for (const s of sw) {
+    const last = out[out.length - 1];
+    if (last && last.type === s.type) {
+      if ((s.type === 'high' && s.price > last.price) || (s.type === 'low' && s.price < last.price)) out[out.length - 1] = s;
+    } else out.push(s);
   }
-  return v;
+  return out;
 }
 
-// 1:1 port dari analyzeTfMap() di worker_v6.js agar indikator SMC Map sama persis dengan AI
+function mmBuildStructure(c, swings) {
+  const events = [], bySwing = swings.slice().sort((a, b) => a.confirm - b.confirm);
+  let trend = null, aHigh = null, aLow = null, si = 0;
+  for (let i = 0; i < c.length; i++) {
+    while (si < bySwing.length && bySwing[si].confirm <= i) {
+      const s = bySwing[si++];
+      if (s.type === 'high') { if (!aHigh || s.idx > aHigh.idx) aHigh = s; }
+      else if (!aLow || s.idx > aLow.idx) aLow = s;
+    }
+    const cl = c[i].close;
+    if (aHigh && cl > aHigh.price) {
+      let o = aHigh.idx, lo = Infinity;
+      for (let k = aHigh.idx; k <= i; k++) if (c[k].low < lo) { lo = c[k].low; o = k; }
+      events.push({ type: trend === 'bear' ? 'CHoCH' : 'BOS', dir: 'bull', idx: i, time: c[i].time, level: aHigh.price, swingIdx: aHigh.idx, swingTime: c[aHigh.idx].time, originIdx: o, originPrice: lo });
+      trend = 'bull'; aHigh = null;
+    } else if (aLow && cl < aLow.price) {
+      let o = aLow.idx, hi = -Infinity;
+      for (let k = aLow.idx; k <= i; k++) if (c[k].high > hi) { hi = c[k].high; o = k; }
+      events.push({ type: trend === 'bull' ? 'CHoCH' : 'BOS', dir: 'bear', idx: i, time: c[i].time, level: aLow.price, swingIdx: aLow.idx, swingTime: c[aLow.idx].time, originIdx: o, originPrice: hi });
+      trend = 'bear'; aLow = null;
+    }
+  }
+  return { events, trend };
+}
+
+function mmTrendState(st, cfg) {
+  const ev = st.events.slice(-4);
+  let flips = 0;
+  for (let i = 1; i < ev.length; i++) if (ev[i].dir !== ev[i - 1].dir) flips++;
+  if (ev.length >= 3 && flips >= cfg.rangeFlips) return 'range';
+  return st.trend || 'range';
+}
+
+function mmFindEQ(rawSw, atrV, tolAtr, c) {
+  const tol = atrV * tolAtr, res = [];
+  for (const type of ['high', 'low']) {
+    const arr = rawSw.filter(s => s.type === type).slice(-30), used = new Set();
+    for (let a = 0; a < arr.length; a++) {
+      if (used.has(a)) continue;
+      const grp = [a];
+      for (let b = a + 1; b < arr.length; b++) if (Math.abs(arr[b].price - arr[a].price) <= tol) grp.push(b);
+      if (grp.length < 2) continue;
+      grp.forEach(g => used.add(g));
+      const prices = grp.map(g => arr[g].price);
+      const level = type === 'high' ? Math.max(...prices) : Math.min(...prices);
+      const lastIdx = arr[grp[grp.length - 1]].idx;
+      let taken = false;
+      for (let j = lastIdx + 1; j < c.length; j++) if (type === 'high' ? c[j].high > level : c[j].low < level) { taken = true; break; }
+      res.push({ type: type === 'high' ? 'EQH' : 'EQL', level, count: grp.length, lastIdx, time: c[lastIdx].time, taken });
+    }
+  }
+  return res;
+}
+
+function mmFindSweeps(c, rawSw, eqs) {
+  const levels = rawSw.map(s => ({ level: s.price, side: s.type, from: s.confirm }));
+  eqs.forEach(e => levels.push({ level: e.level, side: e.type === 'EQH' ? 'high' : 'low', from: e.lastIdx }));
+  const map = new Map();
+  for (const L of levels) {
+    for (let j = L.from + 1; j < c.length; j++) {
+      if (L.side === 'high' && c[j].high > L.level) {
+        if (c[j].close <= L.level) {
+          const key = j + 'h';
+          if (!map.has(key) || map.get(key).level < L.level) map.set(key, { side: 'high', level: L.level, idx: j, time: c[j].time });
+        }
+        break;
+      }
+      if (L.side === 'low' && c[j].low < L.level) {
+        if (c[j].close >= L.level) {
+          const key = j + 'l';
+          if (!map.has(key) || map.get(key).level > L.level) map.set(key, { side: 'low', level: L.level, idx: j, time: c[j].time });
+        }
+        break;
+      }
+    }
+  }
+  return [...map.values()].sort((a, b) => a.idx - b.idx);
+}
+
+function mmEvalZone(c, z, start) {
+  let touches = 0, inside = false, extreme = z.dir === 'bull' ? Infinity : -Infinity;
+  let mitigated = false, broken = false, breakIdx = -1;
+  for (let j = start; j < c.length; j++) {
+    const k = c[j], enter = k.low <= z.top && k.high >= z.bottom;
+    if (enter && !inside) touches++;
+    inside = enter;
+    if (z.dir === 'bull') {
+      if (enter) extreme = Math.min(extreme, k.low);
+      if (k.close < z.mid) mitigated = true;
+      if (k.close < z.bottom) { broken = true; breakIdx = j; break; }
+    } else {
+      if (enter) extreme = Math.max(extreme, k.high);
+      if (k.close > z.mid) mitigated = true;
+      if (k.close > z.top) { broken = true; breakIdx = j; break; }
+    }
+  }
+  const h = z.top - z.bottom || 1e-9;
+  let fill = 0;
+  if (Number.isFinite(extreme)) fill = z.dir === 'bull' ? (z.top - extreme) / h : (extreme - z.bottom) / h;
+  return { touches, fill: mmClamp(fill, 0, 1), mitigated, broken, breakIdx };
+}
+
+function mmLifecycle(c, base) {
+  let z = { ...base };
+  const e = mmEvalZone(c, z, z.startEval);
+  z.touches = e.touches; z.fill = e.fill; z.mitigated = e.mitigated;
+  if (e.broken) {
+    z = { ...z, kind: z.kind === 'OB' ? 'BREAKER' : 'IFVG', origKind: z.kind, dir: z.dir === 'bull' ? 'bear' : 'bull', brokenIdx: e.breakIdx, cause: z.kind === 'OB' ? 'BREAKER' : 'IFVG' };
+    const e2 = mmEvalZone(c, z, e.breakIdx + 1);
+    if (e2.broken) return null;
+    z.touches = e2.touches; z.fill = e2.fill; z.mitigated = e2.mitigated;
+  }
+  z.status = z.touches === 0 ? 'fresh' : (z.fill >= 1 ? 'terisi_penuh' : 'tersentuh');
+  return z;
+}
+
 function detectSMC(rows) {
-  const sub = rows.slice(-200);
-  const n = sub.length;
-  if (n < 15) return { fvgs: [], obs: [], liq: { pools: [], sweeps: [] }, ev: [], cisd: { plus: null, minus: null }, trend: 0 };
-  const last = sub[n - 1];
-  const refPrice = last.c;
+  if (!Array.isArray(rows) || rows.length < 40) {
+    return { fvgs: [], obs: [], liq: { pools: [], sweeps: [] }, ev: [], cisd: { plus: null, minus: null }, trend: 0 };
+  }
+  const c = rows.slice(-MM_CFG.lookback).map(r => ({ time: r.t, open: r.o, high: r.h, low: r.l, close: r.c }));
+  const n = c.length, price = c[n - 1].close, lastT = c[n - 1].time;
+  const atrArr = mmAtrSeries(c, MM_CFG.atrPeriod);
+  const firstAtr = atrArr.find(v => v != null) ?? (c.reduce((s, k) => s + (k.high - k.low), 0) / n);
+  const atrAt = i => (atrArr[i] ?? firstAtr) || 1e-9;
+  const atrV = atrAt(n - 1);
 
-  // 1. LuxAlgo Volatility & Parsed High/Low
-  const atr200 = smcAtrOf(sub, Math.min(200, Math.max(14, n - 1))) || smcAtrOf(sub, 14) || 0;
-  const atr14 = smcAtrOf(sub, 14) || atr200;
-  const pHigh = sub.map(c => (atr200 > 0 && (c.h - c.l) >= 2 * atr200) ? c.l : c.h);
-  const pLow  = sub.map(c => (atr200 > 0 && (c.h - c.l) >= 2 * atr200) ? c.h : c.l);
+  const raw = mmRawSwings(c, MM_CFG.swingLeft, MM_CFG.swingRight);
+  const alt = mmAlternate(raw);
+  const st = mmBuildStructure(c, alt);
+  const trend = mmTrendState(st, MM_CFG);
 
-  // 2. LuxAlgo Swing (adaptif) & Internal (5) Structure + Fresh OB
-  function runLux(size, kind) {
-    let leg = 0, trend = 0;
-    let lastHigh = null, lastLow = null;
-    const events = [], bullOBs = [], bearOBs = [];
-
-    for (let i = size; i < n; i++) {
-      const idx = i - size;
-      let isH = true, isL = true;
-      for (let j = i - size + 1; j <= i; j++) {
-        if (sub[j].h >= sub[idx].h) isH = false;
-        if (sub[j].l <= sub[idx].l) isL = false;
-      }
-      if (isH && leg !== 0) {
-        leg = 0;
-        lastHigh = { p: sub[idx].h, i: idx, t: sub[idx].t, crossed: false };
-      }
-      if (isL && leg !== 1) {
-        leg = 1;
-        lastLow = { p: sub[idx].l, i: idx, t: sub[idx].t, crossed: false };
-      }
-
-      const c = sub[i];
-      if (lastHigh && !lastHigh.crossed && c.c > lastHigh.p) {
-        lastHigh.crossed = true;
-        const tag = trend === -1 ? 'CHoCH' : 'BOS';
-        trend = 1;
-        events.push({ type: tag, dir: 1, p: lastHigh.p, fromT: lastHigh.t, toT: c.t, i, kind });
-        let minIdx = lastHigh.i;
-        for (let k = lastHigh.i; k <= i; k++) if (pLow[k] < pLow[minIdx]) minIdx = k;
-        bullOBs.push({ dir: 1, bottom: pLow[minIdx], top: pHigh[minIdx], t: sub[minIdx].t, i: minIdx, kind });
-      }
-      if (lastLow && !lastLow.crossed && c.c < lastLow.p) {
-        lastLow.crossed = true;
-        const tag = trend === 1 ? 'CHoCH' : 'BOS';
-        trend = -1;
-        events.push({ type: tag, dir: -1, p: lastLow.p, fromT: lastLow.t, toT: c.t, i, kind });
-        let maxIdx = lastLow.i;
-        for (let k = lastLow.i; k <= i; k++) if (pHigh[k] > pHigh[maxIdx]) maxIdx = k;
-        bearOBs.push({ dir: -1, bottom: pLow[maxIdx], top: pHigh[maxIdx], t: sub[maxIdx].t, i: maxIdx, kind });
-      }
-    }
-
-    const freshBullOB = bullOBs
-      .filter(ob => !sub.slice(ob.i + 1).some(r => r.l < ob.bottom))
-      .sort((a, b) => Math.abs((a.bottom + a.top) / 2 - refPrice) - Math.abs((b.bottom + b.top) / 2 - refPrice))
-      .slice(0, 3);
-
-    const freshBearOB = bearOBs
-      .filter(ob => !sub.slice(ob.i + 1).some(r => r.h > ob.top))
-      .sort((a, b) => Math.abs((a.bottom + a.top) / 2 - refPrice) - Math.abs((b.bottom + b.top) / 2 - refPrice))
-      .slice(0, 3);
-
-    return {
-      trend,
-      events,
-      lastEvent: events[events.length - 1] || null,
-      freshBullOB,
-      freshBearOB
-    };
+  const lastHigh = [...alt].reverse().find(s => s.type === 'high');
+  const lastLow = [...alt].reverse().find(s => s.type === 'low');
+  let range = null;
+  if (lastHigh && lastLow && lastHigh.price > lastLow.price) {
+    const pos = (price - lastLow.price) / (lastHigh.price - lastLow.price);
+    range = { high: lastHigh.price, low: lastLow.price, eq: (lastHigh.price + lastLow.price) / 2, pos };
   }
 
-  const swingSize = Math.min(50, Math.max(15, Math.floor(n / 4)));
-  const sw = runLux(swingSize, 'SWING');
-  const intl = runLux(5, 'INT');
-
-  const obsSeen = new Set();
-  const obs = [];
-  for (const ob of [...sw.freshBullOB, ...sw.freshBearOB, ...intl.freshBullOB, ...intl.freshBearOB]) {
-    const key = `${ob.dir}:${ob.t}:${ob.bottom}:${ob.top}`;
-    if (!obsSeen.has(key)) { obsSeen.add(key); obs.push(ob); }
+  let strongWeak = null;
+  const lastBull = [...st.events].reverse().find(e => e.dir === 'bull');
+  const lastBear = [...st.events].reverse().find(e => e.dir === 'bear');
+  if (trend === 'bull' && lastBull) {
+    let wk = -Infinity;
+    for (let j = lastBull.originIdx; j < n; j++) wk = Math.max(wk, c[j].high);
+    strongWeak = { strong: { high: false, p: lastBull.originPrice, label: 'STRONG LOW' }, weak: { high: true, p: wk, label: 'WEAK HIGH' } };
+  } else if (trend === 'bear' && lastBear) {
+    let wk = Infinity;
+    for (let j = lastBear.originIdx; j < n; j++) wk = Math.min(wk, c[j].low);
+    strongWeak = { strong: { high: true, p: lastBear.originPrice, label: 'STRONG HIGH' }, weak: { high: false, p: wk, label: 'WEAK LOW' } };
   }
 
-  const evSeen = new Set();
-  const ev = [...sw.events.slice(-4), ...intl.events.slice(-4)]
-    .sort((a, b) => a.toT - b.toT)
-    .filter(e => {
-      const k = `${e.type}:${e.dir}:${e.fromT}:${e.toT}`;
-      if (evSeen.has(k)) return false;
-      evSeen.add(k);
-      return true;
-    })
-    .slice(-6);
+  const eq = mmFindEQ(raw, atrV, MM_CFG.eqTolAtr, c);
+  const sweeps = mmFindSweeps(c, raw, eq);
 
-  // 3. MSNR FVG (close mitigation)
-  const bullFVG = [], bearFVG = [];
+  const fvgRaw = [];
   for (let i = 2; i < n; i++) {
-    if (sub[i].l > sub[i - 2].h) {
-      const bot = sub[i - 2].h, top = sub[i].l;
-      if (!sub.slice(i + 1).some(r => r.c < bot)) {
-        bullFVG.push({ dir: 1, bottom: bot, top, t: sub[i - 1].t, mid: (top + bot) / 2 });
-      }
-    }
-    if (sub[i].h < sub[i - 2].l) {
-      const top = sub[i - 2].l, bot = sub[i].h;
-      if (!sub.slice(i + 1).some(r => r.c > top)) {
-        bearFVG.push({ dir: -1, bottom: bot, top, t: sub[i - 1].t, mid: (top + bot) / 2 });
-      }
-    }
-  }
-  const nearSort = arr => arr.sort((a, b) => Math.abs(a.mid - refPrice) - Math.abs(b.mid - refPrice)).slice(0, 3);
-  const fvgs = [...nearSort(bullFVG), ...nearSort(bearFVG)];
-
-  // 4. CISD (+CISD / -CISD exact open-based pullback)
-  let curTop = 0, curBot = 0;
-  let isBullPB = false, isBearPB = false;
-  let potTop = null, potBot = null, bullBrkIdx = 0, bearBrkIdx = 0;
-  let activePlusCISD = null, activeMinusCISD = null;
-
-  for (let i = 1; i < n; i++) {
-    if (sub[i - 1].c > sub[i - 1].o && !isBearPB) { isBearPB = true; potTop = sub[i - 1].o; bullBrkIdx = i - 1; }
-    if (sub[i - 1].c < sub[i - 1].o && !isBullPB) { isBullPB = true; potBot = sub[i - 1].o; bearBrkIdx = i - 1; }
-    if (isBullPB) {
-      if (sub[i].o < potBot) { potBot = sub[i].o; bearBrkIdx = i; }
-      if (sub[i].c < sub[i].o && sub[i].o > potBot) { potBot = sub[i].o; bearBrkIdx = i; }
-    }
-    if (isBearPB) {
-      if (sub[i].o > potTop) { potTop = sub[i].o; bullBrkIdx = i; }
-      if (sub[i].c > sub[i].o && sub[i].o < potTop) { potTop = sub[i].o; bullBrkIdx = i; }
-    }
-    if (sub[i].l < curBot) {
-      curBot = sub[i].l;
-      if (isBearPB && i - bullBrkIdx > 0 && potTop !== null) {
-        curTop = Math.max(sub[bullBrkIdx].h, sub[Math.min(n - 1, bullBrkIdx + 1)].h);
-        isBearPB = false;
-        activePlusCISD = { level: potTop, completed: false, i };
-      } else if (sub[i - 1].c > sub[i - 1].o && sub[i].c < sub[i].o && potTop !== null) {
-        curTop = sub[i - 1].h;
-        isBearPB = false;
-        activePlusCISD = { level: potTop, completed: false, i };
-      }
-    }
-    if (sub[i].h > curTop) {
-      curTop = sub[i].h;
-      if (isBullPB && i - bearBrkIdx > 0 && potBot !== null) {
-        curBot = Math.min(sub[bearBrkIdx].l, sub[Math.min(n - 1, bearBrkIdx + 1)].l);
-        isBullPB = false;
-        activeMinusCISD = { level: potBot, completed: false, i };
-      } else if (sub[i - 1].c < sub[i - 1].o && sub[i].c > sub[i].o && potBot !== null) {
-        curBot = sub[i - 1].l;
-        isBullPB = false;
-        activeMinusCISD = { level: potBot, completed: false, i };
-      }
-    }
-    if (activePlusCISD && !activePlusCISD.completed && i > activePlusCISD.i && sub[i].c > activePlusCISD.level) {
-      activePlusCISD.completed = true;
-    }
-    if (activeMinusCISD && !activeMinusCISD.completed && i > activeMinusCISD.i && sub[i].c < activeMinusCISD.level) {
-      activeMinusCISD.completed = true;
-    }
-  }
-  const cisd = {
-    plus: activePlusCISD && !activePlusCISD.completed ? { p: activePlusCISD.level, t: sub[activePlusCISD.i].t } : null,
-    minus: activeMinusCISD && !activeMinusCISD.completed ? { p: activeMinusCISD.level, t: sub[activeMinusCISD.i].t } : null
-  };
-
-  // 5. Liquidity Pools (BSL/SSL 5-bar pivots, EQH/EQL, Retracement IDM)
-  const bsl = [], ssl = [];
-  for (let idx = 5; idx < n - 5; idx++) {
-    const bh = smcPivotHighAt(sub, idx, 5, 5, 'h');
-    if (bh !== null && !sub.slice(idx + 1).some(r => r.h > bh)) {
-      bsl.push({ high: true, p: bh, t: sub[idx].t, toT: last.t, label: 'BSL' });
-    }
-    const sl = smcPivotLowAt(sub, idx, 5, 5, 'l');
-    if (sl !== null && !sub.slice(idx + 1).some(r => r.l < sl)) {
-      ssl.push({ high: false, p: sl, t: sub[idx].t, toT: last.t, label: 'SSL' });
-    }
+    const a = c[i - 2], z = c[i], minGap = atrAt(i) * MM_CFG.fvgMinAtr;
+    let dir = null, bottom, top;
+    if (z.low > a.high && z.low - a.high >= minGap) { dir = 'bull'; bottom = a.high; top = z.low; }
+    else if (z.high < a.low && a.low - z.high >= minGap) { dir = 'bear'; bottom = z.high; top = a.low; }
+    if (!dir) continue;
+    const span = Math.max(a.high, c[i - 1].high, z.high) - Math.min(a.low, c[i - 1].low, z.low);
+    const eMatch = st.events.find(e => e.dir === dir && e.idx >= i - 1 && e.idx <= i + 2);
+    fvgRaw.push({ kind: 'FVG', dir, top, bottom, mid: (top + bottom) / 2, idx: i, time: c[i].time, legAtr: span / atrAt(i), hasFvg: true, cause: eMatch ? eMatch.type : 'FVG', startEval: i + 1 });
   }
 
-  const eqh = [], eql = [], p1H = [], p1L = [];
-  for (let idx = 1; idx < n - 1; idx++) {
-    const h1 = smcPivotHighAt(sub, idx, 1, 1, 'h');
-    if (h1 !== null) p1H.push({ p: h1, i: idx });
-    const l1 = smcPivotLowAt(sub, idx, 1, 1, 'l');
-    if (l1 !== null) p1L.push({ p: l1, i: idx });
-  }
-  for (let k = Math.max(1, p1H.length - 5); k < p1H.length; k++) {
-    const a = p1H[k - 1], b = p1H[k];
-    if (atr14 > 0 && Math.abs(b.p - a.p) <= atr14 * 0.5) {
-      const broken = sub.slice(a.i + 1, b.i).some(r => r.h > Math.max(a.p, b.p));
-      if (!broken) eqh.push({ high: true, p: (a.p + b.p) / 2, t: sub[a.i].t, toT: last.t, label: 'EQH' });
+  const obRaw = [], seenOb = new Set();
+  for (const e of st.events) {
+    const o = e.originIdx;
+    let ob = null;
+    for (let k = o; k >= Math.max(0, o - 3); k--) {
+      if (e.dir === 'bull' && c[k].close < c[k].open) { ob = k; break; }
+      if (e.dir === 'bear' && c[k].close > c[k].open) { ob = k; break; }
     }
-  }
-  for (let k = Math.max(1, p1L.length - 5); k < p1L.length; k++) {
-    const a = p1L[k - 1], b = p1L[k];
-    if (atr14 > 0 && Math.abs(b.p - a.p) <= atr14 * 0.5) {
-      const broken = sub.slice(a.i + 1, b.i).some(r => r.l < Math.min(a.p, b.p));
-      if (!broken) eql.push({ high: false, p: (a.p + b.p) / 2, t: sub[a.i].t, toT: last.t, label: 'EQL' });
-    }
+    if (ob === null) ob = o;
+    const key = ob + e.dir;
+    if (seenOb.has(key)) continue;
+    seenOb.add(key);
+    const k = c[ob], end = Math.min(n - 1, e.idx + 5);
+    let leg = 0;
+    if (e.dir === 'bull') { let mh = -Infinity; for (let j = ob; j <= end; j++) mh = Math.max(mh, c[j].high); leg = mh - k.low; }
+    else { let ml = Infinity; for (let j = ob; j <= end; j++) ml = Math.min(ml, c[j].low); leg = k.high - ml; }
+    const hasFvg = fvgRaw.some(f => f.dir === e.dir && f.idx > ob && f.idx <= e.idx + 2);
+    obRaw.push({ kind: 'OB', dir: e.dir, top: k.high, bottom: k.low, mid: (k.high + k.low) / 2, idx: ob, time: k.time, legAtr: leg / atrAt(e.idx), hasFvg, cause: e.type, startEval: e.idx + 1 });
   }
 
-  let retracementIDM = null;
-  const lastBrkIdx = sw.lastEvent ? sw.lastEvent.i : (intl.lastEvent ? intl.lastEvent.i : -1);
-  if (lastBrkIdx >= 0) {
-    const tr = sw.lastEvent ? sw.lastEvent.dir : intl.trend;
-    if (tr === 1) {
-      const cand = p1L.find(x => x.i > lastBrkIdx && !sub.slice(x.i + 1).some(r => r.l <= x.p));
-      if (cand) retracementIDM = { high: false, p: cand.p, t: sub[cand.i].t, toT: last.t, label: 'IDM' };
-    } else if (tr === -1) {
-      const cand = p1H.find(x => x.i > lastBrkIdx && !sub.slice(x.i + 1).some(r => r.h >= x.p));
-      if (cand) retracementIDM = { high: true, p: cand.p, t: sub[cand.i].t, toT: last.t, label: 'IDM' };
+  let zones = [...obRaw, ...fvgRaw].map(z => mmLifecycle(c, z)).filter(Boolean);
+  zones = zones.filter(z => !(z.kind === 'FVG' && z.fill >= 1 && z.touches >= 2));
+  zones.forEach(z => {
+    z.sweptBefore = sweeps.some(s => s.idx >= z.idx - 10 && s.idx <= z.idx + 2 && s.side === (z.dir === 'bull' ? 'low' : 'high'));
+    if (price >= z.bottom && price <= z.top) z.rel = 'inside';
+    else if (z.dir === 'bull') z.rel = price > z.top ? 'support_di_bawah' : 'ditembus_berjalan';
+    else z.rel = price < z.bottom ? 'resistance_di_atas' : 'ditembus_berjalan';
+    z.distAtr = z.rel === 'inside' ? 0 : Math.abs(price > z.top ? price - z.top : z.bottom - price) / atrV;
+  });
+  zones = zones.filter(z => z.rel !== 'ditembus_berjalan').sort((a, b) => a.distAtr - b.distAtr).slice(0, MM_CFG.maxZonesPerTf);
+
+  // Score strength + predict reaction
+  for (const z of zones) {
+    const f = {};
+    f.displacement = mmClamp(z.legAtr / 4, 0, 1) * 20 + (z.hasFvg ? 5 : 0);
+    f.struktur = MM_CAUSE_SCORE[z.cause] ?? 6;
+    let fresh = z.touches === 0 ? 20 : z.touches === 1 ? 12 : z.touches === 2 ? 5 : 0;
+    if (z.mitigated) fresh *= 0.4;
+    f.kesegaran = fresh;
+    if (range) {
+      const zp = (z.mid - range.low) / (range.high - range.low);
+      f.lokasi = z.dir === 'bull' ? mmClamp((0.5 - zp) / 0.5, 0, 1) * 15 : mmClamp((zp - 0.5) / 0.5, 0, 1) * 15;
+    } else f.lokasi = 7;
+    f.htf = 5;
+    f.sweep = z.sweptBefore ? 5 : 0;
+    f.konfluens = zones.some(o => o !== z && o.dir === z.dir && o.bottom <= z.top && z.bottom <= o.top) ? 5 : 0;
+    f.ukuran = (z.top - z.bottom) / atrV > 2.5 ? -10 : 0;
+    z.strength = Math.round(mmClamp(Object.values(f).reduce((s, v) => s + v, 0), 0, 100));
+    z.label = z.strength >= 70 ? 'strong' : z.strength >= 50 ? 'medium' : 'weak';
+
+    // Reaction prediction
+    const seg = c.slice(Math.max(0, n - 6)), down = z.dir === 'bull';
+    let impulsive = false, consec = 0;
+    for (const k of seg) {
+      const toward = down ? k.close < k.open : k.close > k.open;
+      if (toward && Math.abs(k.close - k.open) >= MM_CFG.dispBodyAtr * atrV) impulsive = true;
     }
+    for (let i = seg.length - 1; i >= 0; i--) { if (down ? seg[i].close < seg[i].open : seg[i].close > seg[i].open) consec++; else break; }
+    let sc = (z.strength - 60) / 20;
+    if (trend === 'bull' || trend === 'bear') sc += (trend === z.dir ? 1 : -1);
+    if (impulsive) sc -= 1.0; else if (consec <= 3) sc += 0.6;
+    if (z.touches === 0) sc += 0.4; else if (z.touches >= 3) sc -= 0.8;
+    if (z.mitigated) sc -= 0.7;
+    const bounce = mmSigmoid(sc * 0.55);
+    const sweepRisk = eq.some(e => !e.taken && (z.dir === 'bull' ? e.type === 'EQL' && e.level < z.bottom && z.bottom - e.level <= 1.5 * atrV : e.type === 'EQH' && e.level > z.top && e.level - z.top <= 1.5 * atrV));
+    z.verdict = (sweepRisk && bounce > 0.4) ? 'SWEEP→PANTUL' : bounce >= 0.6 ? 'PANTUL' : bounce <= 0.4 ? 'TEMBUS' : 'NETRAL';
   }
 
-  const pools = [...bsl.slice(-2), ...ssl.slice(-2), ...eqh.slice(-1), ...eql.slice(-1)];
-  if (retracementIDM) pools.push(retracementIDM);
+  const fvgs = zones.filter(z => z.kind === 'FVG' || z.kind === 'IFVG').slice(0, 6).map(z => ({
+    dir: z.dir === 'bull' ? 1 : -1, bottom: z.bottom, top: z.top, t: z.time,
+    kind: z.kind, strength: z.strength, label: z.label, status: z.status, verdict: z.verdict
+  }));
+  const obs = zones.filter(z => z.kind === 'OB' || z.kind === 'BREAKER').slice(0, 6).map(z => ({
+    dir: z.dir === 'bull' ? 1 : -1, bottom: z.bottom, top: z.top, t: z.time,
+    kind: z.kind, strength: z.strength, label: z.label, status: z.status, verdict: z.verdict
+  }));
+  const pools = [];
+  eq.filter(e => !e.taken).slice(-4).forEach(e => pools.push({ high: e.type === 'EQH', p: e.level, t: e.time, toT: lastT, label: e.type }));
+  if (strongWeak) {
+    pools.push({ ...strongWeak.strong, t: c[Math.max(0, n - 30)].time, toT: lastT });
+    pools.push({ ...strongWeak.weak, t: c[Math.max(0, n - 30)].time, toT: lastT });
+  }
+  const ev = st.events.slice(-6).map(e => ({
+    type: e.type, dir: e.dir === 'bull' ? 1 : -1, p: e.level, fromT: e.swingTime, toT: e.time
+  }));
 
-  return { fvgs, obs, liq: { pools, sweeps: [] }, ev, cisd, trend: sw.trend || intl.trend || 0 };
+  return { fvgs, obs, liq: { pools, sweeps: [] }, ev, cisd: { plus: null, minus: null }, trend: trend === 'bull' ? 1 : trend === 'bear' ? -1 : 0 };
 }
-
 function getSmc(k, iv) {
   if (k === 'VISION') return { status: 'loading' };
   const s = ser(k, iv), now = Date.now();
@@ -4705,12 +4756,20 @@ function drawSMC() {
     sx.fillText(label, x0 + 3, y + 2);
     sx.restore();
   };
-  fvgs.forEach(z => zone(z, z.dir > 0 ? 'FVG ▲' : 'FVG ▼', z.dir > 0 ? '59,130,246' : '168,85,247'));
-  obs.forEach(z => zone(z, z.dir > 0 ? 'Demand OB' : 'Supply OB', z.dir > 0 ? '16,185,129' : '239,68,68'));
+  fvgs.forEach(z => {
+    const k = z.kind || 'FVG';
+    const tag = `${k}${z.dir > 0 ? '▲' : '▼'} ${z.strength ?? ''} ${z.verdict || ''}`.trim();
+    zone(z, tag, z.dir > 0 ? '59,130,246' : '168,85,247');
+  });
+  obs.forEach(z => {
+    const k = z.kind === 'BREAKER' ? 'BREAKER' : (z.dir > 0 ? 'Demand OB' : 'Supply OB');
+    const tag = `${k} ${z.strength ?? ''} ${z.verdict || ''}`.trim();
+    zone(z, tag, z.dir > 0 ? '16,185,129' : '239,68,68');
+  });
 
   pools.forEach(p => {
     const y = yOf(p.p);
-    const col = p.label === 'IDM' ? '232,121,249' : (p.label === 'EQH' || p.label === 'EQL') ? '56,189,248' : '245,158,11';
+    const col = p.label.startsWith('STRONG') ? '52,211,153' : p.label.startsWith('WEAK') ? '248,113,113' : (p.label === 'EQH' || p.label === 'EQL') ? '56,189,248' : '245,158,11';
     sx.save();
     sx.strokeStyle = `rgba(${col},.85)`;
     sx.lineWidth = 1.2;
