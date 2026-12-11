@@ -617,6 +617,7 @@ function setAdminTab(t) {
 
             <div class="bg-darkbg border border-panelborder rounded-lg p-2.5 text-[10px] text-gray-300 leading-relaxed">
               <p data-i18n="lblReason" class="font-bold text-gray-400 mb-1"></p>
+              <div id="cardReasonAction" class="hidden mb-1.5"></div>
               <span id="cardReason" class="whitespace-pre-line">---</span>
             </div>
           </div>
@@ -873,6 +874,7 @@ function setAdminTab(t) {
       </div>
       <div class="bg-darkbg border border-panelborder rounded-lg p-2.5 text-[10px] text-gray-300 leading-relaxed space-y-1">
         <p data-i18n="lblReason" class="font-bold text-gray-400 text-[9px]">ANALYSIS REASON:</p>
+        <div id="szDetReasonAction" class="hidden"></div>
         <div id="szDetReason" class="whitespace-pre-line text-gray-200">--</div>
       </div>
     </div>
@@ -2106,7 +2108,8 @@ function viewTrade(id) {
     setTxt('szDetPair', t.key || '--');
     const sigEl = $('szDetSig');
     if (sigEl) {
-      sigEl.textContent = t.signal || '--';
+      const actType = (t.mode === 'LIMIT' || t.orderType === 'LIMIT') ? 'LIMIT' : 'NOW';
+      sigEl.textContent = t.signal ? `${t.signal} ${actType}` : '--';
       sigEl.className = 'px-2 py-0.5 rounded-full text-[10px] font-black text-white ' + (t.signal === 'BUY' ? 'bg-sky-500' : 'bg-red-500');
     }
     const stEl = $('szDetStatus');
@@ -2125,6 +2128,18 @@ function viewTrade(id) {
     setTxt('szDetTp1', t.tp1 != null ? fmt(t.tp1) : '--');
     setTxt('szDetTp2', t.tp2 != null ? fmt(t.tp2) : '--');
     setTxt('szDetTp3', t.tp3 != null ? fmt(t.tp3) : '--');
+    const dra = $('szDetReasonAction');
+    if (dra) {
+      if (t.signal && t.entry != null) {
+        const actType = (t.mode === 'LIMIT' || t.orderType === 'LIMIT') ? 'LIMIT' : 'NOW';
+        dra.textContent = `${t.signal} ${actType} @ ${fmt(t.entry)}`;
+        dra.className = 'inline-flex items-center px-2 py-0.5 rounded border font-mono font-extrabold text-[11px] tracking-wide ' +
+          (t.signal === 'BUY' ? 'border-sky-500/40 bg-sky-500/15 text-sky-400' : 'border-red-500/40 bg-red-500/15 text-red-400');
+      } else {
+        dra.textContent = '';
+        dra.className = 'hidden';
+      }
+    }
     setTxt('szDetReason', cleanReason(reasonFor(t)));
     modal.classList.remove('hidden');
   }
@@ -3249,7 +3264,8 @@ function refreshCard() {
       sig.textContent = 'WAITING';
       sig.className = 'bg-yellow-500 text-darkbg px-4 py-1 rounded-full text-xs font-black tracking-wider shadow-lg';
     } else {
-      sig.textContent = t.signal;
+      const actType = (t.mode === 'LIMIT' || t.orderType === 'LIMIT') ? 'LIMIT' : 'NOW';
+      sig.textContent = t.signal ? `${t.signal} ${actType}` : '--';
       sig.className = `${t.signal === 'BUY' ? 'bg-sky-500' : 'bg-red-500'} text-white px-4 py-1 rounded-full text-xs font-black tracking-wider shadow-lg`;
     }
   } else if (isVision && typeof window.__aluRenderVisionFallbackCard === 'function' && !thinkingOn) {
@@ -3282,6 +3298,22 @@ function refreshCard() {
     br.className = BADGE + (RISK_CLS[t.risk] || 'bg-darkbg text-gray-300 border-panelborder');
   }
   setTxt('cardLive', priceTxt);
+  const cra = $('cardReasonAction');
+  if (cra) {
+    if (oco) {
+      const ocoType = (t.mode === 'LIMIT' || t.orderType === 'LIMIT') ? 'LIMIT' : 'NOW';
+      cra.textContent = `BUY ${ocoType} @ ${lvTxt(oco.buy.entry)} · SELL ${ocoType} @ ${lvTxt(oco.sell.entry)}`;
+      cra.className = 'inline-flex items-center px-2 py-0.5 rounded border border-yellow-500/40 bg-yellow-500/15 text-yellow-300 font-mono font-extrabold text-[11px] tracking-wide mb-1.5';
+    } else if (t.signal && t.entry != null) {
+      const actType = (t.mode === 'LIMIT' || t.orderType === 'LIMIT') ? 'LIMIT' : 'NOW';
+      cra.textContent = `${t.signal} ${actType} @ ${fmt(t.entry)}`;
+      cra.className = 'inline-flex items-center px-2 py-0.5 rounded border font-mono font-extrabold text-[11px] tracking-wide mb-1.5 ' +
+        (t.signal === 'BUY' ? 'border-sky-500/40 bg-sky-500/15 text-sky-400' : 'border-red-500/40 bg-red-500/15 text-red-400');
+    } else {
+      cra.textContent = '';
+      cra.className = 'hidden mb-1.5';
+    }
+  }
   setTxt('cardReason', standbyNote ? standbyNote : cleanReason(reasonFor(t)));
 
   const LV = ['sl', 'tp1', 'tp2', 'tp3'];
@@ -5982,12 +6014,14 @@ window.addEventListener('load', async () => {
     const isBuy = String(t.signal || '').toUpperCase().includes('BUY');
     const isSell = String(t.signal || '').toUpperCase().includes('SELL');
     const badgeCls = isBuy ? 'bg-sky-500' : isSell ? 'bg-red-500' : 'bg-yellow-500 text-darkbg';
+    const actType = (t.mode === 'LIMIT' || t.orderType === 'LIMIT') ? 'LIMIT' : 'NOW';
+    const badgeTxt = (isBuy || isSell) ? `${t.signal} ${actType}` : (t.signal || 'WAIT');
     const rsn = typeof reasonFor === 'function' ? cleanVisionText(reasonFor(t)) : cleanVisionText(t.reason || (t.card && t.card.reason) || '');
     const f = (v) => (typeof fmt === 'function' && v != null ? fmt(v) : (v ?? '--'));
     card.innerHTML = `
       <div class="bg-darkbg/80 border border-panelborder rounded-xl p-3 text-center space-y-1">
         <div class="flex justify-center items-center gap-2">
-          <span class="${badgeCls} text-white px-4 py-1 rounded-full text-xs font-black tracking-wider shadow-lg">${escH(t.signal || 'WAIT')}</span>
+          <span class="${badgeCls} text-white px-4 py-1 rounded-full text-xs font-black tracking-wider shadow-lg">${escH(badgeTxt)}</span>
         </div>
         <p class="text-[9px] text-gray-400 pt-1">${escH(t.style || '')} · ${escH(t.mode || 'LIMIT')}</p>
         <p class="text-[9px] font-bold text-gray-400 tracking-widest pt-1">ENTRY ZONE</p>
@@ -6399,6 +6433,7 @@ setInterval(window.hideVisionDrawings, 700);
 <script src="./markets-fix.js"></script>
 <script src="./chart-markets-fix.js"></script>
 <script src="./chart-tab-fix.js"></script>
+<script src="./pine-converter-engine.js"></script>
 <script src="./chart-indicators-ai.js"></script>
 <script src="./live-map-smc-fix.js"></script>
 <script src="./signalz-engine-fix.js"></script>
