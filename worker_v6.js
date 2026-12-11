@@ -7109,18 +7109,19 @@ function findOpposingSmcZone(smcMap, dir, px, atrVal) {
 }
 
 function outerInvalidationEdge(smcMap, style, dir, entry, atrVal, maxDist) {
-  if (!smcMap || !Number.isFinite(entry) || !(atrVal > 0)) return NaN;
+  if (!smcMap || !Number.isFinite(entry) || !(atrVal > 0)) return { edge: NaN, label: '' };
   const tfs = style === 'Swing' ? ['H1', 'M30'] : style === 'Intraday' ? ['M15', 'M5'] : ['M5'];
   let outer = NaN;
-  const upd = (px) => {
+  let label = '';
+  const upd = (px, lbl) => {
     if (!Number.isFinite(px)) return;
     if (dir === 1) {
       if (px < entry - atrVal * 0.15 && (entry - px) <= maxDist) {
-        outer = Number.isFinite(outer) ? Math.min(outer, px) : px;
+        if (!Number.isFinite(outer) || px < outer) { outer = px; label = lbl; }
       }
     } else {
       if (px > entry + atrVal * 0.15 && (px - entry) <= maxDist) {
-        outer = Number.isFinite(outer) ? Math.max(outer, px) : px;
+        if (!Number.isFinite(outer) || px > outer) { outer = px; label = lbl; }
       }
     }
   };
@@ -7128,15 +7129,15 @@ function outerInvalidationEdge(smcMap, style, dir, entry, atrVal, maxDist) {
     const m = smcMap[tf];
     if (!m) continue;
     const pivots = dir === 1 ? (m.pivotLows || []) : (m.pivotHighs || []);
-    pivots.forEach(upd);
+    pivots.forEach(px => upd(px, `Swing ${tf}`));
     const obs = dir === 1
       ? [...(m.swingDemandOB || []), ...(m.internalDemandOB || [])]
       : [...(m.swingSupplyOB || []), ...(m.internalSupplyOB || [])];
-    obs.forEach(z => { if (z) upd(dir === 1 ? z.lo : z.hi); });
+    obs.forEach(z => { if (z) upd(dir === 1 ? z.lo : z.hi, `${dir === 1 ? 'Demand' : 'Supply'} OB ${tf}`); });
     const fvgs = dir === 1 ? (m.bullFVG || []) : (m.bearFVG || []);
-    fvgs.forEach(z => { if (z) upd(dir === 1 ? z.lo : z.hi); });
+    fvgs.forEach(z => { if (z) upd(dir === 1 ? z.lo : z.hi, `FVG ${tf}`); });
   }
-  return outer;
+  return { edge: outer, label };
 }
 function guardManualAI_v255(raw, ctx, style, smcMap) {
   if (!raw || typeof raw !== 'object') return null;
@@ -7200,43 +7201,71 @@ function guardManualAI_v255(raw, ctx, style, smcMap) {
   const minSL = style === 'Scalping'
     ? Math.max(atrVal * 0.45, ctx.pip * 6)
     : Math.max(ps ? ps.slMin : atrVal * 0.8, atrVal * 0.6, ctx.pip * 8);
-  const maxReasonableSL = style === 'Swing' ? atrVal * 6.0 : style === 'Intraday' ? atrVal * 5.0 : atrVal * 4.0;
-  const nearSwing = outerInvalidationEdge(smcMap, style, dir, entry, atrVal, maxReasonableSL);
-  const swBuf = style === 'Scalping' ? atrVal * 0.15 : atrVal * 0.35;
+  const maxReasonableSL = style === 'Swing' ? atrVal * 4.0 : style === 'Intraday' ? atrVal * 3.0 : atrVal * 2.2;
+  const invInfo = outerInvalidationEdge(smcMap, style, dir, entry, atrVal, maxReasonableSL);
+  const nearSwing = invInfo.edge;
+  let invLabel = invInfo.label || (style === 'Scalping' ? 'Swing/Zona M5' : 'Struktur');
+  let invPoint = nearSwing;
+
+  const calcPctBuf = (edgePx) => {
+    const baseD = Math.abs(entry - edgePx);
+    return Math.max(baseD * 0.15, ctx.pip * 3);
+  };
 
   if (entrySnapped) {
     if (snappedZone) {
       let zEdge = dir === 1 ? snappedZone.lo : snappedZone.hi;
-      if (Number.isFinite(nearSwing)) zEdge = dir === 1 ? Math.min(zEdge, nearSwing) : Math.max(zEdge, nearSwing);
-      const zSl = dir === 1 ? (zEdge - swBuf) : (zEdge + swBuf);
-      const zDist = Math.max(minSL, Math.min(maxReasonableSL, Math.abs(entry - zSl)));
+      invLabel = 'Zona POI';
+      if (Number.isFinite(nearSwing) && (dir === 1 ? nearSwing < zEdge : nearSwing > zEdge)) {
+        zEdge = nearSwing;
+        invLabel = invInfo.label || invLabel;
+      }
+      invPoint = zEdge;
+      const bufPx = calcPctBuf(zEdge);
+      const zSl = dir === 1 ? (zEdge - bufPx) : (zEdge + bufPx);
+      const zDist = Math.max(minSL, Math.min(maxReasonableSL * 1.25, Math.abs(entry - zSl)));
       sl = f(entry - dir * zDist);
     } else if (Number.isFinite(nearSwing)) {
-      const zDist = Math.max(minSL, Math.min(maxReasonableSL, Math.abs(entry - nearSwing) + swBuf));
+      invPoint = nearSwing;
+      const bufPx = calcPctBuf(nearSwing);
+      const zDist = Math.max(minSL, Math.min(maxReasonableSL * 1.25, Math.abs(entry - nearSwing) + bufPx));
       sl = f(entry - dir * zDist);
     } else {
       sl = f(entry - dir * Math.max(minSL, atrVal * 1.4));
+      invPoint = sl;
     }
   }
   const validSide = Number.isFinite(sl) && (dir === 1 ? sl < entry : sl > entry);
   let dist = validSide ? Math.abs(entry - sl) : 0;
   if (!validSide || dist < minSL || dist > maxReasonableSL * 1.6) {
-    const defDist = Number.isFinite(nearSwing)
-      ? Math.max(minSL, Math.min(maxReasonableSL, Math.abs(entry - nearSwing) + swBuf))
-      : Math.max(minSL, Math.min(maxReasonableSL, atrVal * 1.4));
-    sl = f(entry - dir * defDist);
+    if (Number.isFinite(nearSwing)) {
+      invPoint = nearSwing;
+      const bufPx = calcPctBuf(nearSwing);
+      const defDist = Math.max(minSL, Math.min(maxReasonableSL * 1.25, Math.abs(entry - nearSwing) + bufPx));
+      sl = f(entry - dir * defDist);
+    } else {
+      const defDist = Math.max(minSL, Math.min(maxReasonableSL, atrVal * 1.4));
+      sl = f(entry - dir * defDist);
+      invPoint = sl;
+    }
     dist = Math.abs(entry - sl);
   } else {
-    // Pastikan SL tidak berada di dalam swing terdekat
     if (Number.isFinite(nearSwing) && (dir === 1 ? sl >= nearSwing : sl <= nearSwing)) {
-      const pushed = dir === 1 ? (nearSwing - swBuf) : (nearSwing + swBuf);
-      if (Math.abs(entry - pushed) <= maxReasonableSL) {
+      invPoint = nearSwing;
+      const bufPx = calcPctBuf(nearSwing);
+      const pushed = dir === 1 ? (nearSwing - bufPx) : (nearSwing + bufPx);
+      if (Math.abs(entry - pushed) <= maxReasonableSL * 1.25) {
         sl = f(pushed);
         dist = Math.abs(entry - sl);
       }
     }
     sl = f(sl);
   }
+  const appliedBufPx = Number.isFinite(invPoint) ? Math.max(0, Math.abs(sl - invPoint)) : 0;
+  const appliedBufPip = Number((appliedBufPx / ctx.pip).toFixed(1));
+  const slReasonNote = Number.isFinite(invPoint) && appliedBufPx > 0
+    ? ` Invalidasi ${invLabel} @ ${f(invPoint)} + buffer 15% (${f(appliedBufPx)} / ${appliedBufPip} pip) → SL ${sl}.`
+    : '';
 
   let tp1 = Number(raw.tp1), tp2 = Number(raw.tp2), tp3 = Number(raw.tp3);
   const tpValid = !entrySnapped && [tp1, tp2, tp3].every(v => Number.isFinite(v) && (dir === 1 ? v > entry : v < entry));
@@ -7263,7 +7292,7 @@ function guardManualAI_v255(raw, ctx, style, smcMap) {
     tp3,
     conviction: conv,
     setup: String(raw.setup || raw.zone || 'SMC Structure Setup').slice(0, 80),
-    reason: String(raw.reason || raw.reasonId || '').trim(),
+    reason: (String(raw.reason || raw.reasonId || '').trim() + slReasonNote).trim(),
     reasonEn: String(raw.reasonEn || raw.reason || '').trim(),
     thinking_steps: Array.isArray(raw.thinking_steps) ? raw.thinking_steps.map(String) : null,
   };
@@ -7546,6 +7575,7 @@ ATURAN MUTLAK:
     const badExtreme = (dir === -1 && isDiscount && !hasSweepOrCisd) || (dir === 1 && isPremium && !hasSweepOrCisd);
 
     let orderType = 'MARKET', entry = f(ctx.price), sl;
+    let invEdgeUsed = NaN, invLabelUsed = pickedKind, bufUsedPx = 0;
     if (pickedZone) {
       const insideOrNear = isInsideOrNear(pickedZone, dir);
       const edgePx = f(dir === 1 ? pickedZone.hi : pickedZone.lo);
@@ -7558,14 +7588,18 @@ ATURAN MUTLAK:
         orderType = 'LIMIT';
         entry = edgePx;
       }
-      // Scalping M5 pakai invalidasi M5 (FVG/OB/Swing terdekat) dengan buffer tipis; Intraday/Swing tetap pakai volatilitas sesi
-      const slBuf = style === 'Scalping'
-        ? (atrRef * 0.15)
-        : (atrRef * 0.35 * (isHighVol ? 1.25 : 1.0));
-      const maxSwD = style === 'Swing' ? atrRef * 6.0 : style === 'Intraday' ? atrRef * 5.0 : atrRef * 4.0;
-      const nearSw = outerInvalidationEdge(smcMap, style, dir, entry, atrRef, maxSwD);
+      const maxSwD = style === 'Swing' ? atrRef * 4.0 : style === 'Intraday' ? atrRef * 3.0 : atrRef * 2.2;
+      const nearInfo = outerInvalidationEdge(smcMap, style, dir, entry, atrRef, maxSwD);
       let invEdge = dir === 1 ? pickedZone.lo : pickedZone.hi;
-      if (Number.isFinite(nearSw)) invEdge = dir === 1 ? Math.min(invEdge, nearSw) : Math.max(invEdge, nearSw);
+      invLabelUsed = pickedKind;
+      if (Number.isFinite(nearInfo.edge) && (dir === 1 ? nearInfo.edge < invEdge : nearInfo.edge > invEdge)) {
+        invEdge = nearInfo.edge;
+        invLabelUsed = nearInfo.label || pickedKind;
+      }
+      invEdgeUsed = f(invEdge);
+      const baseDist = Math.abs(entry - invEdge);
+      const slBuf = Math.max(baseDist * 0.15, ctx.pip * 3);
+      bufUsedPx = slBuf;
       const rawSl = dir === 1 ? (invEdge - slBuf) : (invEdge + slBuf);
       const dSl = Math.abs(entry - rawSl);
       const psDet = (typeof __m !== 'undefined' && __m['lib/framework-manual.js'] && __m['lib/framework-manual.js'].pairSpec)
@@ -7589,9 +7623,11 @@ ATURAN MUTLAK:
     const scenarioDesc = orderType === 'MARKET'
       ? (hasSweepOrCisd ? 'Liquidity Sweep + CISD Execution' : (isCounter ? 'Counter-Trend Rebound Terkonfirmasi' : 'Pro-Trend Structure Execution'))
       : (isCounter ? 'Counter-Trend Rebound ke POI' : (behindIdm ? 'Pullback Sweep IDM → Continuation' : 'Pro-Trend Pullback Continuation'));
-    const invDesc = dir === 1 ? `Close ${pickedTf} tembus di bawah ${sl}` : `Close ${pickedTf} tembus di atas ${sl}`;
+    const invDesc = Number.isFinite(invEdgeUsed)
+      ? `Invalidasi ${invLabelUsed} @ ${invEdgeUsed} + buffer 15% (${f(bufUsedPx)} / ${Number((bufUsedPx / ctx.pip).toFixed(1))} pip) → SL ${sl}`
+      : (dir === 1 ? `Close ${pickedTf} tembus di bawah ${sl}` : `Close ${pickedTf} tembus di atas ${sl}`);
     const moveDirTxt = dir === 1 ? 'berpeluang melanjutkan dorongan naik menuju area likuiditas atas' : 'berpeluang melanjutkan tekanan turun menuju area likuiditas bawah';
-    const steps = buildSmcSummarySteps(dir, `Kesimpulan: Market ${moveDirTxt}. Eksekusi ${sigStr} ${orderType} @ ${entry} pada ${pickedKind} | SL ${sl} (Batal: ${invDesc}) | TP1 ${f(entry + dir * r * 1.2)} | TP2 ${f(entry + dir * r * 2.0)} | TP3 ${f(entry + dir * r * 3.0)}.`, { pickedKind, orderType });
+    const steps = buildSmcSummarySteps(dir, `Kesimpulan: Market ${moveDirTxt}. Eksekusi ${sigStr} ${orderType} @ ${entry} pada ${pickedKind} | ${invDesc} | TP1 ${f(entry + dir * r * 1.2)} | TP2 ${f(entry + dir * r * 2.0)} | TP3 ${f(entry + dir * r * 3.0)}.`, { pickedKind, orderType });
     return {
       signal: sigStr,
       dir,
@@ -7603,7 +7639,7 @@ ATURAN MUTLAK:
       tp3: f(entry + dir * r * 3.0),
       conviction: pickedZone ? (behindIdm ? 75 : 70) : 60,
       setup: `${scenarioDesc} · ${pickedKind}`,
-      reason: `Skenario: ${scenarioDesc} pada area ${pickedKind}. Eksekusi ${sigStr} ${orderType} @ ${entry} dengan SL invalidasi ${sl} (${invDesc}) dan target TP1 ${f(entry + dir * r * 1.2)}.`,
+      reason: `Skenario: ${scenarioDesc} pada area ${pickedKind}. Eksekusi ${sigStr} ${orderType} @ ${entry}. ${invDesc}, target TP1 ${f(entry + dir * r * 1.2)}.`,
       reasonEn: `Scenario: ${scenarioDesc} at ${pickedKind}. Execute ${sigStr} ${orderType} @ ${entry}, structural SL ${sl}.`,
       thinking_steps: steps,
     };
