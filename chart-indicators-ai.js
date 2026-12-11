@@ -1924,6 +1924,10 @@
         continue;
       }
       const spec = item.spec || {};
+      if (spec.mode === 'pine_runtime' && window.__aluPineEngine && typeof window.__aluPineEngine.renderOverlay === 'function') {
+        try { window.__aluPineEngine.renderOverlay(ctx, item, bars, vr, helpers); } catch (e) {}
+        continue;
+      }
       const mods = new Set(Array.isArray(spec.modules) ? spec.modules.map((m) => String(m).toUpperCase()) : []);
       if (spec.zones && spec.zones.enabled) {
         const zt = String(spec.zones.type || '').toUpperCase();
@@ -1984,6 +1988,10 @@
 
   window.__aluRenderCustomSubPane = function (ctx, item, topY, subH, w, vr, bars, helpers) {
     const spec = item.spec || {};
+    if (spec.mode === 'pine_runtime' && window.__aluPineEngine && typeof window.__aluPineEngine.renderSubPane === 'function') {
+      try { window.__aluPineEngine.renderSubPane(ctx, item, topY, subH, w, vr, bars, helpers); } catch (e) {}
+      return;
+    }
     const seriesMap = {};
     let minV = Infinity, maxV = -Infinity;
     (spec.lines || []).forEach((ln) => {
@@ -2239,6 +2247,7 @@
         <div style="display:flex;justify-content:space-between;align-items:center;">
           <strong style="font-size:11.5px;color:#e9d5ff;">✨ ${esc(item.name)}</strong>
           <div style="display:flex;gap:4px;">
+            <button type="button" data-f-cfg="${esc(item.id)}" title="Setting TradingView UI" style="padding:3px 7px;border-radius:6px;border:1px solid #334155;background:#0f172a;color:#38bdf8;font-size:10px;font-weight:800;cursor:pointer;">⚙</button>
             <button type="button" data-f-tog="${esc(item.id)}" style="padding:3px 8px;border-radius:6px;border:none;background:${item.active ? '#10b981' : '#1e293b'};color:${item.active ? '#052e16' : '#cbd5e1'};font-size:10px;font-weight:800;cursor:pointer;">${item.active ? 'AKTIF' : 'PASANG'}</button>
             <button type="button" data-f-del="${esc(item.id)}" style="padding:3px 7px;border-radius:6px;border:none;background:#450a0a;color:#fca5a5;font-size:10px;font-weight:700;cursor:pointer;">✕</button>
           </div>
@@ -2249,6 +2258,13 @@
 
     box.querySelectorAll('[data-f-tog]').forEach((b) => {
       b.onclick = () => { window.__aluToggleMyIndicator(b.dataset.fTog); renderFolderList(); };
+    });
+    box.querySelectorAll('[data-f-cfg]').forEach((b) => {
+      b.onclick = () => {
+        if (typeof window.__aluOpenCustomIndSettingsModal === 'function') {
+          window.__aluOpenCustomIndSettingsModal(b.dataset.fCfg);
+        }
+      };
     });
     box.querySelectorAll('[data-f-del]').forEach((b) => {
       b.onclick = () => { window.__aluDeleteMyIndicator(b.dataset.fDel); renderFolderList(); };
@@ -2275,6 +2291,35 @@
     btn.disabled = true;
 
     try {
+      if (mode === 'convert_pine' && !isRevision && window.__aluPineEngine && typeof window.__aluPineEngine.compile === 'function') {
+        const compiled = window.__aluPineEngine.compile(pineCode);
+        if (compiled && compiled.ok) {
+          pendingDraft = {
+            name: compiled.name,
+            summary: compiled.summary,
+            pineCode,
+            spec: compiled.spec,
+            userCfg: compiled.userCfg,
+          };
+          previewIndicator = {
+            id: 'preview-tmp',
+            name: pendingDraft.name || 'Pine Indicator',
+            pineCode,
+            spec: pendingDraft.spec,
+            userCfg: pendingDraft.userCfg,
+            active: true,
+          };
+          if (window.__aluChartTab && typeof window.__aluChartTab.redraw === 'function') {
+            window.__aluChartTab.redraw();
+          }
+          modal.querySelector('#cz-cmi-resname').textContent = pendingDraft.name || 'Custom Indicator';
+          modal.querySelector('#cz-cmi-ressum').textContent = pendingDraft.summary || '';
+          modal.querySelector('#cz-cmi-rescode').textContent = pineCode;
+          modal.querySelector('#cz-cmi-result').style.display = 'flex';
+          modal.querySelector('#cz-cmi-revbox').style.display = 'none';
+          return;
+        }
+      }
       const resp = await fetch('/api/chart-indicator-ai', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
@@ -2329,6 +2374,7 @@
       summary: pendingDraft.summary || '',
       pineCode: pendingDraft.pineCode || '',
       spec: pendingDraft.spec,
+      userCfg: pendingDraft.userCfg || null,
       active: true,
       createdAt: Date.now(),
     });
@@ -2680,6 +2726,215 @@
         else next[k] = parseFloat(el.value) || 0;
       });
       saveVipCfg(vipId, next);
+      modal.remove();
+    };
+  };
+
+  window.__aluOpenCustomIndSettingsModal = function (indId) {
+    const list = loadMyIndicators();
+    const idx = list.findIndex((x) => x.id === indId);
+    const item = idx >= 0 ? list[idx] : (previewIndicator && previewIndicator.id === indId ? previewIndicator : null);
+    if (!item) return;
+
+    // Ensure parsed schema exists if pineCode is present
+    if (item.pineCode && window.__aluPineEngine && (!item.spec || !item.spec.inputsSchema)) {
+      const comp = window.__aluPineEngine.compile(item.pineCode);
+      if (comp && comp.ok) {
+        item.spec = Object.assign({}, item.spec || {}, comp.spec);
+        if (!item.userCfg) item.userCfg = comp.userCfg;
+      }
+    }
+
+    const spec = item.spec || {};
+    const inputsSchema = Array.isArray(spec.inputsSchema) ? spec.inputsSchema : [];
+    const styleSchema = Array.isArray(spec.styleSchema) ? spec.styleSchema : [];
+    const defCfg = (window.__aluPineEngine && item.pineCode)
+      ? window.__aluPineEngine.buildDefaultCfg(window.__aluPineEngine.parsePineScript(item.pineCode))
+      : { inputs: {}, styles: {}, visibility: { M1: true, M5: true, M15: true, M30: true, H1: true, H4: true, D1: true } };
+
+    const cfg = JSON.parse(JSON.stringify(item.userCfg || defCfg));
+    if (!cfg.inputs) cfg.inputs = Object.assign({}, defCfg.inputs);
+    if (!cfg.styles) cfg.styles = Object.assign({}, defCfg.styles);
+    if (!cfg.visibility) cfg.visibility = Object.assign({}, defCfg.visibility);
+
+    let modal = document.getElementById('czCustomIndSettingsModal');
+    if (modal) modal.remove();
+
+    const grp = (title) =>
+      `<div style="font-size:10px;font-weight:800;letter-spacing:0.6px;text-transform:uppercase;color:#787b86;padding:10px 2px 4px;border-bottom:1px solid #2a2e39;margin-bottom:4px;">${esc(title)}</div>`;
+    const row = (label, ctrl) =>
+      `<div style="display:flex;justify-content:space-between;align-items:center;gap:10px;padding:6px 4px;">
+        <span style="font-size:12px;color:#d1d4dc;flex:1;">${esc(label)}</span>
+        <div style="display:flex;align-items:center;gap:6px;">${ctrl}</div>
+      </div>`;
+
+    // Build Inputs Tab HTML grouped by input.group
+    let inputsHtml = '';
+    if (!inputsSchema.length) {
+      inputsHtml = '<div style="padding:18px;text-align:center;color:#787b86;font-size:12px;">Indikator ini tidak memiliki parameter input tambahan.</div>';
+    } else {
+      const groups = {};
+      for (const inp of inputsSchema) {
+        const g = inp.group || 'Inputs';
+        if (!groups[g]) groups[g] = [];
+        groups[g].push(inp);
+      }
+      for (const [gName, gItems] of Object.entries(groups)) {
+        inputsHtml += grp(gName);
+        for (const inp of gItems) {
+          const val = cfg.inputs[inp.id] !== undefined ? cfg.inputs[inp.id] : inp.defval;
+          if (inp.type === 'bool') {
+            inputsHtml += `<label style="display:flex;align-items:center;gap:8px;padding:6px 4px;cursor:pointer;">
+              <input type="checkbox" data-cinp="${esc(inp.id)}" data-ctype="bool" ${val ? 'checked' : ''} style="width:15px;height:15px;accent-color:#2962ff;cursor:pointer;">
+              <span style="font-size:12px;color:#d1d4dc;">${esc(inp.title || inp.id)}</span>
+            </label>`;
+          } else if (inp.type === 'color') {
+            inputsHtml += row(inp.title || inp.id, `<input type="color" data-cinp="${esc(inp.id)}" data-ctype="color" value="${esc(val || '#38bdf8')}" style="width:28px;height:26px;padding:1px;border-radius:6px;border:1px solid #363a45;background:#1e222d;cursor:pointer;">`);
+          } else if (inp.type === 'source' || inp.options) {
+            const opts = inp.options || ['close', 'open', 'high', 'low', 'hl2', 'hlc3', 'ohlc4'];
+            inputsHtml += row(inp.title || inp.id, `<select data-cinp="${esc(inp.id)}" data-ctype="string" style="background:#1e222d;color:#d1d4dc;border:1px solid #363a45;border-radius:6px;padding:5px 8px;font-size:11.5px;outline:none;">
+              ${opts.map((o) => `<option value="${esc(o)}" ${String(val) === String(o) ? 'selected' : ''}>${esc(o)}</option>`).join('')}
+            </select>`);
+          } else if (inp.type === 'int' || inp.type === 'float') {
+            const step = inp.step || (inp.type === 'float' ? 0.1 : 1);
+            const min = inp.minval != null ? inp.minval : -99999;
+            const max = inp.maxval != null ? inp.maxval : 99999;
+            inputsHtml += row(inp.title || inp.id, `<input type="number" data-cinp="${esc(inp.id)}" data-ctype="${inp.type}" value="${esc(val)}" step="${step}" min="${min}" max="${max}" style="width:76px;background:#1e222d;color:#d1d4dc;border:1px solid #363a45;border-radius:6px;padding:5px 8px;font-size:11.5px;text-align:right;outline:none;">`);
+          } else {
+            inputsHtml += row(inp.title || inp.id, `<input type="text" data-cinp="${esc(inp.id)}" data-ctype="string" value="${esc(val)}" style="width:120px;background:#1e222d;color:#d1d4dc;border:1px solid #363a45;border-radius:6px;padding:5px 8px;font-size:11.5px;outline:none;">`);
+          }
+        }
+      }
+    }
+
+    // Build Style Tab HTML
+    let styleHtml = '';
+    if (!styleSchema.length) {
+      styleHtml = '<div style="padding:18px;text-align:center;color:#787b86;font-size:12px;">Tidak ada plot style yang dapat dikonfigurasi.</div>';
+    } else {
+      styleHtml += grp('Plots & Lines');
+      for (const st of styleSchema) {
+        const cur = cfg.styles[st.id] || st;
+        const vis = cur.visible !== false;
+        const colVal = cur.color || st.color || '#38bdf8';
+        const wVal = cur.width || st.width || 2;
+        const lsVal = cur.lineStyle || st.lineStyle || 'solid';
+        const extra = (st.kind === 'plot' || st.kind === 'hline')
+          ? `<select data-csty="${esc(st.id)}" data-sprop="lineStyle" style="background:#1e222d;color:#d1d4dc;border:1px solid #363a45;border-radius:6px;padding:4px 6px;font-size:11px;outline:none;">
+              ${['solid', 'dashed', 'dotted', 'histogram', 'circles'].map((o) => `<option value="${o}" ${lsVal === o ? 'selected' : ''}>${o}</option>`).join('')}
+            </select>
+            <input type="number" data-csty="${esc(st.id)}" data-sprop="width" value="${wVal}" min="1" max="8" step="0.5" style="width:48px;background:#1e222d;color:#d1d4dc;border:1px solid #363a45;border-radius:6px;padding:4px 6px;font-size:11px;text-align:right;outline:none;">`
+          : '';
+        styleHtml += `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:6px 4px;">
+          <label style="display:flex;align-items:center;gap:8px;cursor:pointer;flex:1;min-width:0;">
+            <input type="checkbox" data-csty="${esc(st.id)}" data-sprop="visible" ${vis ? 'checked' : ''} style="width:15px;height:15px;accent-color:#2962ff;cursor:pointer;">
+            <span style="font-size:12px;color:#d1d4dc;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(st.title || st.id)}</span>
+          </label>
+          <div style="display:flex;align-items:center;gap:6px;">
+            <input type="color" data-csty="${esc(st.id)}" data-sprop="color" value="${esc(colVal)}" style="width:26px;height:26px;padding:1px;border-radius:6px;border:1px solid #363a45;background:#1e222d;cursor:pointer;">
+            ${extra}
+          </div>
+        </div>`;
+      }
+    }
+
+    // Build Visibility Tab HTML
+    const tfs = ['M1', 'M5', 'M15', 'M30', 'H1', 'H4', 'D1'];
+    const visHtml = grp('Timeframes Visibility') + tfs.map((tf) => `
+      <label style="display:flex;align-items:center;justify-content:space-between;padding:7px 4px;cursor:pointer;border-bottom:1px solid #1e222d;">
+        <span style="font-size:12px;color:#d1d4dc;">${tf}</span>
+        <input type="checkbox" data-cvis="${tf}" ${cfg.visibility[tf] !== false ? 'checked' : ''} style="width:16px;height:16px;accent-color:#2962ff;cursor:pointer;">
+      </label>
+    `).join('');
+
+    modal = document.createElement('div');
+    modal.id = 'czCustomIndSettingsModal';
+    modal.style.cssText = 'position:fixed;inset:0;z-index:100001;background:rgba(10,14,23,0.75);backdrop-filter:blur(4px);display:flex;align-items:center;justify-content:center;padding:12px;font-family:-apple-system,BlinkMacSystemFont,sans-serif;';
+    modal.innerHTML = `
+      <div style="width:100%;max-width:410px;max-height:86vh;display:flex;flex-direction:column;background:#131722;border:1px solid #2a2e39;border-radius:10px;color:#d1d4dc;box-shadow:0 24px 60px rgba(0,0,0,0.85);overflow:hidden;">
+        <div style="display:flex;justify-content:space-between;align-items:center;padding:13px 16px;border-bottom:1px solid #2a2e39;">
+          <span style="font-size:14px;font-weight:700;color:#f0f3fa;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(item.name || 'Indicator Settings')}</span>
+          <button type="button" id="cz-cs-close" style="background:transparent;border:none;color:#787b86;font-size:17px;cursor:pointer;padding:2px 6px;">✕</button>
+        </div>
+        <div style="display:flex;gap:18px;padding:0 16px;border-bottom:1px solid #2a2e39;background:#131722;">
+          <button type="button" data-cs-tab="inputs" style="background:transparent;border:none;border-bottom:2px solid #f0f3fa;color:#f0f3fa;padding:10px 2px;font-size:12.5px;font-weight:700;cursor:pointer;">Inputs</button>
+          <button type="button" data-cs-tab="style" style="background:transparent;border:none;border-bottom:2px solid transparent;color:#787b86;padding:10px 2px;font-size:12.5px;font-weight:700;cursor:pointer;">Style</button>
+          <button type="button" data-cs-tab="vis" style="background:transparent;border:none;border-bottom:2px solid transparent;color:#787b86;padding:10px 2px;font-size:12.5px;font-weight:700;cursor:pointer;">Visibility</button>
+        </div>
+        <div style="flex:1;overflow-y:auto;padding:10px 14px;">
+          <div id="cz-cs-pane-inputs" style="display:flex;flex-direction:column;gap:2px;">${inputsHtml}</div>
+          <div id="cz-cs-pane-style" style="display:none;flex-direction:column;gap:2px;">${styleHtml}</div>
+          <div id="cz-cs-pane-vis" style="display:none;flex-direction:column;gap:2px;">${visHtml}</div>
+        </div>
+        <div style="display:flex;justify-content:space-between;align-items:center;padding:12px 16px;border-top:1px solid #2a2e39;background:#131722;">
+          <button type="button" id="cz-cs-reset" style="background:transparent;border:1px solid #363a45;color:#d1d4dc;border-radius:6px;padding:7px 12px;font-size:12px;font-weight:600;cursor:pointer;">Defaults</button>
+          <div style="display:flex;gap:8px;">
+            <button type="button" id="cz-cs-cancel" style="background:transparent;border:1px solid #363a45;color:#d1d4dc;border-radius:6px;padding:7px 14px;font-size:12px;font-weight:600;cursor:pointer;">Cancel</button>
+            <button type="button" id="cz-cs-save" style="background:#2962ff;border:none;color:#ffffff;border-radius:6px;padding:7px 20px;font-size:12.5px;font-weight:700;cursor:pointer;">Ok</button>
+          </div>
+        </div>
+      </div>
+    `;
+    document.body.appendChild(modal);
+
+    modal.querySelectorAll('[data-cs-tab]').forEach((btn) => {
+      btn.onclick = () => {
+        const t = btn.dataset.csTab;
+        modal.querySelectorAll('[data-cs-tab]').forEach((b) => {
+          const act = b.dataset.csTab === t;
+          b.style.color = act ? '#f0f3fa' : '#787b86';
+          b.style.borderBottomColor = act ? '#f0f3fa' : 'transparent';
+        });
+        modal.querySelector('#cz-cs-pane-inputs').style.display = t === 'inputs' ? 'flex' : 'none';
+        modal.querySelector('#cz-cs-pane-style').style.display = t === 'style' ? 'flex' : 'none';
+        modal.querySelector('#cz-cs-pane-vis').style.display = t === 'vis' ? 'flex' : 'none';
+      };
+    });
+
+    modal.onclick = (e) => { if (e.target === modal) modal.remove(); };
+    modal.querySelector('#cz-cs-close').onclick = () => modal.remove();
+    modal.querySelector('#cz-cs-cancel').onclick = () => modal.remove();
+
+    modal.querySelector('#cz-cs-reset').onclick = () => {
+      if (idx >= 0) {
+        list[idx].userCfg = JSON.parse(JSON.stringify(defCfg));
+        saveMyIndicators(list);
+      } else {
+        item.userCfg = JSON.parse(JSON.stringify(defCfg));
+        if (window.__aluChartTab && typeof window.__aluChartTab.redraw === 'function') window.__aluChartTab.redraw();
+      }
+      modal.remove();
+      window.__aluOpenCustomIndSettingsModal(indId);
+    };
+
+    modal.querySelector('#cz-cs-save').onclick = () => {
+      const next = { inputs: Object.assign({}, cfg.inputs), styles: JSON.parse(JSON.stringify(cfg.styles)), visibility: Object.assign({}, cfg.visibility) };
+      modal.querySelectorAll('[data-cinp]').forEach((el) => {
+        const k = el.dataset.cinp;
+        const tp = el.dataset.ctype;
+        if (tp === 'bool') next.inputs[k] = el.checked;
+        else if (tp === 'int') next.inputs[k] = parseInt(el.value, 10) || 0;
+        else if (tp === 'float') next.inputs[k] = parseFloat(el.value) || 0;
+        else next.inputs[k] = el.value;
+      });
+      modal.querySelectorAll('[data-csty]').forEach((el) => {
+        const sid = el.dataset.csty;
+        const sp = el.dataset.sprop;
+        if (!next.styles[sid]) next.styles[sid] = {};
+        if (sp === 'visible') next.styles[sid].visible = el.checked;
+        else if (sp === 'width') next.styles[sid].width = parseFloat(el.value) || 1.5;
+        else next.styles[sid][sp] = el.value;
+      });
+      modal.querySelectorAll('[data-cvis]').forEach((el) => {
+        next.visibility[el.dataset.cvis] = el.checked;
+      });
+      if (idx >= 0) {
+        list[idx].userCfg = next;
+        saveMyIndicators(list);
+      } else {
+        item.userCfg = next;
+        if (window.__aluChartTab && typeof window.__aluChartTab.redraw === 'function') window.__aluChartTab.redraw();
+      }
       modal.remove();
     };
   };
