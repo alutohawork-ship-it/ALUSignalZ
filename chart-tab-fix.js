@@ -3069,7 +3069,14 @@
   // ---- Indicator Settings Modal (MA OHLC Source + RSI Custom OB/OS) ----
   function openIndicatorSettingsModal(uid) {
     const ind = st.activeIndicators.find(x => x.uid === uid);
-    if (!ind) return;
+    if (!ind) {
+      const cust = getCustomActiveList().find(x => x.id === uid);
+      if (cust) {
+        if (cust.isVip && typeof window.__aluOpenVipSettingsModal === 'function') window.__aluOpenVipSettingsModal(cust.id);
+        else if (typeof window.__aluOpenCustomIndSettingsModal === 'function') window.__aluOpenCustomIndSettingsModal(cust.id);
+      }
+      return;
+    }
 
     let modal = document.getElementById('alu-ct-indset-modal');
     if (modal) modal.remove();
@@ -3778,7 +3785,7 @@
               <span style="font-size:9.5px;font-weight:800;color:#94a3b8;">TERPASANG (${count})</span>
               <button type="button" id="alu-ind-quick-add" style="background:#38bdf8;color:#090d16;border:none;border-radius:5px;padding:2px 6px;font-size:9.5px;font-weight:800;">+ Tambah</button>
             </div>
-            ${count ? st.activeIndicators.map(ind => {
+            ${count ? (st.activeIndicators.map(ind => {
               const isVis = ind.visible !== false;
               return `
                 <div style="display:flex;align-items:center;justify-content:space-between;gap:5px;background:#090d16;border:1px solid #1e293b;border-radius:6px;padding:4px 6px;opacity:${isVis ? '1' : '0.52'};">
@@ -3792,7 +3799,17 @@
                   </div>
                 </div>
               `;
-            }).join('') : '<div style="font-size:10px;color:#64748b;text-align:center;padding:6px;">Belum ada indikator terpasang</div>'}
+            }).join('') + customList.map(ci => `
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:5px;background:${ci.isVip ? '#1b1608' : '#171226'};border:1px solid ${ci.isVip ? 'rgba(251,191,36,0.4)' : 'rgba(168,85,247,0.4)'};border-radius:6px;padding:4px 6px;">
+                <span data-cset-open="${ci.id}" data-is-vip="${ci.isVip ? '1' : '0'}" style="cursor:pointer;font-size:9.5px;font-family:monospace;font-weight:700;color:${ci.isVip ? '#fde68a' : '#e9d5ff'};white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
+                  ${ci.isVip ? '👑' : '✨'} ${ci.name}
+                </span>
+                <div style="display:flex;align-items:center;gap:3px;flex-shrink:0;">
+                  <button type="button" data-cset-open="${ci.id}" data-is-vip="${ci.isVip ? '1' : '0'}" title="Setting" style="background:#1e293b;border:none;border-radius:4px;padding:2px 5px;font-size:9.5px;color:#38bdf8;">⚙</button>
+                  <button type="button" data-cset-rm="${ci.id}" data-is-vip="${ci.isVip ? '1' : '0'}" title="Hapus" style="background:#450a0a;border:none;border-radius:4px;padding:2px 5px;font-size:9.5px;color:#fca5a5;">✕</button>
+                </div>
+              </div>
+            `).join('')) : '<div style="font-size:10px;color:#64748b;text-align:center;padding:6px;">Belum ada indikator terpasang</div>'}
           </div>
         ` : ''}
       </div>
@@ -3823,6 +3840,28 @@
     });
     box.querySelectorAll('[data-iset-rm]').forEach(el => {
       el.onclick = e => { e.stopPropagation(); removeIndicatorInstance(el.dataset.isetRm); };
+    });
+    box.querySelectorAll('[data-cset-open]').forEach(el => {
+      el.onclick = e => {
+        e.stopPropagation();
+        if (el.dataset.isVip === '1' && typeof window.__aluOpenVipSettingsModal === 'function') {
+          window.__aluOpenVipSettingsModal(el.dataset.csetOpen);
+        } else if (typeof window.__aluOpenCustomIndSettingsModal === 'function') {
+          window.__aluOpenCustomIndSettingsModal(el.dataset.csetOpen);
+        }
+      };
+    });
+    box.querySelectorAll('[data-cset-rm]').forEach(el => {
+      el.onclick = e => {
+        e.stopPropagation();
+        if (el.dataset.isVip === '1' && typeof window.__aluToggleVipIndicator === 'function') {
+          window.__aluToggleVipIndicator(el.dataset.csetRm);
+        } else if (typeof window.__aluToggleMyIndicator === 'function') {
+          window.__aluToggleMyIndicator(el.dataset.csetRm);
+        }
+        renderIndicatorLegend();
+        resizeCanvas();
+      };
     });
   }
 
