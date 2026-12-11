@@ -8074,47 +8074,37 @@ FORMAT OUTPUT (HANYA JSON valid):
     pdl,
     pivot_levels,
     tdo_1100_wib: tdo1100,
-    liquidity_pools: poolsSummary,
     market_map: marketMapPayload,
-    smc_map: smcMap,
+    ...(marketMapPayload ? {} : { liquidity_pools: poolsSummary, smc_map: smcMap }),
   };
 
   const buildSmcSummarySteps = (dirHint = 0, conclusion = '', meta = {}) => {
     const out = [
-      'Hallo Boss, kita baca data D1-M5 dulu, ayo kita cari profit.',
+      'Hallo Boss, kita baca data market_map D1-M5 dulu, ayo kita cari profit.',
       `Ayo kita lihat ada apa di market sekarang (Sesi ${sessDesc} | Volatilitas ${volLabel}, rasio ${volRatio}x): ${isHighVol ? 'Gerakan candle sedang lebar dan rawan sapuan wick cepat, sehingga jarak SL dijaga lebih aman.' : 'Gerakan harga relatif terkendali dan terukur sesuai range sesi.'}`,
     ];
-    for (const tfKey of ['D1', 'H4', 'H1', 'M30', 'M15', 'M5']) {
-      const m = smcMap[tfKey];
-      if (!m) continue;
-      const dOB = (m.internalDemandOB && m.internalDemandOB[0]) || (m.swingDemandOB && m.swingDemandOB[0]);
-      const sOB = (m.internalSupplyOB && m.internalSupplyOB[0]) || (m.swingSupplyOB && m.swingSupplyOB[0]);
-      const ctrl = m.swingTrend === 'BULLISH'
-        ? 'Buyer masih memegang kendali struktur utama'
-        : m.swingTrend === 'BEARISH'
-          ? 'Seller masih menekan struktur utama'
-          : 'Arah besar masih seimbang';
-      const intAct = m.internalTrend === 'BULLISH'
-        ? 'sementara dorongan jangka pendek mulai mengangkat harga'
-        : m.internalTrend === 'BEARISH'
-          ? 'dengan tekanan candle terbaru masih condong turun'
-          : 'dengan pergerakan candle cenderung tertahan';
-      const regTxt = m.marketRegime === 'CHOPPY_SIDEWAYS'
-        ? 'Harga terlihat bergerak rapat/sideways saling tumpang tindih.'
-        : (m.marketRegime === 'TRENDING_UP' || m.marketRegime === 'TRENDING_DOWN')
-          ? 'Candle bergerak satu arah dengan momentum yang cukup tegas.'
-          : '';
-      const liqAct = (m.grabs && m.grabs.length)
-        ? `Baru saja terjadi sapuan likuiditas (${m.grabs[m.grabs.length - 1]}) yang memicu reaksi.`
-        : (m.sweeps && m.sweeps.length)
-          ? `Terlihat sweep di area likuiditas (${m.sweeps[m.sweeps.length - 1]}).`
-          : '';
-      const areaTxt = dirHint > 0
-        ? (dOB ? `Area pantulan buyer terdekat ada di Demand ${dOB.lo}–${dOB.hi}.` : '')
-        : dirHint < 0
-          ? (sOB ? `Area tahanan seller terdekat ada di Supply ${sOB.lo}–${sOB.hi}.` : '')
-          : '';
-      out.push(`${tfKey}: ${ctrl}, ${intAct} di area ${String(m.priceZone || '').toLowerCase()}. ${regTxt} ${liqAct} ${areaTxt}`.replace(/\s+/g, ' ').trim());
+    for (const tfKey of ['D1', 'H4', 'H1', 'M15', 'M5']) {
+      const mt = marketMapPayload && marketMapPayload.tf ? marketMapPayload.tf[tfKey] : null;
+      if (!mt) continue;
+      const ctrl = mt.struktur === 'bull'
+        ? 'Buyer memegang kendali struktur'
+        : mt.struktur === 'bear'
+          ? 'Seller menekan struktur utama'
+          : 'Struktur bergerak sideways/range';
+      const intAct = mt.struktur_internal === 'bull'
+        ? 'dengan dorongan internal mulai mengarah naik'
+        : mt.struktur_internal === 'bear'
+          ? 'dengan tekanan internal masih condong turun'
+          : 'dengan gerak internal cenderung tertahan';
+      const drTxt = mt.dealing_range ? `di area ${mt.dealing_range.posisi}` : '';
+      const swp = mt.sweep_terbaru && mt.sweep_terbaru.length ? mt.sweep_terbaru[mt.sweep_terbaru.length - 1] : null;
+      const liqAct = swp ? `Baru terlihat sweep ${swp.sisi} di ${swp.level} (${swp.candle_lalu} candle lalu).` : '';
+      const allZ = mt.zona ? [...(mt.zona.di_dalam || []), ...(mt.zona.di_bawah || []), ...(mt.zona.di_atas || [])] : [];
+      const bestZ = allZ.find(z => z.peran === (dirHint >= 0 ? 'demand' : 'supply') && z.kekuatan >= 50) || allZ[0];
+      const areaTxt = bestZ
+        ? `Zona terdekat ${bestZ.jenis} [${bestZ.label} ${bestZ.kekuatan} · ${bestZ.status} · ${bestZ.reaksi.prediksi}] di ${bestZ.bawah}–${bestZ.atas}.`
+        : '';
+      out.push(`${tfKey}: ${ctrl} ${intAct} ${drTxt}. ${liqAct} ${areaTxt}`.replace(/\s+/g, ' ').trim());
     }
     const goalDesc = style === 'Swing'
       ? 'Fokus hold multi-sesi dengan validasi utama H1 / M30 tanpa noise timeframe kecil.'
@@ -8179,13 +8169,19 @@ FORMAT OUTPUT (HANYA JSON valid):
       if (marketMapPayload && marketMapPayload.tf) {
         const wantRole = dSide === 1 ? 'demand' : 'supply';
         const mmCands = [];
+        const maxZoneW = style === 'Swing' ? atrRef * 3.5 : style === 'Intraday' ? atrRef * 2.5 : atrRef * 1.8;
         for (const tk of refineTfs) {
           const mt = marketMapPayload.tf[tk];
           if (!mt || !mt.zona) continue;
           const allZ = [...(mt.zona.di_dalam || []), ...(mt.zona.di_bawah || []), ...(mt.zona.di_atas || [])];
           for (const z of allZ) {
             if (!z || z.peran !== wantRole) continue;
-            const edge = dSide === 1 ? z.atas : z.bawah;
+            let loZ = z.bawah, hiZ = z.atas;
+            if ((hiZ - loZ) > maxZoneW && Array.isArray(z.inti) && z.inti.length === 2 && (z.inti[1] - z.inti[0]) > 0 && (z.inti[1] - z.inti[0]) <= maxZoneW) {
+              loZ = z.inti[0]; hiZ = z.inti[1];
+            }
+            if ((hiZ - loZ) > maxZoneW) continue; // Tolak zona raksasa/anomali agar SL tidak ratusan pip
+            const edge = dSide === 1 ? hiZ : loZ;
             const dist = Math.abs(edge - ctx.price);
             if (dist > maxZoneDist) continue;
             if (z.reaksi && z.reaksi.prediksi === 'TEMBUS' && z.posisi !== 'inside') continue;
@@ -8195,7 +8191,7 @@ FORMAT OUTPUT (HANYA JSON valid):
               + (z.overlap_htf ? 8 : 0)
               - (dist / (atrRef || 1)) * 6;
             if ((z.kekuatan || 0) >= 45) {
-              mmCands.push({ z, tf: tk, qScore });
+              mmCands.push({ z, loZ, hiZ, tf: tk, qScore });
             }
           }
         }
@@ -8205,9 +8201,9 @@ FORMAT OUTPUT (HANYA JSON valid):
           const bz = best.z;
           const rTag = bz.reaksi ? bz.reaksi.prediksi : 'NETRAL';
           return {
-            zone: { lo: bz.bawah, hi: bz.atas },
+            zone: { lo: best.loZ, hi: best.hiZ },
             tf: best.tf,
-            kind: `${bz.jenis} ${best.tf} [${bz.label.toUpperCase()} ${bz.kekuatan} · ${bz.status} · ${rTag}] (${bz.bawah}–${bz.atas})`,
+            kind: `${bz.jenis} ${best.tf} [${bz.label.toUpperCase()} ${bz.kekuatan} · ${bz.status} · ${rTag}] (${best.loZ}–${best.hiZ})`,
             behindIdm: !!(bz.reaksi && bz.reaksi.risiko_sweep),
           };
         }
@@ -8306,7 +8302,8 @@ FORMAT OUTPUT (HANYA JSON valid):
       const minD = style === 'Scalping'
         ? Math.max(atrRef * 0.65, ctx.symbol === 'XAUUSD' ? ctx.pip * 25 : (ctx.symbol === 'BTCUSD' ? ctx.pip * 120 : ctx.pip * 10))
         : Math.max(psDet ? psDet.slMin : atrRef * 0.8, atrRef * 0.6, ctx.pip * 8);
-      const finalD = Math.max(minD, dSl);
+      const maxD = style === 'Swing' ? atrRef * 4.0 : style === 'Intraday' ? atrRef * 3.0 : atrRef * 2.2;
+      const finalD = Math.min(maxD, Math.max(minD, dSl));
       sl = f(entry - dir * finalD);
     } else {
       const finalD = Math.max(atrRef * 1.4, ctx.pip * 12);
