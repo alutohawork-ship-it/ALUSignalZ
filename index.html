@@ -4520,8 +4520,7 @@ function drawLiveMap(cv, cx, t, k) {
     const isBuy = t.dir > 0;
     const yEnt = yOf(t.entry), ySpr = yOf(spreadEdge);
     const yTop = Math.min(yEnt, ySpr), yH = Math.max(4, Math.abs(ySpr - yEnt));
-    const lx = (t && t.status !== 'CLOSED' && t.status !== 'PENDING' && t.filledAt)
-      ? clampX(xOfT(Math.floor(t.filledAt / 60000) * 60000), plotL, plotR) : plotL;
+    const lx = plotL;
     cx.save();
     cx.fillStyle = isBuy ? 'rgba(37, 99, 235, 0.28)' : 'rgba(239, 68, 68, 0.28)';
     cx.fillRect(lx, yTop, plotR - lx, yH);
@@ -6495,8 +6494,29 @@ mountAluSignalZLogo('#aluHeaderLogo', { showText: false, width: 42 });
   }
   hideBottomMarqueeTicker();
   syncSzBottomVis();
+  function ensureVisionZVisible() {
+    const sel = document.getElementById('marketSelect');
+    const isVis = (sel && sel.value === 'VISION') || (typeof market !== 'undefined' && market === 'VISION');
+    if (!isVis) return;
+    const vp = document.getElementById('visionPanel');
+    if (vp) {
+      vp.classList.remove('hidden');
+      vp.style.removeProperty('display');
+      let p = vp.parentElement;
+      while (p && p !== document.body) {
+        if (p.tagName === 'SECTION' || p.tagName === 'ASIDE' || p.tagName === 'MAIN' || p.id === 'mainApp') {
+          p.classList.remove('hidden');
+          p.style.removeProperty('display');
+        }
+        p = p.parentElement;
+      }
+    }
+    const sb = document.getElementById('signalBtn');
+    if (sb) { sb.classList.remove('hidden'); sb.style.removeProperty('display'); }
+  }
   setInterval(() => {
     hideBottomMarqueeTicker();
+    ensureVisionZVisible();
     syncSzBottomVis();
     if (typeof prices !== 'undefined') {
       const btcPx = prices.BTCUSD && prices.BTCUSD.price ? Number(prices.BTCUSD.price) : 0;
