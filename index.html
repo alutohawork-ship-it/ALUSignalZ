@@ -423,17 +423,17 @@ function setAdminTab(t) {
                   </div>
                   <div>
                     <label data-i18n="botExecLbl" class="block text-[8px] font-bold text-gray-500 uppercase mb-0.5">Eksekusi</label>
-                    <select id="botExecMode" class="w-full bg-cardbg border border-panelborder text-[10px] font-bold text-white p-1.5 rounded-lg focus:outline-none focus:border-accentblue">
-                      <option value="NOW">Market Execution (NOW)</option>
-                      <option value="LIMIT">Limit Order (LIMIT)</option>
+                    <select id="botExecMode" disabled class="w-full bg-cardbg border border-panelborder text-[10px] font-bold text-gray-400 p-1.5 rounded-lg opacity-75 cursor-not-allowed">
+                      <option value="NOW" selected>Market (Auto CISD)</option>
                     </select>
                   </div>
                   <div>
                     <label class="block text-[8px] font-bold text-gray-500 uppercase mb-0.5">Risk : Reward</label>
                     <select id="botRR" class="w-full bg-cardbg border border-panelborder text-[10px] font-bold text-emerald-400 p-1.5 rounded-lg focus:outline-none focus:border-accentblue">
+                      <option value="AUTO" selected>Auto (PB 1:2 / REV 1:3)</option>
                       <option value="1">1 : 1</option>
                       <option value="1.5">1 : 1.5</option>
-                      <option value="2" selected>1 : 2</option>
+                      <option value="2">1 : 2</option>
                       <option value="3">1 : 3</option>
                     </select>
                   </div>
@@ -449,7 +449,7 @@ function setAdminTab(t) {
                 <div>
                   <label class="block text-[8px] font-bold text-gray-500 uppercase mb-0.5">Strategi EA (Full M1)</label>
                   <select id="botStratMode" class="w-full bg-cardbg border border-panelborder text-[10px] font-bold text-sky-300 p-1.5 rounded-lg focus:outline-none focus:border-accentblue">
-                    <option value="MODE_FLEX_CISD_BREAKOUT" selected>CISD / Breakout (Flexible M1)</option>
+                    <option value="MODE_CISD_POWER" selected>CISD Power EA (PB + REV · Full M1)</option>
                   </select>
                 </div>
 
@@ -467,12 +467,12 @@ function setAdminTab(t) {
                     <span id="botStats" class="text-[8px] font-mono text-gray-400">Total: 0 | Win: 0 | Loss: 0</span>
                   </div>
                   <div id="botStructBadges" class="flex flex-wrap gap-1 text-[8px] font-mono">
-                    <span class="px-1.5 py-0.5 rounded bg-darkbg border border-panelborder text-emerald-400">MODE: FULL M1</span>
+                    <span class="px-1.5 py-0.5 rounded bg-darkbg border border-panelborder text-emerald-400">CISD POWER M1</span>
                     <span class="px-1.5 py-0.5 rounded bg-darkbg border border-panelborder text-gray-400">ATR(14): --</span>
-                    <span class="px-1.5 py-0.5 rounded bg-darkbg border border-panelborder text-gray-400">RANGE 20: --</span>
+                    <span class="px-1.5 py-0.5 rounded bg-darkbg border border-panelborder text-gray-400">PB 1:2 | REV 1:3</span>
                   </div>
-                  <p id="botMsg" class="text-[9.5px] font-mono text-gray-200 min-h-[44px] break-words leading-relaxed whitespace-pre-line">EA Breakout + CISD M1 siap memindai XAUUSD...</p>
-                  <div id="botAiReason" class="text-[9px] font-mono text-gray-400 bg-darkbg/70 border border-panelborder/60 rounded-lg p-2 min-h-[44px] max-h-[140px] overflow-y-auto break-words leading-relaxed whitespace-pre-line">Menunggu sinyal M1 sesuai aturan EA Breakout + CISD...</div>
+                  <p id="botMsg" class="text-[9.5px] font-mono text-gray-200 min-h-[44px] break-words leading-relaxed whitespace-pre-line">CISD Power EA M1 siap memindai XAUUSD...</p>
+                  <div id="botAiReason" class="text-[9px] font-mono text-gray-400 bg-darkbg/70 border border-panelborder/60 rounded-lg p-2 min-h-[44px] max-h-[140px] overflow-y-auto break-words leading-relaxed whitespace-pre-line">Menunggu sinyal M1 sesuai aturan CISD Power EA (PB &amp; REV)...</div>
                 </div>
 
                 <div class="bg-cardbg/50 border border-panelborder rounded-xl p-2 space-y-1.5">
@@ -510,10 +510,9 @@ function setAdminTab(t) {
                   <canvas id="botCanvas" class="absolute inset-0 w-full h-full"></canvas>
                 </div>
                 <div class="flex flex-wrap justify-center gap-3 pt-1 text-[8px] font-mono text-gray-400 border-t border-panelborder/60">
-                  <span><span class="text-sky-400">--</span> Range 20-Bar (Hi/Lo)</span>
-                  <span><span class="text-emerald-400">▲</span> +CISD</span>
-                  <span><span class="text-red-400">▼</span> -CISD</span>
-                  <span><span class="text-amber-400">--</span> CISD Level</span>
+                  <span><span class="text-sky-400">━</span> CISD BUY [PB/REV]</span>
+                  <span><span class="text-red-400">━</span> CISD SELL [PB/REV]</span>
+                  <span><span class="text-amber-400">┈</span> SWEEP</span>
                 </div>
               </div>
             </div>
@@ -1223,6 +1222,23 @@ function weightedPips(t, mark) {
   return sum;
 }
 const pnlPips = (t, mark) => (BOT_RECAP_SPLIT && t.src === 'bot' && TP_KEYS.every(k => t[k] != null) ? weightedPips(t, mark) : null);
+function calcSpreadEntryEdge(t) {
+  if (!t || t.key === 'VISION' || !Number.isFinite(t.entry)) return null;
+  const dec = (MARKETS[t.key] && Number.isInteger(MARKETS[t.key].dec)) ? MARKETS[t.key].dec : 2;
+  let dist;
+  if (t.key === 'BTCUSD') {
+    const frac = t.entry - Math.floor(t.entry / 100) * 100;
+    dist = frac >= 15 ? frac : 25;
+  } else {
+    const frac = Number((t.entry - Math.floor(t.entry)).toFixed(dec));
+    dist = frac >= 0.20 ? frac : 0.50;
+  }
+  if (Number.isFinite(t.tp1)) {
+    const tpDist = Math.abs(t.tp1 - t.entry);
+    if (tpDist > 0) dist = Math.min(dist, tpDist * 0.25);
+  }
+  return Number((t.entry + t.dir * dist).toFixed(dec));
+}
 function updateBotHalfwayTrail(t, p, hi, lo, now = Date.now()) {
   if (!t || t.src !== 'bot' || t.status !== 'RUNNING') return false;
   const tpTarget = t.tp1 ?? t.tp2 ?? t.tp3;
@@ -1844,12 +1860,25 @@ pickStyleTab = function (style) {
   _pickStyleTabSrv(style);
   srvTabLabels();
 };
+function getDeletedTradeIds() {
+  try { return new Set(JSON.parse(localStorage.getItem('aluDeletedTrades_v1') || '[]')); } catch (_) { return new Set(); }
+}
+function addDeletedTradeIds(ids) {
+  if (!ids || !ids.length) return;
+  try {
+    const s = getDeletedTradeIds();
+    ids.forEach(id => { if (id) s.add(id); });
+    localStorage.setItem('aluDeletedTrades_v1', JSON.stringify([...s].slice(-500)));
+  } catch (_) {}
+}
 async function syncBotServer(email) {
   const r = await api('/api/bot-signals?email=' + encodeURIComponent(email));
   if (!r.ok || !r.data || !r.data.ok || !Array.isArray(r.data.signals)) return;
+  const delSet = getDeletedTradeIds();
   let ch = false;
   for (const s of r.data.signals) {
     const id = 'bot_srv_' + s.id;
+    if (delSet.has(id)) continue;
     const existing = trades.find(t => t.id === id);
     const closed = s.status === 'closed';
     const hits = s.hits && s.hits.tp1 ? { tp1: { at: Number(s.hits.tp1), price: Number(s.tp1) } } : {};
@@ -2003,7 +2032,15 @@ function syncMarket(tradeId) {
   setTxt('selectedPairBadge', isBot ? `AUTOBOT · ${activeBotPair}` : market);
 
   const isVision = market === 'VISION';
-  $('visionPanel').classList.toggle('hidden', !isVision);
+  const vpEl = $('visionPanel');
+  if (vpEl) {
+    vpEl.classList.toggle('hidden', !isVision);
+    if (isVision) {
+      vpEl.style.removeProperty('display');
+      const sec = vpEl.closest('section');
+      if (sec) { sec.classList.remove('hidden'); sec.style.removeProperty('display'); }
+    }
+  }
   $('streamPanel').classList.toggle('hidden', isVision);
   $('biasPanel').classList.toggle('hidden', isVision);
   $('chartPanel').classList.toggle('hidden', isVision || isBot || isChatBot);
@@ -2602,9 +2639,11 @@ function evalTrade(t, p, lo = p, hi = p, now = Date.now()) {
       return true;
     }
     const isStop = t.fill === 'STOP';
+    const spreadEdge = !isStop ? calcSpreadEntryEdge(t) : null;
+    const fillTrigger = Number.isFinite(spreadEdge) ? spreadEdge : t.entry;
     const filled = isStop
       ? (d > 0 ? hi >= t.entry - eps : lo <= t.entry + eps)
-      : (d > 0 ? lo <= t.entry + eps : hi >= t.entry - eps);
+      : (d > 0 ? lo <= fillTrigger + eps : hi >= fillTrigger - eps);
     if (!filled) return false;
 
     t.status = 'RUNNING';
@@ -2648,6 +2687,19 @@ function evalTrade(t, p, lo = p, hi = p, now = Date.now()) {
   if (t.src === 'bot') {
     if (updateBotHalfwayTrail(t, p, hi, lo, now)) { changed = true; trailArmedNow = true; }
     if (t.hits.tp2 && !t.hits.tp3) updateTrail(t, p);
+  } else if (t.status === 'RUNNING' && !t.hits.tp1 && Number.isFinite(t.tp1) && Number.isFinite(p)) {
+    const tp1Dist = Math.abs(t.tp1 - t.entry);
+    const liveFav = d > 0 ? (p - t.entry) : (t.entry - p);
+    if (tp1Dist > 0 && liveFav >= tp1Dist * 0.75) {
+      const dec = (MARKETS[t.key] && Number.isInteger(MARKETS[t.key].dec)) ? MARKETS[t.key].dec : 2;
+      const cand = Number((t.entry + d * (tp1Dist * 0.15)).toFixed(dec));
+      if ((d > 0 ? cand < p : cand > p) && (t.trailSL == null || (d > 0 ? cand > t.trailSL : cand < t.trailSL))) {
+        t.trailSL = cand;
+        if (!t.trailArmedAt) t.trailArmedAt = now;
+        trailArmedNow = true;
+        changed = true;
+      }
+    }
   }
   const stop = t.trailSL != null ? t.trailSL : (hitKeys(t).length ? t.entry : t.sl);
   const stopActive = hitKeys(t).length > 0 || t.trailSL != null;
@@ -2813,6 +2865,9 @@ function clearHistoryTab(tab, scope) {
     } catch (_) {}
   }
 
+  if (removedIds.size && typeof addDeletedTradeIds === 'function') {
+    addDeletedTradeIds([...removedIds]);
+  }
   saveTrades();
   renderAll();
   if (typeof refreshBotPanel === 'function') refreshBotPanel();
@@ -3027,10 +3082,17 @@ function renderHistory() {
   setTxt('sumRatio', st.ratio.toFixed(1) + '%');
   setTxt('sumRatioSub', st.wins.length + 'W / ' + st.losses.length + 'L');
   setTxt('rekapWinLoseBadge', st.wins.length + 'W / ' + st.losses.length + 'L');
+  const todayStr = new Date().toDateString();
+  const visibleList = filter === 'all'
+    ? activeList
+    : activeList.filter(t => {
+        const ts = t.closedAt || t.createdAt || Date.now();
+        return new Date(ts).toDateString() === todayStr;
+      });
   const box = $('historyList');
   if (!box) return;
-  if (!activeList.length) { box.innerHTML = `<p class="text-center text-[10px] text-gray-500 py-3">${T('noHistory')}</p>`; return; }
-  box.innerHTML = renderTradeRowsHtml(activeList);
+  if (!visibleList.length) { box.innerHTML = `<p class="text-center text-[10px] text-gray-500 py-3">${T('noHistory')}</p>`; return; }
+  box.innerHTML = renderTradeRowsHtml(visibleList);
 }
 
 const BADGE = 'text-[8px] font-mono font-bold px-2 py-0.5 rounded border ';
@@ -3890,15 +3952,8 @@ function drawBotMap(cv, cx, t, k) {
     { label: 'TP3', v: t.tp3, c: '#38bdf8', bg: 'rgba(56,189,248,.14)', dash: [4, 4], hit: !!t.hits.tp3 }
   ].filter(l => Number.isFinite(l.v)) : [];
 
-  // Hitung Range 20-bar M1 (shift 2..21, sama seperti EA RangeOf(1))
-  let rangeHi = null, rangeLo = null, rangeStartT = null;
-  if (rows.length >= 22) {
-    const slice20 = rows.slice(-22, -2);
-    rangeHi = Math.max(...slice20.map(c => c.h));
-    rangeLo = Math.min(...slice20.map(c => c.l));
-    rangeStartT = slice20[0].t;
-  }
-  const cisdInfo = detectBotCisd(rows);
+  const cisdAtr = typeof calcBotAtr === 'function' ? calcBotAtr(rows, 14) : 0;
+  const cisdList = (cisdAtr > 0 && typeof scanCisdPowerList === 'function') ? scanCisdPowerList(rows, cisdAtr, 12) : [];
 
   let lo = Infinity, hi = -Infinity;
   vis.forEach(c => {
@@ -3908,8 +3963,6 @@ function drawBotMap(cv, cx, t, k) {
     if (c.l > hi) hi = c.l;
   });
   if (live != null) { if (live < lo) lo = live; if (live > hi) hi = live; }
-  if (rangeHi != null && rangeHi > hi) hi = rangeHi;
-  if (rangeLo != null && rangeLo < lo) lo = rangeLo;
   if (showLv) L.forEach(l => { if (l.v < lo) lo = l.v; if (l.v > hi) hi = l.v; });
 
   if (!Number.isFinite(lo) || !Number.isFinite(hi)) { lo = 0; hi = 1; }
@@ -3919,54 +3972,35 @@ function drawBotMap(cv, cx, t, k) {
 
   const yOf = p => plotT + (1 - (p - lo) / (hi - lo)) * plotH;
 
-  // Gambar garis Range 20-Bar (Hi / Lo) sesuai EA
-  if (rangeHi != null && rangeLo != null) {
-    const xStart = clampX(xOfT(rangeStartT), plotL, plotR);
-    const yHi = yOf(rangeHi), yLo = yOf(rangeLo);
+  // Gambar garis CISD Power EA (PB / REV / Abu-abu) & Sweep
+  for (const cs of cisdList) {
+    const x1 = clampX(xOfT(cs.sTime), plotL, plotR);
+    const x2 = clampX(xOfT(cs.cTime) + slot, plotL, plotR);
+    const yC = yOf(cs.level);
+    const col = cs.mode === 'NONE' ? 'rgba(148,163,184,0.55)' : (cs.dir > 0 ? '#38bdf8' : '#f87171');
     cx.save();
-    cx.fillStyle = 'rgba(56, 189, 248, 0.05)';
-    cx.fillRect(xStart, yHi, plotR - xStart, Math.max(1, yLo - yHi));
-    cx.strokeStyle = 'rgba(56, 189, 248, 0.65)';
-    cx.lineWidth = 1;
-    cx.setLineDash([4, 3]);
-    cx.beginPath();
-    cx.moveTo(xStart, yHi); cx.lineTo(plotR, yHi);
-    cx.moveTo(xStart, yLo); cx.lineTo(plotR, yLo);
-    cx.stroke();
-    cx.setLineDash([]);
+    cx.strokeStyle = col;
+    cx.lineWidth = cs.mode === 'NONE' ? 1 : 1.6;
+    cx.beginPath(); cx.moveTo(x1, yC); cx.lineTo(x2, yC); cx.stroke();
     cx.font = 'bold 7.5px ui-monospace, monospace';
-    cx.fillStyle = 'rgba(56, 189, 248, 0.9)';
-    cx.textAlign = 'left';
-    cx.fillText(`R20 HI ${fmt(rangeHi)}`, xStart + 3, yHi - 10);
-    cx.fillText(`R20 LO ${fmt(rangeLo)}`, xStart + 3, yLo + 2);
-    cx.restore();
-  }
-
-  // Gambar level CISD terbaru jika terdeteksi
-  if (cisdInfo.bull && cisdInfo.bullLevel != null) {
-    const yC = yOf(cisdInfo.bullLevel);
-    cx.save();
-    cx.strokeStyle = 'rgba(52, 211, 153, 0.85)';
-    cx.lineWidth = 1;
-    cx.setLineDash([2, 2]);
-    cx.beginPath(); cx.moveTo(Math.max(plotL, plotR - 90), yC); cx.lineTo(plotR, yC); cx.stroke();
-    cx.font = 'bold 7.5px ui-monospace, monospace';
-    cx.fillStyle = '#34d399';
+    cx.fillStyle = col;
     cx.textAlign = 'right';
-    cx.fillText('+CISD', plotR - 4, yC - 10);
-    cx.restore();
-  }
-  if (cisdInfo.bear && cisdInfo.bearLevel != null) {
-    const yC = yOf(cisdInfo.bearLevel);
-    cx.save();
-    cx.strokeStyle = 'rgba(248, 113, 113, 0.85)';
-    cx.lineWidth = 1;
-    cx.setLineDash([2, 2]);
-    cx.beginPath(); cx.moveTo(Math.max(plotL, plotR - 90), yC); cx.lineTo(plotR, yC); cx.stroke();
-    cx.font = 'bold 7.5px ui-monospace, monospace';
-    cx.fillStyle = '#f87171';
-    cx.textAlign = 'right';
-    cx.fillText('-CISD', plotR - 4, yC + 2);
+    cx.textBaseline = cs.dir > 0 ? 'bottom' : 'top';
+    const ms = cs.mode === 'NONE' ? '-' : cs.mode;
+    cx.fillText(`CISD ${cs.dir > 0 ? 'BUY' : 'SELL'} [${ms}]`, x2, yC + (cs.dir > 0 ? -2 : 2));
+    if (cs.swept && cs.pivTime != null && cs.pivLevel != null) {
+      const xp = clampX(xOfT(cs.pivTime), plotL, plotR);
+      const yp = yOf(cs.pivLevel);
+      cx.strokeStyle = '#f59e0b';
+      cx.lineWidth = 1;
+      cx.setLineDash([2, 2]);
+      cx.beginPath(); cx.moveTo(xp, yp); cx.lineTo(x2, yp); cx.stroke();
+      cx.setLineDash([]);
+      cx.fillStyle = '#f59e0b';
+      cx.textAlign = 'center';
+      cx.textBaseline = cs.dir > 0 ? 'top' : 'bottom';
+      cx.fillText('SWEEP', clampX(xOfT(cs.lTime), plotL, plotR), yOf(cs.extPx) + (cs.dir > 0 ? 3 : -3));
+    }
     cx.restore();
   }
 
@@ -3986,6 +4020,26 @@ function drawBotMap(cv, cx, t, k) {
   }
 
   if (showLv) {
+    if (Number.isFinite(spreadEdge)) {
+      const yEnt = yOf(t.entry), ySpr = yOf(spreadEdge);
+      const yTop = Math.min(yEnt, ySpr), yH = Math.max(2, Math.abs(ySpr - yEnt));
+      cx.save();
+      cx.fillStyle = 'rgba(59, 130, 246, 0.16)';
+      cx.fillRect(plotL, yTop, plotR - plotL, yH);
+      cx.strokeStyle = 'rgba(59, 130, 246, 0.85)';
+      cx.lineWidth = 1;
+      cx.setLineDash([4, 3]);
+      cx.beginPath();
+      cx.moveTo(plotL, ySpr); cx.lineTo(plotR, ySpr);
+      cx.stroke();
+      cx.setLineDash([]);
+      cx.font = 'bold 7.5px ui-monospace, monospace';
+      cx.fillStyle = '#60a5fa';
+      cx.textAlign = 'right';
+      cx.textBaseline = t.dir > 0 ? 'bottom' : 'top';
+      cx.fillText(`SPREAD ZONE ${fmt(spreadEdge)}`, plotR - 4, ySpr + (t.dir > 0 ? -2 : 2));
+      cx.restore();
+    }
     L.forEach(l => {
       const y = yOf(l.v);
       cx.save();
@@ -4164,7 +4218,9 @@ function drawLiveMap(cv, cx, t, k) {
     if (c.h < lo) lo = c.h; if (c.h > hi) hi = c.h;
     if (c.l < lo) lo = c.l; if (c.l > hi) hi = c.l;
   });
+  const spreadEdge = (showLv && t && t.fill !== 'STOP') ? calcSpreadEntryEdge(t) : null;
   if (live != null) { if (live < lo) lo = live; if (live > hi) hi = live; }
+  if (Number.isFinite(spreadEdge)) { if (spreadEdge < lo) lo = spreadEdge; if (spreadEdge > hi) hi = spreadEdge; }
   L.forEach(l => { if (l.v < lo) lo = l.v; if (l.v > hi) hi = l.v; });
 
   if (!Number.isFinite(lo) || !Number.isFinite(hi)) { lo = 0; hi = 1; }
@@ -5016,7 +5072,7 @@ function saveBotState() {
       style: 'Scalping',
       pair: botPair(),
       execMode: $('botExecMode') ? $('botExecMode').value : 'NOW',
-      rr: $('botRR') ? $('botRR').value : '2',
+      rr: $('botRR') ? $('botRR').value : 'AUTO',
       mode: $('botMode') ? $('botMode').value : 'loop',
       sess: $('botSess') ? $('botSess').checked : false
     }));
@@ -5029,7 +5085,7 @@ function resumeBotIfNeeded() {
   if (!s) return;
   if ($('botPair') && s.pair && ['XAUUSD', 'BTCUSD'].includes(s.pair)) $('botPair').value = s.pair;
   if ($('botPairTitle')) $('botPairTitle').textContent = botPair();
-  if ($('botExecMode') && s.execMode) $('botExecMode').value = s.execMode;
+  if ($('botExecMode')) $('botExecMode').value = 'NOW';
   if ($('botRR') && s.rr) $('botRR').value = String(s.rr);
   if ($('botMode') && s.mode) $('botMode').value = s.mode;
   if ($('botSess')) $('botSess').checked = !!s.sess;
@@ -5092,7 +5148,7 @@ async function toggleBot(resume = false) {
   renderBotUI();
 
   const sym = botPair();
-  const execMode = $('botExecMode') ? $('botExecMode').value : 'NOW';
+  const execMode = 'NOW';
   const rr = $('botRR') ? $('botRR').value : '2';
   if ($('botPairTitle')) $('botPairTitle').textContent = sym;
   if ($('botMsg')) $('botMsg').textContent = lang === 'en' ? `EA Breakout + CISD M1 active [${sym} · ${execMode} · RR 1:${rr}].` : `EA Breakout + CISD M1 aktif [${sym} · ${execMode} · RR 1:${rr}].`;
@@ -5103,6 +5159,26 @@ async function toggleBot(resume = false) {
   botTimer = setInterval(runBotCycle, 5000);
 }
 
+const CISD_EA_CFG = {
+  atrPeriod: 14,
+  maxBarsToConfirm: 8,
+  minRunBars: 2,
+  minRunATR: 0.8,
+  closeBufferATR: 0.03,
+  dispBodyATR: 0.50,
+  closePosMin: 0.60,
+  requireBreakThrough: true,
+  pivotStrength: 3,
+  sweepLookback: 90,
+  sweepMinATR: 0.05,
+  hlMinATR: 0.10,
+  slBufferATR: 0.10,
+  slMinATR: 0.50,
+  slMaxATR: 3.00,
+  rrPB: 2.0,
+  rrREV: 3.0
+};
+
 function updateBotStructBadges(sym) {
   const box = $('botStructBadges');
   if (!box) return;
@@ -5110,17 +5186,10 @@ function updateBotStructBadges(sym) {
   const dec = (MARKETS[s] && MARKETS[s].dec) ?? 2;
   const m1 = displayRows(s, '1m');
   const atr = calcBotAtr(m1, 14);
-  let rTxt = '--';
-  if (m1.length >= 22) {
-    const sl = m1.slice(-22, -2);
-    const hi = Math.max(...sl.map(c => c.h));
-    const lo = Math.min(...sl.map(c => c.l));
-    rTxt = `${lo.toFixed(dec)}–${hi.toFixed(dec)}`;
-  }
   box.innerHTML = [
-    `<span class="px-1.5 py-0.5 rounded border text-emerald-400 border-emerald-500/40 bg-emerald-500/10">MODE: FULL M1</span>`,
+    `<span class="px-1.5 py-0.5 rounded border text-emerald-400 border-emerald-500/40 bg-emerald-500/10">CISD POWER M1</span>`,
     `<span class="px-1.5 py-0.5 rounded bg-darkbg border border-panelborder text-sky-300">ATR(14): ${atr > 0 ? atr.toFixed(dec) : '--'}</span>`,
-    `<span class="px-1.5 py-0.5 rounded bg-darkbg border border-panelborder text-gray-300">R20: ${rTxt}</span>`
+    `<span class="px-1.5 py-0.5 rounded bg-darkbg border border-panelborder text-gray-300">PB 1:2 | REV 1:3</span>`
   ].join('');
 }
 
@@ -5133,7 +5202,7 @@ function updateBotInteractiveReason() {
   const msgEl = $('botMsg');
   const reasonEl = $('botAiReason');
   if (active) {
-    if (msgEl) msgEl.textContent = `⚡ ${active.signal} ${active.mode === 'LIMIT' ? 'LIMIT' : 'NOW'} @ ${fmt(active.entry)} (${active.setup || 'EA BO+CISD'})`;
+    if (msgEl) msgEl.textContent = `⚡ ${active.signal} MARKET @ ${fmt(active.entry)} (${active.setup || 'CISD Power EA'})`;
     if (reasonEl && active.card) {
       const rMap = active.card.reasons || {};
       reasonEl.textContent = rMap[lang] || window.__aluTranslateText(active.card.reason || '', lang);
@@ -5143,7 +5212,6 @@ function updateBotInteractiveReason() {
 
 function calcBotAtr(rows, period = 14) {
   if (!rows || rows.length < period + 2) return 0;
-  // Hitung ATR pada bar closed (abaikan bar 0 yang masih berjalan)
   const end = rows.length - 2;
   const start = Math.max(1, end - period + 1);
   let sum = 0, cnt = 0;
@@ -5156,266 +5224,198 @@ function calcBotAtr(rows, period = 14) {
   return cnt > 0 ? sum / cnt : 0;
 }
 
-function calcBotEma(rows, period = 50) {
-  if (!rows || rows.length < 2) return null;
-  const closed = rows.slice(0, -1);
-  if (closed.length < 10) return null;
-  const p = Math.min(period, closed.length);
-  const k = 2 / (p + 1);
-  let ema = closed.slice(0, p).reduce((a, b) => a + b.c, 0) / p;
-  for (let i = p; i < closed.length; i++) {
-    ema = closed[i].c * k + ema * (1 - k);
-  }
-  return { ema, close: closed[closed.length - 1].c };
-}
+// Implementasi mekanis 1:1 CISD_Power_EA.mq5 (Full M1 tanpa filter HTF)
+function detectCisdPower(rows, dir, c, atr) {
+  if (!rows || !(atr > 0)) return null;
+  const n = rows.length;
+  const cfg = CISD_EA_CFG;
+  const maxL = c + cfg.maxBarsToConfirm;
+  if (n < maxL + cfg.pivotStrength + 10) return null;
 
-// Implementasi mekanis 1:1 BreakoutCISD_EA_MT5.mq5
-function detectBotCisd(rows) {
-  const res = { bull: false, bear: false, bullFresh: false, bearFresh: false, bullLevel: null, bearLevel: null };
-  if (!rows || rows.length < 12) return res;
-  const r = s => rows[rows.length - 1 - s];
-  const maxCheck = Math.min(8, rows.length - 3);
-  const minSeries = 2;
-
-  const checkDir = (bull, s) => {
-    const bar = r(s);
-    if (!bar) return null;
-    if (bull && bar.c <= bar.o) return null;
-    if (!bull && bar.c >= bar.o) return null;
-    let j = s + 1, cnt = 0;
-    while (j < rows.length && cnt < maxCheck) {
-      const bj = r(j);
-      if (!bj) break;
-      const opp = bull ? (bj.c < bj.o) : (bj.c > bj.o);
-      if (!opp) break;
-      cnt++;
-      j++;
+  const r = i => rows[n - 1 - i];
+  const ext = i => dir > 0 ? r(i).l : r(i).h;
+  const beyond = (x, y) => dir * (y - x) > 0;
+  const isDelivery = i => dir > 0 ? (r(i).c < r(i).o) : (r(i).c > r(i).o);
+  const isPivot = p => {
+    const v = ext(p);
+    for (let k = 1; k <= cfg.pivotStrength; k++) {
+      if (!beyond(v, ext(p - k))) return false;
+      if (!beyond(v, ext(p + k))) return false;
     }
-    if (cnt < minSeries) return null;
-    const oldest = r(j - 1);
-    const prev = r(s + 1);
-    if (!oldest || !prev) return null;
-    const level = oldest.o;
-    const hit = bull ? (bar.c > level && prev.c <= level) : (bar.c < level && prev.c >= level);
-    return hit ? level : null;
+    return true;
   };
 
-  const bLvl = checkDir(true, 1);
-  if (bLvl !== null) { res.bull = true; res.bullFresh = true; res.bullLevel = bLvl; }
-  const sLvl = checkDir(false, 1);
-  if (sLvl !== null) { res.bear = true; res.bearFresh = true; res.bearLevel = sLvl; }
-  return res;
+  // 1) Candle confirm: arah, body, posisi close
+  const rc = r(c);
+  if (!rc) return null;
+  const rng = rc.h - rc.l;
+  if (rng <= 0) return null;
+  if (dir * (rc.c - rc.o) < cfg.dispBodyATR * atr) return null;
+  const pos = dir > 0 ? (rc.c - rc.l) / rng : (rc.h - rc.c) / rng;
+  if (pos < cfg.closePosMin) return null;
+
+  // 2) Extreme delivery
+  let L = c + 1;
+  for (let i = c + 1; i <= maxL; i++) {
+    if (beyond(ext(i), ext(L))) L = i;
+  }
+
+  // 3) Delivery run berurutan
+  let R = -1;
+  for (let j = L; j <= L + 2 && j < n; j++) {
+    if (isDelivery(j)) { R = j; break; }
+  }
+  if (R < 0) return null;
+
+  let S = R;
+  while (S + 1 < n && isDelivery(S + 1)) S++;
+  const runBars = S - R + 1;
+  if (runBars < cfg.minRunBars) return null;
+
+  // 4) Level CISD = OPEN candle pertama run
+  const level = r(S).o;
+  const extPx = ext(L);
+  if (dir * (level - extPx) < cfg.minRunATR * atr) return null;
+
+  // 5) Freshness: belum ada close melewati level sebelum confirm
+  for (let k = c + 1; k <= R; k++) {
+    if (dir * (r(k).c - level) > 0) return null;
+  }
+
+  // 6) Konfirmasi: CLOSE melewati level + buffer
+  if (dir * (rc.c - level) <= cfg.closeBufferATR * atr) return null;
+  if (cfg.requireBreakThrough && dir * (rc.o - level) > 0) return null;
+
+  // 7) Klasifikasi PB vs REV berdasarkan swing sebelum run dimulai
+  const pStart = S + cfg.pivotStrength + 1;
+  const pEnd = Math.min(S + cfg.sweepLookback, n - cfg.pivotStrength - 2);
+  let p = -1;
+  for (let i = pStart; i <= pEnd; i++) {
+    if (isPivot(i)) { p = i; break; }
+  }
+
+  let mode = 'NONE', swept = false, hlHolds = false, pivShift = -1, pivLevel = null, pivTime = null;
+  if (p > 0) {
+    const pl = ext(p);
+    pivShift = p;
+    pivLevel = pl;
+    pivTime = r(p).t;
+    const depth = dir * (pl - extPx);
+    if (depth > cfg.sweepMinATR * atr) {
+      let clean = true;
+      for (let k = S + 1; k < p; k++) {
+        if (dir * (pl - ext(k)) > 0) { clean = false; break; }
+      }
+      if (clean && dir * (rc.c - pl) > 0) swept = true;
+    } else if (depth < -cfg.hlMinATR * atr) {
+      hlHolds = true;
+    }
+  }
+
+  if (swept) mode = 'REV';
+  else if (hlHolds) mode = 'PB';
+
+  return {
+    dir, c, L, R, S, runBars, level, extPx,
+    mode, swept, hlHolds, pivShift, pivLevel, pivTime,
+    cTime: rc.t, sTime: r(S).t, lTime: r(L).t
+  };
 }
 
-function runPureSmcBotScan(sym, livePx, execMode, rr) {
+function scanCisdPowerList(rows, atr, maxBars = 12) {
+  const out = [];
+  if (!rows || !(atr > 0)) return out;
+  for (let c = 1; c <= maxBars; c++) {
+    const b = detectCisdPower(rows, 1, c, atr);
+    if (b) out.push(b);
+    const s = detectCisdPower(rows, -1, c, atr);
+    if (s) out.push(s);
+  }
+  return out;
+}
+
+function runPureSmcBotScan(sym, livePx, execModeIgnored, rrSel) {
   const isEn = lang === 'en';
-  const isBtc = sym === 'BTCUSD';
   const dec = (MARKETS[sym] && MARKETS[sym].dec) ?? 2;
   const m1 = displayRows(sym, '1m');
   updateBotStructBadges(sym);
 
-  const EA = {
-    rangeN: 20,
-    bufferATR: 0.0,
-    maxRangeATR: 0.0,
-    windowK: 6,
-    cisdMinCandles: 1,
-    cisdMaxSeries: 8,
-    minBodyATR: 0.15,
-    atrPeriod: 14,
-    useHTF: false,
-    slStructBars: 10,
-    slBufATR: 0.15,
-    maxSLATR: 6.0,
-  };
-
-  const needBars = EA.rangeN + 6;
+  const cfg = CISD_EA_CFG;
+  const needBars = cfg.maxBarsToConfirm + cfg.pivotStrength + 20;
   if (m1.length < needBars) {
     return {
       status: 'WAIT',
-      msg: isEn ? `Collecting M1 candles (${m1.length}/${needBars}) for Breakout+CISD...` : `Mengumpulkan candle M1 (${m1.length}/${needBars}) untuk Breakout+CISD...`,
+      msg: isEn ? `Collecting M1 candles (${m1.length}/${needBars}) for CISD Power EA...` : `Mengumpulkan candle M1 (${m1.length}/${needBars}) untuk CISD Power EA...`,
       reason: isEn
-        ? `Breakout + CISD EA requires at least ${needBars} M1 bars to compute 20-bar range, ATR(14), and CISD series.`
-        : `EA Breakout + CISD membutuhkan minimal ${needBars} candle M1 untuk menghitung range 20-bar, ATR(14), dan deret CISD.`
+        ? `CISD Power EA requires at least ${needBars} M1 bars to compute ATR(14), delivery run, and swing pivots.`
+        : `CISD Power EA membutuhkan minimal ${needBars} candle M1 untuk menghitung ATR(14), delivery run, dan pivot swing.`
     };
   }
 
-  const atr = calcBotAtr(m1, EA.atrPeriod);
+  const atr = calcBotAtr(m1, cfg.atrPeriod);
   if (!(atr > 0)) {
     return { status: 'WAIT', msg: `Menghitung ATR(14) ${sym}...`, reason: 'ATR M1 belum valid.' };
   }
 
-  // r(s): 0 = bar berjalan, 1 = bar baru close
   const g_n = m1.length;
-  const r = s => m1[g_n - 1 - s];
-  const c0 = r(0);
-  const c1 = r(1);
+  const c1 = m1[g_n - 2];
 
-  if (execMode === 'NOW' && window.__botLastSignalBarT === c1.t) {
+  if (window.__botLastSignalBarT === c1.t) {
     return {
       status: 'WAIT',
       msg: isEn ? `Waiting for next M1 bar close (${sym})...` : `Menunggu candle M1 baru close (${sym})...`,
       reason: isEn
-        ? `IsNewBar(): Signal already evaluated on closed M1 bar. Waiting for the next M1 bar close.`
-        : `IsNewBar(): Sinyal sudah dievaluasi pada bar M1 yang baru close. Menunggu close bar M1 berikutnya.`
+        ? `CISD Power EA already evaluated the latest closed M1 bar. Waiting for the next M1 bar close.`
+        : `CISD Power EA sudah mengevaluasi candle M1 yang baru close. Menunggu close candle M1 berikutnya.`
     };
   }
 
-  const rangeOf = (s) => {
-    let hi = -Infinity, lo = Infinity;
-    for (let k = s + 1; k <= s + EA.rangeN; k++) {
-      const rk = r(k);
-      if (!rk) continue;
-      if (rk.h > hi) hi = rk.h;
-      if (rk.l < lo) lo = rk.l;
-    }
-    return { hi, lo };
-  };
-
-  const breakoutAt = (bull, s) => {
-    if (s + EA.rangeN >= g_n) return false;
-    const { hi, lo } = rangeOf(s);
-    if (EA.maxRangeATR > 0 && (hi - lo) > atr * EA.maxRangeATR) return false;
-    const buf = atr * EA.bufferATR;
-    const rs = r(s);
-    return bull ? (rs.c > hi + buf) : (rs.c < lo - buf);
-  };
-
-  const sweepAt = (bull, s) => {
-    if (s + EA.rangeN >= g_n) return false;
-    const { hi, lo } = rangeOf(s);
-    const rs = r(s);
-    return bull ? (rs.l < lo) : (rs.h > hi);
-  };
-
-  const cisdAt = (bull, s) => {
-    if (s + 2 >= g_n) return false;
-    const rs = r(s), rs1 = r(s + 1);
-    if (bull && rs.c <= rs.o) return false;
-    if (!bull && rs.c >= rs.o) return false;
-    let j = s + 1, cnt = 0, oldestOpp = null;
-    while (j < g_n && (j - s) <= EA.cisdMaxSeries) {
-      const rj = r(j);
-      const opp = bull ? (rj.c < rj.o) : (rj.c > rj.o);
-      const doji = (rj.c === rj.o);
-      if (opp) { cnt++; oldestOpp = rj; j++; continue; }
-      if (doji && cnt > 0) { j++; continue; }
-      break;
-    }
-    if (cnt < EA.cisdMinCandles || !oldestOpp) return false;
-    const level = oldestOpp.o;
-    const hit = bull ? (rs.c > level && rs1.c <= level) : (rs.c < level && rs1.c >= level);
-    return hit ? level : false;
-  };
-
-  const anyBreakout = (bull, from, to) => {
-    for (let s = from; s <= to; s++) if (breakoutAt(bull, s)) return true;
-    return false;
-  };
-  const anySweep = (bull, from, to) => {
-    for (let s = from; s <= to; s++) if (sweepAt(bull, s)) return true;
-    return false;
-  };
-  const anyCISD = (bull, from, to) => {
-    for (let s = from; s <= to; s++) {
-      const lv = cisdAt(bull, s);
-      if (lv !== false) return lv;
-    }
-    return false;
-  };
-
-  let sig = 0;
-  let cisdLevel = null;
-  let triggerTag = '';
-
-  for (let i = 0; i < 2; i++) {
-    const bull = (i === 0);
-    let ok = false;
-    const bo1 = breakoutAt(bull, 1);
-    const cK = anyCISD(bull, 1, EA.windowK);
-    const c1Hit = cisdAt(bull, 1);
-    const boK = anyBreakout(bull, 1, EA.windowK);
-    if (bo1 && cK !== false) { ok = true; cisdLevel = cK; triggerTag = 'Breakout + CISD'; }
-    else if (c1Hit !== false && boK) { ok = true; cisdLevel = c1Hit; triggerTag = 'CISD + Breakout'; }
-    else if (c1Hit !== false && anySweep(bull, 1, EA.windowK)) { ok = true; cisdLevel = c1Hit; triggerTag = 'Sweep + CISD'; }
-    else if (c1Hit !== false) { ok = true; cisdLevel = c1Hit; triggerTag = 'CISD M1'; }
-    else if (bo1) { ok = true; triggerTag = 'Breakout M1'; }
-    if (ok) { sig = bull ? 1 : -1; break; }
-  }
-
-  const rngNow = rangeOf(1);
-  if (sig === 0) {
+  let sig = detectCisdPower(m1, 1, 1, atr) || detectCisdPower(m1, -1, 1, atr);
+  if (!sig || sig.mode === 'NONE') {
+    const info = sig ? `CISD terdeteksi tanpa klasifikasi PB/REV (level ${fmt(sig.level)}).` : `Memantau delivery run & sweep M1 (ATR ${atr.toFixed(dec)}).`;
     return {
       status: 'WAIT',
-      msg: isEn
-        ? `Scanning CISD / Breakout (${sym}) · Range ${fmt(rngNow.lo)}–${fmt(rngNow.hi)}`
-        : `Memindai CISD / Breakout (${sym}) · Range ${fmt(rngNow.lo)}–${fmt(rngNow.hi)}`,
-      reason: isEn
-        ? `CISD / Breakout EA (${sym}): Flexible M1 mode — enters on valid CISD or 20-bar Breakout (${fmt(rngNow.lo)}–${fmt(rngNow.hi)}), ATR(14)=${atr.toFixed(dec)}, Full M1.`
-        : `EA CISD / Breakout (${sym}): Mode fleksibel M1 — entry saat ada CISD atau Breakout range 20-bar (${fmt(rngNow.lo)}–${fmt(rngNow.hi)}), ATR(14)=${atr.toFixed(dec)}, Full M1.`
+      msg: isEn ? `Scanning CISD Power M1 (${sym}) · PB / REV` : `Memindai CISD Power M1 (${sym}) · PB / REV`,
+      reason: info
     };
   }
 
-  // Validasi candle sinyal (c1) searah & displacement minimal 0.20 * ATR
-  const body = Math.abs(c1.c - c1.o);
-  if ((sig === 1 && c1.c <= c1.o) || (sig === -1 && c1.c >= c1.o) || (EA.minBodyATR > 0 && body < atr * EA.minBodyATR)) {
+  const entry = livePx;
+  const buf = cfg.slBufferATR * atr;
+  const rawSl = sig.dir > 0 ? (sig.extPx - buf) : (sig.extPx + buf);
+  const dist = Math.abs(entry - rawSl);
+
+  if (dist < cfg.slMinATR * atr || dist > cfg.slMaxATR * atr) {
     return {
       status: 'WAIT',
-      msg: `Sinyal ${sig === 1 ? 'BUY' : 'SELL'} ditahan: body candle < ${EA.minBodyATR}x ATR`,
-      reason: `Filter Displacement: Body candle M1 (${body.toFixed(dec)}) lebih kecil dari ${EA.minBodyATR}x ATR (${(atr * EA.minBodyATR).toFixed(dec)}).`
+      msg: `SL di luar batas ATR (${dist.toFixed(dec)}), sinyal ${sig.mode} dilewati`,
+      reason: `Filter SL CISD Power EA: Jarak SL (${dist.toFixed(dec)}) harus di antara ${cfg.slMinATR}x–${cfg.slMaxATR}x ATR.`
     };
   }
 
-  // Referensi Struktur SL (10 bar M1 terakhir + buffer 0.15x ATR)
-  const nb = Math.min(EA.slStructBars, g_n - 2);
-  let slRef = sig === 1 ? Infinity : -Infinity;
-  for (let k = 1; k <= nb; k++) {
-    const rk = r(k);
-    if (sig === 1) slRef = Math.min(slRef, rk.l);
-    else slRef = Math.max(slRef, rk.h);
-  }
+  const rr = (rrSel === 'AUTO' || !Number(rrSel)) ? (sig.mode === 'REV' ? cfg.rrREV : cfg.rrPB) : Number(rrSel);
+  const sl = Number(rawSl.toFixed(dec));
+  const tp1 = Number((entry + sig.dir * rr * dist).toFixed(dec));
+  const sideWord = sig.dir > 0 ? 'BUY' : 'SELL';
+  const modeDesc = sig.mode === 'REV' ? 'Reversal (Sweep + CISD)' : 'Pullback (HL/LH + CISD)';
 
-  const isLimit = execMode === 'LIMIT';
-  const entry = isLimit
-    ? Number((cisdLevel !== null ? cisdLevel : (c1.o + c1.c) / 2).toFixed(dec))
-    : livePx;
-
-  let slDist = sig === 1
-    ? entry - (slRef - atr * EA.slBufATR)
-    : (slRef + atr * EA.slBufATR) - entry;
-  const minDist = isBtc ? Math.max(15, atr * 0.5) : Math.max(0.5, atr * 0.5);
-  slDist = Math.max(slDist, minDist);
-
-  if (EA.maxSLATR > 0 && slDist > atr * EA.maxSLATR) {
-    return {
-      status: 'WAIT',
-      msg: `SL terlalu lebar (${slDist.toFixed(dec)} > ${EA.maxSLATR}x ATR), dilewati`,
-      reason: `Filter InpMaxSLATR: Jarak SL (${slDist.toFixed(dec)}) melebihi batas ${EA.maxSLATR}x ATR (${(atr * EA.maxSLATR).toFixed(dec)}).`
-    };
-  }
-
-  const sl = Number((entry - sig * slDist).toFixed(dec));
-  const tp1 = Number((entry + sig * slDist * rr).toFixed(dec));
-  const sideWord = sig === 1 ? 'BUY' : 'SELL';
-  const modeWord = isLimit ? 'LIMIT' : 'NOW';
-
-  const descId = `${sideWord} ${modeWord} (${triggerTag} Full M1): Breakout/Sweep range 20-bar (${fmt(rngNow.lo)}–${fmt(rngNow.hi)}) terkonfirmasi ${sig === 1 ? '+CISD' : '-CISD'}. SL Struktur (${fmt(sl)}), TP RR 1:${rr} (${fmt(tp1)}).`;
-  const descEn = `${sideWord} ${modeWord} (${triggerTag} Full M1): 20-bar range (${fmt(rngNow.lo)}–${fmt(rngNow.hi)}) confirmed by ${sig === 1 ? '+CISD' : '-CISD'}. Structural SL (${fmt(sl)}), TP RR 1:${rr} (${fmt(tp1)}).`;
+  const descId = `${sideWord} MARKET [${sig.mode}]: ${modeDesc} di level CISD ${fmt(sig.level)} (${sig.runBars} candle run). SL Extreme ${fmt(sl)}, TP RR 1:${rr} (${fmt(tp1)}).`;
+  const descEn = `${sideWord} MARKET [${sig.mode}]: ${modeDesc} at CISD level ${fmt(sig.level)} (${sig.runBars}-bar run). Extreme SL ${fmt(sl)}, TP RR 1:${rr} (${fmt(tp1)}).`;
 
   return {
     status: 'SIGNAL',
     signal: sideWord,
-    mode: modeWord,
+    mode: 'MARKET',
     entry,
     sl,
     tp1,
     tp2: null,
     tp3: null,
-    risk: Number(slDist.toFixed(dec)),
-    zoneKey: `${sym}_bocisd_${sig}_${c1.t}`,
+    risk: Number(dist.toFixed(dec)),
+    zoneKey: `${sym}_cisdpwr_${sig.dir}_${c1.t}`,
     barT: c1.t,
-    setup: `${triggerTag} (M1)`,
-    zoneLabel: triggerTag,
+    setup: `CISD ${sig.mode} (M1)`,
+    zoneLabel: `CISD ${sig.mode}`,
     reason: isEn ? descEn : descId,
     reasonId: descId,
     reasonEn: descEn
@@ -5457,8 +5457,8 @@ async function runBotCycle() {
     if (displayRows(sym, '1m').length < 26 && !ser(sym, '1m').p) {
       fetchSeries(sym, '1m', false).catch(() => {});
     }
-    const execMode = $('botExecMode') ? $('botExecMode').value : 'NOW';
-    const rr = Number($('botRR') ? $('botRR').value : 2) || 2;
+    const execMode = 'NOW';
+    const rr = $('botRR') ? $('botRR').value : 'AUTO';
     const scan = runPureSmcBotScan(sym, livePx, execMode, rr);
 
     if (scan.status !== 'SIGNAL') {
@@ -5470,7 +5470,7 @@ async function runBotCycle() {
     const isLimit = scan.mode === 'LIMIT';
     const trade = {
       id: 'bot_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
-      src: 'bot', rr: rr,
+      src: 'bot', rr: Number(rr) || (scan.setup && scan.setup.includes('REV') ? 3 : 2),
       no: nextNo(), key: sym, style: 'Scalping', signal: scan.signal,
       dir: scan.signal === 'BUY' ? 1 : -1,
       mode: isLimit ? 'LIMIT' : 'MARKET',
@@ -5508,7 +5508,7 @@ async function runBotCycle() {
       : (trade.signal === 'BUY' ? 'BUY NOW' : 'SELL NOW');
     if (typeof window.__aluBotSpeak === 'function') window.__aluBotSpeak(voiceText);
 
-    sayBot(`⚡ ${voiceText} @ ${fmt(trade.entry)} (${trade.setup} · RR 1:${rr})`);
+    sayBot(`⚡ ${voiceText} @ ${fmt(trade.entry)} (${trade.setup})`);
     sayReason(scan.reason);
 
     if ($('botMode') && $('botMode').value === 'once') {
@@ -6250,9 +6250,9 @@ mountAluSignalZLogo('#aluHeaderLogo', { showText: false, width: 42 });
     const mainEl = document.querySelector('#mainApp > main');
     const footerEl = document.querySelector('#mainApp > footer');
     document.querySelectorAll('div, section').forEach(el => {
-      if (el.id === 'aluDynamicTickerBar' || el.id === 'szHistoryPanel' || el.id === 'szActiveSignalsPanel' || el.id === 'biasPanel' || el.id === 'mainApp') return;
-      if (el.closest('#aluDynamicTickerBar') || el.closest('#szHistoryPanel') || el.closest('#szActiveSignalsPanel')) return;
-      if (el.querySelector('#historyList, #szHistoryList, #botHistory, #smcPanel, #activeCard, #biasGrid')) return;
+      if (el.id === 'aluDynamicTickerBar' || el.id === 'szHistoryPanel' || el.id === 'szActiveSignalsPanel' || el.id === 'biasPanel' || el.id === 'mainApp' || el.id === 'visionPanel' || el.id === 'signalResultCard' || el.id === 'chartPanel' || el.id === 'botPanel') return;
+      if (el.closest('#aluDynamicTickerBar') || el.closest('#szHistoryPanel') || el.closest('#szActiveSignalsPanel') || el.closest('#visionPanel') || el.closest('#signalResultCard')) return;
+      if (el.querySelector('#historyList, #szHistoryList, #botHistory, #smcPanel, #activeCard, #biasGrid, #visionPanel, #visionPreview, #signalBtn, #signalResultCard, #chartPanel, #botPanel')) return;
       const txt = (el.textContent || '').trim();
       const isMixedRekap = /REKAP HARIAN \(TODAY\)/i.test(txt) && /Kalender & Detail/i.test(txt) && txt.length < 400;
       const isMixedActive = /(ACTIVE SIGNALS|SINYAL AKTIF)/i.test(txt) && (/(Floating\s+|No active signals|Belum ada sinyal aktif|Hari ini\s+\d+W)/i.test(txt)) && el.id !== 'szActiveSignalsPanel' && txt.length < 700;
