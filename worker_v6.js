@@ -7153,25 +7153,18 @@ function guardManualAI_v255(raw, ctx, style, smcMap) {
   const price = ctx.price;
   const atrVal = ctx.atr > 0 ? ctx.atr : ctx.pip * 20;
 
-  let orderType = String(raw.orderType || raw.fill || 'LIMIT').toUpperCase().trim();
-  if (orderType === 'NOW' || orderType === 'EXEC' || orderType === 'INSTANT') orderType = 'MARKET';
-  if (orderType !== 'MARKET' && orderType !== 'LIMIT') orderType = 'LIMIT';
-
-  let entry = Number(raw.entry ?? raw.entryPrice ?? price);
-  if (!Number.isFinite(entry) || entry <= 0) entry = price;
-  if (orderType === 'MARKET') entry = price;
-  let flippedByOpp = 0;
-
-  // Jika LIMIT dipasang sangat dekat (<= 0.35 ATR) atau harga sedang di dalam zona OTE/OB/FVG searah + CISD, eksekusi MARKET
-  if (orderType === 'LIMIT' && Math.abs(entry - price) <= atrVal * 0.35) {
-    entry = price;
-    orderType = 'MARKET';
-  }
-  // Batas jarak LIMIT per gaya agar tidak memasang LIMIT ratusan pip jauhnya
+  // WAJIB LIMIT ORDER SAJA (sesuai aturan Signal Z: tanpa MARKET/NOW agar entry selalu di harga pullback/zona)
+  let orderType = 'LIMIT';
+  const minPullback = Math.max(ctx.pip * 5, atrVal * 0.25);
   const maxLimitDist = style === 'Swing' ? Math.min(atrVal * 4.0, ctx.pip * 220) : style === 'Intraday' ? Math.min(atrVal * 2.5, ctx.pip * 120) : Math.min(atrVal * 1.8, ctx.pip * 65);
+
+  let entry = Number(raw.entry ?? raw.entryPrice ?? 0);
+  const wrongSide = (e) => !Number.isFinite(e) || e <= 0 || (dir === 1 ? e >= price : e <= price);
+  let flippedByOpp = 0;
   let entrySnapped = false;
   let snappedZone = null;
-  if (orderType === 'LIMIT' && Math.abs(entry - price) > maxLimitDist && smcMap) {
+
+  if ((wrongSide(entry) || Math.abs(entry - price) > maxLimitDist) && smcMap) {
     const searchTfs = style === 'Swing' ? ['H1', 'M30', 'H4'] : style === 'Intraday' ? ['M15', 'M5', 'M30'] : ['M5', 'M15'];
     for (const tk of searchTfs) {
       const m = smcMap[tk];
@@ -7180,25 +7173,24 @@ function guardManualAI_v255(raw, ctx, style, smcMap) {
         ? [...(m.internalDemandOB || []), ...(m.bullFVG || []), ...(m.swingDemandOB || [])]
         : [...(m.internalSupplyOB || []), ...(m.bearFVG || []), ...(m.swingSupplyOB || [])])
         .filter(z => Number.isFinite(z.lo) && Number.isFinite(z.hi))
-        .map(z => ({ z, edge: dir === 1 ? z.hi : z.lo, dist: Math.abs((dir === 1 ? z.hi : z.lo) - price) }))
-        .filter(item => item.dist <= maxLimitDist)
+        .map(z => {
+          const edge = dir === 1 ? z.hi : z.lo;
+          const mid = (z.lo + z.hi) / 2;
+          const cand = (dir === 1 ? edge < price : edge > price) ? edge : ((dir === 1 ? mid < price : mid > price) ? mid : NaN);
+          return { z, edge: cand, dist: Number.isFinite(cand) ? Math.abs(cand - price) : Infinity };
+        })
+        .filter(item => Number.isFinite(item.edge) && item.dist >= ctx.pip * 2 && item.dist <= maxLimitDist)
         .sort((a, b) => a.dist - b.dist);
       if (zones.length) {
-        const best = zones[0];
-        snappedZone = best.z;
-        const nearLive = dir === 1
-          ? (price <= best.z.hi + atrVal * 0.28 && price >= best.z.lo - atrVal * 0.2)
-          : (price >= best.z.lo - atrVal * 0.28 && price <= best.z.hi + atrVal * 0.2);
-        entry = nearLive ? price : best.edge;
-        orderType = nearLive ? 'MARKET' : 'LIMIT';
+        snappedZone = zones[0].z;
+        entry = zones[0].edge;
         entrySnapped = true;
         break;
       }
     }
   }
-  if (orderType === 'LIMIT' && Math.abs(entry - price) > maxLimitDist) {
-    entry = price;
-    orderType = 'MARKET';
+  if (wrongSide(entry) || Math.abs(entry - price) > maxLimitDist) {
+    entry = price - dir * Math.min(maxLimitDist * 0.45, minPullback);
     entrySnapped = true;
   }
   entry = f(entry);
@@ -7211,7 +7203,16 @@ function guardManualAI_v255(raw, ctx, style, smcMap) {
   const minSL = style === 'Scalping'
     ? Math.max(atrVal * 0.65, ctx.symbol === 'XAUUSD' ? ctx.pip * 25 : (ctx.symbol === 'BTCUSD' ? ctx.pip * 120 : ctx.pip * 10))
     : Math.max(ps ? ps.slMin : atrVal * 0.8, atrVal * 0.6, ctx.pip * 8);
-  const maxReasonableSL = style === 'Swing' ? atrVal * 4.0 : style === 'Intraday' ? atrVal * 3.0 : atrVal * 2.2;
+  const biasOf = (m) => !m ? 0 : (m.swingTrend === 'BULLISH' ? 1 : m.swingTrend === 'BEARISH' ? -1 : 0);
+  const intraDir = smcMap ? (biasOf(smcMap.M15) || biasOf(smcMap.H1)) : 0;
+  const swingDir = smcMap ? (biasOf(smcMap.H1) || biasOf(smcMap.H4)) : 0;
+  const isScalpCounter = style === 'Scalping' && ((intraDir !== 0 && dir !== intraDir) || (swingDir !== 0 && dir !== swingDir));
+  const isIntraCounter = style === 'Intraday' && (swingDir !== 0 && dir !== swingDir);
+  const maxReasonableSL = style === 'Swing'
+    ? atrVal * 4.0
+    : style === 'Intraday'
+      ? (isIntraCounter ? atrVal * 2.2 : atrVal * 3.0)
+      : (isScalpCounter ? atrVal * 1.45 : atrVal * 2.2);
   const invInfo = outerInvalidationEdge(smcMap, style, dir, entry, atrVal, maxReasonableSL);
   const nearSwing = invInfo.edge;
   let invLabel = invInfo.label || (style === 'Scalping' ? 'Swing/Zona M5' : 'Struktur');
@@ -7978,15 +7979,13 @@ ATURAN MUTLAK:
 2. ZONA DISKON/PREMIUM & FIBONACCI OTE (WAJIB DIPAKAI):
    - Gunakan field "priceZone", "posPct", dan "fibonacci" (eq50 = 50%, bullOTE = 0.618–0.786 dari High→Low, bearOTE = 0.618–0.786 dari Low→High) pada smc_map.
    - Prioritaskan BUY saat harga berada di area DISCOUNT (<50% range) atau masuk zona Fibonacci bullOTE (inBullOTE: true) di sekitar Demand OB / Bullish FVG; prioritaskan SELL saat harga di area PREMIUM (>50% range) atau masuk zona Fibonacci bearOTE (inBearOTE: true) di sekitar Supply OB / Bearish FVG.
-3. SKENARIO HARGA BERJALAN (MARKET) vs PULLBACK (LIMIT):
-   - WAJIB selalu memberikan sinyal "BUY" atau "SELL" (TIDAK ADA WAIT/NO TRADE/STANDBY karena market terus berjalan).
+3. WAJIB LIMIT ORDER SAJA (TANPA MARKET / NOW):
+   - WAJIB selalu memberikan sinyal "BUY" atau "SELL" dengan orderType: "LIMIT" (TIDAK ADA MARKET/NOW dan TIDAK ADA WAIT/NO TRADE).
    - RASIO TP WAJIB: TP1 = 1:1 (1.0x jarak SL), TP2 = 1:1.5 (1.5x jarak SL), TP3 = 1:2 (2.0x jarak SL).
-   - KONDISI SIDEWAYS / RANGE (struktur === "range" atau CHOPPY_SIDEWAYS): Jangan paksa continuation breakout! Cari entry PANTULAN di batas range: BUY di area Discount / Demand OB / FVG / EQL bawah, atau SELL di area Premium / Supply OB / FVG / EQH atas (pilih LIMIT di tepi zona kuat terdekat jika harga masih di tengah range, atau MARKET jika harga sudah menyentuh tepi zona batas range).
-   - JANGAN hanya memakai skenario "Pullback Continuation (LIMIT)". Analisa kondisi harga yang SEDANG BERJALAN (live_price) terlebih dahulu:
-     a) Skenario Running Price Reaction / OTE Bounce (MARKET): Jika live_price saat ini SUDAH berada di dalam/menyentuh zona OB/FVG atau Fibonacci OTE TF eksekusi (M5/M15) dan candle terbaru menunjukkan penolakan (wick rejection) atau konfirmasi +CISD/-CISD, WAJIB pilih orderType "MARKET" (entry = live_price).
-     b) Skenario Sweep & Reversal CISD (MARKET): Jika candle terbaru baru menyapu BSL/SSL/IDM lalu close membalik membentuk +CISD/-CISD atau CHoCH, pilih orderType "MARKET" mengikuti arah pembalikan saat ini.
-     c) Skenario Breakout Impulse (MARKET): Jika terjadi BOS/MSS dengan displacement kuat searah tren HTF menuju target likuiditas berikutnya tanpa pullback dalam, pilih orderType "MARKET".
-     d) Skenario Pullback Continuation (LIMIT): Hanya pilih "LIMIT" jika live_price masih di luar zona OB/FVG/OTE yang valid dan belum ada konfirmasi reaksi di harga sekarang.
+   - ATURAN HARGA LIMIT WAJIB:
+     * Untuk BUY LIMIT: harga "entry" WAJIB berada DI BAWAH live_price saat ini (pasang di tepi atas Demand OB / Bullish FVG / OTE / Support Range yang belum tersentuh atau pullback di bawah harga live).
+     * Untuk SELL LIMIT: harga "entry" WAJIB berada DI ATAS live_price saat ini (pasang di tepi bawah Supply OB / Bearish FVG / OTE / Resistance Range yang belum tersentuh atau pullback di atas harga live).
+   - KONDISI SIDEWAYS / RANGE (struktur === "range" atau CHOPPY_SIDEWAYS): Jangan paksa continuation breakout! Cari entry LIMIT PANTULAN di batas range: BUY LIMIT di area Discount / Demand OB / FVG / EQL bawah (< live_price), atau SELL LIMIT di area Premium / Supply OB / FVG / EQH atas (> live_price).
 4. PENEMPATAN SL INVALIDASI: JANGAN memaksakan angka pip baku (misal max 50 pip). Letakkan SL di garis akhir zona terpilih (bawah untuk Demand/BUY, atas untuk Supply/SELL) atau "strong_weak.strong" + buffer 15% (min 25 pip XAUUSD Scalping).
 5. ANTI-SALAH KEPUTUSAN & PEMETAAN SKENARIO WAJIB:
    - Tentukan dengan tegas AREA eksekusi (misal: "Refine M5 Supply OB 3754.17-3760.20 di bawah POI M15").
@@ -8007,9 +8006,9 @@ ATURAN MUTLAK:
      6. "M30: ..." (jembatan struktur: apakah pullback mulai melemah atau lanjut)
      7. "M15: ..." (cerita area POI utama: bagaimana reaksi candle saat mendekati zona entry)
      8. "M5: ..." (cerita eksekusi dari deretan candle terbaru: pemicu candle nyata seperti rejection, sweep, atau perubahan arah di zona; tanpa memakai M1)
-     9. "Cek Ulang Tujuan (${style}): ..." (analisa ulang apakah setup, jarak SL/TP, dan pilihan MARKET/LIMIT sudah cocok dengan gaya ${style} serta kondisi sesi & volatilitas saat ini)
-     10. "Validasi Struktur + Harga Running (${f(ctx.price)}): ..." (validasi struktur gabungan [${style === 'Swing' ? 'H1 + M30' : style === 'Intraday' ? 'H1 + M15 + M5' : 'M15 + M5'}] terhadap posisi live_price saat ini—pastikan tidak menabrak zona lawan dan tentukan MARKET atau LIMIT secara real logic)
-     11. "Kesimpulan: ..." (prediksi ke mana market akan bergerak selanjutnya, lalu keputusan final BUY/SELL MARKET atau LIMIT @ entry, SL invalidasi, TP1-TP3, dan rangkuman cerita kenapa skenario ini paling masuk akal)
+     9. "Cek Ulang Tujuan & Komparasi 3 Gaya (${style}): ..." (bandingkan arah Scalping M5 vs Intraday M15 vs Swing H1/H4; jika ${style} berlawanan arah dengan gaya di atasnya, tandai sebagai Counter-Trend Pullback dan pastikan jarak SL/TP dibatasi ketat agar tidak menabrak zona lawan HTF)
+     10. "Validasi Struktur + Harga Running (${f(ctx.price)}): ..." (validasi struktur gabungan [${style === 'Swing' ? 'H1 + M30' : style === 'Intraday' ? 'H1 + M15 + M5' : 'M15 + M5'}] terhadap posisi live_price saat ini—pastikan tidak menabrak zona lawan dan pastikan posisi entry LIMIT berada di sisi pullback yang benar (< live_price untuk BUY, > live_price untuk SELL))
+     11. "Kesimpulan: ..." (prediksi ke mana market akan bergerak selanjutnya, lalu keputusan final BUY LIMIT atau SELL LIMIT @ entry, SL invalidasi, TP1-TP3, dan rangkuman cerita kenapa skenario ini paling masuk akal)
 7. VALIDASI ZONA ENTRY SCALPING / INTRADAY / SWING: Pastikan zona entry masih valid pada TF eksekusi (M5 Scalping, M15 Intraday, H1/H4 Swing) dan belum terisi penuh (status !== "terisi_penuh").
 8. STRUKTUR SnD / OB BASE (RBR / DBD / DBR / RBD): Identifikasi asal zona apakah terbentuk dari base continuation (RBR/DBD) atau reversal (DBR/RBD) dengan displacement kuat dan konfluensi overlap_htf.
 9. SINKRONISASI SNR / PIVOT LTF–HTF (M5–H4): Sinkronkan pivot_levels (S1–S3, P, R1–R3), pdh/pdl, dan strong_weak antar TF M5–H4 sebagai konfluensi entry atau batas target TP.
@@ -8017,7 +8016,7 @@ ATURAN MUTLAK:
 FORMAT OUTPUT (HANYA JSON valid):
 {
   "signal": "BUY" | "SELL",
-  "orderType": "MARKET" | "LIMIT",
+  "orderType": "LIMIT",
   "entry": number,
   "sl": number,
   "tp1": number,
@@ -8106,6 +8105,23 @@ FORMAT OUTPUT (HANYA JSON valid):
         : '';
       out.push(`${tfKey}: ${ctrl} ${intAct} ${drTxt}. ${liqAct} ${areaTxt}`.replace(/\s+/g, ' ').trim());
     }
+    const trendOf = (tk) => {
+      const mt = marketMapPayload && marketMapPayload.tf ? marketMapPayload.tf[tk] : null;
+      if (mt) return mt.struktur === 'bull' ? 'BUY/BULL' : mt.struktur === 'bear' ? 'SELL/BEAR' : 'RANGE';
+      const sm = smcMap && smcMap[tk];
+      return sm ? (sm.swingTrend === 'BULLISH' ? 'BUY/BULL' : sm.swingTrend === 'BEARISH' ? 'SELL/BEAR' : 'RANGE') : 'NETRAL';
+    };
+    const scBias = trendOf('M5');
+    const inBias = trendOf('M15');
+    const swBias = trendOf('H1') !== 'RANGE' ? trendOf('H1') : trendOf('H4');
+    const dirTag = dirHint >= 0 ? 'BUY' : 'SELL';
+    const higherBias = style === 'Scalping' ? inBias : swBias;
+    const isCounterStyle = (dirTag === 'BUY' && higherBias.includes('SELL')) || (dirTag === 'SELL' && higherBias.includes('BUY'));
+    const alignNote = isCounterStyle
+      ? `Arah ${style} (${dirTag}) bersifat COUNTER-TREND terhadap tren lebih besar (${higherBias}), sehingga jarak SL & TP1–TP3 dibatasi ketat sebelum zona lawan.`
+      : `Arah ${style} (${dirTag}) SELARAS dengan struktur gaya di atasnya (${higherBias}), sehingga target TP1–TP3 proporsional mengikuti arus utama.`;
+    out.push(`Komparasi 3 Gaya (Scalping M5: ${scBias} | Intraday M15: ${inBias} | Swing H1/H4: ${swBias}): ${alignNote}`);
+
     const goalDesc = style === 'Swing'
       ? 'Fokus hold multi-sesi dengan validasi utama H1 / M30 tanpa noise timeframe kecil.'
       : style === 'Intraday'
@@ -8114,10 +8130,7 @@ FORMAT OUTPUT (HANYA JSON valid):
     out.push(`Cek Ulang Tujuan (${style}): ${goalDesc}`);
     const valTf = style === 'Swing' ? 'H1 + M30' : style === 'Intraday' ? 'H1 + M15 + M5' : 'M15 + M5';
     const pickedKindTxt = meta.pickedKind || 'zona struktur aktif';
-    const otTxt = meta.orderType || 'MARKET';
-    const actTxt = otTxt === 'MARKET'
-      ? `Harga running ${f(ctx.price)} sudah berada di area reaksi ${pickedKindTxt} tanpa menabrak zona lawan sehingga layak eksekusi langsung.`
-      : `Harga running ${f(ctx.price)} belum menyentuh ${pickedKindTxt}, jadi dipasang LIMIT menunggu pullback bersih ke tepi zona.`;
+    const actTxt = `Harga running ${f(ctx.price)} disiapkan dengan ${dirTag} LIMIT di ${pickedKindTxt} agar entry selalu di harga pullback yang presisi tanpa mengejar candle.`;
     out.push(`Validasi Struktur + Harga Running (${f(ctx.price)}) [${valTf}]: ${actTxt}`);
     if (conclusion) out.push(conclusion);
     return out;
@@ -8273,20 +8286,18 @@ FORMAT OUTPUT (HANYA JSON valid):
     const hasSweepOrCisd = !!(execMap && ((execMap.grabs && execMap.grabs.length) || (execMap.sweeps && execMap.sweeps.length) || (dir === 1 ? (execMap.cisd && execMap.cisd.plus) : (execMap.cisd && execMap.cisd.minus))));
     const badExtreme = (dir === -1 && isDiscount && !hasSweepOrCisd) || (dir === 1 && isPremium && !hasSweepOrCisd);
 
-    let orderType = 'MARKET', entry = f(ctx.price), sl;
+    let orderType = 'LIMIT';
+    const minPullback = Math.max(ctx.pip * 5, atrRef * 0.25);
+    let entry = f(ctx.price - dir * Math.min(maxZoneDist * 0.45, minPullback)), sl;
     let invEdgeUsed = NaN, invLabelUsed = pickedKind, bufUsedPx = 0;
     if (pickedZone) {
-      const insideOrNear = isInsideOrNear(pickedZone, dir);
       const edgePx = f(dir === 1 ? pickedZone.hi : pickedZone.lo);
-      const edgeDist = Math.abs(edgePx - ctx.price);
-      const canLimitPullback = dir === 1 ? (edgePx < ctx.price) : (edgePx > ctx.price);
-      const m5MomentumLive = style === 'Scalping' && m5RunningDir === dir && (m5Reg.startsWith('TRENDING_') || (inBullOTE && dir === 1) || (inBearOTE && dir === -1));
-      if ((insideOrNear && !badExtreme) || !canLimitPullback || edgeDist > maxZoneDist || (m5MomentumLive && edgeDist > atrRef * 0.6)) {
-        orderType = 'MARKET';
-        entry = f(ctx.price);
-      } else {
-        orderType = 'LIMIT';
+      const midPx = f((pickedZone.lo + pickedZone.hi) / 2);
+      const validSide = (px) => dir === 1 ? (px < ctx.price - ctx.pip * 2) : (px > ctx.price + ctx.pip * 2);
+      if (validSide(edgePx) && Math.abs(edgePx - ctx.price) <= maxZoneDist) {
         entry = edgePx;
+      } else if (validSide(midPx) && Math.abs(midPx - ctx.price) <= maxZoneDist) {
+        entry = midPx;
       }
       let invEdge = dir === 1 ? pickedZone.lo : pickedZone.hi;
       invLabelUsed = pickedKind;
@@ -8302,7 +8313,12 @@ FORMAT OUTPUT (HANYA JSON valid):
       const minD = style === 'Scalping'
         ? Math.max(atrRef * 0.65, ctx.symbol === 'XAUUSD' ? ctx.pip * 25 : (ctx.symbol === 'BTCUSD' ? ctx.pip * 120 : ctx.pip * 10))
         : Math.max(psDet ? psDet.slMin : atrRef * 0.8, atrRef * 0.6, ctx.pip * 8);
-      const maxD = style === 'Swing' ? atrRef * 4.0 : style === 'Intraday' ? atrRef * 3.0 : atrRef * 2.2;
+      const bOf = (m) => !m ? 0 : (m.swingTrend === 'BULLISH' ? 1 : m.swingTrend === 'BEARISH' ? -1 : 0);
+      const inD = bOf(smcMap.M15) || bOf(smcMap.H1);
+      const swD = bOf(smcMap.H1) || bOf(smcMap.H4);
+      const scCounter = style === 'Scalping' && ((inD !== 0 && dir !== inD) || (swD !== 0 && dir !== swD));
+      const inCounter = style === 'Intraday' && (swD !== 0 && dir !== swD);
+      const maxD = style === 'Swing' ? atrRef * 4.0 : style === 'Intraday' ? (inCounter ? atrRef * 2.2 : atrRef * 3.0) : (scCounter ? atrRef * 1.45 : atrRef * 2.2);
       const finalD = Math.min(maxD, Math.max(minD, dSl));
       sl = f(entry - dir * finalD);
     } else {
