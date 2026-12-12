@@ -7086,18 +7086,20 @@ mountAluSignalZLogo('#aluHeaderLogo', { showText: false, width: 42 });
   }
 
   function findOldTickerCard() {
-    const root = document.getElementById('mainApp') || document.body;
+    const root = document.body;
     const candidates = Array.from(root.querySelectorAll('div, section')).filter(el => {
       if (el.id === 'homeUnifiedTickerWrap' || el.closest('#homeUnifiedTickerWrap')) return false;
       if (el.id === 'userActivityWrap' || el.closest('#userActivityWrap')) return false;
       if (el.id === 'szPairBadgeGrid' || el.closest('#szPairBadgeGrid')) return false;
+      if (el.id === 'tickerList' || el.closest('#tickerList')) return false;
       const t = el.textContent || '';
       return t.includes('ETHUSD') && t.includes('GBPJPY') && t.includes('GBPUSD')
         && !t.includes('Gold Spot') && !t.includes('MARKET SESSIONS') && !t.includes('USTEC_x100');
     });
     if (!candidates.length) return null;
     const innermost = candidates.filter(el => !candidates.some(other => other !== el && el.contains(other)));
-    return innermost[0] || candidates[candidates.length - 1];
+    const visible = innermost.filter(el => el.offsetParent !== null);
+    return visible[0] || innermost[0] || candidates[candidates.length - 1];
   }
 
   function mountAndRenderUnified() {
