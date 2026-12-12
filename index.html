@@ -404,6 +404,7 @@ function setAdminTab(t) {
             <option value="GBPJPY">GBPJPY / GBP Yen</option>
             <option value="USDJPY">USDJPY / USD Yen</option>
             <option value="USTEC">USTEC / Nasdaq 100</option>
+            <option value="USTEC_X100">USTEC_x100 / Nasdaq Micro</option>
             <option value="US30">US30 / Dow Jones</option>
             <option value="US500">US500 / S&P 500</option>
             <option value="DE30">DE30 / DAX 40</option>
@@ -892,6 +893,19 @@ function setAdminTab(t) {
     </div>
   </div>
 
+  <!-- INDEX LIVE TICKER (KHUSUS HOME) -->
+  <section id="homeIndexLiveWrap" class="max-w-[1700px] mx-auto w-full px-2 lg:px-4 mt-3">
+    <div class="bg-[#0a0f1a] border border-amber-500/25 rounded-2xl p-3 shadow-lg space-y-2">
+      <div class="flex items-center justify-between border-b border-gray-800/80 pb-1.5">
+        <span class="text-[10px] font-black tracking-wide text-amber-300 uppercase flex items-center gap-1.5">
+          <span class="w-2 h-2 rounded-full bg-amber-400 animate-pulse"></span> INDEX LIVE
+        </span>
+        <span class="text-[8px] font-mono text-gray-400">USTEC · USTEC_x100 · US30 · US500 · DE30 · JP225</span>
+      </div>
+      <div id="homeIndexGrid" class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2"></div>
+    </div>
+  </section>
+
   <!-- LIVE USER ACTIVITY (PALING BAWAH HOME) -->
   <section id="userActivityWrap" class="max-w-[1700px] mx-auto w-full px-2 lg:px-4 mt-4 mb-2">
     <div class="bg-gradient-to-br from-[#0c111d] via-[#0a0f18] to-[#0b1322] border border-sky-500/25 rounded-2xl p-3 shadow-xl space-y-2.5">
@@ -936,7 +950,8 @@ const MARKETS = {
   GBPUSD: { aliases: ['GBPUSD'], min: 0.5, max: 3, pip: 0.0001, tv: 'OANDA:GBPUSD', h24: false },
   GBPJPY: { aliases: ['GBPJPY'], min: 50, max: 500, pip: 0.01, tv: 'OANDA:GBPJPY', h24: false },
   USDJPY: { aliases: ['USDJPY'], min: 50, max: 500, pip: 0.01, tv: 'OANDA:USDJPY', h24: false },
-  USTEC: { aliases: ['USTEC', 'USTECX100', 'NAS100'], min: 1000, max: 100000, pip: 1, tv: 'NASDAQ:NDX', h24: false },
+  USTEC: { aliases: ['USTEC', 'NAS100'], min: 1000, max: 100000, pip: 1, tv: 'NASDAQ:NDX', h24: false },
+  USTEC_X100: { aliases: ['USTEC_X100', 'USTECX100'], min: 1000, max: 100000, pip: 1, tv: 'NASDAQ:NDX', h24: false },
   US30: { aliases: ['US30', 'USA30', 'DJI'], min: 1000, max: 200000, pip: 1, tv: 'DJ:DJI', h24: false },
   US500: { aliases: ['US500', 'SPX500', 'SPX'], min: 500, max: 50000, pip: 1, tv: 'SP:SPX', h24: false },
   DE30: { aliases: ['DE30', 'GER40', 'DAX'], min: 1000, max: 100000, pip: 1, tv: 'XETR:DAX', h24: false },
@@ -6576,7 +6591,7 @@ mountAluSignalZLogo('#aluHeaderLogo', { showText: false, width: 42 });
       const isMixedRekap = /REKAP HARIAN \(TODAY\)/i.test(txt) && /Kalender & Detail/i.test(txt) && txt.length < 400;
       const isMixedActive = /(ACTIVE SIGNALS|SINYAL AKTIF)/i.test(txt) && (/(Floating\s+|No active signals|Belum ada sinyal aktif|Hari ini\s+\d+W)/i.test(txt)) && el.id !== 'szActiveSignalsPanel' && txt.length < 700;
       const isLiveTicker = (/RUNNING SIGNAL Z\s*[·•]\s*LIVE TICKER/i.test(txt) || (/\[(WIN|LOSS|READY|RUNNING|BE)\]/i.test(txt) && /(Live Bid:|TP1|TP2|SIGNAL Z)/i.test(txt))) && txt.length < 700;
-      const isMarqueeNode = (el.id !== 'userActivityWrap' && !el.closest('#userActivityWrap') && el.closest('#mainApp') && !el.closest('header') && (mainEl ? !mainEl.contains(el) : true) && (!footerEl || !footerEl.contains(el)) && txt.length > 0 && txt.length < 700);
+      const isMarqueeNode = (el.id !== 'userActivityWrap' && !el.closest('#userActivityWrap') && el.id !== 'homeIndexLiveWrap' && !el.closest('#homeIndexLiveWrap') && el.closest('#mainApp') && !el.closest('header') && (mainEl ? !mainEl.contains(el) : true) && (!footerEl || !footerEl.contains(el)) && txt.length > 0 && txt.length < 700);
       if (isMixedRekap || isMixedActive || isLiveTicker || isMarqueeNode) {
         el.style.setProperty('display', 'none', 'important');
       }
@@ -6869,6 +6884,8 @@ mountAluSignalZLogo('#aluHeaderLogo', { showText: false, width: 42 });
       || (typeof isBotView === 'function' && isBotView())
       || (typeof isChatBotView === 'function' && isChatBotView());
     wrap.classList.toggle('hidden', !!hide);
+    const idxWrap = document.getElementById('homeIndexLiveWrap');
+    if (idxWrap) idxWrap.classList.toggle('hidden', !!hide);
   }
 
   setTimeout(() => { syncUaVisibility(); fetchUa(true); }, 900);
@@ -6928,8 +6945,22 @@ mountAluSignalZLogo('#aluHeaderLogo', { showText: false, width: 42 });
     const grid = document.getElementById('szPairBadgeGrid');
     const sel = document.getElementById('marketSelect');
     if (!grid || !sel) return;
+    // Sembunyikan kotak search lama di kartu pair jika disuntik script eksternal
+    const card = grid.parentElement;
+    if (card) {
+      card.querySelectorAll('input[type="text"], input[type="search"]').forEach(inp => {
+        if (!inp.closest('#botPanel') && !inp.closest('#visionPanel')) {
+          const wrap = inp.closest('div');
+          if (wrap && !wrap.contains(grid)) wrap.style.setProperty('display', 'none', 'important');
+          else inp.style.setProperty('display', 'none', 'important');
+        }
+      });
+    }
     const cur = sel.value;
-    const opts = Array.from(sel.options).map(o => ({ val: o.value, txt: (o.textContent || o.value).split('/')[0].trim() }));
+    const EXCLUDE = new Set(['AUTOBOT', 'VISION', 'CHATBOT']);
+    const opts = Array.from(sel.options)
+      .filter(o => !EXCLUDE.has(String(o.value || '').toUpperCase()))
+      .map(o => ({ val: o.value, txt: (o.textContent || o.value).split('/')[0].trim() }));
     const sig = opts.map(o => o.val).join('|') + '::' + cur;
     if (grid.dataset.sig === sig) return;
     grid.dataset.sig = sig;
@@ -6976,9 +7007,21 @@ mountAluSignalZLogo('#aluHeaderLogo', { showText: false, width: 42 });
         const batch = staleKeys.slice(i, i + 4);
         await Promise.all(batch.map(async (k) => {
           try {
-            const r = await fetch('/api/candles?symbol=' + encodeURIComponent(k) + '&interval=1m&limit=2&_t=' + Date.now(), { cache: 'no-store' });
+            const needHist = typeof candles !== 'undefined' && (!candles[k] || !candles[k][1] || candles[k][1].length < 10);
+            const lim = needHist ? 25 : 2;
+            const r = await fetch('/api/candles?symbol=' + encodeURIComponent(k) + '&interval=1m&limit=' + lim + '&_t=' + Date.now(), { cache: 'no-store' });
             const j = await r.json();
             const arr = (j && (j.candles || j.rows || j.data)) || [];
+            if (needHist && arr.length && typeof candles !== 'undefined') {
+              candles[k] = candles[k] || {};
+              candles[k][1] = arr.map(b => ({
+                time: Number(b.t || b.time || Date.now()),
+                open: Number(b.o ?? b.open ?? b.c),
+                high: Number(b.h ?? b.high ?? b.c),
+                low: Number(b.l ?? b.low ?? b.c),
+                close: Number(b.c ?? b.close)
+              })).filter(b => Number.isFinite(b.close));
+            }
             const lastBar = arr.length ? arr[arr.length - 1] : null;
             const px = Number(lastBar ? (lastBar.c ?? lastBar.close ?? j.price) : (j && j.price));
             if (Number.isFinite(px) && px > 0) {
@@ -6994,6 +7037,26 @@ mountAluSignalZLogo('#aluHeaderLogo', { showText: false, width: 42 });
             }
           } catch (_) {}
         }));
+      }
+      const idxGrid = document.getElementById('homeIndexGrid');
+      if (idxGrid) {
+        const IDX_LIST = ['USTEC', 'USTEC_X100', 'US30', 'US500', 'DE30', 'JP225'];
+        idxGrid.innerHTML = IDX_LIST.map(sym => {
+          const pObj = prices[sym];
+          const pxTxt = (pObj && typeof fmt === 'function') ? fmt(pObj.price) : '--.--';
+          const c1 = (typeof candles !== 'undefined' && candles[sym] && candles[sym][1]) ? candles[sym][1] : [];
+          let pctTxt = '0.00%', pctCls = 'text-gray-400';
+          if (pObj && c1.length >= 2 && c1[0].open > 0) {
+            const pct = ((pObj.price - c1[0].open) / c1[0].open) * 100;
+            pctTxt = (pct >= 0 ? '+' : '') + pct.toFixed(2) + '%';
+            pctCls = pct > 0 ? 'text-emerald-400' : pct < 0 ? 'text-red-400' : 'text-gray-400';
+          }
+          const lbl = sym === 'USTEC_X100' ? 'USTEC_x100' : sym;
+          return '<div class="bg-[#0e1422] border border-panelborder rounded-xl px-2.5 py-2 flex items-center justify-between">'
+            + '<div><p class="text-[10px] font-black text-white">' + lbl + '</p><p class="text-[8px] font-mono ' + pctCls + '">' + pctTxt + '</p></div>'
+            + '<span class="text-[11px] font-mono font-extrabold text-amber-300">' + pxTxt + '</span>'
+            + '</div>';
+        }).join('');
       }
       if (typeof renderTickers === 'function') renderTickers();
       if (typeof renderHighlights === 'function') renderHighlights();
