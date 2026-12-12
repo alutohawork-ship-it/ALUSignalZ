@@ -5667,7 +5667,7 @@ const VIS_KEYS = [process.env.VISION_API_KEY, process.env.OPENAI_API_KEY, ...AI_
 const TL_KEYS = ['TICKERLAYER_API_KEY', ...Array.from({ length: 19 }, (_, i) => 'TICKERLAYER_API_KEY_' + (i + 1))].map(n => process.env[n] || '').filter(Boolean);
 
 const DEC = { XAUUSD: 2, XAGUSD: 3, BTCUSD: 2, ETHUSD: 2, SOLUSD: 2, XRPUSD: 4, BNBUSD: 2, DXY: 2, US30: 2, NAS100: 2, SPX500: 2, GER40: 2, UK100: 2, JPN225: 0, EURUSD: 5, GBPUSD: 5, USDJPY: 3, GBPJPY: 3, AUDUSD: 5, USDCAD: 5, USDCHF: 5, NZDUSD: 5 };
-const PIP = { XAUUSD: 0.1, BTCUSD: 1, DXY: 0.01, US30: 1, NAS100: 1 };
+const PIP = { XAUUSD: 0.1, XAGUSD: 0.01, BTCUSD: 1, ETHUSD: 0.1, SOLUSD: 0.1, DXY: 0.01, US30: 1, US30_X10: 1, US500: 1, US500_X100: 1, USTEC: 1, USTEC_X100: 1, NAS100: 1, SPX500: 1, DE30: 1, UK100: 1, GER40: 1, FR40: 1, AUS200: 1, STOXX50: 1, JP225: 1 };
 const PIP_DISPLAY = { BTCUSD: 0.1 };
 const pipOf = (s, d) => PIP[s] ?? Math.pow(10, -(d - 1));
 const pipScaleOf = s => PIP_DISPLAY[s] ?? 1;
