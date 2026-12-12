@@ -65,16 +65,21 @@
     return TF_SECONDS[norm] || TF_SECONDS[String(iv || '').toUpperCase()] || 60;
   }
 
-  function toUnixSec(rawT) {
+  function toUnixMs(rawT) {
     const n = Number(rawT);
-    if (!Number.isFinite(n) || n <= 0) return 0;
-    return n > 1e12 ? Math.floor(n / 1000) : Math.floor(n);
+    if (Number.isFinite(n) && n > 0) return n < 1e11 ? Math.floor(n * 1000) : Math.floor(n);
+    const parsed = Date.parse(rawT);
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
   }
 
-  function snapBucketSec(rawT, iv) {
-    const sec = toUnixSec(rawT);
-    const step = getTfSec(iv);
-    return sec > 0 ? Math.floor(sec / step) * step : 0;
+  function getTfMs(iv) {
+    return getTfSec(iv) * 1000;
+  }
+
+  function snapBucketMs(rawT, iv) {
+    const ms = toUnixMs(rawT);
+    const step = getTfMs(iv);
+    return ms > 0 ? Math.floor(ms / step) * step : 0;
   }
 
   // =========================================================================
@@ -89,6 +94,12 @@
     { symbol: 'EURUSD', providerSymbol: 'EURUSD', label: 'Euro / USD', category: 'Forex', aliases: ['EURUSD'], min: 0.3, max: 5, pip: 0.0001, tv: 'OANDA:EURUSD', h24: false },
     { symbol: 'XAGUSD', providerSymbol: 'XAGUSD', label: 'Silver / USD', category: 'Metals', aliases: ['XAGUSD', 'SILVER', 'XAG'], min: 5, max: 500, pip: 0.01, tv: 'OANDA:XAGUSD', h24: false },
     { symbol: 'GBPUSD', providerSymbol: 'GBPUSD', label: 'British Pound / USD', category: 'Forex', aliases: ['GBPUSD'], min: 0.3, max: 5, pip: 0.0001, tv: 'OANDA:GBPUSD', h24: false },
+    { symbol: 'USTEC', providerSymbol: 'USTEC', label: 'NASDAQ / US100', category: 'Index', aliases: ['USTEC', 'NAS100', 'NDX'], min: 1000, max: 100000, pip: 1, tv: 'NASDAQ:NDX', h24: false },
+    { symbol: 'USTEC_X100', providerSymbol: 'USTEC_X100', label: 'NASDAQ Micro', category: 'Index', aliases: ['USTEC_X100', 'USTEC_x100', 'USTECX100'], min: 1000, max: 100000, pip: 1, tv: 'NASDAQ:NDX', h24: false },
+    { symbol: 'US30', providerSymbol: 'US30', label: 'Dow Jones', category: 'Index', aliases: ['US30', 'USA30', 'DJI'], min: 1000, max: 200000, pip: 1, tv: 'DJ:DJI', h24: false },
+    { symbol: 'US500', providerSymbol: 'US500', label: 'S&P 500', category: 'Index', aliases: ['US500', 'SPX500', 'SPX'], min: 500, max: 50000, pip: 1, tv: 'SP:SPX', h24: false },
+    { symbol: 'DE30', providerSymbol: 'DE30', label: 'DAX 40 / GER40', category: 'Index', aliases: ['DE30', 'GER40', 'DAX'], min: 1000, max: 100000, pip: 1, tv: 'XETR:DAX', h24: false },
+    { symbol: 'JP225', providerSymbol: 'JP225', label: 'Nikkei 225', category: 'Index', aliases: ['JP225', 'JPN225', 'NI225'], min: 1000, max: 200000, pip: 1, tv: 'TVC:NI225', h24: false },
   ];
 
   const VALID_SYMBOLS = new Set(PAIR_LISTING.map(p => p.symbol));
@@ -111,8 +122,12 @@
 
   function normalizeIncomingSymbol(rawSym) {
     const upper = String(rawSym || '').toUpperCase().trim();
+    const alnum = upper.replace(/[^A-Z0-9]/g, '');
     const found = PAIR_LISTING.find(
-      p => p.symbol === upper || p.providerSymbol === upper || (p.aliases || []).includes(upper)
+      p => p.symbol === upper ||
+           p.providerSymbol === upper ||
+           p.symbol.replace(/[^A-Z0-9]/g, '') === alnum ||
+           (p.aliases || []).some(a => String(a).toUpperCase() === upper || String(a).toUpperCase().replace(/[^A-Z0-9]/g, '') === alnum)
     );
     return found ? found.symbol : '';
   }
@@ -210,7 +225,7 @@
 
   function normalizeRow(r, iv) {
     const rawT = r.time ?? r.t ?? r.timestamp ?? r.openTime ?? r[0];
-    const t = snapBucketSec(rawT, iv);
+    const t = snapBucketMs(rawT, iv);
     const o = Number(r.open ?? r.o ?? r[1]);
     const h = Number(r.high ?? r.h ?? r[2]);
     const l = Number(r.low ?? r.l ?? r[3]);
@@ -233,8 +248,8 @@
     const normIv = normalizeTf(iv);
     if (!Array.isArray(rows) || !rows.length) return rows;
 
-    const step = getTfSec(normIv);
-    const nowBucket = snapBucketSec(Date.now(), normIv);
+    const step = getTfMs(normIv);
+    const nowBucket = snapBucketMs(Date.now(), normIv);
     const livePx = getLatestLivePrice(sym);
 
     // Ambil bar aktif yang sudah terbentuk di memori sebelumnya agar wick tidak terhapus
@@ -295,7 +310,7 @@
     const filtered = sorted.filter(b => Math.abs(b.close - median) <= maxDev);
     const clean = (filtered.length >= 10 ? filtered : sorted).slice(-350);
 
-    const step = getTfSec(normIv);
+    const step = getTfMs(normIv);
     for (let i = 1; i < clean.length; i++) {
       const prev = clean[i - 1];
       const curr = clean[i];
@@ -320,8 +335,8 @@
       const s = ser(sym, iv);
       if (!s || !Array.isArray(s.rows) || !s.rows.length) return;
 
-      const bucket = snapBucketSec(tsMs, iv);
-      const step = getTfSec(iv);
+      const bucket = snapBucketMs(tsMs, iv);
+      const step = getTfMs(iv);
       const last = s.rows[s.rows.length - 1];
       if (!last || !bucket) return;
 
@@ -386,11 +401,11 @@
     requestAnimationFrame(() => {
       redrawScheduled = false;
       try {
+        if (typeof drawChart === 'function') drawChart();
+        if (typeof drawSMC === 'function') drawSMC();
+        if (typeof drawBotChart === 'function') drawBotChart();
         if (typeof draw === 'function') draw();
-        if (typeof drawLiveMap === 'function') drawLiveMap();
-        if (typeof renderLiveMap === 'function') renderLiveMap();
         if (typeof drawSmc === 'function') drawSmc();
-        if (typeof renderSmc === 'function') renderSmc();
         if (typeof renderChart === 'function') renderChart();
         if (typeof window.luxRefreshChart === 'function') window.luxRefreshChart();
       } catch {}
@@ -540,9 +555,9 @@
     const s = ser(sym, normalizeTf(iv));
     if (!s || !Array.isArray(s.rows) || !s.rows.length) return true;
     const lastBar = s.rows[s.rows.length - 1];
-    const lastSec = toUnixSec(lastBar.time ?? lastBar.t);
-    const nowBucket = snapBucketSec(Date.now(), iv);
-    return nowBucket - lastSec > getTfSec(iv);
+    const lastMs = toUnixMs(lastBar.time ?? lastBar.t);
+    const nowBucket = snapBucketMs(Date.now(), iv);
+    return nowBucket - lastMs > getTfMs(iv);
   }
 
   function triggerSafeBackfill(sym, iv) {
@@ -584,10 +599,8 @@
             }
           }
 
-          if (sym === curMarket && (isResumingBackfill || hasUnfilledGap(sym, curIv))) {
+          if (sym === curMarket && !isResumingBackfill && hasUnfilledGap(sym, curIv)) {
             triggerSafeBackfill(sym, curIv);
-            if (typeof lastPx === 'object' && lastPx) lastPx[sym] = px;
-            return;
           }
 
           // Update bar aktif di semua timeframe (1m, 5m, 15m, 30m, 1h, 4h) secara serentak
