@@ -393,9 +393,21 @@ function setAdminTab(t) {
               <span id="selectedPairBadge" class="text-[9px] font-mono text-yellow-400 font-bold">XAUUSD</span>
             </div>
           </div>
-          <select id="marketSelect" onchange="syncMarket()" class="w-full bg-[#0a0c10] text-xs font-bold text-white border border-gray-700 rounded-lg p-2 outline-none focus:border-sky-500">
+          <div id="szPairBadgeGrid" class="grid grid-cols-2 gap-1.5 mb-1.5"></div>
+          <select id="marketSelect" onchange="syncMarket()" class="hidden w-full bg-[#0a0c10] text-xs font-bold text-white border border-gray-700 rounded-lg p-2 outline-none focus:border-sky-500">
             <option value="XAUUSD">XAUUSD / Gold</option>
             <option value="BTCUSD">BTCUSD / Bitcoin</option>
+            <option value="ETHUSD">ETHUSD / Ethereum</option>
+            <option value="XAGUSD">XAGUSD / Silver</option>
+            <option value="EURUSD">EURUSD / Euro</option>
+            <option value="GBPUSD">GBPUSD / Pound</option>
+            <option value="GBPJPY">GBPJPY / GBP Yen</option>
+            <option value="USDJPY">USDJPY / USD Yen</option>
+            <option value="USTEC">USTEC / Nasdaq 100</option>
+            <option value="US30">US30 / Dow Jones</option>
+            <option value="US500">US500 / S&P 500</option>
+            <option value="DE30">DE30 / DAX 40</option>
+            <option value="JP225">JP225 / Nikkei 225</option>
             <option value="AUTOBOT">AUTOBOT (XAUUSD / BTCUSD)</option>
             <option value="VISION">Vision Chart (Upload)</option>
           </select>
@@ -916,8 +928,19 @@ function setAdminTab(t) {
 
 <script>
 const MARKETS = {
-  XAUUSD: { aliases: ['XAUUSD', 'GOLD'], min: 1000, max: 5000, pip: 0.1, tv: 'OANDA:XAUUSD', h24: false },
+  XAUUSD: { aliases: ['XAUUSD', 'GOLD'], min: 1000, max: 25000, pip: 0.1, tv: 'OANDA:XAUUSD', h24: false },
   BTCUSD: { aliases: ['BTCUSD', 'BTCUSDT', 'BTC'], min: 1000, max: 1000000, pip: 1, tv: 'BITSTAMP:BTCUSD', h24: true },
+  ETHUSD: { aliases: ['ETHUSD', 'ETHUSDT', 'ETH'], min: 100, max: 100000, pip: 0.1, tv: 'BITSTAMP:ETHUSD', h24: true },
+  XAGUSD: { aliases: ['XAGUSD', 'SILVER'], min: 5, max: 500, pip: 0.01, tv: 'OANDA:XAGUSD', h24: false },
+  EURUSD: { aliases: ['EURUSD'], min: 0.5, max: 3, pip: 0.0001, tv: 'OANDA:EURUSD', h24: false },
+  GBPUSD: { aliases: ['GBPUSD'], min: 0.5, max: 3, pip: 0.0001, tv: 'OANDA:GBPUSD', h24: false },
+  GBPJPY: { aliases: ['GBPJPY'], min: 50, max: 500, pip: 0.01, tv: 'OANDA:GBPJPY', h24: false },
+  USDJPY: { aliases: ['USDJPY'], min: 50, max: 500, pip: 0.01, tv: 'OANDA:USDJPY', h24: false },
+  USTEC: { aliases: ['USTEC', 'USTECX100', 'NAS100'], min: 1000, max: 100000, pip: 1, tv: 'NASDAQ:NDX', h24: false },
+  US30: { aliases: ['US30', 'USA30', 'DJI'], min: 1000, max: 200000, pip: 1, tv: 'DJ:DJI', h24: false },
+  US500: { aliases: ['US500', 'SPX500', 'SPX'], min: 500, max: 50000, pip: 1, tv: 'SP:SPX', h24: false },
+  DE30: { aliases: ['DE30', 'GER40', 'DAX'], min: 1000, max: 100000, pip: 1, tv: 'XETR:DAX', h24: false },
+  JP225: { aliases: ['JP225', 'JPN225', 'NI225'], min: 1000, max: 200000, pip: 1, tv: 'TVC:NI225', h24: false },
   VISION: { aliases: ['VISION', 'IMAGE'], min: 0, max: 0, pip: 1, tv: '', h24: true }
 };
 const KEYS = Object.keys(MARKETS);
@@ -2687,6 +2710,7 @@ function evalTrade(t, p, lo = p, hi = p, now = Date.now()) {
 
     t.status = 'RUNNING';
     t.filledAt = now;
+    try { if (typeof window.__aluPlayFilledSound === 'function' && t.src !== 'bot') window.__aluPlayFilledSound(t.signal); } catch (_) {}
     if (t.ocoId) {
       for (const s of trades) {
         if (s.id !== t.id && s.ocoId === t.ocoId && s.status === 'PENDING') {
@@ -4471,6 +4495,10 @@ function drawLiveMap(cv, cx, t, k) {
   const pre = t && t.ocoId ? (t.signal === 'BUY' ? 'B ' : 'S ') : '';
   const L = showLv ? [
     { label: pre + 'ENTRY', main: true, v: t.entry, c: '#93c5fd', bg: 'rgba(147,197,253,.14)', dash: [] },
+    ...((() => {
+      const spV = (t && t.fill !== 'STOP' && t.src !== 'bot' && typeof calcSpreadEntryEdge === 'function') ? calcSpreadEntryEdge(t) : null;
+      return Number.isFinite(spV) ? [{ label: pre + 'SPREAD', v: spV, c: '#facc15', bg: 'rgba(250,204,21,.14)', dash: [4, 4] }] : [];
+    })()),
     { label: pre + slLabel(t), v: effSL(t), c: '#f87171', bg: 'rgba(248,113,113,.14)', dash: [4, 4], hit: t.result === 'SL' },
     { label: pre + 'TP1', v: t.tp1, c: '#34d399', bg: 'rgba(52,211,153,.14)', dash: [4, 4], hit: !!t.hits.tp1 },
     { label: pre + 'TP2', v: t.tp2, c: '#34d399', bg: 'rgba(52,211,153,.14)', dash: [4, 4], hit: !!t.hits.tp2 },
@@ -6818,14 +6846,168 @@ mountAluSignalZLogo('#aluHeaderLogo', { showText: false, width: 42 });
     if (!wrap || !mainApp) return;
     const appVisible = !mainApp.classList.contains('hidden');
     if (!appVisible) { wrap.classList.add('hidden'); return; }
-    // Tampilkan di Home (atau saat tidak di mode Bot / ChatBot)
-    const hide = (typeof isBotView === 'function' && isBotView()) || (typeof isChatBotView === 'function' && isChatBotView());
+    const sigBtn = document.getElementById('signalBtn');
+    const visPanel = document.getElementById('visionPanel');
+    const szHist = document.getElementById('szBottomHistoryWrap');
+    const isSignalOrVision = (sigBtn && sigBtn.offsetParent !== null)
+      || (visPanel && !visPanel.classList.contains('hidden') && visPanel.offsetParent !== null)
+      || (szHist && !szHist.classList.contains('hidden') && szHist.offsetParent !== null);
+    let navNotHome = false;
+    try {
+      const navBtns = document.querySelectorAll('nav button, nav a, [data-nav], .alu-nav-btn');
+      navBtns.forEach(b => {
+        const cls = String(b.className || '');
+        const active = b.classList.contains('active') || b.getAttribute('aria-selected') === 'true' || /text-sky-400|bg-sky-500/.test(cls);
+        if (active) {
+          const txt = String(b.textContent || '').trim().toLowerCase();
+          if (txt && !txt.includes('home')) navNotHome = true;
+        }
+      });
+    } catch (_) {}
+    const hide = navNotHome
+      || isSignalOrVision
+      || (typeof isBotView === 'function' && isBotView())
+      || (typeof isChatBotView === 'function' && isChatBotView());
     wrap.classList.toggle('hidden', !!hide);
   }
 
   setTimeout(() => { syncUaVisibility(); fetchUa(true); }, 900);
   setInterval(() => { syncUaVisibility(); checkLiveHitsAndSync(); }, 2500);
   setInterval(() => { fetchUa(false); }, 12000);
+})();
+</script>
+
+<script>
+(function initPairBadgesAndAudio() {
+  if (window.__aluPairAudioInit) return;
+  window.__aluPairAudioInit = true;
+
+  let ac = null;
+  function unlockAc() {
+    try {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (AC && !ac) ac = new AC();
+      if (ac && ac.state === 'suspended') ac.resume();
+    } catch (_) {}
+  }
+  document.addEventListener('touchstart', unlockAc, { once: true, passive: true });
+  document.addEventListener('click', unlockAc, { once: true, passive: true });
+
+  window.__aluPlayFilledSound = function (side) {
+    const isSell = String(side || '').toUpperCase().includes('SELL');
+    const phrase = isSell ? 'Sell Order filled' : 'Buy Order filled';
+    try {
+      unlockAc();
+      if (ac) {
+        const now = ac.currentTime;
+        const notes = isSell ? [659.25, 493.88] : [587.33, 880];
+        notes.forEach((freq, i) => {
+          const o = ac.createOscillator();
+          const g = ac.createGain();
+          o.type = 'triangle';
+          o.frequency.setValueAtTime(freq, now + i * 0.14);
+          g.gain.setValueAtTime(0.001, now + i * 0.14);
+          g.gain.exponentialRampToValueAtTime(0.22, now + i * 0.14 + 0.02);
+          g.gain.exponentialRampToValueAtTime(0.001, now + i * 0.14 + 0.28);
+          o.connect(g); g.connect(ac.destination);
+          o.start(now + i * 0.14); o.stop(now + i * 0.14 + 0.3);
+        });
+      }
+    } catch (_) {}
+    try {
+      if ('speechSynthesis' in window) {
+        window.speechSynthesis.cancel();
+        const u = new SpeechSynthesisUtterance(phrase);
+        u.lang = 'en-US'; u.rate = 1.05; u.volume = 1.0;
+        setTimeout(() => window.speechSynthesis.speak(u), 200);
+      }
+    } catch (_) {}
+  };
+
+  function renderPairBadges() {
+    const grid = document.getElementById('szPairBadgeGrid');
+    const sel = document.getElementById('marketSelect');
+    if (!grid || !sel) return;
+    const cur = sel.value;
+    const opts = Array.from(sel.options).map(o => ({ val: o.value, txt: (o.textContent || o.value).split('/')[0].trim() }));
+    const sig = opts.map(o => o.val).join('|') + '::' + cur;
+    if (grid.dataset.sig === sig) return;
+    grid.dataset.sig = sig;
+    grid.className = 'grid grid-flow-col grid-rows-2 gap-1.5 mb-1.5 overflow-x-auto';
+    grid.innerHTML = opts.map(o => {
+      const act = o.val === cur;
+      const cls = act
+        ? 'bg-sky-500/25 border-sky-400 text-sky-300 shadow-[0_0_10px_rgba(56,189,248,0.25)]'
+        : 'bg-[#0a0c10] border-gray-700 text-gray-300 hover:border-gray-500';
+      return '<button type="button" data-pair-val="' + o.val.replace(/"/g, '&quot;') + '" class="px-2.5 py-1.5 rounded-lg border text-[10px] font-extrabold tracking-wide whitespace-nowrap transition-all ' + cls + '">' + o.txt.replace(/</g, '&lt;') + '</button>';
+    }).join('');
+    grid.querySelectorAll('button[data-pair-val]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        sel.value = btn.getAttribute('data-pair-val');
+        sel.dispatchEvent(new Event('change', { bubbles: true }));
+        renderPairBadges();
+      });
+    });
+  }
+
+  setTimeout(renderPairBadges, 200);
+  setInterval(renderPairBadges, 1200);
+})();
+</script>
+
+<script>
+(function initAntiFreezeLiveTicker() {
+  if (window.__aluLivePollerInit) return;
+  window.__aluLivePollerInit = true;
+  let busy = false;
+
+  async function pollStaleTickers() {
+    if (busy || typeof MARKETS === 'undefined' || typeof prices === 'undefined') return;
+    busy = true;
+    try {
+      const now = Date.now();
+      const staleKeys = Object.keys(MARKETS).filter(k => {
+        if (k === 'VISION') return false;
+        const p = prices[k];
+        return !p || !p.recv || (now - p.recv > 6000);
+      });
+      if (!staleKeys.length) return;
+      for (let i = 0; i < staleKeys.length; i += 4) {
+        const batch = staleKeys.slice(i, i + 4);
+        await Promise.all(batch.map(async (k) => {
+          try {
+            const r = await fetch('/api/candles?symbol=' + encodeURIComponent(k) + '&interval=1m&limit=2&_t=' + Date.now(), { cache: 'no-store' });
+            const j = await r.json();
+            const arr = (j && (j.candles || j.rows || j.data)) || [];
+            const lastBar = arr.length ? arr[arr.length - 1] : null;
+            const px = Number(lastBar ? (lastBar.c ?? lastBar.close ?? j.price) : (j && j.price));
+            if (Number.isFinite(px) && px > 0) {
+              const cfg = MARKETS[k];
+              if (cfg && cfg.max > 0 && (px < cfg.min || px > cfg.max)) return;
+              const prev = prices[k] ? prices[k].price : null;
+              prices[k] = {
+                price: px,
+                dir: prev == null ? 0 : (px > prev ? 1 : px < prev ? -1 : (prices[k].dir || 0)),
+                recv: Date.now()
+              };
+              if (typeof addTick === 'function') addTick(k, px);
+            }
+          } catch (_) {}
+        }));
+      }
+      if (typeof renderTickers === 'function') renderTickers();
+      if (typeof renderHighlights === 'function') renderHighlights();
+      const sigPxEl = document.getElementById('sigLivePrice');
+      if (sigPxEl && typeof market !== 'undefined' && prices[market] && typeof fmt === 'function') {
+        sigPxEl.textContent = fmt(prices[market].price);
+      }
+    } finally {
+      busy = false;
+    }
+  }
+
+  setTimeout(pollStaleTickers, 1200);
+  setInterval(pollStaleTickers, 5000);
 })();
 </script>
 </body>
