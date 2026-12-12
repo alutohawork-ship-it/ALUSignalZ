@@ -3079,6 +3079,14 @@ const YAHOO_SYM = {
   GBPUSD: ['GBPUSD=X'],
   USDJPY: ['USDJPY=X'],
   GBPJPY: ['GBPJPY=X'],
+  USTEC: ['NQ=F', '^NDX', '^IXIC'],
+  USTEC_X100: ['NQ=F', '^NDX', '^IXIC'],
+  US30: ['YM=F', '^DJI'],
+  US30_X10: ['YM=F', '^DJI'],
+  US500: ['ES=F', '^GSPC'],
+  US500_X100: ['ES=F', '^GSPC'],
+  DE30: ['^GDAXI'],
+  JP225: ['^N225', 'NIY=F'],
 };
 const BINANCE_SYM = { BTCUSD: 'BTCUSDT', ETHUSD: 'ETHUSDT', BTCUSDT: 'BTCUSDT', ETHUSDT: 'ETHUSDT', SOLUSD: 'SOLUSDT', XRPUSD: 'XRPUSDT', BNBUSD: 'BNBUSDT' };
 const SPREAD_HALF = { XAUUSD: 0.15, XAGUSD: 0.015, BTCUSD: 12, ETHUSD: 1.2, GBPJPY: 0.015, USDJPY: 0.01, EURUSD: 0.00008, GBPUSD: 0.0001, USTEC: 1.5, USTEC_X100: 1.5, US30: 2.0, US30_X10: 2.0, US500: 0.5, US500_X100: 0.5, DE30: 1.2, JP225: 3.0 };
@@ -3224,14 +3232,25 @@ async function fetchBiquoteLive(syms) {
   const qs = [...new Set(reqSyms)].map(x => 'symbols=' + encodeURIComponent(x)).join('&');
   const d = await fetchJsonSafe(`${BQ_BASE}/latest?${qs}`, bqHeaders(), 4000);
   const entries = Array.isArray(d) ? d : (d && d.symbol ? [d] : Object.values(d || {}));
+  const staleRows = [];
   for (const e of entries) {
     if (!e || !e.symbol) continue;
     const bid = Number(e.bid), ask = Number(e.ask);
     if (!(bid > 0)) continue;
     const normKey = String(e.symbol).toUpperCase();
-    const row = { symbol: normKey, bid, ask: ask > 0 ? ask : bid, t: Date.parse(e.timestamp) || Date.now(), stale: e.stale === true };
+    const row = { symbol: normKey, bid, ask: ask > 0 ? ask : bid, t: Date.parse(e.timestamp) || Date.now(), _stale: e.stale === true };
+    if (e.stale === true) {
+      staleRows.push([e.symbol, normKey, row]);
+      continue;
+    }
     map.set(e.symbol, row);
     map.set(normKey, row);
+  }
+  for (const [origKey, normKey, row] of staleRows) {
+    if (!map.has(normKey)) {
+      map.set(origKey, row);
+      map.set(normKey, row);
+    }
   }
   return map;
 }
@@ -3334,9 +3353,7 @@ async function liveFresh() {
       } catch {}
       const fbRows = await fetchFallbackLiveSnapshot(LIVE_SYMS);
       if (fbRows.length) {
-        const merged = new Map(liveSnap.rows.map(r => [r.symbol, r]));
-        for (const r of fbRows) merged.set(r.symbol, r);
-        liveSnap = { exp: Date.now() + LIVE_TTL_MS, rows: [...merged.values()], at: Date.now(), source: 'fallback-live' };
+        liveSnap = { exp: Date.now() + LIVE_TTL_MS, rows: fbRows, at: Date.now(), source: 'fallback-live' };
       }
       return liveSnap;
     })().finally(() => { liveInflight = null; });
@@ -3350,7 +3367,6 @@ function liveQuotes(rows, keys) {
     ask: r.ask,
     price: r.bid,
     t: r.t,
-    stale: r.stale === true,
   }));
 }
 async function handleLive(body, res) {
@@ -3652,7 +3668,7 @@ __exp.default = async function handler(req, res) {
   const lim = Math.min(Math.max(parseInt(limit, 10) || 200, 10), 1000);
   const cacheKey = `candles_v20_${canon}_${canonInterval}`;
   const minOk = Math.min(lim, 60);
-  const hit = await cacheGet(cacheKey);
+  const hit = !body.nocache ? await cacheGet(cacheKey) : null;
   if (Array.isArray(hit) && hit.length >= minOk) {
     return res.status(200).json({ ok: true, candles: hit.slice(-lim), source: 'cache', stale: false });
   }
