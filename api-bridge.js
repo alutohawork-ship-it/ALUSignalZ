@@ -7,7 +7,7 @@
    - Harga live: poll /api/candles mode live, masuk ke onQuote() halaman.
    - Badge WS: teks XBTFX diganti jadi status API. */
 (function () {
-  window.SIG_PAIRS = ['XAUUSD', 'BTCUSD', 'USDJPY', 'GBPUSD', 'EURUSD', 'ETHUSD', 'GBPJPY', 'XAGUSD'];
+  window.SIG_PAIRS = ['XAUUSD', 'BTCUSD', 'ETHUSD', 'XAGUSD', 'EURUSD', 'GBPUSD', 'GBPJPY', 'USDJPY', 'USTEC', 'USTEC_X100', 'US30', 'US500', 'DE30', 'JP225'];
   var API_BASE = 'https://alusignalz.alutoha-work.workers.dev'; // ganti jika memakai domain sendiri (tanpa / di akhir)
   var LASTSRC = {};
   var apiOk = null; // null = belum tahu, true = poll berhasil, false = gagal
@@ -47,7 +47,7 @@
   }
   function realLive(u, o, body) {
     var now = Date.now();
-    var want = Object.keys(liveSeen).filter(function (s) { return now - liveSeen[s] < 60000; }).slice(0, 12);
+    var want = Object.keys(liveSeen).filter(function (s) { return now - liveSeen[s] < 60000; }).slice(0, 32);
     var b = Object.assign({}, body, { symbols: want });
     want.forEach(function (s) { liveTried[s] = now; });
     return _fetch.call(window, API_BASE + u, Object.assign({}, o, { body: JSON.stringify(b) })).then(function (r) {
@@ -249,7 +249,8 @@
   }
   function ensureMarket(k) {
     if (typeof MARKETS === 'undefined' || MARKETS[k]) return;
-    MARKETS[k] = { aliases: [k], min: 0, max: 1e12, pip: k.indexOf('JPY') > -1 ? 0.001 : (k === 'XAGUSD' ? 0.01 : 0.0001), tv: '', h24: true };
+    var isIdx = /^(USTEC|US30|US500|DE30|JP225)/.test(k);
+    MARKETS[k] = { aliases: [k], min: 0, max: 1e12, pip: isIdx ? 1 : (k.indexOf('JPY') > -1 ? 0.001 : (k === 'XAGUSD' ? 0.01 : 0.0001)), tv: '', h24: !isIdx };
     if (typeof ALIAS_MAP !== 'undefined') ALIAS_MAP.set(k.replace(/[^A-Z0-9]/g, ''), k);
   }
   setInterval(function () {
@@ -271,7 +272,8 @@
   var pairs = window.SIG_PAIRS || [];
   pairs.forEach(function (k) {
     if (typeof MARKETS === 'undefined' || MARKETS[k]) return;
-    MARKETS[k] = { aliases: [k], min: 0, max: 1e12, pip: k.indexOf('JPY') > -1 ? 0.001 : (k === 'ETHUSD' ? 0.1 : (k === 'XAGUSD' ? 0.01 : 0.0001)), tv: '', h24: true };
+    var isIdx = /^(USTEC|US30|US500|DE30|JP225)/.test(k);
+    MARKETS[k] = { aliases: [k], min: 0, max: 1e12, pip: isIdx ? 1 : (k.indexOf('JPY') > -1 ? 0.001 : (k === 'ETHUSD' ? 0.1 : (k === 'XAGUSD' ? 0.01 : 0.0001))), tv: '', h24: !isIdx };
     if (typeof ALIAS_MAP !== 'undefined') ALIAS_MAP.set(k.replace(/[^A-Z0-9]/g, ''), k);
     if (typeof KEYS !== 'undefined' && KEYS.indexOf(k) < 0) KEYS.push(k);
   });
