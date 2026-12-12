@@ -880,6 +880,33 @@ function setAdminTab(t) {
     </div>
   </div>
 
+  <!-- LIVE USER ACTIVITY (PALING BAWAH HOME) -->
+  <section id="userActivityWrap" class="max-w-[1700px] mx-auto w-full px-2 lg:px-4 mt-4 mb-2">
+    <div class="bg-gradient-to-br from-[#0c111d] via-[#0a0f18] to-[#0b1322] border border-sky-500/25 rounded-2xl p-3 shadow-xl space-y-2.5">
+      <div class="flex flex-wrap items-center justify-between gap-2 border-b border-gray-800/80 pb-2">
+        <div class="flex items-center gap-2">
+          <span class="relative flex h-2.5 w-2.5">
+            <span class="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
+            <span class="relative inline-flex rounded-full h-2.5 w-2.5 bg-emerald-500"></span>
+          </span>
+          <span class="text-[11px] font-black tracking-wide text-white uppercase">User Activity</span>
+          <span id="uaCountBadge" class="text-[9px] font-mono font-bold px-2 py-0.5 rounded-full bg-sky-500/15 text-sky-300 border border-sky-500/30">0 Live</span>
+        </div>
+        <div class="flex items-center gap-1.5">
+          <div class="flex bg-darkbg/90 border border-panelborder rounded-lg p-0.5 text-[9px] font-bold">
+            <button type="button" onclick="window.__aluSetUaFilter('all')" id="uaFiltAll" class="px-2 py-0.5 rounded bg-sky-500/20 text-sky-300">Semua</button>
+            <button type="button" onclick="window.__aluSetUaFilter('tp')" id="uaFiltTp" class="px-2 py-0.5 rounded text-gray-400 hover:text-white">TP Hit</button>
+            <button type="button" onclick="window.__aluSetUaFilter('run')" id="uaFiltRun" class="px-2 py-0.5 rounded text-gray-400 hover:text-white">Running</button>
+          </div>
+          <button type="button" onclick="window.__aluRefreshUa(true)" title="Refresh Activity" class="text-[10px] text-gray-400 hover:text-sky-300 px-1.5 py-1 rounded-lg bg-darkbg border border-panelborder"><i class="fa-solid fa-rotate-right"></i></button>
+        </div>
+      </div>
+      <div id="userActivityStrip" class="flex gap-2.5 overflow-x-auto pb-1.5 snap-x snap-mandatory scroll-smooth">
+        <div class="text-[10px] font-mono text-gray-500 py-3 px-2">Memuat aktivitas user terdaftar...</div>
+      </div>
+    </div>
+  </section>
+
   <footer class="mt-6 pb-4 text-center">
     <p class="text-[9px] text-gray-500 font-mono leading-relaxed px-4">
       <strong data-i18n="disclaimerLbl"></strong> <span data-i18n="disclaimerTxt"></span>
@@ -6521,7 +6548,7 @@ mountAluSignalZLogo('#aluHeaderLogo', { showText: false, width: 42 });
       const isMixedRekap = /REKAP HARIAN \(TODAY\)/i.test(txt) && /Kalender & Detail/i.test(txt) && txt.length < 400;
       const isMixedActive = /(ACTIVE SIGNALS|SINYAL AKTIF)/i.test(txt) && (/(Floating\s+|No active signals|Belum ada sinyal aktif|Hari ini\s+\d+W)/i.test(txt)) && el.id !== 'szActiveSignalsPanel' && txt.length < 700;
       const isLiveTicker = (/RUNNING SIGNAL Z\s*[·•]\s*LIVE TICKER/i.test(txt) || (/\[(WIN|LOSS|READY|RUNNING|BE)\]/i.test(txt) && /(Live Bid:|TP1|TP2|SIGNAL Z)/i.test(txt))) && txt.length < 700;
-      const isMarqueeNode = (el.closest('#mainApp') && !el.closest('header') && (mainEl ? !mainEl.contains(el) : true) && (!footerEl || !footerEl.contains(el)) && txt.length > 0 && txt.length < 700);
+      const isMarqueeNode = (el.id !== 'userActivityWrap' && !el.closest('#userActivityWrap') && el.closest('#mainApp') && !el.closest('header') && (mainEl ? !mainEl.contains(el) : true) && (!footerEl || !footerEl.contains(el)) && txt.length > 0 && txt.length < 700);
       if (isMixedRekap || isMixedActive || isLiveTicker || isMarqueeNode) {
         el.style.setProperty('display', 'none', 'important');
       }
@@ -6592,6 +6619,213 @@ mountAluSignalZLogo('#aluHeaderLogo', { showText: false, width: 42 });
   if (document.body) {
     window.__aluLangObs.observe(document.body, { childList: true, subtree: true, characterData: true });
   }
+})();
+</script>
+
+<script>
+(function initLiveUserActivity() {
+  if (window.__aluUaInit) return;
+  window.__aluUaInit = true;
+
+  let uaItems = [];
+  let uaFilter = 'all';
+  let lastFetchAt = 0;
+
+  function fmtPx(v, dec) {
+    const n = Number(v);
+    if (!Number.isFinite(n) || n <= 0) return '--';
+    return n.toFixed(Number.isInteger(dec) ? dec : 2);
+  }
+
+  function relTime(ts) {
+    const diff = Math.max(0, Math.floor((Date.now() - Number(ts || Date.now())) / 1000));
+    if (diff < 60) return diff + 'd lalu';
+    if (diff < 3600) return Math.floor(diff / 60) + 'm lalu';
+    if (diff < 86400) return Math.floor(diff / 3600) + 'j lalu';
+    return Math.floor(diff / 86400) + 'h lalu';
+  }
+
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  }
+
+  function topStatusBadge(it) {
+    const h = it.hits || {};
+    if (h.tp3 || it.status === 'TP3 HIT') {
+      return { text: 'TP3 HIT · MAX', cls: 'bg-gradient-to-r from-amber-500 to-emerald-500 text-darkbg shadow-[0_0_12px_rgba(16,185,129,0.55)]', cardBorder: 'border-emerald-400/60 shadow-[0_0_18px_rgba(16,185,129,0.14)]' };
+    }
+    if (h.tp2 || it.status === 'TP2 HIT') {
+      return { text: 'TP2 HIT · AKTIF', cls: 'bg-emerald-500 text-darkbg shadow-[0_0_10px_rgba(16,185,129,0.5)]', cardBorder: 'border-emerald-500/50' };
+    }
+    if (h.tp1 || it.status === 'TP1 HIT') {
+      return { text: 'TP1 HIT · AKTIF', cls: 'bg-emerald-500/90 text-darkbg shadow-[0_0_10px_rgba(16,185,129,0.4)]', cardBorder: 'border-emerald-500/45' };
+    }
+    if (h.sl || it.status === 'SL HIT') {
+      return { text: 'SL HIT', cls: 'bg-red-500/20 text-red-400 border border-red-500/40', cardBorder: 'border-red-500/30 opacity-85' };
+    }
+    return { text: 'RUNNING LIVE', cls: 'bg-sky-500/15 text-sky-300 border border-sky-500/35', cardBorder: 'border-panelborder hover:border-sky-500/40' };
+  }
+
+  function renderUaStrip() {
+    const strip = document.getElementById('userActivityStrip');
+    const cnt = document.getElementById('uaCountBadge');
+    if (!strip) return;
+
+    const filtered = uaItems.filter(it => {
+      const h = it.hits || {};
+      const hasTp = !!(h.tp1 || h.tp2 || h.tp3 || /TP[123] HIT/.test(String(it.status || '')));
+      if (uaFilter === 'tp') return hasTp;
+      if (uaFilter === 'run') return !hasTp && !(h.sl || it.status === 'SL HIT');
+      return true;
+    });
+
+    if (cnt) {
+      const tpCnt = uaItems.filter(it => {
+        const h = it.hits || {};
+        return !!(h.tp1 || h.tp2 || h.tp3 || /TP[123] HIT/.test(String(it.status || '')));
+      }).length;
+      cnt.textContent = uaItems.length + ' Log · ' + tpCnt + ' TP Hit';
+    }
+
+    if (!filtered.length) {
+      strip.innerHTML = '<div class="text-[10px] font-mono text-gray-500 py-3 px-2">Belum ada aktivitas user pada filter ini.</div>';
+      return;
+    }
+
+    strip.innerHTML = filtered.map(it => {
+      const st = topStatusBadge(it);
+      const isBuy = String(it.signal || '').toUpperCase() === 'BUY';
+      const sigCls = isBuy ? 'bg-sky-500/20 text-sky-300 border-sky-500/40' : 'bg-red-500/20 text-red-300 border-red-500/40';
+      const h = it.hits || {};
+      const dec = Number.isInteger(it.dec) ? it.dec : (it.symbol === 'XAUUSD' || it.symbol === 'BTCUSD' ? 2 : 5);
+      const initial = String(it.email || 'U').trim().charAt(0).toUpperCase() || 'U';
+      const tpPill = (lbl, val, hit) => {
+        const pCls = hit
+          ? 'bg-emerald-500/25 border-emerald-400 text-emerald-300 shadow-[0_0_8px_rgba(16,185,129,0.3)]'
+          : 'bg-darkbg/80 border-panelborder text-gray-400';
+        return '<div class="rounded-lg border px-1.5 py-1 text-center font-mono ' + pCls + '">'
+          + '<p class="text-[7px] font-bold leading-none">' + (hit ? '✓ ' : '') + lbl + '</p>'
+          + '<p class="text-[9px] font-extrabold mt-0.5">' + esc(fmtPx(val, dec)) + '</p>'
+          + '</div>';
+      };
+
+      return '<div class="min-w-[272px] sm:min-w-[296px] max-w-[310px] shrink-0 snap-start rounded-xl bg-[#0e1422]/90 border p-2.5 space-y-2 transition-all ' + st.cardBorder + '">'
+        + '<div class="flex items-center justify-between gap-1.5">'
+        + '<span class="px-2 py-0.5 rounded-full text-[8px] font-black tracking-wider uppercase ' + st.cls + '">' + esc(st.text) + '</span>'
+        + '<span class="text-[8px] font-mono text-gray-500">' + esc(relTime(it.createdAt)) + '</span>'
+        + '</div>'
+        + '<div class="flex items-center justify-between gap-2">'
+        + '<div class="flex items-center gap-1.5 min-w-0">'
+        + '<span class="w-5 h-5 rounded-full bg-gradient-to-br from-sky-500 to-indigo-600 text-white text-[9px] font-black flex items-center justify-center shrink-0">' + esc(initial) + '</span>'
+        + '<span class="text-[10px] font-bold text-gray-200 truncate">' + esc(it.email || 'user') + '</span>'
+        + '</div>'
+        + '<div class="flex items-center gap-1 shrink-0">'
+        + '<span class="text-[9px] font-black text-amber-300 bg-amber-500/10 border border-amber-500/30 px-1.5 py-0.5 rounded">' + esc(it.symbol) + '</span>'
+        + '<span class="text-[8px] font-mono text-gray-300 bg-darkbg border border-panelborder px-1.5 py-0.5 rounded">' + esc(it.style) + '</span>'
+        + '</div>'
+        + '</div>'
+        + '<div class="flex items-center justify-between gap-1.5 bg-darkbg/70 border border-panelborder/80 rounded-lg px-2 py-1 text-[9px] font-mono">'
+        + '<span class="px-1.5 py-0.5 rounded border font-black ' + sigCls + '">' + esc(it.signal) + ' ' + esc(it.orderType || 'LIMIT') + '</span>'
+        + '<span class="text-white font-bold">E: ' + esc(fmtPx(it.entry, dec)) + '</span>'
+        + '<span class="text-red-400 font-bold">SL: ' + esc(fmtPx(it.sl, dec)) + '</span>'
+        + '</div>'
+        + '<div class="grid grid-cols-3 gap-1.5">'
+        + tpPill('TP1', it.tp1, !!h.tp1)
+        + tpPill('TP2', it.tp2, !!h.tp2)
+        + tpPill('TP3', it.tp3, !!h.tp3)
+        + '</div>'
+        + '</div>';
+    }).join('');
+  }
+
+  window.__aluSetUaFilter = function (f) {
+    uaFilter = f || 'all';
+    const map = { all: 'uaFiltAll', tp: 'uaFiltTp', run: 'uaFiltRun' };
+    Object.keys(map).forEach(k => {
+      const btn = document.getElementById(map[k]);
+      if (!btn) return;
+      btn.className = k === uaFilter
+        ? 'px-2 py-0.5 rounded bg-sky-500/20 text-sky-300'
+        : 'px-2 py-0.5 rounded text-gray-400 hover:text-white';
+    });
+    renderUaStrip();
+  };
+
+  async function fetchUa(force) {
+    const now = Date.now();
+    if (!force && now - lastFetchAt < 10000) return;
+    lastFetchAt = now;
+    try {
+      const hdr = {};
+      const adm = localStorage.getItem('alu_admin_code') || '';
+      if (adm) hdr['x-admin-code'] = adm;
+      const r = await fetch('/api/activity', { headers: hdr });
+      const j = await r.json();
+      if (j && j.ok && Array.isArray(j.items)) {
+        uaItems = j.items;
+        checkLiveHitsAndSync();
+        renderUaStrip();
+      }
+    } catch (_) {}
+  }
+  window.__aluRefreshUa = fetchUa;
+
+  async function checkLiveHitsAndSync() {
+    if (typeof prices === 'undefined' || !uaItems.length) return;
+    const updates = [];
+    for (const it of uaItems) {
+      if (!it || it.status === 'SL HIT' || (it.hits && it.hits.tp3)) continue;
+      const liveObj = prices[it.symbol];
+      const live = liveObj && Number(liveObj.price);
+      if (!Number.isFinite(live) || live <= 0) continue;
+      const dir = String(it.signal || '').toUpperCase() === 'BUY' ? 1 : -1;
+      const h = it.hits || { tp1: false, tp2: false, tp3: false, sl: false };
+      let changed = false;
+      const checkHit = (tpVal, key) => {
+        if (!h[key] && Number(tpVal) > 0 && (dir === 1 ? live >= Number(tpVal) : live <= Number(tpVal))) {
+          h[key] = true;
+          changed = true;
+        }
+      };
+      checkHit(it.tp1, 'tp1');
+      checkHit(it.tp2, 'tp2');
+      checkHit(it.tp3, 'tp3');
+      if (!h.tp1 && !h.sl && Number(it.sl) > 0 && (dir === 1 ? live <= Number(it.sl) : live >= Number(it.sl))) {
+        h.sl = true;
+        changed = true;
+      }
+      if (changed) {
+        it.hits = h;
+        it.status = h.tp3 ? 'TP3 HIT' : h.tp2 ? 'TP2 HIT' : h.tp1 ? 'TP1 HIT' : (h.sl ? 'SL HIT' : 'RUNNING');
+        updates.push({ id: it.id, hits: h, status: it.status });
+      }
+    }
+    if (updates.length) {
+      renderUaStrip();
+      try {
+        await fetch('/api/activity/hit', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ updates })
+        });
+      } catch (_) {}
+    }
+  }
+
+  function syncUaVisibility() {
+    const wrap = document.getElementById('userActivityWrap');
+    const mainApp = document.getElementById('mainApp');
+    if (!wrap || !mainApp) return;
+    const appVisible = !mainApp.classList.contains('hidden');
+    if (!appVisible) { wrap.classList.add('hidden'); return; }
+    // Tampilkan di Home (atau saat tidak di mode Bot / ChatBot)
+    const hide = (typeof isBotView === 'function' && isBotView()) || (typeof isChatBotView === 'function' && isChatBotView());
+    wrap.classList.toggle('hidden', !!hide);
+  }
+
+  setTimeout(() => { syncUaVisibility(); fetchUa(true); }, 900);
+  setInterval(() => { syncUaVisibility(); checkLiveHitsAndSync(); }, 2500);
+  setInterval(() => { fetchUa(false); }, 12000);
 })();
 </script>
 </body>
