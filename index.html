@@ -367,6 +367,17 @@ function setAdminTab(t) {
           <div id="tvBox" class="hidden w-full h-[280px] mt-2 rounded-lg overflow-hidden border border-panelborder bg-darkbg"><div id="tvWidget" class="w-full h-full"></div></div>
         </div>
 
+        <!-- UNIFIED LIVE TICKER 2 BARIS (SEMUA PAIR + 6 INDEX) -->
+        <div id="homeUnifiedTickerWrap" class="bg-[#0a0f1a] border border-sky-500/25 rounded-2xl p-2.5 shadow-lg space-y-2 shrink-0">
+          <div class="flex items-center justify-between border-b border-gray-800/80 pb-1.5">
+            <span class="text-[10px] font-black tracking-wide text-sky-300 uppercase flex items-center gap-1.5">
+              <span class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span> LIVE MARKET TICKER
+            </span>
+            <span class="text-[8px] font-mono text-gray-400">2 BARIS · ALL PAIRS &amp; INDEX</span>
+          </div>
+          <div id="homeUnifiedGrid" class="grid grid-flow-col grid-rows-2 gap-2 overflow-x-auto pb-1 snap-x"></div>
+        </div>
+
         <div id="sessionPanel" class="bg-cardbg rounded-xl border border-panelborder p-2.5 shadow-md space-y-2 shrink-0">
           <div class="flex justify-between items-center border-b border-panelborder pb-2">
             <span id="lblSession" class="text-[9px] font-bold text-gray-400 flex items-center gap-1"><i class="fa-solid fa-clock text-accentblue"></i> MARKET SESSIONS</span>
@@ -892,19 +903,6 @@ function setAdminTab(t) {
       </div>
     </div>
   </div>
-
-  <!-- INDEX LIVE TICKER (KHUSUS HOME) -->
-  <section id="homeIndexLiveWrap" class="max-w-[1700px] mx-auto w-full px-2 lg:px-4 mt-3">
-    <div class="bg-[#0a0f1a] border border-amber-500/25 rounded-2xl p-3 shadow-lg space-y-2">
-      <div class="flex items-center justify-between border-b border-gray-800/80 pb-1.5">
-        <span class="text-[10px] font-black tracking-wide text-amber-300 uppercase flex items-center gap-1.5">
-          <span class="w-2 h-2 rounded-full bg-amber-400 animate-pulse"></span> INDEX LIVE
-        </span>
-        <span class="text-[8px] font-mono text-gray-400">USTEC · USTEC_x100 · US30 · US500 · DE30 · JP225</span>
-      </div>
-      <div id="homeIndexGrid" class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2"></div>
-    </div>
-  </section>
 
   <!-- LIVE USER ACTIVITY (PALING BAWAH HOME) -->
   <section id="userActivityWrap" class="max-w-[1700px] mx-auto w-full px-2 lg:px-4 mt-4 mb-2">
@@ -6591,7 +6589,7 @@ mountAluSignalZLogo('#aluHeaderLogo', { showText: false, width: 42 });
       const isMixedRekap = /REKAP HARIAN \(TODAY\)/i.test(txt) && /Kalender & Detail/i.test(txt) && txt.length < 400;
       const isMixedActive = /(ACTIVE SIGNALS|SINYAL AKTIF)/i.test(txt) && (/(Floating\s+|No active signals|Belum ada sinyal aktif|Hari ini\s+\d+W)/i.test(txt)) && el.id !== 'szActiveSignalsPanel' && txt.length < 700;
       const isLiveTicker = (/RUNNING SIGNAL Z\s*[·•]\s*LIVE TICKER/i.test(txt) || (/\[(WIN|LOSS|READY|RUNNING|BE)\]/i.test(txt) && /(Live Bid:|TP1|TP2|SIGNAL Z)/i.test(txt))) && txt.length < 700;
-      const isMarqueeNode = (el.id !== 'userActivityWrap' && !el.closest('#userActivityWrap') && el.id !== 'homeIndexLiveWrap' && !el.closest('#homeIndexLiveWrap') && el.closest('#mainApp') && !el.closest('header') && (mainEl ? !mainEl.contains(el) : true) && (!footerEl || !footerEl.contains(el)) && txt.length > 0 && txt.length < 700);
+      const isMarqueeNode = (el.id !== 'userActivityWrap' && !el.closest('#userActivityWrap') && el.id !== 'homeUnifiedTickerWrap' && !el.closest('#homeUnifiedTickerWrap') && el.closest('#mainApp') && !el.closest('header') && (mainEl ? !mainEl.contains(el) : true) && (!footerEl || !footerEl.contains(el)) && txt.length > 0 && txt.length < 700);
       if (isMixedRekap || isMixedActive || isLiveTicker || isMarqueeNode) {
         el.style.setProperty('display', 'none', 'important');
       }
@@ -6884,8 +6882,8 @@ mountAluSignalZLogo('#aluHeaderLogo', { showText: false, width: 42 });
       || (typeof isBotView === 'function' && isBotView())
       || (typeof isChatBotView === 'function' && isChatBotView());
     wrap.classList.toggle('hidden', !!hide);
-    const idxWrap = document.getElementById('homeIndexLiveWrap');
-    if (idxWrap) idxWrap.classList.toggle('hidden', !!hide);
+    const uWrap = document.getElementById('homeUnifiedTickerWrap');
+    if (uWrap) uWrap.classList.toggle('hidden', !!hide);
   }
 
   setTimeout(() => { syncUaVisibility(); fetchUa(true); }, 900);
@@ -6997,22 +6995,49 @@ mountAluSignalZLogo('#aluHeaderLogo', { showText: false, width: 42 });
     busy = true;
     try {
       const now = Date.now();
+      const email = localStorage.getItem((typeof K !== 'undefined' && K.email) ? K.email : 'alu_user_email') || '';
+      if (!email) return;
       const staleKeys = Object.keys(MARKETS).filter(k => {
         if (k === 'VISION') return false;
         const p = prices[k];
         return !p || !p.recv || (now - p.recv > 6000);
       });
       if (!staleKeys.length) return;
-      for (let i = 0; i < staleKeys.length; i += 4) {
-        const batch = staleKeys.slice(i, i + 4);
-        await Promise.all(batch.map(async (k) => {
+      // 1. Ambil harga live Biquote sekaligus via POST /api/candles mode=live
+      try {
+        const lr = await fetch('/api/candles', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ email, value: email, mode: 'live', symbols: staleKeys })
+        });
+        const lj = await lr.json();
+        const quotes = (lj && Array.isArray(lj.quotes)) ? lj.quotes : [];
+        for (const q of quotes) {
+          const k = String(q.symbol || '').toUpperCase();
+          const px = Number(q.bid || q.price || q.mid || q.ask);
+          if (!k || !MARKETS[k] || !Number.isFinite(px) || px <= 0) continue;
+          const prev = prices[k] ? prices[k].price : null;
+          prices[k] = {
+            price: px,
+            dir: prev == null ? 0 : (px > prev ? 1 : px < prev ? -1 : (prices[k].dir || 0)),
+            recv: Date.now()
+          };
+          if (typeof addTick === 'function') addTick(k, px);
+        }
+      } catch (_) {}
+      // 2. Untuk pair yang belum punya riwayat sparkline, ambil 25 candle 1m dari Biquote via POST /api/candles
+      const needHistKeys = staleKeys.filter(k => typeof candles !== 'undefined' && (!candles[k] || !candles[k][1] || candles[k][1].length < 10)).slice(0, 6);
+      if (needHistKeys.length) {
+        await Promise.all(needHistKeys.map(async (k) => {
           try {
-            const needHist = typeof candles !== 'undefined' && (!candles[k] || !candles[k][1] || candles[k][1].length < 10);
-            const lim = needHist ? 25 : 2;
-            const r = await fetch('/api/candles?symbol=' + encodeURIComponent(k) + '&interval=1m&limit=' + lim + '&_t=' + Date.now(), { cache: 'no-store' });
+            const r = await fetch('/api/candles', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ email, value: email, mode: 'candles', allowAnySymbol: true, symbol: k, interval: '1m', limit: 25 })
+            });
             const j = await r.json();
             const arr = (j && (j.candles || j.rows || j.data)) || [];
-            if (needHist && arr.length && typeof candles !== 'undefined') {
+            if (arr.length && typeof candles !== 'undefined') {
               candles[k] = candles[k] || {};
               candles[k][1] = arr.map(b => ({
                 time: Number(b.t || b.time || Date.now()),
@@ -7021,40 +7046,42 @@ mountAluSignalZLogo('#aluHeaderLogo', { showText: false, width: 42 });
                 low: Number(b.l ?? b.low ?? b.c),
                 close: Number(b.c ?? b.close)
               })).filter(b => Number.isFinite(b.close));
-            }
-            const lastBar = arr.length ? arr[arr.length - 1] : null;
-            const px = Number(lastBar ? (lastBar.c ?? lastBar.close ?? j.price) : (j && j.price));
-            if (Number.isFinite(px) && px > 0) {
-              const cfg = MARKETS[k];
-              if (cfg && cfg.max > 0 && (px < cfg.min || px > cfg.max)) return;
-              const prev = prices[k] ? prices[k].price : null;
-              prices[k] = {
-                price: px,
-                dir: prev == null ? 0 : (px > prev ? 1 : px < prev ? -1 : (prices[k].dir || 0)),
-                recv: Date.now()
-              };
-              if (typeof addTick === 'function') addTick(k, px);
+              const lastBar = candles[k][1][candles[k][1].length - 1];
+              if (lastBar && lastBar.close > 0 && (!prices[k] || !prices[k].price)) {
+                prices[k] = { price: lastBar.close, dir: 0, recv: Date.now() };
+              }
             }
           } catch (_) {}
         }));
       }
-      const idxGrid = document.getElementById('homeIndexGrid');
-      if (idxGrid) {
-        const IDX_LIST = ['USTEC', 'USTEC_X100', 'US30', 'US500', 'DE30', 'JP225'];
-        idxGrid.innerHTML = IDX_LIST.map(sym => {
+      const uGrid = document.getElementById('homeUnifiedGrid');
+      if (uGrid) {
+        const ALL_LIST = ['XAUUSD', 'BTCUSD', 'ETHUSD', 'XAGUSD', 'EURUSD', 'GBPUSD', 'GBPJPY', 'USDJPY', 'USTEC', 'USTEC_X100', 'US30', 'US500', 'DE30', 'JP225'];
+        const makeSparkSvg = (cArr, up) => {
+          const pts = (cArr && cArr.length >= 2) ? cArr.slice(-18).map(b => Number(b.close ?? b.c)).filter(Number.isFinite) : [];
+          if (pts.length < 2) return '<svg width="54" height="20" viewBox="0 0 54 20"><line x1="2" y1="10" x2="52" y2="10" stroke="#38bdf8" stroke-width="1.5" stroke-opacity="0.4"/></svg>';
+          const mn = Math.min(...pts), mx = Math.max(...pts), sp = (mx - mn) || 1;
+          const dPts = pts.map((v, i) => ((i / (pts.length - 1)) * 50 + 2).toFixed(1) + ',' + (17 - ((v - mn) / sp) * 14).toFixed(1)).join(' ');
+          const col = up ? '#34d399' : '#f87171';
+          return '<svg width="54" height="20" viewBox="0 0 54 20"><polyline fill="none" stroke="' + col + '" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" points="' + dPts + '"/></svg>';
+        };
+        uGrid.innerHTML = ALL_LIST.map(sym => {
           const pObj = prices[sym];
           const pxTxt = (pObj && typeof fmt === 'function') ? fmt(pObj.price) : '--.--';
           const c1 = (typeof candles !== 'undefined' && candles[sym] && candles[sym][1]) ? candles[sym][1] : [];
-          let pctTxt = '0.00%', pctCls = 'text-gray-400';
+          let pct = 0, pctTxt = '0.00%', pctCls = 'text-gray-400';
           if (pObj && c1.length >= 2 && c1[0].open > 0) {
-            const pct = ((pObj.price - c1[0].open) / c1[0].open) * 100;
+            pct = ((pObj.price - c1[0].open) / c1[0].open) * 100;
             pctTxt = (pct >= 0 ? '+' : '') + pct.toFixed(2) + '%';
             pctCls = pct > 0 ? 'text-emerald-400' : pct < 0 ? 'text-red-400' : 'text-gray-400';
           }
           const lbl = sym === 'USTEC_X100' ? 'USTEC_x100' : sym;
-          return '<div class="bg-[#0e1422] border border-panelborder rounded-xl px-2.5 py-2 flex items-center justify-between">'
-            + '<div><p class="text-[10px] font-black text-white">' + lbl + '</p><p class="text-[8px] font-mono ' + pctCls + '">' + pctTxt + '</p></div>'
-            + '<span class="text-[11px] font-mono font-extrabold text-amber-300">' + pxTxt + '</span>'
+          const isIdx = ['USTEC', 'USTEC_X100', 'US30', 'US500', 'DE30', 'JP225'].includes(sym);
+          const symCls = isIdx ? 'text-amber-300' : 'text-white';
+          return '<div class="min-w-[210px] sm:min-w-[225px] shrink-0 snap-start bg-[#0e1422] border border-panelborder rounded-xl px-2.5 py-2 flex items-center justify-between gap-2">'
+            + '<div class="min-w-[66px]"><p class="text-[10px] font-black ' + symCls + ' flex items-center gap-1"><span class="w-1.5 h-1.5 rounded-full ' + (pObj ? 'bg-emerald-400' : 'bg-gray-600') + '"></span>' + lbl + '</p><p class="text-[8px] font-mono text-gray-500">' + (isIdx ? 'INDEX' : 'LIVE') + '</p></div>'
+            + '<div class="shrink-0 flex items-center justify-center">' + makeSparkSvg(c1, pct >= 0) + '</div>'
+            + '<div class="text-right min-w-[62px]"><p class="text-[10px] font-mono font-extrabold text-white">' + pxTxt + '</p><p class="text-[8px] font-mono ' + pctCls + '">' + pctTxt + '</p></div>'
             + '</div>';
         }).join('');
       }
