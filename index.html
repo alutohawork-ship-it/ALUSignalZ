@@ -373,7 +373,7 @@ function setAdminTab(t) {
             <span class="text-[10px] font-black tracking-wide text-sky-300 uppercase flex items-center gap-1.5">
               <span class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span> LIVE MARKET TICKER
             </span>
-            <span class="text-[8px] font-mono text-gray-400">2 BARIS · ALL PAIRS &amp; INDEX</span>
+            <span class="text-[8px] font-mono text-gray-400">2 BARIS · FOREX · CRYPTO · INDEX</span>
           </div>
           <div id="homeUnifiedGrid" class="grid grid-flow-col grid-rows-2 gap-2 overflow-x-auto pb-1 snap-x"></div>
         </div>
@@ -1368,7 +1368,28 @@ const marketOpen = k => MARKETS[k].h24 || ![0, 6].includes(new Date().getUTCDay(
 const T = k => I18N[lang][k];
 const optOf = s => T((STYLE_CFG[s] || STYLE_CFG.Scalping).opt);
 const symOf = k => workingSym[k] || MARKETS[k].aliases[aliasIdx[k] || 0];
-const srcLabel = (k, iv) => `${k} · ${iv} · WIB · ${srcOf(k, iv)}`;
+const PAIR_ALIAS_NAMES = {
+  XAUUSD: 'Gold Spot',
+  BTCUSD: 'Bitcoin',
+  ETHUSD: 'Ethereum',
+  XAGUSD: 'Silver Spot',
+  EURUSD: 'Euro Dollar',
+  GBPUSD: 'Pound Dollar',
+  GBPJPY: 'Pound Yen',
+  USDJPY: 'Dollar Yen',
+  USTEC: 'NASDAQ / US100',
+  USTEC_X100: 'NASDAQ Micro',
+  US30: 'Dow Jones',
+  US500: 'S&P 500',
+  DE30: 'DAX 40 / GER40',
+  JP225: 'Nikkei 225'
+};
+const pairAliasOf = k => PAIR_ALIAS_NAMES[String(k || '').toUpperCase()] || '';
+const srcLabel = (k, iv) => {
+  const al = pairAliasOf(k);
+  const head = al ? `${k === 'USTEC_X100' ? 'USTEC_x100' : k} (${al})` : k;
+  return `${head} · ${iv} · WIB · ${srcOf(k, iv)}`;
+};
 
 const activeTrade = () => {
   const t = market === 'VISION' ? visionTrade : (trades.find(x => x.id === activeId && x.key === market && x.src !== 'bot') || null);
@@ -7054,9 +7075,23 @@ mountAluSignalZLogo('#aluHeaderLogo', { showText: false, width: 42 });
           } catch (_) {}
         }));
       }
+      const uWrap = document.getElementById('homeUnifiedTickerWrap');
+      const spEl = document.getElementById('sessionPanel');
+      if (uWrap && spEl && spEl.parentElement && uWrap.nextElementSibling !== spEl) {
+        spEl.parentElement.insertBefore(uWrap, spEl);
+      }
+      if (uWrap && uWrap.parentElement) {
+        Array.from(uWrap.parentElement.children).forEach(ch => {
+          if (ch === uWrap || ch === spEl) return;
+          const t = ch.textContent || '';
+          if (t.includes('ETHUSD') && t.includes('GBPJPY') && t.includes('GBPUSD') && !t.includes('Gold Spot') && !t.includes('MARKET SESSIONS')) {
+            ch.style.setProperty('display', 'none', 'important');
+          }
+        });
+      }
       const uGrid = document.getElementById('homeUnifiedGrid');
       if (uGrid) {
-        const ALL_LIST = ['XAUUSD', 'BTCUSD', 'ETHUSD', 'XAGUSD', 'EURUSD', 'GBPUSD', 'GBPJPY', 'USDJPY', 'USTEC', 'USTEC_X100', 'US30', 'US500', 'DE30', 'JP225'];
+        const ALL_LIST = ['ETHUSD', 'GBPJPY', 'USDJPY', 'EURUSD', 'XAGUSD', 'GBPUSD', 'USTEC', 'USTEC_X100', 'US30', 'US500', 'DE30', 'JP225'];
         const makeSparkSvg = (cArr, up) => {
           const pts = (cArr && cArr.length >= 2) ? cArr.slice(-18).map(b => Number(b.close ?? b.c)).filter(Number.isFinite) : [];
           if (pts.length < 2) return '<svg width="54" height="20" viewBox="0 0 54 20"><line x1="2" y1="10" x2="52" y2="10" stroke="#38bdf8" stroke-width="1.5" stroke-opacity="0.4"/></svg>';
@@ -7078,8 +7113,9 @@ mountAluSignalZLogo('#aluHeaderLogo', { showText: false, width: 42 });
           const lbl = sym === 'USTEC_X100' ? 'USTEC_x100' : sym;
           const isIdx = ['USTEC', 'USTEC_X100', 'US30', 'US500', 'DE30', 'JP225'].includes(sym);
           const symCls = isIdx ? 'text-amber-300' : 'text-white';
-          return '<div class="min-w-[210px] sm:min-w-[225px] shrink-0 snap-start bg-[#0e1422] border border-panelborder rounded-xl px-2.5 py-2 flex items-center justify-between gap-2">'
-            + '<div class="min-w-[66px]"><p class="text-[10px] font-black ' + symCls + ' flex items-center gap-1"><span class="w-1.5 h-1.5 rounded-full ' + (pObj ? 'bg-emerald-400' : 'bg-gray-600') + '"></span>' + lbl + '</p><p class="text-[8px] font-mono text-gray-500">' + (isIdx ? 'INDEX' : 'LIVE') + '</p></div>'
+          const aliasTxt = (typeof pairAliasOf === 'function' ? pairAliasOf(sym) : '') || (isIdx ? 'INDEX' : 'LIVE');
+          return '<div class="min-w-[228px] sm:min-w-[242px] shrink-0 snap-start bg-[#0e1422] border border-panelborder rounded-xl px-2.5 py-2 flex items-center justify-between gap-2">'
+            + '<div class="min-w-[82px]"><p class="text-[10px] font-black ' + symCls + ' flex items-center gap-1"><span class="w-1.5 h-1.5 rounded-full ' + (pObj ? 'bg-emerald-400' : 'bg-gray-600') + '"></span>' + lbl + '</p><p class="text-[8px] font-mono text-gray-400 truncate max-w-[84px]">' + aliasTxt + '</p></div>'
             + '<div class="shrink-0 flex items-center justify-center">' + makeSparkSvg(c1, pct >= 0) + '</div>'
             + '<div class="text-right min-w-[62px]"><p class="text-[10px] font-mono font-extrabold text-white">' + pxTxt + '</p><p class="text-[8px] font-mono ' + pctCls + '">' + pctTxt + '</p></div>'
             + '</div>';
