@@ -7144,7 +7144,119 @@ function outerInvalidationEdge(smcMap, style, dir, entry, atrVal, maxDist) {
   }
   return { edge: outer, label };
 }
-function guardManualAI_v255(raw, ctx, style, smcMap) {
+function pickIntradayPsychTargets(entry, sl, dir, ctx, smcMap, marketMapPayload, extraLevels) {
+  const f = ctx.f;
+  const dist = Math.abs(entry - sl);
+  const atrVal = ctx.atr > 0 ? ctx.atr : ctx.pip * 20;
+  const tp1 = f(entry + dir * dist * 1.0);
+  const minGap = Math.max(dist * 0.25, atrVal * 0.35, ctx.pip * 8);
+  const maxTpDist = Math.max(dist * 4.5, atrVal * 5.5);
+
+  const cands = [];
+  const addCand = (px, prio, label) => {
+    if (!Number.isFinite(px)) return;
+    const d = dir * (px - entry);
+    if (d <= dir * (tp1 - entry) + minGap * 0.75) return;
+    if (d > maxTpDist) return;
+    cands.push({ px: f(px), dist: d, prio, label });
+  };
+
+  // 1. Structural targets from marketMapPayload (M15 -> M30 -> H1, tanpa M5)
+  if (marketMapPayload && marketMapPayload.tf) {
+    for (const [idx, tk] of ['M15', 'M30', 'H1'].entries()) {
+      const mt = marketMapPayload.tf[tk];
+      if (!mt) continue;
+      if (mt.strong_weak && mt.strong_weak.weak && Number.isFinite(mt.strong_weak.weak.harga)) {
+        addCand(mt.strong_weak.weak.harga, 10 + idx, `Weak ${tk}`);
+      }
+      if (Array.isArray(mt.likuiditas_belum_terambil)) {
+        mt.likuiditas_belum_terambil.forEach(eq => addCand(eq && eq.level, 12 + idx, `${eq && eq.jenis ? eq.jenis : 'EQ'} ${tk}`));
+      }
+      if (mt.level_acuan) {
+        addCand(dir === 1 ? mt.level_acuan.high_sebelumnya : mt.level_acuan.low_sebelumnya, 14 + idx, `Prev ${tk}`);
+      }
+      if (mt.dealing_range) {
+        addCand(mt.dealing_range.eq, 16 + idx, `EQ ${tk}`);
+        addCand(dir === 1 ? mt.dealing_range.high : mt.dealing_range.low, 13 + idx, `Range ${tk}`);
+      }
+      if (mt.zona) {
+        const oppZ = dir === 1 ? (mt.zona.di_atas || []) : (mt.zona.di_bawah || []);
+        oppZ.forEach(z => addCand(dir === 1 ? z.bawah : z.atas, 15 + idx, `${z.jenis || 'Zona'} ${tk}`));
+      }
+    }
+  }
+
+  // 2. Structural targets from smcMap (M15 -> M30 -> H1)
+  if (smcMap) {
+    for (const [idx, tk] of ['M15', 'M30', 'H1'].entries()) {
+      const m = smcMap[tk];
+      if (!m) continue;
+      const pivs = dir === 1 ? (m.pivotHighs || []) : (m.pivotLows || []);
+      pivs.forEach(p => addCand(p, 18 + idx, `Swing ${tk}`));
+      const eqs = dir === 1 ? (m.eqh || []) : (m.eql || []);
+      eqs.forEach(e => addCand(e && e.price != null ? e.price : e, 13 + idx, `EQ ${tk}`));
+      const liqs = dir === 1 ? (m.bsl || []) : (m.ssl || []);
+      liqs.forEach(l => addCand(l && l.price != null ? l.price : l, 14 + idx, `Liq ${tk}`));
+      const msnrs = dir === 1 ? (m.msnrA || []) : (m.msnrV || []);
+      msnrs.forEach(x => addCand(x && x.price, 17 + idx, `MSNR ${tk}`));
+      const oppObs = dir === 1
+        ? [...(m.internalSupplyOB || []), ...(m.swingSupplyOB || []), ...(m.bearFVG || [])]
+        : [...(m.internalDemandOB || []), ...(m.swingDemandOB || []), ...(m.bullFVG || [])];
+      oppObs.forEach(z => z && addCand(dir === 1 ? z.lo : z.hi, 19 + idx, `POI Lawan ${tk}`));
+    }
+  }
+
+  // 3. Key daily/session/pivot levels
+  if (extraLevels) {
+    addCand(dir === 1 ? extraLevels.pdh : extraLevels.pdl, 11, dir === 1 ? 'PDH' : 'PDL');
+    if (extraLevels.pivot_levels) {
+      const pv = extraLevels.pivot_levels;
+      const keys = dir === 1 ? ['R1', 'R2', 'R3'] : ['S1', 'S2', 'S3'];
+      keys.forEach((k, i) => addCand(pv[k], 20 + i, `Pivot ${k}`));
+    }
+    if (Array.isArray(extraLevels.poolsSummary)) {
+      extraLevels.poolsSummary.forEach(p => {
+        if (p && ((dir === 1 && p.side === 'BSL') || (dir === -1 && p.side === 'SSL'))) {
+          addCand(p.price, 14, `Pool ${p.side}`);
+        }
+      });
+    }
+  }
+
+  // 4. Psychological round numbers
+  const sym = String(ctx.symbol || '').toUpperCase();
+  const psychStep = sym === 'XAUUSD' ? 5 : sym === 'BTCUSD' ? 500 : (ctx.pip === 0.01 ? 0.5 : 0.005);
+  const startGrid = dir === 1 ? Math.ceil((tp1 + minGap * 0.75) / psychStep) * psychStep : Math.floor((tp1 - minGap * 0.75) / psychStep) * psychStep;
+  for (let k = 0; k < 6; k++) {
+    const pLv = startGrid + dir * k * psychStep;
+    addCand(pLv, 30 + k, `Psikologis ${f(pLv)}`);
+  }
+
+  // Deduplicate nearby levels (keep higher priority), then sort by distance
+  cands.sort((a, b) => a.dist - b.dist || a.prio - b.prio);
+  const dedup = [];
+  for (const c of cands) {
+    const near = dedup.find(x => Math.abs(x.px - c.px) < minGap * 0.55);
+    if (!near) dedup.push(c);
+    else if (c.prio < near.prio) {
+      near.px = c.px; near.dist = c.dist; near.prio = c.prio; near.label = c.label;
+    }
+  }
+  dedup.sort((a, b) => a.dist - b.dist);
+
+  const pick1 = dedup.find(c => dir * (c.px - tp1) >= minGap * 0.75);
+  const tp2 = pick1 ? pick1.px : f(startGrid);
+  const tp2Label = pick1 ? pick1.label : `Psikologis ${tp2}`;
+
+  const pick2 = dedup.find(c => dir * (c.px - tp2) >= minGap * 0.75);
+  const nextPsychAfterTp2 = dir === 1 ? Math.ceil((tp2 + minGap) / psychStep) * psychStep : Math.floor((tp2 - minGap) / psychStep) * psychStep;
+  const tp3 = pick2 ? pick2.px : f(nextPsychAfterTp2);
+  const tp3Label = pick2 ? pick2.label : `Psikologis ${tp3}`;
+
+  return { tp1, tp2, tp3, tp2Label, tp3Label };
+}
+
+function guardManualAI_v255(raw, ctx, style, smcMap, marketMapPayload = null, extraLevels = null) {
   if (!raw || typeof raw !== 'object') return null;
   const sig = String(raw.signal || raw.direction || '').toUpperCase().trim();
   if (sig !== 'BUY' && sig !== 'SELL') return null;
@@ -7200,18 +7312,20 @@ function guardManualAI_v255(raw, ctx, style, smcMap) {
     ? __m['lib/framework-manual.js'].pairSpec(ctx.symbol, price, ctx.pip, style)
     : null;
   // Scalping M5: gunakan invalidasi Swing/FVG M5 terdekat tanpa floor 28 pip atau pelebaran volatilitas sesi
+  const h1Span = (ctx.h1Range && ctx.h1Range.span > 0) ? ctx.h1Range.span : 0;
   const minSL = style === 'Scalping'
     ? Math.max(atrVal * 0.65, ctx.symbol === 'XAUUSD' ? ctx.pip * 25 : (ctx.symbol === 'BTCUSD' ? ctx.pip * 120 : ctx.pip * 10))
     : style === 'Intraday'
       ? Math.max(atrVal * 1.15, (ctx.symbol === 'XAUUSD' ? ctx.pip * 45 : (ctx.symbol === 'BTCUSD' ? ctx.pip * 220 : ctx.pip * 16)) * (ctx.sessMult || 1.0))
-      : Math.max(ps ? ps.slMin : atrVal * 1.2, atrVal * 1.0, ctx.pip * 12);
+      : Math.max(ps ? ps.slMin : atrVal * 1.2, atrVal * 1.0, h1Span > 0 ? h1Span * 0.12 : 0, ctx.pip * 12);
   const biasOf = (m) => !m ? 0 : (m.swingTrend === 'BULLISH' ? 1 : m.swingTrend === 'BEARISH' ? -1 : 0);
   const intraDir = smcMap ? (biasOf(smcMap.M15) || biasOf(smcMap.H1)) : 0;
   const swingDir = smcMap ? (biasOf(smcMap.H1) || biasOf(smcMap.H4)) : 0;
   const isScalpCounter = style === 'Scalping' && ((intraDir !== 0 && dir !== intraDir) || (swingDir !== 0 && dir !== swingDir));
   const isIntraCounter = style === 'Intraday' && (swingDir !== 0 && dir !== swingDir);
+  const swingMaxSL = h1Span > 0 ? Math.max(minSL * 1.35, Math.min(Math.max(atrVal * 4.0, h1Span * 0.35), h1Span * 0.45)) : atrVal * 4.0;
   const maxReasonableSL = style === 'Swing'
-    ? atrVal * 4.0
+    ? swingMaxSL
     : style === 'Intraday'
       ? (isIntraCounter ? atrVal * 2.2 : atrVal * 3.0)
       : (isScalpCounter ? atrVal * 1.45 : atrVal * 2.2);
@@ -7276,10 +7390,41 @@ function guardManualAI_v255(raw, ctx, style, smcMap) {
     ? ` Invalidasi ${invLabel} @ ${f(invPoint)} + buffer 15% (${f(appliedBufPx)} / ${appliedBufPip} pip) → SL ${sl}.`
     : '';
 
-  // Rasio TP baku sesuai aturan user: TP1 = 1:1, TP2 = 1:1.5, TP3 = 1:2
+  // TP1 wajib 1:1; Intraday TP2 & TP3 psikologis sesuai struktur; Swing sesuai Range H1; Scalping RR 1:1 / 1:1.5 / 1:2
   const tp1 = f(entry + dir * dist * 1.0);
-  const tp2 = f(entry + dir * dist * 1.5);
-  const tp3 = f(entry + dir * dist * 2.0);
+  let tp2, tp3;
+  if (style === 'Intraday') {
+    const intraTps = pickIntradayPsychTargets(entry, sl, dir, ctx, smcMap, marketMapPayload, extraLevels);
+    const minGap = Math.max(dist * 0.25, atrVal * 0.35, ctx.pip * 8);
+    const maxTpD = Math.max(dist * 4.5, atrVal * 5.5);
+    const rTp2 = Number(raw.tp2);
+    const rTp3 = Number(raw.tp3);
+    const validRawTp2 = Number.isFinite(rTp2) && dir * (rTp2 - tp1) >= minGap * 0.75 && dir * (rTp2 - entry) <= maxTpD;
+    tp2 = validRawTp2 ? f(rTp2) : intraTps.tp2;
+    const validRawTp3 = Number.isFinite(rTp3) && dir * (rTp3 - tp2) >= minGap * 0.75 && dir * (rTp3 - entry) <= maxTpD * 1.25;
+    tp3 = validRawTp3 ? f(rTp3) : (dir * (intraTps.tp3 - tp2) >= minGap * 0.6 ? intraTps.tp3 : f(tp2 + dir * Math.max(minGap, dist * 0.6)));
+  } else if (style === 'Swing') {
+    const rTp2 = Number(raw.tp2);
+    const rTp3 = Number(raw.tp3);
+    const h1Edge = (ctx.h1Range && Number.isFinite(dir === 1 ? ctx.h1Range.hi : ctx.h1Range.lo))
+      ? (dir === 1 ? ctx.h1Range.hi : ctx.h1Range.lo)
+      : NaN;
+    const refSpan = h1Span > 0 ? h1Span : dist * 2.5;
+    const maxSwTp = Math.max(dist * 4.5, refSpan * 1.3);
+    const validSwTp2 = Number.isFinite(rTp2) && dir * (rTp2 - tp1) >= dist * 0.3 && dir * (rTp2 - entry) <= maxSwTp * 0.85;
+    tp2 = validSwTp2 ? f(rTp2) : f(entry + dir * Math.max(dist * 1.5, Math.min(dist * 2.4, refSpan * 0.55)));
+    const validSwTp3 = Number.isFinite(rTp3) && dir * (rTp3 - tp2) >= dist * 0.35 && dir * (rTp3 - entry) <= maxSwTp;
+    if (validSwTp3) {
+      tp3 = f(rTp3);
+    } else if (Number.isFinite(h1Edge) && dir * (h1Edge - tp2) >= dist * 0.35 && dir * (h1Edge - entry) <= maxSwTp) {
+      tp3 = f(h1Edge);
+    } else {
+      tp3 = f(entry + dir * Math.max(dist * 2.0, Math.min(maxSwTp, refSpan * 0.9)));
+    }
+  } else {
+    tp2 = f(entry + dir * dist * 1.5);
+    tp3 = f(entry + dir * dist * 2.0);
+  }
 
   // Pertahankan keputusan MARKET/LIMIT dari AI agar sinkron dengan reason & thinking_steps
   const finalDir = dir;
@@ -7919,7 +8064,13 @@ async function runManual(ctx, d, style, forceFresh = false) {
     if (Number.isFinite(sAtr) && sAtr > 0) atrRef = (atrRef * 0.5 + sAtr * 0.5);
     atrRef = atrRef * sessMult;
   }
-  const mCtx = { ...ctx, atr: atrRef, sess, sessMult };
+  const h1Arr = Array.isArray(d.h1) ? d.h1 : [];
+  const h1Seg = h1Arr.slice(-24);
+  const h1HiRaw = h1Seg.length ? Math.max(...h1Seg.map(r => r.h)) : NaN;
+  const h1LoRaw = h1Seg.length ? Math.min(...h1Seg.map(r => r.l)) : NaN;
+  const h1SpanRaw = (Number.isFinite(h1HiRaw) && Number.isFinite(h1LoRaw) && h1HiRaw > h1LoRaw) ? (h1HiRaw - h1LoRaw) : 0;
+  const h1RangeInit = h1SpanRaw > 0 ? { lo: f(h1LoRaw), hi: f(h1HiRaw), eq: f((h1HiRaw + h1LoRaw) / 2), span: f(h1SpanRaw) } : null;
+  const mCtx = { ...ctx, atr: atrRef, sess, sessMult, h1Range: h1RangeInit };
 
   const tfLim = style === 'Swing'
     ? { D1: 18, H4: 18, H1: 20, M30: 8, M15: 6, M5: 6, M1: 4 }
@@ -7945,6 +8096,16 @@ async function runManual(ctx, d, style, forceFresh = false) {
     }, { mode: String(style || 'intraday').toLowerCase(), cfg: { digits: ctx.dec } });
     marketMapPayload = mmToAIPayload(mmRes, { digits: ctx.dec });
   } catch (e) {}
+
+  if (marketMapPayload && marketMapPayload.tf && marketMapPayload.tf.H1 && marketMapPayload.tf.H1.dealing_range) {
+    const drH1 = marketMapPayload.tf.H1.dealing_range;
+    if (Number.isFinite(drH1.high) && Number.isFinite(drH1.low) && drH1.high > drH1.low) {
+      mCtx.h1Range = { lo: f(drH1.low), hi: f(drH1.high), eq: f(drH1.eq || (drH1.high + drH1.low) / 2), span: f(drH1.high - drH1.low) };
+    }
+  } else if (smcMap.H1 && Array.isArray(smcMap.H1.strongWeakRange) && smcMap.H1.strongWeakRange[1] > smcMap.H1.strongWeakRange[0]) {
+    const [lo1, hi1] = smcMap.H1.strongWeakRange;
+    mCtx.h1Range = { lo: f(lo1), hi: f(hi1), eq: f((lo1 + hi1) / 2), span: f(hi1 - lo1) };
+  }
 
   let poolsSummary = [];
   try {
@@ -7990,7 +8151,10 @@ ATURAN MUTLAK:
    - Prioritaskan BUY saat harga berada di area DISCOUNT (<50% range) atau masuk zona Fibonacci bullOTE (inBullOTE: true) di sekitar Demand OB / Bullish FVG; prioritaskan SELL saat harga di area PREMIUM (>50% range) atau masuk zona Fibonacci bearOTE (inBearOTE: true) di sekitar Supply OB / Bearish FVG.
 3. WAJIB LIMIT ORDER SAJA (TANPA MARKET / NOW):
    - WAJIB selalu memberikan sinyal "BUY" atau "SELL" dengan orderType: "LIMIT" (TIDAK ADA MARKET/NOW dan TIDAK ADA WAIT/NO TRADE).
-   - RASIO TP WAJIB: TP1 = 1:1 (1.0x jarak SL), TP2 = 1:1.5 (1.5x jarak SL), TP3 = 1:2 (2.0x jarak SL).
+   - ATURAN TP & RISK PER GAYA:
+     * SCALPING (M5): TP1 = 1:1 (1.0x jarak SL), TP2 = 1:1.5 (1.5x jarak SL), TP3 = 1:2 (2.0x jarak SL).
+     * INTRADAY (M15 + Sesi): TP1 = 1:1 (1.0x jarak SL), sedangkan TP2 & TP3 WAJIB memakai level PSIKOLOGIS sesuai STRUKTUR (Weak High/Low M15/M30/H1, Swing High/Low, EQH/EQL, PDH/PDL, tepi zona lawan, atau angka bulat psikologis terdekat setelah TP1) — BUKAN rasio RR 1:1.5 / 1:2!
+     * SWING (H1/H4): Risk (SL) & TP wajib disesuaikan dengan Range H1 ("h1_range": lo–hi, span). Jaga SL proporsional terhadap Range H1 & invalidasi H1/H4; TP1 = 1:1, sedangkan TP2 & TP3 mengincar batas Range H1 / struktur likuiditas H1–H4.
    - ATURAN HARGA LIMIT WAJIB:
      * Untuk BUY LIMIT: harga "entry" WAJIB berada DI BAWAH live_price saat ini (pasang di tepi atas Demand OB / Bullish FVG / OTE / Support Range yang belum tersentuh atau pullback di bawah harga live).
      * Untuk SELL LIMIT: harga "entry" WAJIB berada DI ATAS live_price saat ini (pasang di tepi bawah Supply OB / Bearish FVG / OTE / Resistance Range yang belum tersentuh atau pullback di atas harga live).
@@ -8078,6 +8242,7 @@ FORMAT OUTPUT (HANYA JSON valid):
       note: sess ? sess.note : '',
     },
     atr_ref: f(atrRef),
+    h1_range: mCtx.h1Range,
     pdh,
     pdl,
     pivot_levels,
@@ -8329,8 +8494,11 @@ FORMAT OUTPUT (HANYA JSON valid):
       const swD = bOf(smcMap.H1) || bOf(smcMap.H4);
       const scCounter = style === 'Scalping' && ((inD !== 0 && dir !== inD) || (swD !== 0 && dir !== swD));
       const inCounter = style === 'Intraday' && (swD !== 0 && dir !== swD);
-      const maxD = style === 'Swing' ? atrRef * 4.0 : style === 'Intraday' ? (inCounter ? atrRef * 2.2 : atrRef * 3.0) : (scCounter ? atrRef * 1.45 : atrRef * 2.2);
-      const finalD = Math.min(maxD, Math.max(minD, dSl));
+      const h1Sp = (mCtx.h1Range && mCtx.h1Range.span > 0) ? mCtx.h1Range.span : 0;
+      const minDSwing = style === 'Swing' && h1Sp > 0 ? Math.max(minD, h1Sp * 0.12) : minD;
+      const maxDSwing = h1Sp > 0 ? Math.max(minDSwing * 1.35, Math.min(Math.max(atrRef * 4.0, h1Sp * 0.35), h1Sp * 0.45)) : atrRef * 4.0;
+      const maxD = style === 'Swing' ? maxDSwing : style === 'Intraday' ? (inCounter ? atrRef * 2.2 : atrRef * 3.0) : (scCounter ? atrRef * 1.45 : atrRef * 2.2);
+      const finalD = Math.min(maxD, Math.max(minDSwing, dSl));
       sl = f(entry - dir * finalD);
     } else {
       const finalD = Math.max(atrRef * 1.4, ctx.pip * 12);
@@ -8353,10 +8521,30 @@ FORMAT OUTPUT (HANYA JSON valid):
       ? `Invalidasi ${invLabelUsed} @ ${invEdgeUsed} + buffer 15% (${f(bufUsedPx)} / ${Number((bufUsedPx / ctx.pip).toFixed(1))} pip) → SL ${sl}`
       : (dir === 1 ? `Close ${pickedTf} tembus di bawah ${sl}` : `Close ${pickedTf} tembus di atas ${sl}`);
     const tp1Px = f(entry + dir * r * 1.0);
-    const tp2Px = f(entry + dir * r * 1.5);
-    const tp3Px = f(entry + dir * r * 2.0);
+    let tp2Px, tp3Px, tpDesc = `TP1 (1:1) ${tp1Px}`;
+    if (style === 'Intraday') {
+      const iTps = pickIntradayPsychTargets(entry, sl, dir, mCtx, smcMap, marketMapPayload, { pdh, pdl, pivot_levels, poolsSummary });
+      tp2Px = iTps.tp2;
+      tp3Px = iTps.tp3;
+      tpDesc = `TP1 (1:1) ${tp1Px} | TP2 (${iTps.tp2Label}) ${tp2Px} | TP3 (${iTps.tp3Label}) ${tp3Px}`;
+    } else if (style === 'Swing') {
+      const h1Sp2 = (mCtx.h1Range && mCtx.h1Range.span > 0) ? mCtx.h1Range.span : r * 2.5;
+      const h1Edge = (mCtx.h1Range && Number.isFinite(dir === 1 ? mCtx.h1Range.hi : mCtx.h1Range.lo))
+        ? (dir === 1 ? mCtx.h1Range.hi : mCtx.h1Range.lo)
+        : NaN;
+      const maxSw = Math.max(r * 4.5, h1Sp2 * 1.3);
+      tp2Px = f(entry + dir * Math.max(r * 1.5, Math.min(r * 2.4, h1Sp2 * 0.55)));
+      tp3Px = (Number.isFinite(h1Edge) && dir * (h1Edge - tp2Px) >= r * 0.35 && dir * (h1Edge - entry) <= maxSw)
+        ? f(h1Edge)
+        : f(entry + dir * Math.max(r * 2.0, Math.min(maxSw, h1Sp2 * 0.9)));
+      tpDesc = `TP1 (1:1) ${tp1Px} | TP2 (Range H1) ${tp2Px} | TP3 (Range H1) ${tp3Px}`;
+    } else {
+      tp2Px = f(entry + dir * r * 1.5);
+      tp3Px = f(entry + dir * r * 2.0);
+      tpDesc = `TP1 (1:1) ${tp1Px} | TP2 (1:1.5) ${tp2Px} | TP3 (1:2) ${tp3Px}`;
+    }
     const moveDirTxt = dir === 1 ? 'berpeluang melanjutkan dorongan naik menuju area likuiditas atas' : 'berpeluang melanjutkan tekanan turun menuju area likuiditas bawah';
-    const steps = buildSmcSummarySteps(dir, `Kesimpulan: Market ${moveDirTxt}. Eksekusi ${sigStr} ${orderType} @ ${entry} pada ${pickedKind} | ${invDesc} | TP1 (1:1) ${tp1Px} | TP2 (1:1.5) ${tp2Px} | TP3 (1:2) ${tp3Px}.`, { pickedKind, orderType });
+    const steps = buildSmcSummarySteps(dir, `Kesimpulan: Market ${moveDirTxt}. Eksekusi ${sigStr} ${orderType} @ ${entry} pada ${pickedKind} | ${invDesc} | ${tpDesc}.`, { pickedKind, orderType });
     return {
       signal: sigStr,
       dir,
@@ -8375,7 +8563,7 @@ FORMAT OUTPUT (HANYA JSON valid):
   };
 
   const aiRaw = await aiJson(SYS_PROMPT, payloadAI, 26000);
-  let aiRes = guardManualAI_v255(aiRaw, mCtx, style, smcMap);
+  let aiRes = guardManualAI_v255(aiRaw, mCtx, style, smcMap, marketMapPayload, { pdh, pdl, pivot_levels, poolsSummary });
   if (!aiRes) {
     aiRes = buildDeterministicTvSmc();
   }
