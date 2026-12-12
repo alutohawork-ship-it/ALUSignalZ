@@ -2947,7 +2947,7 @@ const config = { maxDuration: 60 };
 const CHART_SYMBOLS = RAW_CHART_SYMBOLS.map(o =>
   Object.fromEntries(Object.entries(o).map(([k, v]) => [k.trim(), typeof v === 'string' ? v.trim() : v]))
 );
-const ADDED_PAIRS = ['ETHUSD', 'GBPJPY', 'USDJPY', 'EURUSD', 'XAGUSD', 'GBPUSD'];
+const ADDED_PAIRS = ['ETHUSD', 'GBPJPY', 'USDJPY', 'EURUSD', 'XAGUSD', 'GBPUSD', 'USTEC', 'USTEC_X100', 'US30', 'US500', 'DE30', 'JP225'];
 const SYMBOL_ALIAS = {
   XAUUSD: 'XAUUSD', GOLD: 'XAUUSD',
   BTCUSD: 'BTCUSD', BTC: 'BTCUSD',
@@ -2958,6 +2958,12 @@ const SYMBOL_ALIAS = {
   EURUSD: 'EURUSD',
   XAGUSD: 'XAGUSD', SILVER: 'XAGUSD',
   GBPUSD: 'GBPUSD',
+  USTEC: 'USTEC', NAS100: 'USTEC',
+  USTEC_X100: 'USTEC_X100', USTECX100: 'USTEC_X100',
+  US30: 'US30', USA30: 'US30', US30_X10: 'US30_X10', US30X10: 'US30_X10',
+  US500: 'US500', SPX500: 'US500', US500_X100: 'US500_X100', US500X100: 'US500_X100',
+  DE30: 'DE30', GER40: 'DE30',
+  JP225: 'JP225', JPN225: 'JP225',
 };
 const TF_MAP = { m1: 'M1', m5: 'M5', m15: 'M15', m30: 'M30', h1: 'H1', h4: 'H4', d1: 'D1' };
 const FX_SYMBOL = Object.fromEntries(Object.values(SYMBOL_ALIAS).map(v => [v, v]));
@@ -3075,7 +3081,7 @@ const YAHOO_SYM = {
   GBPJPY: ['GBPJPY=X'],
 };
 const BINANCE_SYM = { BTCUSD: 'BTCUSDT', ETHUSD: 'ETHUSDT', BTCUSDT: 'BTCUSDT', ETHUSDT: 'ETHUSDT', SOLUSD: 'SOLUSDT', XRPUSD: 'XRPUSDT', BNBUSD: 'BNBUSDT' };
-const SPREAD_HALF = { XAUUSD: 0.15, XAGUSD: 0.015, BTCUSD: 12, ETHUSD: 1.2, GBPJPY: 0.015, USDJPY: 0.01, EURUSD: 0.00008, GBPUSD: 0.0001 };
+const SPREAD_HALF = { XAUUSD: 0.15, XAGUSD: 0.015, BTCUSD: 12, ETHUSD: 1.2, GBPJPY: 0.015, USDJPY: 0.01, EURUSD: 0.00008, GBPUSD: 0.0001, USTEC: 1.5, USTEC_X100: 1.5, US30: 2.0, US30_X10: 2.0, US500: 0.5, US500_X100: 0.5, DE30: 1.2, JP225: 3.0 };
 async function fetchJsonSafe(url, headers = {}, ms = 4500) {
   try {
     const r = await fetch(url, { headers, signal: AbortSignal.timeout(ms) });
@@ -3102,6 +3108,7 @@ async function fetchTickerLayerCandles(sym, tfKey, need) {
   }
   const sp = TL_SPAN[tfKey];
   if (!sp || !TL_KEYS.length) return [];
+  if (['USTEC', 'USTEC_X100', 'NAS100', 'US30', 'US30_X10', 'US500', 'US500_X100', 'SPX500', 'DE30', 'GER40', 'JP225', 'JPN225', 'DXY', 'UK100', 'FR40', 'AUS200', 'STOXX50'].includes(sym)) return [];
   const group = (sym === 'XAUUSD' || sym === 'XAGUSD') ? 'commodities'
     : (['BTCUSD', 'ETHUSD', 'SOLUSD', 'XRPUSD', 'BNBUSD'].includes(sym) ? 'crypto' : 'forex');
   const now = Date.now();
@@ -3191,8 +3198,14 @@ const BQ_TYPES = (process.env.BIQUOTE_TYPES || 'Forex,Crypto,Commodity,Index').s
 const bqHeaders = () => (process.env.BIQUOTE_API_KEY ? { 'x-api-key': process.env.BIQUOTE_API_KEY } : {});
 async function fetchBiquoteCandles(sym, tfKey, need) {
   if (!BQ_ON || !BQ_IV[tfKey]) return [];
-  const url = `${BQ_BASE}/${encodeURIComponent(sym)}/ohlc?interval=${BQ_IV[tfKey]}&limit=${Math.min(need + 5, 1000)}`;
-  const d = await fetchJsonSafe(url, bqHeaders(), 6000);
+  const trySyms = [sym];
+  if (/_X\d+$/i.test(sym)) trySyms.push(sym.replace(/_X(\d+)$/i, '_x$1'));
+  let d = null;
+  for (const ts of trySyms) {
+    const url = `${BQ_BASE}/${encodeURIComponent(ts)}/ohlc?interval=${BQ_IV[tfKey]}&limit=${Math.min(need + 5, 1000)}`;
+    const res = await fetchJsonSafe(url, bqHeaders(), 6000);
+    if (res && Array.isArray(res.bars) && res.bars.length) { d = res; break; }
+  }
   const bars = d && Array.isArray(d.bars) ? d.bars : [];
   const rows = bars
     .map(b => ({ t: Date.parse(b.openTime), o: Number(b.open), h: Number(b.high), l: Number(b.low), c: Number(b.close) }))
@@ -3203,14 +3216,22 @@ async function fetchBiquoteCandles(sym, tfKey, need) {
 async function fetchBiquoteLive(syms) {
   const map = new Map();
   if (!BQ_ON || !syms.length) return map;
-  const qs = syms.map(x => 'symbols=' + encodeURIComponent(x)).join('&');
+  const reqSyms = [];
+  for (const x of syms) {
+    reqSyms.push(x);
+    if (/_X\d+$/i.test(x)) reqSyms.push(x.replace(/_X(\d+)$/i, '_x$1'));
+  }
+  const qs = [...new Set(reqSyms)].map(x => 'symbols=' + encodeURIComponent(x)).join('&');
   const d = await fetchJsonSafe(`${BQ_BASE}/latest?${qs}`, bqHeaders(), 4000);
   const entries = Array.isArray(d) ? d : (d && d.symbol ? [d] : Object.values(d || {}));
   for (const e of entries) {
     if (!e || !e.symbol || e.stale === true) continue;
     const bid = Number(e.bid), ask = Number(e.ask);
     if (!(bid > 0)) continue;
-    map.set(e.symbol, { symbol: e.symbol, bid, ask: ask > 0 ? ask : bid, t: Date.parse(e.timestamp) || Date.now() });
+    const normKey = String(e.symbol).toUpperCase();
+    const row = { symbol: normKey, bid, ask: ask > 0 ? ask : bid, t: Date.parse(e.timestamp) || Date.now() };
+    map.set(e.symbol, row);
+    map.set(normKey, row);
   }
   return map;
 }
