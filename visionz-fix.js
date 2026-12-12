@@ -5,14 +5,14 @@
   window.__SZ_VISIONZ_MODULE_INIT__ = true;
 
   const INFO_COPY = {
-    id: 'Aturan Vision Z: Upload maksimal 3 chart sesuai rekomendasi timeframe gaya trading Anda. Kuota Vision terpotong 1x per analisa. Reset otomatis pukul 00:00 WIB.',
-    en: 'Vision Z Rules: Upload up to 3 charts matching your trading style timeframe recommendations. 1 Vision quota is deducted per analysis. Auto-resets at 00:00 WIB.'
+    id: 'Aturan Vision Z: Upload maksimal 3 chart urut dari timeframe besar ke kecil (HTF → MTF → LTF) sesuai rekomendasi gaya trading Anda. Kuota Vision terpotong 1x per analisa valid.',
+    en: 'Vision Z Rules: Upload up to 3 charts ordered from higher to lower timeframe (HTF → MTF → LTF) matching your trading style. 1 Vision quota is deducted per valid analysis.'
   };
 
   const VISION_STYLE_RECS = {
-    SCALPING: { combos: ['M1 + M5', 'M5 + M15', 'M1 + M5 + M15'] },
-    INTRADAY: { combos: ['M5 + M15 + H1', 'M5 + H1 + H4'] },
-    SWING:    { combos: ['Daily + Weekly + H1', 'M15 + H4 + Daily'] }
+    SCALPING: { combos: ['H1 + M15 + M5', 'M15 + M5 + M1'] },
+    INTRADAY: { combos: ['H4 + H1 + M15', 'H1 + M15 + M5'] },
+    SWING:    { combos: ['D1 + H4 + H1', 'W1 + D1 + H4'] }
   };
 
   let visionFilesBuffer = [];
@@ -59,7 +59,7 @@
       </div>
 
       <div class="bg-darkbg border border-emerald-500/25 rounded-xl p-2.5 space-y-1">
-        <p class="text-[9px] font-mono text-gray-400" data-sz-id="Rekomendasi Kombinasi Timeframe:" data-sz-en="Recommended Timeframe Combinations:">Rekomendasi Kombinasi Timeframe:</p>
+        <p class="text-[9px] font-mono text-gray-400" data-sz-id="Rekomendasi Urutan Timeframe (HTF → LTF):" data-sz-en="Recommended Timeframe Sequence (HTF → LTF):">Rekomendasi Urutan Timeframe (HTF → LTF):</p>
         <div id="szVisionTfChips" class="flex flex-wrap gap-1.5"></div>
       </div>
 
@@ -159,7 +159,6 @@
       syncVisionFilesToNativeInput();
     });
 
-    // Hook tombol Analisa Vision untuk potong kuota Vision
     const signalBtn = document.getElementById('signalBtn');
     if (signalBtn && !signalBtn.dataset.szVisionQuotaHooked) {
       signalBtn.dataset.szVisionQuotaHooked = '1';
