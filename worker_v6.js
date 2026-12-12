@@ -8781,7 +8781,7 @@ Aturan kerja (Pipeline 7 Tahap):
 (9) Sistem Skor Konfluensi (0–100): Keselarasan TF (20), Kualitas area (20), Sapuan likuiditas (15), Konfirmasi struktur candle tutup (15), Posisi premium/discount (10), RR & ruang target (10), Waktu/sesi/killzone (5), Kejelasan gambar (5). Pengurang: berita (-15), ekspansi tanpa struktur (-20), bias HTF lawan (-20), LAYAK_DENGAN_CATATAN (-10), hanya 2 gambar (-10), tiap level SAMAR (-5, maks -15). Skor < 65 -> tetap WAJIB pilih BUY_LIMIT atau SELL_LIMIT di area pantulan/zona terkuat dengan skor rendah (45–64) sebagai tanda risiko tinggi (DILARANG WAIT/NO_TRADE).
 (10) Setiap keputusan wajib menyertakan bukti (nomor gambar, posisi candle dari kanan, level sumbu).
 
-Balas HANYA JSON valid dengan format:
+Tulis setiap nilai teks singkat & padat (maks 1 kalimat) agar respons cepat. Balas HANYA JSON valid dengan format:
 {
   "mode": "scalping | intraday | swing",
   "pair": "XAUUSD",
@@ -8846,37 +8846,53 @@ async function handleVision(body, lang, res) {
       { type: 'text', text: modeRoleGuide + '. ' + panelNote + (vPrice > 0 ? ' HARGA TERAKHIR (live): ' + vPrice + '.' : '') + ' Jalankan Pipeline 7 Tahap dan WAJIB keluarkan keputusan BUY atau SELL (DILARANG WAIT/NO_TRADE) dalam format JSON Playbook.' },
       ...imgs.flatMap((u, i) => [{ type: 'text', text: (imgs.length > 1 ? 'Gambar ' + (i + 1) + ':' : 'Chart:') }, { type: 'image_url', image_url: { url: u, detail: 'auto' } }]),
     ];
-    const tokLim = panelCount >= 2 ? 2800 : 2200;
-    const visTimeout = 35000;
-    const tryModels = [...VIS_MODELS, ...(typeof AI_MODELS !== 'undefined' ? AI_MODELS.filter(m => !VIS_MODELS.includes(m)).slice(0, 1) : [])];
+    const tokLim = panelCount >= 2 ? 1800 : 1500;
+    const visTimeout = 60000;
+    const tryModels = [...VIS_MODELS, ...(typeof AI_MODELS !== 'undefined' ? AI_MODELS.filter(m => !VIS_MODELS.includes(m)).slice(0, 2) : [])];
+    const SYS_VIS_FAST = `Kamu analis market structure chart (1-3 gambar HTF->LTF). Jalankan 7 tahap Playbook secara ringkas, WAJIB keluarkan BUY atau SELL (LIMIT default; 2 gambar dilarang MARKET; DILARANG WAIT/NO_TRADE) dengan SL balik sweep/zona + 0.15x ATR, TP1 1:1, TP2 1:1.5, TP3 1:2. Balas HANYA JSON valid: {"mode":"intraday","pair":"XAUUSD","decimals":2,"hasil_validasi":"LAYAK","bias":{"arah":"bullish|bearish","kekuatan":"kuat|sedang","alasan":"..."},"peta_area":{"poi_utama":{"jenis":"OB|FVG","gambar":1,"zona":[0,0],"skor":4,"keyakinan":"JELAS"},"dealing_range":{"high":0,"low":0,"posisi_harga":"discount|premium"}},"keputusan":"BUY_LIMIT|SELL_LIMIT","signal":"BUY|SELL","orderType":"LIMIT|MARKET","entry":0,"sl":0,"tp1":0,"tp2":0,"tp3":0,"skor":70,"bukti":["Gambar 1: ..."],"perImageAnalyses":["..."],"reason":"Ringkasan singkat ID","reasonEn":"Short summary EN"}`;
+    const runVisReq = async (sysPrompt, model, key, maxTok, timeoutMs) => {
+      return await httpJson(VIS_BASE + '/chat/completions', {
+        method: 'POST',
+        headers: { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ model, max_tokens: maxTok, temperature: 0.1, messages: [{ role: 'system', content: sysPrompt }, { role: 'user', content }] }),
+      }, timeoutMs);
+    };
+    const parseVisResp = (r, model) => {
+      if (!(r && r.ok)) return { ok: false, err: 'HTTP ' + (r ? r.status : 'gagal') + ' ' + String((r && (r.text || '')) || '').slice(0, 160) + ' [model ' + model + ']' };
+      const txt = String(r.data?.choices?.[0]?.message?.content || '').replace(/```(?:json)?/gi, '').replace(/```/g, '');
+      const a = txt.indexOf('{'), bb = txt.lastIndexOf('}');
+      if (a >= 0 && bb > a) {
+        const parsed = JSON.parse(txt.slice(a, bb + 1));
+        const kep = String(parsed?.keputusan || parsed?.signal || '').toUpperCase();
+        const isReject = String(parsed?.hasil_validasi || '').toUpperCase() === 'TIDAK_LAYAK';
+        const isBuySell = kep.includes('BUY') || kep.includes('SELL');
+        if (isReject || (isBuySell && Number(parsed?.entry) > 0 && Number(parsed?.sl) > 0)) {
+          parsed._model = model;
+          return { ok: true, parsed };
+        }
+      }
+      return { ok: false, err: 'JSON AI Vision tidak lengkap [model ' + model + ']' };
+    };
     outer: for (const model of tryModels) {
       for (const key of VIS_KEYS.slice(0, 1)) {
         try {
-          const r = await httpJson(VIS_BASE + '/chat/completions', {
-            method: 'POST',
-            headers: { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json' },
-            body: JSON.stringify({ model, max_tokens: tokLim, temperature: 0.1, messages: [{ role: 'system', content: SYS_VIS }, { role: 'user', content }] }),
-          }, visTimeout);
-          if (!(r && r.ok)) {
-            visErr = 'HTTP ' + (r ? r.status : 'gagal') + ' ' + String((r && (r.text || '')) || '').slice(0, 160) + ' [model ' + model + ']';
-            continue;
-          }
-          const txt = String(r.data?.choices?.[0]?.message?.content || '').replace(/```(?:json)?/gi, '').replace(/```/g, '');
-          const a = txt.indexOf('{'), bb = txt.lastIndexOf('}');
-          if (a >= 0 && bb > a) {
-            const parsed = JSON.parse(txt.slice(a, bb + 1));
-            const kep = String(parsed?.keputusan || parsed?.signal || '').toUpperCase();
-            const isReject = String(parsed?.hasil_validasi || '').toUpperCase() === 'TIDAK_LAYAK';
-            const isBuySell = kep.includes('BUY') || kep.includes('SELL');
-            if (isReject || (isBuySell && Number(parsed?.entry) > 0 && Number(parsed?.sl) > 0)) {
-              parsed._model = model;
-              j = parsed;
-              break outer;
-            }
-          }
-          visErr = 'JSON AI Vision tidak lengkap [model ' + model + ']';
+          const r = await runVisReq(SYS_VIS, model, key, tokLim, visTimeout);
+          const pr = parseVisResp(r, model);
+          if (pr.ok) { j = pr.parsed; break outer; }
+          visErr = pr.err;
         } catch (e) {
           visErr = String((e && e.message) || e || 'timeout').slice(0, 160);
+          // Retry cepat dengan prompt ringkas jika model lambat/abort
+          if (/abort|timeout/i.test(visErr)) {
+            try {
+              const rFast = await runVisReq(SYS_VIS_FAST, model, key, 950, 35000);
+              const prFast = parseVisResp(rFast, model);
+              if (prFast.ok) { j = prFast.parsed; break outer; }
+              visErr = prFast.err;
+            } catch (e2) {
+              visErr = String((e2 && e2.message) || e2 || 'timeout').slice(0, 160);
+            }
+          }
         }
       }
     }
