@@ -6169,8 +6169,13 @@ window.addEventListener('load', async () => {
       const newSl = (!passedSl && remRisk >= risk * 0.6) ? fmt(oldSl) : fmt(newEntry - dir * risk);
       const actualRisk = Math.abs(newEntry - newSl);
       const newTp1 = fmt(newEntry + dir * actualRisk * 1.0);
-      const newTp2 = fmt(newEntry + dir * actualRisk * 1.5);
-      const newTp3 = fmt(newEntry + dir * actualRisk * 2.0);
+      const sigStyle = String(sig.style || (typeof style !== 'undefined' ? style : '') || '').toLowerCase();
+      const isScalpStyle = sigStyle.includes('scalp');
+      const oldTp2 = Number(sig.tp2), oldTp3 = Number(sig.tp3);
+      const keepStructTp2 = !isScalpStyle && Number.isFinite(oldTp2) && (dir === 1 ? oldTp2 > newTp1 : oldTp2 < newTp1);
+      const newTp2 = keepStructTp2 ? fmt(oldTp2) : fmt(newEntry + dir * actualRisk * 1.5);
+      const keepStructTp3 = !isScalpStyle && Number.isFinite(oldTp3) && (dir === 1 ? oldTp3 > newTp2 : oldTp3 < newTp2);
+      const newTp3 = keepStructTp3 ? fmt(oldTp3) : fmt(newEntry + dir * actualRisk * 2.0);
       sig.entry = newEntry; sig.sl = newSl; sig.tp1 = newTp1; sig.tp2 = newTp2; sig.tp3 = newTp3;
       revised = true;
       checkStep = isEn
