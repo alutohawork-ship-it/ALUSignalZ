@@ -2,6 +2,7 @@
 <html lang="id" class="dark">
 <head>
 <script src="./api-bridge.js"></script>
+<script src="./biquote-feed-fix.js" defer></script>
 
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -2423,6 +2424,24 @@ function openSocket(token) {
   };
 }
 
+let __quoteUiTimer = null;
+function scheduleLiveUiRefresh() {
+  if (__quoteUiTimer) return;
+  __quoteUiTimer = setTimeout(() => {
+    __quoteUiTimer = null;
+    try { if (typeof renderTickers === 'function') renderTickers(); } catch (_) {}
+    try {
+      const sigPxEl = document.getElementById('sigLivePrice');
+      if (sigPxEl && typeof market !== 'undefined' && prices[market] && typeof fmt === 'function') {
+        sigPxEl.textContent = fmt(prices[market].price);
+      }
+    } catch (_) {}
+    try { if (typeof window.__aluRenderUnified === 'function') window.__aluRenderUnified(); } catch (_) {}
+    try { if (typeof drawChart === 'function') drawChart(); } catch (_) {}
+    try { if (typeof drawSMC === 'function') drawSMC(); } catch (_) {}
+  }, 150);
+}
+
 function onQuote(m) {
   const p = [m.bid, m.mid, m.price, m.ask].map(parseFloat).find(n => n > 0);
   if (!p) return;
@@ -2435,6 +2454,8 @@ function onQuote(m) {
   workingSym[k] = m.symbol;
   prices[k] = { price: p, dir: last == null ? 0 : p > last ? 1 : p < last ? -1 : prices[k].dir, recv: Date.now() };
   addTick(k, p);
+  Object.keys(dispCache).forEach(ck => { if (ck.startsWith(k + '|')) delete dispCache[ck]; });
+  scheduleLiveUiRefresh();
 }
 
 function watchdog() {
@@ -2528,7 +2549,7 @@ function fetchSeries(k, iv, force) {
     const syms = CSYM[k] ? [CSYM[k]] : [...new Set([workingSym[k], ...MARKETS[k].aliases.slice(0, 2)].filter(Boolean))];
     let got = null, why = '';
     for (const sym of syms) {
-      const r = await post('/api/candles', { value: email, email: email, symbol: sym, interval: iv, limit: iv === '1m' ? CANDLE_LIMIT_1M : CANDLE_LIMIT });
+      const r = await post('/api/candles', { value: email, email: email, mode: 'candles', allowAnySymbol: true, nocache: !!force, symbol: sym, interval: iv, limit: iv === '1m' ? CANDLE_LIMIT_1M : CANDLE_LIMIT });
       const rows = parseCandles(r);
       if (rows.length >= 10) { got = rows; CSYM[k] = sym; break; }
       why = r.network ? 'koneksi gagal' : `HTTP ${r.status || 0}, ${rows.length} candle`;
@@ -7016,41 +7037,38 @@ mountAluSignalZLogo('#aluHeaderLogo', { showText: false, width: 42 });
       const now = Date.now();
       const email = localStorage.getItem((typeof K !== 'undefined' && K.email) ? K.email : 'alu_user_email') || '';
       if (!email) return;
-      const staleKeys = Object.keys(MARKETS).filter(k => {
-        if (k === 'VISION') return false;
+      const allKeys = Object.keys(MARKETS).filter(k => k !== 'VISION');
+      const staleKeys = allKeys.filter(k => {
         const p = prices[k];
         return !p || !p.recv || (now - p.recv > 6000);
       });
-      if (!staleKeys.length) return;
-      // 1. Ambil harga live Biquote sekaligus via POST /api/candles mode=live
-      try {
-        const lr = await fetch('/api/candles', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ email, value: email, mode: 'live', symbols: staleKeys })
-        });
-        const lj = await lr.json();
-        const quotes = (lj && Array.isArray(lj.quotes)) ? lj.quotes : [];
-        for (const q of quotes) {
-          const k = String(q.symbol || '').toUpperCase();
-          const px = Number(q.bid || q.price || q.mid || q.ask);
-          if (!k || !MARKETS[k] || !Number.isFinite(px) || px <= 0) continue;
-          const qStale = q.stale === true || (Number(q.t) > 0 && Date.now() - Number(q.t) > 60000);
-          if (qStale) {
-            if (prices[k]) prices[k].stale = true; else prices[k] = { price: px, dir: 0, recv: 0, stale: true };
-            continue;
+      // 1. Ambil harga live Biquote untuk pair yang stale via POST /api/candles mode=live
+      if (staleKeys.length) {
+        try {
+          const lr = await fetch('/api/candles', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ email, value: email, mode: 'live', symbols: staleKeys })
+          });
+          const lj = await lr.json();
+          const quotes = (lj && Array.isArray(lj.quotes)) ? lj.quotes : [];
+          for (const q of quotes) {
+            const rawSym = String(q.symbol || '').toUpperCase();
+            const k = (typeof ALIAS_MAP !== 'undefined' && typeof norm === 'function' && ALIAS_MAP.get(norm(rawSym))) || rawSym;
+            const px = Number(q.bid || q.price || q.mid || q.ask);
+            if (!k || !MARKETS[k] || !Number.isFinite(px) || px <= 0) continue;
+            const prev = prices[k] ? prices[k].price : null;
+            prices[k] = {
+              price: px,
+              dir: prev == null ? 0 : (px > prev ? 1 : px < prev ? -1 : (prices[k].dir || 0)),
+              recv: Date.now()
+            };
+            if (typeof addTick === 'function') addTick(k, px);
           }
-          const prev = prices[k] ? prices[k].price : null;
-          prices[k] = {
-            price: px,
-            dir: prev == null ? 0 : (px > prev ? 1 : px < prev ? -1 : (prices[k].dir || 0)),
-            recv: Date.now()
-          };
-          if (typeof addTick === 'function') addTick(k, px);
-        }
-      } catch (_) {}
+        } catch (_) {}
+      }
       // 2. Untuk pair yang belum punya riwayat sparkline, ambil 25 candle 1m dari Biquote via POST /api/candles
-      const needHistKeys = staleKeys.filter(k => typeof candles !== 'undefined' && (!candles[k] || !candles[k][1] || candles[k][1].length < 10)).slice(0, 6);
+      const needHistKeys = allKeys.filter(k => typeof candles !== 'undefined' && (!candles[k] || !candles[k][1] || candles[k][1].length < 10)).slice(0, 6);
       if (needHistKeys.length) {
         await Promise.all(needHistKeys.map(async (k) => {
           try {
@@ -7107,13 +7125,6 @@ mountAluSignalZLogo('#aluHeaderLogo', { showText: false, width: 42 });
     return visible[0] || innermost[0] || candidates[candidates.length - 1];
   }
 
-  const __dayOpenMap = {};
-  const dayRefPrice = (k, p) => {
-    const key = k + '|' + new Date().toISOString().slice(0, 10);
-    if (!__dayOpenMap[key] && p > 0) __dayOpenMap[key] = p;
-    return __dayOpenMap[key];
-  };
-
   function mountAndRenderUnified() {
     const uWrap = document.getElementById('homeUnifiedTickerWrap');
     if (!uWrap) return;
@@ -7132,7 +7143,7 @@ mountAluSignalZLogo('#aluHeaderLogo', { showText: false, width: 42 });
     }
     const uGrid = document.getElementById('homeUnifiedGrid');
     if (!uGrid) return;
-    const ALL_LIST = ['ETHUSD', 'GBPJPY', 'USDJPY', 'EURUSD', 'XAGUSD', 'GBPUSD', 'USTEC', 'USTEC_X100', 'US30', 'US500', 'DE30', 'JP225'];
+    const ALL_LIST = ['XAUUSD', 'BTCUSD', 'ETHUSD', 'GBPJPY', 'USDJPY', 'EURUSD', 'XAGUSD', 'GBPUSD', 'USTEC', 'USTEC_X100', 'US30', 'US500', 'DE30', 'JP225'];
     const makeSparkSvg = (cArr, up) => {
       const pts = (cArr && cArr.length >= 2) ? cArr.slice(-18).map(b => Number(b.close ?? b.c)).filter(Number.isFinite) : [];
       if (pts.length < 2) return '<svg width="54" height="20" viewBox="0 0 54 20"><line x1="2" y1="10" x2="52" y2="10" stroke="#38bdf8" stroke-width="1.5" stroke-opacity="0.4"/></svg>';
@@ -7149,25 +7160,37 @@ mountAluSignalZLogo('#aluHeaderLogo', { showText: false, width: 42 });
         : '--.--';
       const c1 = (typeof candles !== 'undefined' && candles[sym] && candles[sym][1]) ? candles[sym][1] : [];
       let pct = 0, pctTxt = '0.00%', pctCls = 'text-gray-400';
-      const __ref = (pObj && c1.length >= 2 && c1[0].open > 0) ? c1[0].open : (pObj ? dayRefPrice(sym, pObj.price) : null);
-      if (pObj && __ref > 0) {
-        pct = ((pObj.price - __ref) / __ref) * 100;
+      if (pObj && c1.length >= 2 && c1[0].open > 0) {
+        pct = ((pObj.price - c1[0].open) / c1[0].open) * 100;
         pctTxt = (pct >= 0 ? '+' : '') + pct.toFixed(2) + '%';
         pctCls = pct > 0 ? 'text-emerald-400' : pct < 0 ? 'text-red-400' : 'text-gray-400';
-      } else {
-        pctTxt = '--';
       }
       const lbl = sym === 'USTEC_X100' ? 'USTEC_x100' : sym;
       const isIdx = ['USTEC', 'USTEC_X100', 'US30', 'US500', 'DE30', 'JP225'].includes(sym);
       const symCls = isIdx ? 'text-amber-300' : 'text-white';
       const aliasTxt = (typeof pairAliasOf === 'function' ? pairAliasOf(sym) : '') || (isIdx ? 'INDEX' : 'LIVE');
-      return '<div class="min-w-[228px] sm:min-w-[242px] shrink-0 snap-start bg-[#0e1422] border border-panelborder rounded-xl px-2.5 py-2 flex items-center justify-between gap-2">'
-        + '<div class="min-w-[82px]"><p class="text-[10px] font-black ' + symCls + ' flex items-center gap-1"><span class="w-1.5 h-1.5 rounded-full ' + (pObj ? (pObj.stale || !pObj.recv || Date.now() - pObj.recv > 60000 ? 'bg-amber-400' : 'bg-emerald-400') : 'bg-gray-600') + '"></span>' + lbl + '</p><p class="text-[8px] font-mono text-gray-400 truncate max-w-[84px]">' + aliasTxt + '</p></div>'
+      const isSel = (typeof market !== 'undefined' && market === sym);
+      return '<div data-unified-sym="' + sym + '" class="cursor-pointer min-w-[228px] sm:min-w-[242px] shrink-0 snap-start bg-[#0e1422] border ' + (isSel ? 'border-sky-400' : 'border-panelborder hover:border-gray-500') + ' rounded-xl px-2.5 py-2 flex items-center justify-between gap-2 transition">'
+        + '<div class="min-w-[82px]"><p class="text-[10px] font-black ' + symCls + ' flex items-center gap-1"><span class="w-1.5 h-1.5 rounded-full ' + (pObj ? 'bg-emerald-400' : 'bg-gray-600') + '"></span>' + lbl + '</p><p class="text-[8px] font-mono text-gray-400 truncate max-w-[84px]">' + aliasTxt + '</p></div>'
         + '<div class="shrink-0 flex items-center justify-center">' + makeSparkSvg(c1, pct >= 0) + '</div>'
         + '<div class="text-right min-w-[62px]"><p class="text-[10px] font-mono font-extrabold text-white">' + pxTxt + '</p><p class="text-[8px] font-mono ' + pctCls + '">' + pctTxt + '</p></div>'
         + '</div>';
     }).join('');
+    if (!uGrid.__aluClickBound) {
+      uGrid.__aluClickBound = true;
+      uGrid.addEventListener('click', ev => {
+        const card = ev.target.closest('[data-unified-sym]');
+        if (!card) return;
+        const sym = card.getAttribute('data-unified-sym');
+        const sel = document.getElementById('marketSelect');
+        if (sel && sym) {
+          sel.value = sym;
+          sel.dispatchEvent(new Event('change', { bubbles: true }));
+        }
+      });
+    }
   }
+  window.__aluRenderUnified = mountAndRenderUnified;
 
   setTimeout(mountAndRenderUnified, 350);
   setTimeout(mountAndRenderUnified, 1200);
