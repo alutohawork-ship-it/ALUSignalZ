@@ -9206,6 +9206,7 @@ __exp.default = async function handler(req, res) {
       if (!consume) return __rawJson(payload);
       try {
         await quotaConsume(email);
+        if (!isBot) { await recordUserActivity(email, payload.signal, isVis ? 'Vision Z' : 'Signal Z'); }
         const qc = await getClient(email);
         const q2 = await quotaCheck(qc, email, lang);
         if (q2 && typeof q2 === 'object') {
@@ -9649,6 +9650,141 @@ async function __xChartIndicatorAiHandler(req, res) {
   }
 }
 
+
+// ── LIVE USER ACTIVITY LOG (Signal Z & Vision Z) ──
+const __ACT_KV_KEY = 'alu_user_activity_v1';
+let __memActivityLog = [];
+
+function maskActivityEmail(email) {
+  const s = String(email || '').trim().toLowerCase();
+  const at = s.indexOf('@');
+  if (at <= 1) return s ? (s[0] + '***') : 'user***';
+  const local = s.slice(0, at);
+  const dom = s.slice(at);
+  const vis = local.length <= 2 ? local[0] : local.slice(0, 2);
+  return vis + '***' + dom;
+}
+
+async function readActivityLog() {
+  try {
+    const kvUrl = process.env.KV_REST_API_URL || process.env.UPSTASH_REDIS_REST_URL || '';
+    const kvTok = process.env.KV_REST_API_TOKEN || process.env.UPSTASH_REDIS_REST_TOKEN || '';
+    if (kvUrl && kvTok) {
+      const r = await fetch(kvUrl.replace(/\/+$/, ''), {
+        method: 'POST',
+        headers: { Authorization: 'Bearer ' + kvTok, 'Content-Type': 'application/json' },
+        body: JSON.stringify(['GET', __ACT_KV_KEY]),
+        signal: AbortSignal.timeout(4000),
+      });
+      const j = await r.json();
+      if (j && j.result) {
+        const arr = JSON.parse(j.result);
+        if (Array.isArray(arr)) { __memActivityLog = arr; return arr; }
+      }
+    }
+  } catch {}
+  return Array.isArray(__memActivityLog) ? __memActivityLog : [];
+}
+
+async function writeActivityLog(arr) {
+  const trimmed = (Array.isArray(arr) ? arr : []).slice(0, 40);
+  __memActivityLog = trimmed;
+  try {
+    const kvUrl = process.env.KV_REST_API_URL || process.env.UPSTASH_REDIS_REST_URL || '';
+    const kvTok = process.env.KV_REST_API_TOKEN || process.env.UPSTASH_REDIS_REST_TOKEN || '';
+    if (kvUrl && kvTok) {
+      await fetch(kvUrl.replace(/\/+$/, ''), {
+        method: 'POST',
+        headers: { Authorization: 'Bearer ' + kvTok, 'Content-Type': 'application/json' },
+        body: JSON.stringify(['SET', __ACT_KV_KEY, JSON.stringify(trimmed), 'EX', String(86400 * 7)]),
+        signal: AbortSignal.timeout(4000),
+      });
+    }
+  } catch {}
+}
+
+async function recordUserActivity(email, sigObj, sourceLabel = 'Signal Z') {
+  try {
+    if (!sigObj || (sigObj.signal !== 'BUY' && sigObj.signal !== 'SELL')) return;
+    const entry = Number(sigObj.entry);
+    const sl = Number(sigObj.sl);
+    if (!Number.isFinite(entry) || !Number.isFinite(sl) || entry <= 0 || sl <= 0) return;
+    const cleanEmail = String(email || 'user').trim().toLowerCase();
+    const sym = String(sigObj.symbol || sigObj.pair || sigObj.key || 'XAUUSD').toUpperCase();
+    const style = String(sigObj.style || 'Intraday');
+    const list = await readActivityLog();
+    const now = Date.now();
+    const dup = list.find(x => x && x.email === cleanEmail && x.symbol === sym && x.style === style && x.signal === sigObj.signal && Number(x.entry) === entry && (now - Number(x.createdAt || 0)) < 15000);
+    if (dup) return;
+    const item = {
+      id: now + '_' + Math.random().toString(36).slice(2, 7),
+      email: cleanEmail,
+      symbol: sym,
+      dec: Number.isInteger(sigObj.dec) ? sigObj.dec : (sym === 'XAUUSD' || sym === 'BTCUSD' ? 2 : 5),
+      style,
+      source: sourceLabel,
+      signal: sigObj.signal,
+      orderType: String(sigObj.orderType || sigObj.mode || 'LIMIT').toUpperCase(),
+      entry,
+      sl,
+      tp1: Number(sigObj.tp1 || 0),
+      tp2: Number(sigObj.tp2 || 0),
+      tp3: Number(sigObj.tp3 || 0),
+      hits: { tp1: false, tp2: false, tp3: false, sl: false },
+      status: 'RUNNING',
+      createdAt: now,
+      updatedAt: now,
+    };
+    await writeActivityLog([item, ...list].slice(0, 40));
+  } catch {}
+}
+
+async function __xUserActivityHandler(req, res) {
+  try {
+    const adminCode = (process.env.ADMIN_CODE || '').trim();
+    const hdrCode = String((req.headers && (req.headers['x-admin-code'] || req.headers['X-Admin-Code'])) || '').trim();
+    const isAdminReq = !!adminCode && hdrCode === adminCode;
+
+    if (req.method === 'POST') {
+      const body = req.body || {};
+      const updates = Array.isArray(body.updates) ? body.updates : [];
+      if (!updates.length) return res.status(200).json({ ok: true, updated: 0 });
+      const list = await readActivityLog();
+      let changed = 0;
+      const byId = new Map(updates.filter(u => u && u.id).map(u => [String(u.id), u]));
+      const next = list.map(it => {
+        const u = byId.get(String(it.id));
+        if (!u) return it;
+        const h = it.hits || { tp1: false, tp2: false, tp3: false, sl: false };
+        const nh = u.hits || {};
+        const merged = {
+          tp1: !!(h.tp1 || nh.tp1),
+          tp2: !!(h.tp2 || nh.tp2),
+          tp3: !!(h.tp3 || nh.tp3),
+          sl: !!(h.sl || nh.sl),
+        };
+        const st = merged.tp3 ? 'TP3 HIT' : merged.tp2 ? 'TP2 HIT' : merged.tp1 ? 'TP1 HIT' : (merged.sl ? 'SL HIT' : 'RUNNING');
+        if (st !== it.status || merged.tp1 !== h.tp1 || merged.tp2 !== h.tp2 || merged.tp3 !== h.tp3 || merged.sl !== h.sl) {
+          changed++;
+          return { ...it, hits: merged, status: st, updatedAt: Date.now() };
+        }
+        return it;
+      });
+      if (changed > 0) await writeActivityLog(next);
+      return res.status(200).json({ ok: true, updated: changed });
+    }
+
+    const list = await readActivityLog();
+    const items = list.map(it => ({
+      ...it,
+      email: isAdminReq ? it.email : maskActivityEmail(it.email),
+    }));
+    return res.status(200).json({ ok: true, items, isAdmin: isAdminReq });
+  } catch (e) {
+    return res.status(200).json({ ok: false, items: [], reason: String((e && e.message) || e) });
+  }
+}
+
 __m['src/index.js'] = (() => {
 const __exp = {};
 // Adapter Cloudflare Worker: handler gaya Vercel (req, res) -> Response.
@@ -9670,6 +9806,8 @@ const ROUTES = {
   '/api/notices': __xNoticesHandler,
   '/api/monitor': __xMonitorHandler,
   '/api/bot-signals': __xBotSignalsHandler,
+  '/api/activity': __xUserActivityHandler,
+  '/api/activity/hit': __xUserActivityHandler,
   '/api/push-key': __xPushDisabled,
   '/api/push-subscribe': __xPushDisabled,
 };
