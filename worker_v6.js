@@ -2811,8 +2811,8 @@ const __exp = {};
 // lib/news.js — berita pasar dari Biquote (publik, tanpa key). Cache 10 menit.
 // Sumber: https://biquote.io/api/news/market (fallback: /api/calendar/upcoming untuk judul terkait)
 const BQ_NEWS = 'https://biquote.io/api/news/market';
-const TTL_MS = 10 * 60 * 1000;
-let cache = { at: 0, items: [] };
+const TTL_MS = 3 * 60 * 1000;
+let cache = { at: 0, hour: -1, items: [] };
 
 const relTime = (t, now = Date.now()) => {
   if (!t) return '';
@@ -2838,17 +2838,61 @@ function mapItem(x) {
   };
 }
 
+function parseRssXml(xml, srcName, maxN = 15) {
+  const out = [];
+  const items = String(xml || '').match(/<item\b[\s\S]*?<\/item>/gi) || [];
+  for (const it of items.slice(0, maxN)) {
+    const pick = (tag) => {
+      const m = it.match(new RegExp('<' + tag + '[^>]*>([\\s\\S]*?)<\/' + tag + '>', 'i'));
+      return m ? m[1].replace(/<!\[CDATA\[|\]\]>/g, '').replace(/<[^>]+>/g, '').replace(/&amp;/g, '&').replace(/&quot;/g, '"').replace(/&#39;/g, "'").trim() : '';
+    };
+    const title = pick('title');
+    const link = pick('link') || pick('guid');
+    const pub = pick('pubDate') || pick('dc:date');
+    const t = Date.parse(pub);
+    if (title && /^https?:\/\//.test(link)) {
+      out.push({ src: srcName, title, link, img: '', t: Number.isFinite(t) ? t : Date.now(), lang: 'en', country: '' });
+    }
+  }
+  return out;
+}
+
+async function fetchRssSource(url, srcName, maxN = 15) {
+  try {
+    const r = await fetch(url, {
+      headers: { 'user-agent': 'Mozilla/5.0 (compatible; AluSignalZ/1.0)' },
+      signal: AbortSignal.timeout(4500),
+    });
+    if (!r.ok) return [];
+    const xml = await r.text();
+    return parseRssXml(xml, srcName, maxN);
+  } catch { return []; }
+}
+
 async function refresh() {
   try {
-    const r = await fetch(`${BQ_NEWS}?maxResults=50`, {
-      headers: { 'user-agent': 'AluSignalZ/1.0' },
-      signal: AbortSignal.timeout(6000),
-    });
-    if (!r.ok) return;
-    const j = await r.json();
-    const arr = Array.isArray(j) ? j : (j && Array.isArray(j.items) ? j.items : (j && Array.isArray(j.data) ? j.data : []));
-    const items = arr.map(mapItem).filter(x => x.title && /^https?:\/\//.test(x.link));
-    if (items.length) cache = { at: Date.now(), items: items.sort((a, b) => b.t - a.t) };
+    const [bqItems, fxItems, flItems, bbcItems] = await Promise.all([
+      (async () => {
+        try {
+          const r = await fetch(`${BQ_NEWS}?maxResults=30`, { headers: { 'user-agent': 'AluSignalZ/1.0' }, signal: AbortSignal.timeout(5000) });
+          if (!r.ok) return [];
+          const j = await r.json();
+          const arr = Array.isArray(j) ? j : (j && Array.isArray(j.items) ? j.items : (j && Array.isArray(j.data) ? j.data : []));
+          return arr.map(mapItem).filter(x => x.title && /^https?:\/\//.test(x.link));
+        } catch { return []; }
+      })(),
+      fetchRssSource('https://www.fxstreet.com/rss/news', 'FXStreet', 15),
+      fetchRssSource('https://www.forexlive.com/feed/news', 'ForexLive', 15),
+      fetchRssSource('https://feeds.bbci.co.uk/news/world/rss.xml', 'BBC World', 12),
+    ]);
+    const seen = new Set();
+    const merged = [...fxItems, ...flItems, ...bbcItems, ...bqItems].filter(x => {
+      const k = x.title.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 64);
+      if (!k || seen.has(k)) return false;
+      seen.add(k);
+      return true;
+    }).sort((a, b) => b.t - a.t);
+    if (merged.length) cache = { at: Date.now(), hour: new Date().getUTCHours(), items: merged };
     else cache.at = Date.now() - TTL_MS + 60000;
   } catch {
     cache.at = Date.now() - TTL_MS + 60000;
@@ -2856,7 +2900,8 @@ async function refresh() {
 }
 
 async function getNews({ source = '', limit = 20, force = false } = {}) {
-  if (force || Date.now() - cache.at > TTL_MS) await refresh();
+  const curHour = new Date().getUTCHours();
+  if (force || cache.hour !== curHour || Date.now() - cache.at > TTL_MS) await refresh();
   const want = String(source || '').toLowerCase();
   const items = cache.items.filter(x => !want || want === 'semua' || String(x.src).toLowerCase() === want);
   const now = Date.now();
@@ -2871,8 +2916,8 @@ const __exp = {};
 // lib/calendar.js — kalender ekonomi dari Biquote (publik, tanpa key). Cache 15 menit.
 // Sumber: https://biquote.io/api/calendar  (field: time UTC, currency, name, importance, forecast, previous, countryCode)
 const BQ = 'https://biquote.io/api/calendar';
-const TTL_MS = 15 * 60 * 1000;
-const cache = new Map(); // key: importance -> { at, items }
+const TTL_MS = 5 * 60 * 1000;
+const cache = new Map(); // key: importance -> { at, hour, items }
 
 const fmtWib = t => {
   if (!t) return '—';
@@ -2887,32 +2932,67 @@ const countdown = (t, now = Date.now()) => {
   return 'dalam ' + Math.floor(m / 60) + ' jam ' + (m % 60) + ' menit';
 };
 
-async function fetchImportance(imp) {
-  const hit = cache.get(imp);
-  if (hit && Date.now() - hit.at < TTL_MS) return hit.items;
-  let items = hit ? hit.items : [];
+let ffCalCache = { at: 0, items: [] };
+async function fetchForexFactoryAll() {
+  const curH = new Date().getUTCHours();
+  if (ffCalCache.hour === curH && Date.now() - ffCalCache.at < TTL_MS && ffCalCache.items.length) return ffCalCache.items;
   try {
-    const r = await fetch(`${BQ}?importance=${encodeURIComponent(imp)}&limit=100`, {
-      headers: { 'user-agent': 'AluSignalZ/1.0' },
-      signal: AbortSignal.timeout(6000),
+    const r = await fetch('https://nfs.faireconomy.media/ff_calendar_thisweek.json', {
+      headers: { 'user-agent': 'Mozilla/5.0 (compatible; AluSignalZ/1.0)' },
+      signal: AbortSignal.timeout(5000),
     });
     if (r.ok) {
       const j = await r.json();
       if (Array.isArray(j)) {
-        items = j.map(x => ({
+        const mapped = j.map(x => ({
+          title: x.title || '',
+          country: String(x.country || '').toUpperCase(),
+          impact: String(x.impact || ''),
+          t: Date.parse(x.date),
+          forecast: x.forecast == null ? '' : String(x.forecast),
+          previous: x.previous == null ? '' : String(x.previous),
+          timeLabel: '',
+          source: 'ForexFactory',
+        })).filter(x => x.title && Number.isFinite(x.t));
+        if (mapped.length) ffCalCache = { at: Date.now(), hour: curH, items: mapped };
+      }
+    }
+  } catch {}
+  return ffCalCache.items;
+}
+
+async function fetchImportance(imp) {
+  const hit = cache.get(imp);
+  const curH = new Date().getUTCHours();
+  if (hit && hit.hour === curH && Date.now() - hit.at < TTL_MS) return hit.items;
+  let bqItems = hit ? hit.items : [];
+  const [ffAll, bqRes] = await Promise.all([
+    fetchForexFactoryAll(),
+    (async () => {
+      try {
+        const r = await fetch(`${BQ}?importance=${encodeURIComponent(imp)}&limit=100`, {
+          headers: { 'user-agent': 'AluSignalZ/1.0' },
+          signal: AbortSignal.timeout(5000),
+        });
+        if (!r.ok) return [];
+        const j = await r.json();
+        return Array.isArray(j) ? j.map(x => ({
           title: x.name || '',
-          country: x.currency || x.countryCode || '',
+          country: String(x.currency || x.countryCode || '').toUpperCase(),
           impact: x.importance ? x.importance.charAt(0).toUpperCase() + x.importance.slice(1) : '',
           t: Date.parse(x.time),
           forecast: x.forecast == null ? '' : String(x.forecast),
           previous: x.previous == null ? '' : String(x.previous),
           timeLabel: '',
-        })).filter(x => Number.isFinite(x.t));
-      }
-    }
-  } catch {}
-  cache.set(imp, { at: Date.now(), items });
-  return items;
+          source: 'Biquote',
+        })).filter(x => Number.isFinite(x.t)) : [];
+      } catch { return []; }
+    })(),
+  ]);
+  const ffFiltered = ffAll.filter(x => String(x.impact || '').toLowerCase() === String(imp || '').toLowerCase());
+  const combined = [...ffFiltered, ...(bqRes.length ? bqRes : bqItems)];
+  cache.set(imp, { at: Date.now(), hour: curH, items: combined });
+  return combined;
 }
 
 async function getCalendar({ impact = 'High,Medium', currency = '', limit = 30 } = {}) {
@@ -8092,6 +8172,198 @@ function mmToAIPayload(res, opts = {}) {
   return out;
 }
 
+
+// ═══ FUNDAMENTAL & LIKUIDITAS PER PAIR (SIGNAL Z & VISION Z) ═══
+const FUND_PAIR_DRIVERS = {
+  XAUUSD: { alias: 'Gold Spot', cur: ['USD'], dxyCorr: -1, kws: ['gold', 'xau', 'fed', 'fomc', 'powell', 'cpi', 'pce', 'nfp', 'yield', '10y', 'dxy', 'dollar', 'war', 'middle east', 'tariff', 'oil', 'inflation'] },
+  XAGUSD: { alias: 'Silver Spot', cur: ['USD'], dxyCorr: -1, kws: ['silver', 'xag', 'gold', 'fed', 'fomc', 'cpi', 'nfp', 'yield', 'dxy', 'pmi', 'tariff'] },
+  BTCUSD: { alias: 'Bitcoin', cur: ['USD'], dxyCorr: -1, kws: ['bitcoin', 'btc', 'crypto', 'etf', 'sec', 'fed', 'liquidity', 'nasdaq', 'vix', 'dxy', 'risk'] },
+  ETHUSD: { alias: 'Ethereum', cur: ['USD'], dxyCorr: -1, kws: ['ethereum', 'eth', 'crypto', 'etf', 'bitcoin', 'btc', 'fed', 'liquidity', 'nasdaq', 'dxy'] },
+  USTEC: { alias: 'NASDAQ / US100', cur: ['USD'], dxyCorr: -1, kws: ['nasdaq', 'ustec', 'us100', 'tech', 'ai', 'fed', 'fomc', 'yield', '10y', 'cpi', 'nfp', 'vix', 'earnings'] },
+  USTEC_X100: { alias: 'NASDAQ Micro', cur: ['USD'], dxyCorr: -1, kws: ['nasdaq', 'ustec', 'us100', 'tech', 'ai', 'fed', 'fomc', 'yield', 'cpi', 'nfp', 'vix'] },
+  US30: { alias: 'Dow Jones', cur: ['USD'], dxyCorr: -1, kws: ['dow', 'us30', 'industrial', 'fed', 'fomc', 'gdp', 'nfp', 'pmi', 'tariff', 'vix'] },
+  US500: { alias: 'S&P 500', cur: ['USD'], dxyCorr: -1, kws: ['s&p', 'sp500', 'us500', 'wall street', 'fed', 'fomc', 'cpi', 'nfp', 'yield', 'vix', 'earnings'] },
+  DE30: { alias: 'DAX 40 / GER40', cur: ['EUR', 'USD'], dxyCorr: 0, kws: ['dax', 'de30', 'ger40', 'germany', 'ecb', 'lagarde', 'eurozone', 'pmi', 'ifo', 'tariff', 'euro'] },
+  JP225: { alias: 'Nikkei 225', cur: ['JPY', 'USD'], dxyCorr: 1, kws: ['nikkei', 'jp225', 'japan', 'boj', 'ueda', 'yen', 'usdjpy', 'jgb', 'cpi', 'intervention'] },
+  EURUSD: { alias: 'Euro Dollar', cur: ['EUR', 'USD'], dxyCorr: -1, kws: ['eurusd', 'euro', 'ecb', 'lagarde', 'eurozone', 'fed', 'fomc', 'dxy', 'cpi', 'nfp', 'pmi'] },
+  GBPUSD: { alias: 'Pound Dollar', cur: ['GBP', 'USD'], dxyCorr: -1, kws: ['gbpusd', 'pound', 'sterling', 'boe', 'bailey', 'uk', 'fed', 'fomc', 'dxy', 'cpi', 'nfp', 'gdp'] },
+  USDJPY: { alias: 'Dollar Yen', cur: ['USD', 'JPY'], dxyCorr: 1, kws: ['usdjpy', 'yen', 'boj', 'ueda', 'japan', 'intervention', 'fed', 'fomc', 'yield', '10y', 'dxy', 'cpi', 'nfp'] },
+  GBPJPY: { alias: 'Pound Yen', cur: ['GBP', 'JPY'], dxyCorr: 0, kws: ['gbpjpy', 'pound', 'yen', 'boe', 'boj', 'uk', 'japan', 'intervention', 'vix', 'risk'] }
+};
+const __fundCache = { yv: { exp: 0, hour: -1, data: null }, dxy: { exp: 0, data: null } };
+
+async function __fundFetchYieldVix() {
+  const now = Date.now();
+  const curH = new Date().getUTCHours();
+  if (__fundCache.yv.data && __fundCache.yv.hour === curH && now < __fundCache.yv.exp) return __fundCache.yv.data;
+  const pullY = async (ysym) => {
+    const r = await fetchJsonSafe(`https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(ysym)}?interval=15m&range=1d`, { 'User-Agent': 'Mozilla/5.0' }, 2500);
+    const res0 = r?.chart?.result?.[0];
+    if (!res0) return null;
+    const meta = res0.meta || {};
+    const cls = (res0?.indicators?.quote?.[0]?.close || []).filter(v => Number.isFinite(v) && v > 0);
+    const last = Number(meta.regularMarketPrice || cls[cls.length - 1]);
+    const prev = Number(meta.chartPreviousClose || meta.previousClose || cls[0]);
+    if (!Number.isFinite(last) || last <= 0) return null;
+    const pct = prev > 0 ? ((last - prev) / prev) * 100 : 0;
+    return { last: Number(last.toFixed(3)), pct: Number(pct.toFixed(2)), dir: pct > 0.25 ? 'UP' : pct < -0.25 ? 'DOWN' : 'FLAT' };
+  };
+  const [tnx, vix] = await Promise.all([pullY('^TNX'), pullY('^VIX')]);
+  const out = { us10y: tnx ? { ...tnx, yieldPct: Number((tnx.last / 10).toFixed(3)) } : null, vix };
+  __fundCache.yv = { exp: now + 3 * 60 * 1000, hour: curH, data: out };
+  return out;
+}
+
+async function __fundFetchDxy() {
+  const now = Date.now();
+  if (__fundCache.dxy.data && now < __fundCache.dxy.exp) return __fundCache.dxy.data;
+  const calcDir = (bars) => {
+    if (!Array.isArray(bars) || bars.length < 4) return { dir: 'FLAT', pct: 0 };
+    const f0 = Number(bars[0].o ?? bars[0].c), l0 = Number(bars[bars.length - 1].c);
+    if (!(f0 > 0 && l0 > 0)) return { dir: 'FLAT', pct: 0 };
+    const pct = ((l0 - f0) / f0) * 100;
+    return { dir: pct > 0.06 ? 'UP' : pct < -0.06 ? 'DOWN' : 'FLAT', pct: Number(pct.toFixed(3)) };
+  };
+  const [m15, h1] = await Promise.all([
+    fetchBiquoteCandles('DXY', 'm15', 14).catch(() => []),
+    fetchBiquoteCandles('DXY', 'h1', 20).catch(() => [])
+  ]);
+  const micro = calcDir(m15), macro = calcDir(h1);
+  const out = { microDir: micro.dir, microPct: micro.pct, macroDir: macro.dir, macroPct: macro.pct };
+  __fundCache.dxy = { exp: now + 60 * 1000, data: out };
+  return out;
+}
+
+async function getWorkerFundamentalContext({ symbol, style = 'intraday' }) {
+  const rawSym = String(symbol || 'XAUUSD').toUpperCase();
+  const sym = rawSym === 'JPN225' ? 'JP225' : rawSym === 'GER40' ? 'DE30' : rawSym;
+  const drv = FUND_PAIR_DRIVERS[sym] || { alias: sym, cur: ['USD'], dxyCorr: -1, kws: ['fed', 'fomc', 'cpi', 'nfp', 'dxy', 'yield'] };
+  const normSt = String(style || 'intraday').toLowerCase();
+  const wibH = new Date(Date.now() + 7 * 3600000).getUTCHours();
+  const sess = (wibH >= 19 || wibH < 2) ? 'NEW_YORK' : (wibH >= 14 && wibH < 19) ? 'LONDON' : 'ASIA';
+  const sessCurs = sess === 'ASIA' ? ['JPY', 'AUD', 'NZD', 'CNY'] : sess === 'LONDON' ? ['EUR', 'GBP', 'CHF'] : ['USD', 'CAD'];
+  const sessKws = sess === 'ASIA'
+    ? ['boj', 'japan', 'nikkei', 'jp225', 'yen', 'china', 'pboc', 'australia', 'rba', 'asia', 'tokyo']
+    : sess === 'LONDON'
+      ? ['ecb', 'boe', 'europe', 'eurozone', 'germany', 'uk', 'dax', 'lagarde', 'bailey', 'london']
+      : ['fed', 'fomc', 'powell', 'us ', 'nasdaq', 'wall street', 'treasury', 'nfp', 'cpi'];
+
+  const [dxy, yv, rawNews, rawCal] = await Promise.race([
+    Promise.all([
+      __fundFetchDxy().catch(() => ({ microDir: 'FLAT', microPct: 0, macroDir: 'FLAT', macroPct: 0 })),
+      normSt === 'scalping' ? Promise.resolve({ us10y: null, vix: null }) : __fundFetchYieldVix().catch(() => ({ us10y: null, vix: null })),
+      getNews({ limit: 45 }).catch(() => []),
+      getCalendar({ impact: 'High,Medium', limit: 60 }).catch(() => [])
+    ]),
+    new Promise(r => setTimeout(() => r([{ microDir: 'FLAT', microPct: 0, macroDir: 'FLAT', macroPct: 0 }, { us10y: null, vix: null }, [], []]), 3200))
+  ]);
+
+  const nowMs = Date.now();
+  const curSet = new Set(drv.cur);
+  const sessCurSet = new Set(sessCurs);
+  const pairCal = (Array.isArray(rawCal) ? rawCal : []).filter(c => {
+    const cc = String(c.country || c.currency || '').toUpperCase();
+    const isNear = !Number.isFinite(c.t) || (c.t >= nowMs - 2 * 3600000 && c.t <= nowMs + 24 * 3600000);
+    return isNear && (!cc || curSet.has(cc) || sessCurSet.has(cc) || cc === 'USD');
+  }).sort((a, b) => {
+    const ca = String(a.country || a.currency || '').toUpperCase();
+    const cb = String(b.country || b.currency || '').toUpperCase();
+    const ra = curSet.has(ca) ? 2 : sessCurSet.has(ca) ? 1 : 0;
+    const rb = curSet.has(cb) ? 2 : sessCurSet.has(cb) ? 1 : 0;
+    return rb - ra || (a.t || 0) - (b.t || 0);
+  }).slice(0, 6);
+  const imminentHigh = pairCal.filter(c => {
+    if (!/high|3/i.test(String(c.impact || ''))) return false;
+    if (!Number.isFinite(c.t)) return false;
+    const diffMin = (c.t - nowMs) / 60000;
+    return diffMin >= -30 && diffMin <= 120;
+  }).slice(0, 2);
+  const highWarn = imminentHigh.length ? `WASPADA NEWS HIGH-IMPACT (${imminentHigh.map(e => `${e.country || e.currency || ''} ${e.title || e.name || 'Event'} ${e.wib || ''}`).join('; ')})` : 'Tidak ada High-Impact terdekat.';
+
+  const scoredNews = (Array.isArray(rawNews) ? rawNews : []).map((n, i) => {
+    const txt = `${n.title || ''} ${n.summary || ''} ${n.category || ''}`.toLowerCase();
+    let sc = 0;
+    for (const k of drv.kws) if (txt.includes(k)) sc += 2;
+    for (const sk of sessKws) if (txt.includes(sk)) sc += 1;
+    return { n, sc, i };
+  }).sort((a, b) => b.sc - a.sc || a.i - b.i);
+  const pairNews = (scoredNews.filter(x => x.sc > 0).length ? scoredNews.filter(x => x.sc > 0) : scoredNews).slice(0, normSt === 'swing' ? 5 : 3).map(x => x.n);
+
+  const geoRx = /war|missile|attack|strike|escalation|tariff|sanction|ceasefire|nuclear|iran|israel|ukraine|russia|taiwan|china|boj|intervention|emergency|oil surge/i;
+  const geoAlerts = (Array.isArray(rawNews) ? rawNews : [])
+    .filter(n => geoRx.test(`${n.title || n.headline || ''} ${n.summary || ''}`))
+    .slice(0, 2)
+    .map(n => n.title || n.headline || '')
+    .filter(Boolean);
+  const geoNote = geoAlerts.length ? `KATALIS GEOPOLITIK AKTIF: ${geoAlerts.join(' | ')}` : '';
+
+  const mapCorr = (dir, corr) => (dir === 'FLAT' || corr === 0) ? 'NEUTRAL' : (corr < 0 ? (dir === 'UP' ? 'BEARISH' : 'BULLISH') : (dir === 'UP' ? 'BULLISH' : 'BEARISH'));
+  const microBias = mapCorr(dxy.microDir, drv.dxyCorr);
+  const macroBias = mapCorr(dxy.macroDir, drv.dxyCorr);
+  const regime = geoAlerts.length
+    ? 'GEOPOLITICAL_RISK_OFF'
+    : (dxy.macroDir === 'UP' && yv.us10y?.dir === 'UP') ? 'HAWKISH_TIGHTENING' : (dxy.macroDir === 'DOWN' && yv.us10y?.dir === 'DOWN') ? 'RISK_ON_SOFT_USD' : (yv.vix?.dir === 'UP' || (yv.vix?.last >= 24)) ? 'RISK_OFF' : 'NEUTRAL';
+
+  const geoExplainId = geoAlerts.length
+    ? `Isu geopolitik penting (${geoAlerts[0]}): memicu sentimen Risk-Off, aliran dana ke Safe Haven (Gold/USD/JPY), dan lonjakan volatilitas meski di sesi ${sess}.`
+    : (imminentHigh.length
+      ? `Jadwal High-Impact dekat (${imminentHigh[0].country || ''} ${imminentHigh[0].title || ''}): berpotensi memicu pelebaran spread & sapuan likuiditas.`
+      : '');
+  const geoExplainEn = geoAlerts.length
+    ? `Key geopolitical catalyst (${geoAlerts[0]}): drives Risk-Off flows into Safe Havens (Gold/USD/JPY) and sudden volatility spikes even during ${sess} session.`
+    : (imminentHigh.length
+      ? `Upcoming High-Impact release (${imminentHigh[0].country || ''} ${imminentHigh[0].title || ''}): may trigger spread widening & liquidity sweeps.`
+      : '');
+
+  if (normSt === 'scalping') {
+    return {
+      symbol: sym, style: 'scalping', session: sess, bias: microBias, regime, highImpactWarning: imminentHigh.length > 0 || geoAlerts.length > 0,
+      geoExplainId, geoExplainEn,
+      promptText: `[KONTEKS SCALPING · ${sym} (${drv.alias}) · Sesi ${sess}] Korelasi DXY Live M15: ${dxy.microDir} (${dxy.microPct}%) -> bias cepat ${microBias}. ${highWarn}${geoExplainId ? ' | ' + geoExplainId : ''}`,
+      promptTextEn: `[SCALPING CONTEXT · ${sym} (${drv.alias}) · ${sess} Session] Live DXY M15: ${dxy.microDir} (${dxy.microPct}%) -> quick bias ${microBias}. ${geoExplainEn || 'No imminent High-Impact release.'}`
+    };
+  }
+  const newsTxt = pairNews.map((n, idx) => `${idx + 1}) ${n.title || n.headline || ''}`).join(' | ') || 'Tidak ada headline spesifik.';
+  const calTxt = pairCal.slice(0, 3).map(c => `[${c.country || c.currency || 'USD'}|${c.impact}] ${c.title || c.name || ''} (${c.wib || ''})`).join('; ') || 'Tenang';
+  return {
+    symbol: sym, style: normSt, session: sess, bias: macroBias, regime, highImpactWarning: imminentHigh.length > 0 || geoAlerts.length > 0,
+    geoExplainId, geoExplainEn,
+    promptText: `[PETA FUNDAMENTAL ${sym} (${drv.alias}) · ${normSt.toUpperCase()} · Sesi ${sess}] Regime=${regime} | DXY H1=${dxy.macroDir}(${dxy.macroPct}%) | US10Y=${yv.us10y ? yv.us10y.yieldPct + '%(' + yv.us10y.dir + ')' : 'N/A'} | VIX=${yv.vix ? yv.vix.last + '(' + yv.vix.dir + ')' : 'N/A'} | Bias Makro=${macroBias}. ${geoExplainId ? geoExplainId + ' ' : ''}Alert: ${highWarn}. News Pair: ${newsTxt}. Kalender: ${calTxt}.`,
+    promptTextEn: `[FUNDAMENTAL MAP ${sym} (${drv.alias}) · ${normSt.toUpperCase()} · ${sess} Session] Regime=${regime} | DXY H1=${dxy.macroDir}(${dxy.macroPct}%) | US10Y=${yv.us10y ? yv.us10y.yieldPct + '%(' + yv.us10y.dir + ')' : 'N/A'} | VIX=${yv.vix ? yv.vix.last + '(' + yv.vix.dir + ')' : 'N/A'} | Macro Bias=${macroBias}. ${geoExplainEn ? geoExplainEn + ' ' : ''}News: ${newsTxt}. Calendar: ${calTxt}.`
+  };
+}
+
+
+function formatReasoningCard({ signal, orderType = 'LIMIT', entry, sl, tp1, tp2, tp3, style = 'Intraday', sessName = 'GLOBAL', fundCtx = null, summaryText = '', lang = 'id' }) {
+  const sig = String(signal || 'BUY').toUpperCase();
+  const ot = String(orderType || 'LIMIT').toUpperCase();
+  const macroBias = fundCtx ? fundCtx.bias : 'NEUTRAL';
+  const regime = fundCtx ? fundCtx.regime : 'NEUTRAL';
+  const alignTxt = !fundCtx || macroBias === 'NEUTRAL'
+    ? (lang === 'en' ? 'Neutral' : 'Netral')
+    : (macroBias === sig
+      ? (lang === 'en' ? 'Aligned' : 'Searah')
+      : (lang === 'en' ? 'Counter-Macro' : 'Counter-Macro (Waspada)'));
+  const alertTxt = fundCtx && fundCtx.highImpactWarning ? (lang === 'en' ? ' | High-Impact Alert' : ' | Waspada News/Geopolitik') : '';
+  const cleanSummary = String(summaryText || '').replace(/\s+/g, ' ').trim().slice(0, 320) || (lang === 'en' ? 'Price reacting at key SMC structure & liquidity zone.' : 'Harga bereaksi di area struktur SMC & likuiditas utama.');
+  if (lang === 'en') {
+    return [
+      `${sig} ${ot} ${entry}`,
+      `Session : ${sessName} (${style})`,
+      `Macro Bias : ${macroBias} · ${regime} (${alignTxt})${alertTxt}`,
+      `Overview : ${cleanSummary}`,
+      `Entry Decision : ${sig} ${ot} @ ${entry} | SL ${sl} | TP1 ${tp1} | TP2 ${tp2} | TP3 ${tp3}`
+    ].join('\n');
+  }
+  return [
+    `${sig} ${ot} ${entry}`,
+    `Sesi : ${sessName} (${style})`,
+    `Arah Macro : ${macroBias} · ${regime} (${alignTxt})${alertTxt}`,
+    `Garis Besar : ${cleanSummary}`,
+    `Keputusan Entry : ${sig} ${ot} @ ${entry} | SL ${sl} | TP1 ${tp1} | TP2 ${tp2} | TP3 ${tp3}`
+  ].join('\n');
+}
+
 async function runManual(ctx, d, style, forceFresh = false) {
   const f = ctx.f;
   const sess = sessionOf(Date.now(), ctx.symbol);
@@ -8207,25 +8479,30 @@ ATURAN MUTLAK:
    - DILARANG MARKET SELL di area DISCOUNT (<35%) atau MARKET BUY di area PREMIUM (>65%) kecuali baru saja terjadi Sweep/Grab + CISD/CHoCH terkonfirmasi di M5/M15. Aturan IDM hanya berlaku jika OB di balik IDM masih dekat (<= 2.5x ATR).
    - Field "reason" berisi cerita singkat & lugas: apa yang sedang terjadi di candle sekarang, kenapa zona ini dipilih, serta titik entry, SL invalidasi, dan target TP—JANGAN menulis daftar data kaku.
    - Field "scenario" (atau "setup") wajib menjelaskan skenario REAL LOGIC sesuai kondisi candle & struktur nyata (bukan label tempelan), beserta syarat invalidasinya.
+   - Gunakan "fundamental_map" (jika tersedia) sebagai KONFLUENSI makro & berita khusus pair (JANGAN memblokir sinyal teknikal; jika searah prioritaskan TP2/TP3, jika berlawanan beri catatan risiko di reason).
 6. GAYA PENULISAN & ALUR BERPIKIR "thinking_steps" (WAJIB array string berurutan berbahasa Indonesia):
    - JANGAN sekadar menyalin atau menjabarkan daftar data matematis (hindari format tag kaku seperti "Swing BULLISH | Int BEARISH | CISD -").
    - Ceritakan "WHAT HAPPENED" di balik pergerakan candle: siapa yang pegang kendali (buyer/seller), bagaimana karakter candle terbaru (dorongan impulsif, ekor penolakan/sweep, atau konsolidasi), apa yang memicu harga bereaksi di area penting, dan ke mana harga mengarah selanjutnya.
-   - Ikuti alur berpikir berurutan ini (setiap item adalah 1 string di array):
-     1. "Hallo Boss, kita baca data D1-M5 dulu, ayo kita cari profit."
-     2. "Ayo kita lihat ada apa di market sekarang (Sesi ${sess ? sess.key : 'GLOBAL'} | Volatilitas ${volLabel}): ..." (jelaskan singkat kondisi sesi saat ini, karakter volatilitasnya, dan efeknya ke lebar wick/pergerakan harga)
-     3. "D1: ..." (cerita besar harian: siapa yang pegang kendali dan di area mahal/murah mana harga bergerak)
-     4. "H4: ..." (cerita sesi menengah: dorongan buyer/seller dan reaksi di zona kunci)
-     5. "H1: ..." (cerita per jam: transisi momentum & area likuiditas yang baru diambil atau diincar)
-     6. "M30: ..." (jembatan struktur: apakah pullback mulai melemah atau lanjut)
-     7. "M15: ..." (cerita area POI utama: bagaimana reaksi candle saat mendekati zona entry)
-     8. "M5: ..." (cerita eksekusi dari deretan candle terbaru: pemicu candle nyata seperti rejection, sweep, atau perubahan arah di zona; tanpa memakai M1)
-     9. "Cek Ulang Tujuan & Komparasi 3 Gaya (${style}): ..." (bandingkan arah Scalping M5 vs Intraday M15 vs Swing H1/H4; jika ${style} berlawanan arah dengan gaya di atasnya, tandai sebagai Counter-Trend Pullback dan pastikan jarak SL/TP dibatasi ketat agar tidak menabrak zona lawan HTF)
-     10. "Validasi Struktur + Harga Running (${f(ctx.price)}): ..." (validasi struktur gabungan [${style === 'Swing' ? 'H1 + M30' : style === 'Intraday' ? 'H1 + M15 + M5' : 'M15 + M5'}] terhadap posisi live_price saat ini—pastikan tidak menabrak zona lawan dan pastikan posisi entry LIMIT berada di sisi pullback yang benar (< live_price untuk BUY, > live_price untuk SELL))
-     11. "Kesimpulan: ..." (prediksi ke mana market akan bergerak selanjutnya, lalu keputusan final BUY LIMIT atau SELL LIMIT @ entry, SL invalidasi, TP1-TP3, dan rangkuman cerita kenapa skenario ini paling masuk akal)
+    - Ikuti alur berpikir berurutan 5 fase ini secara disiplin (setiap item adalah 1 string di array):
+      1. "1. Sesi Berjalan (${sess ? sess.key : 'GLOBAL'} | Volatilitas ${volLabel}): ..." (jelaskan kondisi sesi saat ini, likuiditas, karakter volatilitas, dan efeknya ke lebar wick/pergerakan harga)
+      2. "2. Update Fundamental & Makro: ..." (rangkum regime pasar, arah DXY M15/H1, US10Y & VIX jika Intraday/Swing, serta JELASKAN dampak berita makro/geopolitik penting & jadwal High-Impact dari fundamental_map ke pair ini)
+      3. "3. Teknikal Top-Down (D1 -> M5 + Pivot/PDH-PDL): ..." — pecah berurutan:
+         - "D1: ..." (cerita besar harian & area premium/discount)
+         - "H4: ..." (dorongan buyer/seller & reaksi di zona kunci)
+         - "H1: ..." (transisi momentum & likuiditas yang diambil/diincar)
+         - "M30: ..." (jembatan struktur pullback)
+         - "M15: ..." (area POI utama & konfluensi Pivot S1-S3/P/R1-R3 serta PDH/PDL)
+         - "M5: ..." (pemicu eksekusi dari candle terbaru: rejection, sweep, atau perubahan arah; tanpa M1)
+      4. "4. Re-Analis Korelasi (${style} vs HTF & Makro | Harga Running ${f(ctx.price)}): ..." (cek ulang keselarasan 3 gaya Scalping M5 vs Intraday M15 vs Swing H1/H4 DAN korelasinya dengan arah Makro/DXY; pastikan entry LIMIT berada di sisi pullback yang benar dan tidak menabrak zona lawan)
+      5. "5. Hasil & Kesimpulan: ..." (prediksi arah berikutnya dan keputusan final BUY LIMIT atau SELL LIMIT @ entry, SL invalidasi, TP1-TP3, serta alasan utamanya)
 7. VALIDASI ZONA ENTRY SCALPING / INTRADAY / SWING: Pastikan zona entry masih valid pada TF eksekusi (M5 Scalping, M15 Intraday, H1/H4 Swing) dan belum terisi penuh (status !== "terisi_penuh").
 8. STRUKTUR SnD / OB BASE (RBR / DBD / DBR / RBD): Identifikasi asal zona apakah terbentuk dari base continuation (RBR/DBD) atau reversal (DBR/RBD) dengan displacement kuat dan konfluensi overlap_htf.
 9. SINKRONISASI SNR / PIVOT LTF–HTF (M5–H4): Sinkronkan pivot_levels (S1–S3, P, R1–R3), pdh/pdl, dan strong_weak antar TF M5–H4 sebagai konfluensi entry atau batas target TP.
 10. LIQUIDITY VOID / FVG & KORELASI WAKTU LTF–HTF: Gunakan FVG/IFVG & Liquidity Void sebagai magnet/zona pantulan harga, serta pastikan timing M5/M15 selaras dengan struktur H1/H4 (atau terkonfirmasi CISD/CHoCH reversal).
+11. PLAYBOOK MAKRO & LIKUIDITAS FUNDAMENTAL ("fundamental_map" — Fundamental menentukan arah, Teknikal menentukan lokasi):
+   - Evaluasi 5 lapis di "fundamental_map": (a) Regime Global (Risk-On/Risk-Off/Tightening), (b) Divergensi Bank Sentral & kalender mata uang pair, (c) Arah DXY & US10Y Yield, (d) Sentimen Risiko VIX & berita khusus pair, (e) Filter News High-Impact terdekat.
+   - SCALPING (M5): Cukup pakai korelasi cepat DXY live M15 sebagai konfirmasi momentum searah/anti-fakeout + waspadai news High-Impact agar SL tidak tersapu wick.
+   - INTRADAY (M15) & SWING (H1/H4): Bobot makro paling kuat di sesi LONDON & NEW YORK. Jika setup searah "fundamental_map.bias" (Macro Aligned -> Buy on Pullback di Discount / Sell on Rally di Premium), tingkatkan conviction dan incar TP2/TP3 di likuiditas eksternal; jika berlawanan arus (Counter-Macro), JANGAN memblokir sinyal teknikal—tetap eksekusi zona terkuat dengan catatan risiko di "reason".
 FORMAT OUTPUT (HANYA JSON valid):
 {
   "signal": "BUY" | "SELL",
@@ -8239,7 +8516,8 @@ FORMAT OUTPUT (HANYA JSON valid):
   "setup": string,
   "reason": string (penjelasan spesifik Bahasa Indonesia menyebut level harga, OB/FVG, BOS/CHoCH),
   "reasonEn": string (penjelasan spesifik Bahasa Inggris),
-  "thinking_steps": string[]
+  "thinking_steps": string[],
+  "thinking_steps_en": string[] (terjemahan Inggris ringkas dari thinking_steps)
 }`;
 
   const d1Rows = Array.isArray(d.d1) ? d.d1 : [];
@@ -8267,6 +8545,7 @@ FORMAT OUTPUT (HANYA JSON valid):
     if (dt.getUTCHours() === 11 && dt.getUTCMinutes() === 0) { tdo1100 = f(tdoRows[i].o); break; }
   }
 
+  const fundamentalCtx = await getWorkerFundamentalContext({ symbol: ctx.symbol, style }).catch(() => null);
   const payloadAI = {
     symbol: ctx.symbol,
     style,
@@ -8287,14 +8566,19 @@ FORMAT OUTPUT (HANYA JSON valid):
     pdl,
     pivot_levels,
     tdo_1100_wib: tdo1100,
+    fundamental_map: fundamentalCtx ? { bias: fundamentalCtx.bias, regime: fundamentalCtx.regime, session: fundamentalCtx.session, high_impact_warning: fundamentalCtx.highImpactWarning, summary: fundamentalCtx.promptText } : null,
     market_map: marketMapPayload,
     ...(marketMapPayload ? {} : { liquidity_pools: poolsSummary, smc_map: smcMap }),
   };
 
   const buildSmcSummarySteps = (dirHint = 0, conclusion = '', meta = {}) => {
+    const fundLine = fundamentalCtx
+      ? `2. Update Fundamental & Makro: ${fundamentalCtx.promptText}`
+      : '2. Update Fundamental & Makro: Data makro netral/tidak tersedia; fokus penuh pada struktur harga.';
     const out = [
-      'Hallo Boss, kita baca data market_map D1-M5 dulu, ayo kita cari profit.',
-      `Ayo kita lihat ada apa di market sekarang (Sesi ${sessDesc} | Volatilitas ${volLabel}, rasio ${volRatio}x): ${isHighVol ? 'Gerakan candle sedang lebar dan rawan sapuan wick cepat, sehingga jarak SL dijaga lebih aman.' : 'Gerakan harga relatif terkendali dan terukur sesuai range sesi.'}`,
+      `1. Sesi Berjalan (Sesi ${sessDesc} | Volatilitas ${volLabel}, rasio ${volRatio}x): ${isHighVol ? 'Gerakan candle sedang lebar dan rawan sapuan wick cepat, sehingga jarak SL dijaga lebih aman.' : 'Gerakan harga relatif terkendali dan terukur sesuai range sesi.'}`,
+      fundLine,
+      '3. Teknikal Top-Down (D1 -> M5 + Pivot/PDH-PDL):',
     ];
     for (const tfKey of ['D1', 'H4', 'H1', 'M15', 'M5']) {
       const mt = marketMapPayload && marketMapPayload.tf ? marketMapPayload.tf[tfKey] : null;
@@ -8334,19 +8618,11 @@ FORMAT OUTPUT (HANYA JSON valid):
     const alignNote = isCounterStyle
       ? `Arah ${style} (${dirTag}) bersifat COUNTER-TREND terhadap tren lebih besar (${higherBias}), sehingga jarak SL & TP1–TP3 dibatasi ketat sebelum zona lawan.`
       : `Arah ${style} (${dirTag}) SELARAS dengan struktur gaya di atasnya (${higherBias}), sehingga target TP1–TP3 proporsional mengikuti arus utama.`;
-    out.push(`Komparasi 3 Gaya (Scalping M5: ${scBias} | Intraday M15: ${inBias} | Swing H1/H4: ${swBias}): ${alignNote}`);
-
-    const goalDesc = style === 'Swing'
-      ? 'Fokus hold multi-sesi dengan validasi utama H1 / M30 tanpa noise timeframe kecil.'
-      : style === 'Intraday'
-        ? `Fokus gerak sesi ${sessDesc} (likuiditas ${sess ? sess.liq : 1}x) dengan zona & range TP M15 (tanpa M5).`
-        : 'Fokus gerak cepat dengan POI M15 dan pemicu bersih di M5 (tanpa M1 agar terhindar noise).';
-    out.push(`Cek Ulang Tujuan (${style}): ${goalDesc}`);
     const valTf = style === 'Swing' ? 'H1 + M30' : style === 'Intraday' ? 'H1 + M15 + M5' : 'M15 + M5';
     const pickedKindTxt = meta.pickedKind || 'zona struktur aktif';
-    const actTxt = `Harga running ${f(ctx.price)} disiapkan dengan ${dirTag} LIMIT di ${pickedKindTxt} agar entry selalu di harga pullback yang presisi tanpa mengejar candle.`;
-    out.push(`Validasi Struktur + Harga Running (${f(ctx.price)}) [${valTf}]: ${actTxt}`);
-    if (conclusion) out.push(conclusion);
+    const macroTag = fundamentalCtx ? ` | Makro ${fundamentalCtx.bias} (${fundamentalCtx.bias === dirTag ? 'Searah' : fundamentalCtx.bias === 'NEUTRAL' ? 'Netral' : 'Counter-Macro'})` : '';
+    out.push(`4. Re-Analis Korelasi (${style} vs HTF & Makro | Harga Running ${f(ctx.price)} [${valTf}]): Scalping M5 ${scBias}, Intraday M15 ${inBias}, Swing H1/H4 ${swBias}${macroTag}. ${alignNote} Entry ${dirTag} LIMIT disiapkan di ${pickedKindTxt} tanpa mengejar candle.`);
+    if (conclusion) out.push(`5. Hasil & Kesimpulan: ${conclusion}`);
     return out;
   };
 
@@ -8624,16 +8900,46 @@ FORMAT OUTPUT (HANYA JSON valid):
     return out;
   };
 
-  const thinkingSteps = (Array.isArray(aiRes.thinking_steps) && aiRes.thinking_steps.length >= 4)
+  const buildFallbackStepsEn = () => {
+    const out = [
+      `1. Active Session (${sess ? sess.key : 'GLOBAL'} | Volatility ${volLabel}): Checking session liquidity and candle range.`,
+      fundamentalCtx ? `2. Fundamental & Macro Update: ${fundamentalCtx.promptTextEn || fundamentalCtx.promptText}` : '2. Fundamental & Macro Update: Neutral macro backdrop; focusing on price structure.',
+      '3. Technical Top-Down (D1 -> M5 + Pivot/PDH-PDL):'
+    ];
+    for (const tfKey of ['D1', 'H4', 'H1', 'M15', 'M5']) {
+      const m = smcMap[tfKey];
+      if (!m) continue;
+      out.push(`${tfKey}: Swing ${m.swingTrend} | Internal ${m.internalTrend} | ${m.priceZone}.`);
+    }
+    out.push(`4. Correlation Re-Analysis (${style} vs HTF & Macro | Live ${f(ctx.price)}): Macro bias ${fundamentalCtx ? fundamentalCtx.bias : 'NEUTRAL'}; ${aiRes.signal} ${aiRes.orderType} aligned at key pullback zone.`);
+    out.push(`5. Result & Conclusion: ${aiRes.signal} ${aiRes.orderType} @ ${aiRes.entry} | SL ${aiRes.sl} | TP1 ${aiRes.tp1} | TP2 ${aiRes.tp2} | TP3 ${aiRes.tp3}.`);
+    return out;
+  };
+  const thinkingStepsId = (Array.isArray(aiRes.thinking_steps) && aiRes.thinking_steps.length >= 4)
     ? aiRes.thinking_steps
     : buildFallbackSteps();
+  const thinkingStepsEn = (Array.isArray(aiRes.thinking_steps_en) && aiRes.thinking_steps_en.length >= 4)
+    ? aiRes.thinking_steps_en
+    : buildFallbackStepsEn();
+  const thinkingSteps = ctx.lang === 'en' ? thinkingStepsEn : thinkingStepsId;
 
   const riskDist = Math.abs(aiRes.entry - aiRes.sl);
   const riskPips = Math.max(1, Math.round((riskDist / ctx.pip) * ctx.pipScale));
   const prob = estimateProbability(aiRes.conviction);
   const lvl = aiRes.conviction >= 75 ? 'HIGH' : aiRes.conviction >= 55 ? 'MEDIUM' : 'LOW';
-  const reasonId = aiRes.reason || `${aiRes.signal} ${aiRes.orderType} @ ${aiRes.entry} berbasis ${aiRes.setup} dengan SL struktural di ${aiRes.sl}.`;
-  const reasonEn = aiRes.reasonEn || reasonId;
+  const rawReasonId = aiRes.reason || `${aiRes.setup || 'SMC Setup'} di area likuiditas kunci dengan SL struktural di ${aiRes.sl}.`;
+  const rawReasonEn = aiRes.reasonEn || rawReasonId;
+  const sessCardName = sess ? `${sess.key} (${sess.wib} WIB)` : 'GLOBAL';
+  const reasonId = formatReasoningCard({
+    signal: aiRes.signal, orderType: aiRes.orderType, entry: aiRes.entry, sl: aiRes.sl,
+    tp1: aiRes.tp1, tp2: aiRes.tp2, tp3: aiRes.tp3, style,
+    sessName: sessCardName, fundCtx: fundamentalCtx, summaryText: rawReasonId, lang: 'id'
+  });
+  const reasonEn = formatReasoningCard({
+    signal: aiRes.signal, orderType: aiRes.orderType, entry: aiRes.entry, sl: aiRes.sl,
+    tp1: aiRes.tp1, tp2: aiRes.tp2, tp3: aiRes.tp3, style,
+    sessName: sessCardName, fundCtx: fundamentalCtx, summaryText: rawReasonEn, lang: 'en'
+  });
 
   const sigObj = norm3TP({
     signal: aiRes.signal,
@@ -8681,6 +8987,7 @@ FORMAT OUTPUT (HANYA JSON valid):
     reasonEn,
     reasons: { id: reasonId, en: reasonEn },
     thinking_steps: thinkingSteps,
+    thinking_steps_i18n: { id: thinkingStepsId, en: thinkingStepsEn },
     reasonSource: 'AI_SMC_MAP',
     aiReasoning: true,
     createdAt: Date.now(),
@@ -8809,7 +9116,7 @@ const SYS_VIS = `Kamu adalah analis market structure profesional yang membaca sc
 Aturan kerja (Pipeline 7 Tahap):
 (1) Tahap 0 Validasi Gambar: catat pair, timeframe, rentang_harga [bawah, atas], skala (linear|log), warna candle, apakah candle terakhir sudah tutup (tutup|berjalan|tidak_jelas), kesinkronan harga antar gambar (selisih > 0.3x ATR LTF = tidak sinkron), dan kejelasan (jelas|cukup|buruk). Hasil: LAYAK | LAYAK_DENGAN_CATATAN | TIDAK_LAYAK. Jika TIDAK_LAYAK (gambar buram total/bukan chart), isi minta_gambar_ulang (gambar mana yang harus diganti). Jika gambar masih terbaca, WAJIB tetap keluarkan BUY atau SELL.
 (2) Tahap 1 Kalibrasi Sumbu & ATR Visual: baca minimal tiga label harga di sumbu kanan, interpolasi level, perkirakan ATR visual dari rata-rata range ~14 candle terakhir per TF, dan pakai toleransi baca 0.1–0.2x ATR. Level di luar rentang sumbu tidak boleh diklaim terbaca.
-(3) Tahap 2 Kondisi Market & Bias: baca top-down (HTF -> MTF -> LTF) dan tentukan kondisi tiap gambar (Tren impulsif | Koreksi/retracement | Range/konsolidasi | Manipulasi/sweep | Transisi/pembalikan | Ekspansi/berita), lalu bias (bullish|bearish|netral) + kekuatan (kuat|sedang|lemah) + keselarasan.
+(3) Tahap 2 Kondisi Market & Bias: baca top-down (HTF -> MTF -> LTF) dan tentukan kondisi tiap gambar (Tren impulsif | Koreksi/retracement | Range/konsolidasi | Manipulasi/sweep | Transisi/pembalikan | Ekspansi/berita), lalu bias (bullish|bearish|netral) + kekuatan (kuat|sedang|lemah) + keselarasan. Gabungkan dengan konteks fundamental di teks pendamping (Regime, DXY, US10Y/VIX, berita khusus pair, & alert news): untuk Scalping cukup cek korelasi DXY live + waspada news High-Impact; untuk Intraday/Swing (terutama sesi London/NY), jika searah makro (Macro Aligned) perkuat keyakinan Buy on Pullback / Sell on Rally ke TP2/TP3, jika berlawanan (Counter-Macro) tetap ikuti struktur gambar namun beri catatan risiko di reason.
 (4) Tahap 3 Peta Area: petakan Dealing Range (high, low, posisi_harga: premium|discount|equilibrium), POI utama (OB|FVG|Breaker|IFVG) + skor kualitas 0–5, serta likuiditas atas/bawah (EQH/EQL, PDH/PDL, high/low sesi jika tampak). Beri keyakinan bacaan JELAS, SAMAR, atau TIDAK TERLIHAT; hanya JELAS yang boleh menjadi dasar utama (SAMAR maks skor 3).
 (5) Periksa detail tersembunyi & jebakan visual (tulis di detail_tersembunyi): sweep palsu vs nyata, EQH/EQL, inducement, IFVG/breaker tersembunyi, gap, volume imbalance, displacement lemah, mitigasi parsial, candle belum tutup (dilarang jadi BOS/CHoCH), level di luar layar, skala otomatis, warna terbalik, garis buatan pengguna. Hal yang tidak jelas tulis di tidak_terlihat (jangan mengarang!).
 (6) Tahap 4 Skenario: buat 3 skenario (utama, alternatif, netral) dengan probabilitas kasar (mis. 55/30/15) dan invalidasi jelas.
@@ -8818,7 +9125,7 @@ Aturan kerja (Pipeline 7 Tahap):
    - Entry hanya jika urutan terpenuhi: gambar layak, bias jelas, area skor >= 4 dengan keyakinan JELAS, sapuan likuiditas/displacement, CHoCH/BOS dengan candle SUDAH TUTUP di gambar konfirmasi, POI entry, RR >= 1:1.5.
    - Entry default LIMIT (zona/tepi POI ~40% kedalaman); MARKET hanya jika harga sudah di dalam zona dan konfirmasi sudah tutup.
 (8) SL & TP: SL di balik extreme sweep atau ujung jauh area + buffer ~0.15x ATR visual TF eksekusi (dilarang di tengah area). TP1 = 1:1, TP2 = 1:1.5 (atau 1:2), TP3 = 1:2 atau likuiditas eksternal terlihat (jika di luar layar, turunkan ke TP2).
-(9) Sistem Skor Konfluensi (0–100): Keselarasan TF (20), Kualitas area (20), Sapuan likuiditas (15), Konfirmasi struktur candle tutup (15), Posisi premium/discount (10), RR & ruang target (10), Waktu/sesi/killzone (5), Kejelasan gambar (5). Pengurang: berita (-15), ekspansi tanpa struktur (-20), bias HTF lawan (-20), LAYAK_DENGAN_CATATAN (-10), hanya 2 gambar (-10), tiap level SAMAR (-5, maks -15). Skor < 65 -> tetap WAJIB pilih BUY_LIMIT atau SELL_LIMIT di area pantulan/zona terkuat dengan skor rendah (45–64) sebagai tanda risiko tinggi (DILARANG WAIT/NO_TRADE).
+(9) Sistem Skor Konfluensi (0–100): Keselarasan TF (20), Kualitas area (20), Sapuan likuiditas (15), Konfirmasi struktur candle tutup (15), Posisi premium/discount (10), RR & ruang target (10), Waktu/sesi/killzone (5), Kejelasan gambar (5). Penyesuaian Makro: searah DXY/makro (+5), berita High-Impact dekat/berlawanan (-10 s/d -15), ekspansi tanpa struktur (-20), bias HTF lawan (-20), LAYAK_DENGAN_CATATAN (-10), hanya 2 gambar (-10), tiap level SAMAR (-5, maks -15). Skor < 65 -> tetap WAJIB pilih BUY_LIMIT atau SELL_LIMIT di area pantulan/zona terkuat dengan skor rendah (45–64) sebagai tanda risiko tinggi (DILARANG WAIT/NO_TRADE).
 (10) Setiap keputusan wajib menyertakan bukti (nomor gambar, posisi candle dari kanan, level sumbu).
 
 Tulis setiap nilai teks singkat & padat (maks 1 kalimat) agar respons cepat. Balas HANYA JSON valid dengan format:
@@ -8873,6 +9180,7 @@ async function handleVision(body, lang, res) {
 
   let j = null;
   let visErr = '';
+  let visFundCtx = null;
   if (VIS_KEYS.length) {
     const modeRoleGuide = style === 'Swing'
       ? 'MODE: swing | Paket TF: Gambar 1 D1 (bias), Gambar 2 H4 (area), Gambar 3 H1 (konfirmasi & entry)'
@@ -8882,8 +9190,9 @@ async function handleVision(body, lang, res) {
     const panelNote = panelCount > 1 && imgs.length === 1
       ? ('Gambar ini adalah gabungan ' + panelCount + ' panel chart (GAMBAR 1 s/d GAMBAR ' + panelCount + ').')
       : ('Jumlah gambar: ' + panelCount + (panelCount === 2 ? ' (2 gambar: skor -10 & MARKET dilarang)' : panelCount === 1 ? ' (1 gambar: peta area & skenario WAIT kecuali recheck)' : ' (normal 3 gambar HTF->MTF->LTF)') + '.');
+    visFundCtx = await getWorkerFundamentalContext({ symbol: hintSym, style }).catch(() => null);
     const content = [
-      { type: 'text', text: modeRoleGuide + '. ' + panelNote + (vPrice > 0 ? ' HARGA TERAKHIR (live): ' + vPrice + '.' : '') + ' Jalankan Pipeline 7 Tahap dan WAJIB keluarkan keputusan BUY atau SELL (DILARANG WAIT/NO_TRADE) dalam format JSON Playbook.' },
+      { type: 'text', text: modeRoleGuide + '. ' + panelNote + (vPrice > 0 ? ' HARGA TERAKHIR (live): ' + vPrice + '.' : '') + (visFundCtx ? ' ' + visFundCtx.promptText : '') + ' Jalankan Pipeline 7 Tahap dan WAJIB keluarkan keputusan BUY atau SELL (DILARANG WAIT/NO_TRADE) dalam format JSON Playbook.' },
       ...imgs.flatMap((u, i) => [{ type: 'text', text: (imgs.length > 1 ? 'Gambar ' + (i + 1) + ':' : 'Chart:') }, { type: 'image_url', image_url: { url: u, detail: 'auto' } }]),
     ];
     const tokLim = panelCount >= 2 ? 1800 : 1500;
@@ -9046,20 +9355,47 @@ async function handleVision(body, lang, res) {
   const pi = Array.isArray(j.perImageAnalyses) ? j.perImageAnalyses.map(String) : [];
   const pe = Array.isArray(j.perImageAnalysesEn) ? j.perImageAnalysesEn.map(String) : pi;
   const buktiTxt = Array.isArray(j.bukti) && j.bukti.length ? (' Bukti: ' + j.bukti.slice(0, 2).join('; ') + '.') : '';
-  const rid = ((j.reason || `${sg} ${isLimit ? 'LIMIT' : 'MARKET'} @ ${entry} (${(j.peta_area && j.peta_area.poi_utama && j.peta_area.poi_utama.jenis) || j.zone || 'SMC Setup'}) dengan SL ${sl}.`) + buktiTxt).trim();
-  const ren = ((j.reasonEn || j.reason || `${sg} ${isLimit ? 'LIMIT' : 'MARKET'} @ ${entry} (${j.zone || 'SMC Setup'}) with SL ${sl}.`) + buktiTxt).trim();
+  const rawVisId = ((j.reason || `${(j.peta_area && j.peta_area.poi_utama && j.peta_area.poi_utama.jenis) || j.zone || 'SMC Setup'} dari pembacaan chart.`) + buktiTxt).trim();
+  const rawVisEn = ((j.reasonEn || j.reason || `${j.zone || 'SMC Setup'} from chart structure.`) + buktiTxt).trim();
+  const visSessObj = sessionOf(Date.now(), sym);
+  const visSessName = visSessObj ? `${visSessObj.key} (${visSessObj.wib} WIB)` : (visFundCtx ? visFundCtx.session : 'GLOBAL');
+  const rid = formatReasoningCard({
+    signal: sg, orderType: isLimit ? 'LIMIT' : 'MARKET', entry, sl,
+    tp1: tps[0], tp2: tps[1], tp3: tps[2], style,
+    sessName: visSessName, fundCtx: visFundCtx, summaryText: rawVisId, lang: 'id'
+  });
+  const ren = formatReasoningCard({
+    signal: sg, orderType: isLimit ? 'LIMIT' : 'MARKET', entry, sl,
+    tp1: tps[0], tp2: tps[1], tp3: tps[2], style,
+    sessName: visSessName, fundCtx: visFundCtx, summaryText: rawVisEn, lang: 'en'
+  });
 
   const conv = Math.max(45, Math.min(95, Math.round(Number(j.skor ?? j.conviction) || 68)));
   const lvl = conv >= 78 ? 'HIGH' : conv >= 65 ? 'MEDIUM' : 'LOW';
   const riskLbl = conv >= 78 ? 'LOW' : conv >= 65 ? 'MEDIUM' : 'HIGH';
   const prob = estimateProbability(conv);
-  const visionSteps = [
-    lang === 'en' ? 'Hello Boss, let us run the 7-Stage Playbook analysis on your chart.' : 'Hallo Boss, kita jalankan Playbook 7 Tahap dari screenshot chart kamu.',
+  const visMacroStepId = visFundCtx
+    ? `2. Update Fundamental & Makro: ${visFundCtx.promptText}`
+    : '2. Update Fundamental & Makro: Fokus penuh pada struktur chart (data makro netral).';
+  const visMacroStepEn = visFundCtx
+    ? `2. Fundamental & Macro Update: ${visFundCtx.promptTextEn || visFundCtx.promptText}`
+    : '2. Fundamental & Macro Update: Focusing on chart structure (neutral macro backdrop).';
+  const visionStepsId = [
+    `1. Sesi Berjalan (${visSessName} | Mode ${style}): Memeriksa kondisi sesi dan screenshot chart.`,
+    visMacroStepId,
     ...pbSteps,
     ...pi.map((t, idx) => `Chart ${idx + 1}: ${t}`),
     ...(Array.isArray(j.bukti) && j.bukti.length ? [`Bukti Visual: ${j.bukti.join(' | ')}`] : []),
-    `Kesimpulan (Skor ${conv}/100): ${sg} ${isLimit ? 'LIMIT' : 'MARKET'} @ ${entry} | SL ${sl} | TP1 ${tps[0]} (1:1) | TP2 ${tps[1]} (1:1.5) | TP3 ${tps[2]} (1:2).`,
+    `5. Hasil & Kesimpulan (Skor ${conv}/100): ${sg} ${isLimit ? 'LIMIT' : 'MARKET'} @ ${entry} | SL ${sl} | TP1 ${tps[0]} | TP2 ${tps[1]} | TP3 ${tps[2]}.`,
   ];
+  const visionStepsEn = [
+    `1. Active Session (${visSessName} | ${style} Mode): Checking session conditions and chart screenshots.`,
+    visMacroStepEn,
+    ...pe.map((t, idx) => `Chart ${idx + 1}: ${t}`),
+    ...(Array.isArray(j.bukti) && j.bukti.length ? [`Visual Evidence: ${j.bukti.join(' | ')}`] : []),
+    `5. Result & Conclusion (Score ${conv}/100): ${sg} ${isLimit ? 'LIMIT' : 'MARKET'} @ ${entry} | SL ${sl} | TP1 ${tps[0]} | TP2 ${tps[1]} | TP3 ${tps[2]}.`,
+  ];
+  const visionSteps = lang === 'en' ? visionStepsEn : visionStepsId;
 
   const out = norm3TP({
     signal: sg, dir, key: sym, mode: isLimit ? 'LIMIT' : 'MARKET',
@@ -9079,6 +9415,7 @@ async function handleVision(body, lang, res) {
     reason: lang === 'en' ? ren : rid, reasons: { id: rid, en: ren },
     card: { reason: lang === 'en' ? ren : rid, reasons: { id: rid, en: ren } },
     thinking_steps: visionSteps,
+    thinking_steps_i18n: { id: visionStepsId, en: visionStepsEn },
     reasonSource: 'VISION_AI', aiReasoning: true, visionModel: j._model || 'claude-opus-5.5',
     createdAt: Date.now(), lastTickAt: Date.now(), filledAt: isLimit ? null : Date.now(),
     expiresAt: Date.now() + (EXPMS[style] || 18e5), source: 'VISION_AI',
