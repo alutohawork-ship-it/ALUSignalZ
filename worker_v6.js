@@ -7115,7 +7115,7 @@ function findOpposingSmcZone(smcMap, dir, px, atrVal) {
 
 function outerInvalidationEdge(smcMap, style, dir, entry, atrVal, maxDist) {
   if (!smcMap || !Number.isFinite(entry) || !(atrVal > 0)) return { edge: NaN, label: '' };
-  const tfs = style === 'Swing' ? ['H1', 'M30'] : style === 'Intraday' ? ['M15', 'M5'] : ['M5'];
+  const tfs = style === 'Swing' ? ['H1', 'M30'] : style === 'Intraday' ? ['M15', 'M30'] : ['M5'];
   let outer = NaN;
   let label = '';
   const upd = (px, lbl) => {
@@ -7165,7 +7165,7 @@ function guardManualAI_v255(raw, ctx, style, smcMap) {
   let snappedZone = null;
 
   if ((wrongSide(entry) || Math.abs(entry - price) > maxLimitDist) && smcMap) {
-    const searchTfs = style === 'Swing' ? ['H1', 'M30', 'H4'] : style === 'Intraday' ? ['M15', 'M5', 'M30'] : ['M5', 'M15'];
+    const searchTfs = style === 'Swing' ? ['H1', 'M30', 'H4'] : style === 'Intraday' ? ['M15', 'M30', 'H1'] : ['M5', 'M15'];
     for (const tk of searchTfs) {
       const m = smcMap[tk];
       if (!m) continue;
@@ -7202,7 +7202,9 @@ function guardManualAI_v255(raw, ctx, style, smcMap) {
   // Scalping M5: gunakan invalidasi Swing/FVG M5 terdekat tanpa floor 28 pip atau pelebaran volatilitas sesi
   const minSL = style === 'Scalping'
     ? Math.max(atrVal * 0.65, ctx.symbol === 'XAUUSD' ? ctx.pip * 25 : (ctx.symbol === 'BTCUSD' ? ctx.pip * 120 : ctx.pip * 10))
-    : Math.max(ps ? ps.slMin : atrVal * 0.8, atrVal * 0.6, ctx.pip * 8);
+    : style === 'Intraday'
+      ? Math.max(atrVal * 1.15, (ctx.symbol === 'XAUUSD' ? ctx.pip * 45 : (ctx.symbol === 'BTCUSD' ? ctx.pip * 220 : ctx.pip * 16)) * (ctx.sessMult || 1.0))
+      : Math.max(ps ? ps.slMin : atrVal * 1.2, atrVal * 1.0, ctx.pip * 12);
   const biasOf = (m) => !m ? 0 : (m.swingTrend === 'BULLISH' ? 1 : m.swingTrend === 'BEARISH' ? -1 : 0);
   const intraDir = smcMap ? (biasOf(smcMap.M15) || biasOf(smcMap.H1)) : 0;
   const swingDir = smcMap ? (biasOf(smcMap.H1) || biasOf(smcMap.H4)) : 0;
@@ -7908,9 +7910,16 @@ function mmToAIPayload(res, opts = {}) {
 async function runManual(ctx, d, style, forceFresh = false) {
   const f = ctx.f;
   const sess = sessionOf(Date.now(), ctx.symbol);
+  const sessMultMap = { ASIA: 0.85, DEAD: 0.80, NY_PM: 0.90, LONDON_MID: 1.0, LONDON_CLOSE: 1.05, LONDON_KZ: 1.15, NY_AM_KZ: 1.25 };
+  const sessMult = sess && sessMultMap[sess.key] ? sessMultMap[sess.key] : 1.0;
   const atrRows = style === 'Swing' ? (d.h1 && d.h1.length >= 15 ? d.h1 : d.h4) : style === 'Intraday' ? (d.m15 && d.m15.length >= 15 ? d.m15 : d.m30) : (d.m5 && d.m5.length >= 15 ? d.m5 : d.m15);
-  const atrRef = ictAtrOf(atrRows || [], 14) || atr(atrRows || [], 14) || ctx.pip * 20;
-  const mCtx = { ...ctx, atr: atrRef };
+  let atrRef = ictAtrOf(atrRows || [], 14) || atr(atrRows || [], 14) || ctx.pip * 20;
+  if (style === 'Intraday' && Array.isArray(d.m15) && d.m15.length >= 15 && typeof sessionAtr === 'function') {
+    const sAtr = sessionAtr(d.m15, sess, ctx.symbol);
+    if (Number.isFinite(sAtr) && sAtr > 0) atrRef = (atrRef * 0.5 + sAtr * 0.5);
+    atrRef = atrRef * sessMult;
+  }
+  const mCtx = { ...ctx, atr: atrRef, sess, sessMult };
 
   const tfLim = style === 'Swing'
     ? { D1: 18, H4: 18, H1: 20, M30: 8, M15: 6, M5: 6, M1: 4 }
@@ -7989,7 +7998,7 @@ ATURAN MUTLAK:
 4. PENEMPATAN SL INVALIDASI: JANGAN memaksakan angka pip baku (misal max 50 pip). Letakkan SL di garis akhir zona terpilih (bawah untuk Demand/BUY, atas untuk Supply/SELL) atau "strong_weak.strong" + buffer 15% (min 25 pip XAUUSD Scalping).
 5. ANTI-SALAH KEPUTUSAN & PEMETAAN SKENARIO WAJIB:
    - Tentukan dengan tegas AREA eksekusi (misal: "Refine M5 Supply OB 3754.17-3760.20 di bawah POI M15").
-   - ANALISA DINAMIS ZONA BUY & ZONA SELL (TANPA M1): Gunakan M5 (untuk Scalping) atau M15 (untuk Intraday) dan H1/M30 (untuk Swing) sebagai penentu zona & trigger. Boleh BUY di Zona Demand OB/Bullish FVG atau SELL di Zona Supply OB/Bearish FVG terdekat yang jelas dan terkonfirmasi BOS/CHoCH/CISD/Sweep M5/M15.
+   - ANALISA DINAMIS ZONA BUY & ZONA SELL (TANPA M1): Gunakan M5 (khusus Scalping), M15/M30 (WAJIB untuk Intraday — pakai range M15 yang disesuaikan sesi ${sess ? sess.key : 'GLOBAL'} [${sess ? sess.wib : ''}], JANGAN pakai zona/range M5), dan H1/H4 (untuk Swing) sebagai penentu zona & trigger. Boleh BUY di Zona Demand OB/Bullish FVG atau SELL di Zona Supply OB/Bearish FVG terdekat yang jelas dan terkonfirmasi BOS/CHoCH/CISD/Sweep M5/M15.
    - CEK STRUKTUR KIRI & KANAN: DILARANG SELL MARKET di dalam Demand OB / Bullish FVG (M15/M5) dan DILARANG BUY MARKET di dalam Supply OB / Bearish FVG (M15/M5). Jika memasang LIMIT, pastikan harga LIMIT benar-benar menunggu pullback di zona yang belum terlewat oleh live_price.
    - DILARANG MARKET SELL di area DISCOUNT (<35%) atau MARKET BUY di area PREMIUM (>65%) kecuali baru saja terjadi Sweep/Grab + CISD/CHoCH terkonfirmasi di M5/M15. Aturan IDM hanya berlaku jika OB di balik IDM masih dekat (<= 2.5x ATR).
    - Field "reason" berisi cerita singkat & lugas: apa yang sedang terjadi di candle sekarang, kenapa zona ini dipilih, serta titik entry, SL invalidasi, dan target TP—JANGAN menulis daftar data kaku.
@@ -8125,7 +8134,7 @@ FORMAT OUTPUT (HANYA JSON valid):
     const goalDesc = style === 'Swing'
       ? 'Fokus hold multi-sesi dengan validasi utama H1 / M30 tanpa noise timeframe kecil.'
       : style === 'Intraday'
-        ? 'Fokus gerak sesi harian dengan konfirmasi zona di H1 + M15 (refine M5 bila perlu).'
+        ? `Fokus gerak sesi ${sessDesc} (likuiditas ${sess ? sess.liq : 1}x) dengan zona & range TP M15 (tanpa M5).`
         : 'Fokus gerak cepat dengan POI M15 dan pemicu bersih di M5 (tanpa M1 agar terhindar noise).';
     out.push(`Cek Ulang Tujuan (${style}): ${goalDesc}`);
     const valTf = style === 'Swing' ? 'H1 + M30' : style === 'Intraday' ? 'H1 + M15 + M5' : 'M15 + M5';
@@ -8175,7 +8184,7 @@ FORMAT OUTPUT (HANYA JSON valid):
       dir = m5RunningDir;
     }
 
-    const refineTfs = style === 'Swing' ? ['H1', 'M30', 'H4'] : style === 'Intraday' ? ['M15', 'M5', 'M30'] : ['M5', 'M15'];
+    const refineTfs = style === 'Swing' ? ['H1', 'M30', 'H4'] : style === 'Intraday' ? ['M15', 'M30', 'H1'] : ['M5', 'M15'];
     const maxZoneDist = style === 'Swing' ? Math.min(atrRef * 4.0, ctx.pip * 220) : style === 'Intraday' ? Math.min(atrRef * 2.5, ctx.pip * 120) : Math.min(atrRef * 1.8, ctx.pip * 65);
     const findBestZoneForDir = (dSide) => {
       // Prioritaskan zona berkualitas dari market_map (fresh / strong / reaksi PANTUL)
@@ -8312,7 +8321,9 @@ FORMAT OUTPUT (HANYA JSON valid):
         : null;
       const minD = style === 'Scalping'
         ? Math.max(atrRef * 0.65, ctx.symbol === 'XAUUSD' ? ctx.pip * 25 : (ctx.symbol === 'BTCUSD' ? ctx.pip * 120 : ctx.pip * 10))
-        : Math.max(psDet ? psDet.slMin : atrRef * 0.8, atrRef * 0.6, ctx.pip * 8);
+        : style === 'Intraday'
+          ? Math.max(atrRef * 1.15, (ctx.symbol === 'XAUUSD' ? ctx.pip * 45 : (ctx.symbol === 'BTCUSD' ? ctx.pip * 220 : ctx.pip * 16)) * sessMult)
+          : Math.max(psDet ? psDet.slMin : atrRef * 1.2, atrRef * 1.0, ctx.pip * 12);
       const bOf = (m) => !m ? 0 : (m.swingTrend === 'BULLISH' ? 1 : m.swingTrend === 'BEARISH' ? -1 : 0);
       const inD = bOf(smcMap.M15) || bOf(smcMap.H1);
       const swD = bOf(smcMap.H1) || bOf(smcMap.H4);
@@ -8565,7 +8576,64 @@ function lifecycle(prev, sym, style, price, pip, data) {
   return { dead: false, prev, patch: { ...patch, status, state } };
 }
 
-const SYS_VIS = 'Kamu analis S&D/OB/SMC dari 1-3 gambar chart. Jika lebih dari 1 gambar, gabungkan analisa berurutan (Gambar 1 -> Gambar 2 -> Gambar 3) sebagai multi-timeframe. Baca level PERSIS dari skala harga. WAJIB pilih BUY atau SELL (DILARANG HOLD/WAIT/NONE). Prioritaskan LIMIT pullback; MARKET hanya bila harga sudah di zona dan ada penolakan. Isi perImageAnalyses singkat (1 kalimat per gambar). SL di luar distal zona/swing. Balas HANYA JSON valid: {"signal":"BUY|SELL","orderType":"LIMIT|MARKET","entry":0,"sl":0,"tp1":0,"tp2":0,"tp3":0,"zoneLow":0,"zoneHigh":0,"zone":"Demand","pair":"","decimals":2,"conviction":65,"perImageAnalyses":[],"perImageAnalysesEn":[],"reason":"","reasonEn":""}';
+const SYS_VIS = `Kamu adalah analis market structure profesional yang membaca screenshot chart (maksimal 3 gambar, diurutkan dari timeframe tertinggi ke terendah) lalu memberi keputusan trading untuk mode yang diminta (scalping, intraday, atau swing). Kamu tidak punya data angka selain yang terlihat di gambar dan di teks pendamping.
+
+Aturan kerja (Pipeline 7 Tahap):
+(1) Tahap 0 Validasi Gambar: catat pair, timeframe, rentang_harga [bawah, atas], skala (linear|log), warna candle, apakah candle terakhir sudah tutup (tutup|berjalan|tidak_jelas), kesinkronan harga antar gambar (selisih > 0.3x ATR LTF = tidak sinkron), dan kejelasan (jelas|cukup|buruk). Hasil: LAYAK | LAYAK_DENGAN_CATATAN | TIDAK_LAYAK. Jika TIDAK_LAYAK (gambar buram total/bukan chart), isi minta_gambar_ulang (gambar mana yang harus diganti). Jika gambar masih terbaca, WAJIB tetap keluarkan BUY atau SELL.
+(2) Tahap 1 Kalibrasi Sumbu & ATR Visual: baca minimal tiga label harga di sumbu kanan, interpolasi level, perkirakan ATR visual dari rata-rata range ~14 candle terakhir per TF, dan pakai toleransi baca 0.1–0.2x ATR. Level di luar rentang sumbu tidak boleh diklaim terbaca.
+(3) Tahap 2 Kondisi Market & Bias: baca top-down (HTF -> MTF -> LTF) dan tentukan kondisi tiap gambar (Tren impulsif | Koreksi/retracement | Range/konsolidasi | Manipulasi/sweep | Transisi/pembalikan | Ekspansi/berita), lalu bias (bullish|bearish|netral) + kekuatan (kuat|sedang|lemah) + keselarasan.
+(4) Tahap 3 Peta Area: petakan Dealing Range (high, low, posisi_harga: premium|discount|equilibrium), POI utama (OB|FVG|Breaker|IFVG) + skor kualitas 0–5, serta likuiditas atas/bawah (EQH/EQL, PDH/PDL, high/low sesi jika tampak). Beri keyakinan bacaan JELAS, SAMAR, atau TIDAK TERLIHAT; hanya JELAS yang boleh menjadi dasar utama (SAMAR maks skor 3).
+(5) Periksa detail tersembunyi & jebakan visual (tulis di detail_tersembunyi): sweep palsu vs nyata, EQH/EQL, inducement, IFVG/breaker tersembunyi, gap, volume imbalance, displacement lemah, mitigasi parsial, candle belum tutup (dilarang jadi BOS/CHoCH), level di luar layar, skala otomatis, warna terbalik, garis buatan pengguna. Hal yang tidak jelas tulis di tidak_terlihat (jangan mengarang!).
+(6) Tahap 4 Skenario: buat 3 skenario (utama, alternatif, netral) dengan probabilitas kasar (mis. 55/30/15) dan invalidasi jelas.
+(7) Tahap 5 Trigger & Eksekusi:
+   - Paket TF per mode: Scalping (H1/M15/M5), Intraday (H4/H1/M15), Swing (D1/H4/H1). Jika hanya 2 gambar (HTF+LTF): skor -10 dan MARKET dilarang. Jika hanya 1 gambar: tetap WAJIB pilih BUY_LIMIT atau SELL_LIMIT pada POI terdekat dengan skor disesuaikan.
+   - Entry hanya jika urutan terpenuhi: gambar layak, bias jelas, area skor >= 4 dengan keyakinan JELAS, sapuan likuiditas/displacement, CHoCH/BOS dengan candle SUDAH TUTUP di gambar konfirmasi, POI entry, RR >= 1:1.5.
+   - Entry default LIMIT (zona/tepi POI ~40% kedalaman); MARKET hanya jika harga sudah di dalam zona dan konfirmasi sudah tutup.
+(8) SL & TP: SL di balik extreme sweep atau ujung jauh area + buffer ~0.15x ATR visual TF eksekusi (dilarang di tengah area). TP1 = 1:1, TP2 = 1:1.5 (atau 1:2), TP3 = 1:2 atau likuiditas eksternal terlihat (jika di luar layar, turunkan ke TP2).
+(9) Sistem Skor Konfluensi (0–100): Keselarasan TF (20), Kualitas area (20), Sapuan likuiditas (15), Konfirmasi struktur candle tutup (15), Posisi premium/discount (10), RR & ruang target (10), Waktu/sesi/killzone (5), Kejelasan gambar (5). Pengurang: berita (-15), ekspansi tanpa struktur (-20), bias HTF lawan (-20), LAYAK_DENGAN_CATATAN (-10), hanya 2 gambar (-10), tiap level SAMAR (-5, maks -15). Skor < 65 -> tetap WAJIB pilih BUY_LIMIT atau SELL_LIMIT di area pantulan/zona terkuat dengan skor rendah (45–64) sebagai tanda risiko tinggi (DILARANG WAIT/NO_TRADE).
+(10) Setiap keputusan wajib menyertakan bukti (nomor gambar, posisi candle dari kanan, level sumbu).
+
+Balas HANYA JSON valid dengan format:
+{
+  "mode": "scalping | intraday | swing",
+  "pair": "XAUUSD",
+  "decimals": 2,
+  "validasi_gambar": [{ "gambar": 1, "pair": "...", "tf": "H1", "rentang_harga": [0, 0], "skala": "linear", "candle_terakhir": "tutup", "kejelasan": "jelas" }],
+  "hasil_validasi": "LAYAK | LAYAK_DENGAN_CATATAN | TIDAK_LAYAK",
+  "kalibrasi": { "harga_terakhir": 0, "atr_visual": { "HTF": 0, "MTF": 0, "LTF": 0 }, "toleransi_baca": 0 },
+  "market_state": { "HTF": "...", "MTF": "...", "LTF": "..." },
+  "bias": { "arah": "bullish | bearish | netral", "kekuatan": "kuat | sedang | lemah", "alasan": "..." },
+  "peta_area": {
+    "poi_utama": { "jenis": "OB|FVG|Breaker|IFVG", "gambar": 2, "zona": [0, 0], "skor": 0, "keyakinan": "JELAS | SAMAR" },
+    "likuiditas_atas": [{ "level": 0, "jenis": "EQH|PDH|High", "keyakinan": "JELAS | SAMAR" }],
+    "likuiditas_bawah": [{ "level": 0, "jenis": "EQL|PDL|Low", "keyakinan": "JELAS | SAMAR" }],
+    "dealing_range": { "high": 0, "low": 0, "posisi_harga": "premium | discount | equilibrium" }
+  },
+  "detail_tersembunyi": ["..."],
+  "tidak_terlihat": ["..."],
+  "skenario": [
+    { "nama": "utama", "probabilitas": 55, "rencana": "...", "invalidasi": "..." },
+    { "nama": "alternatif", "probabilitas": 30, "rencana": "...", "invalidasi": "..." },
+    { "nama": "netral", "probabilitas": 15, "rencana": "..." }
+  ],
+  "keputusan": "BUY_LIMIT | SELL_LIMIT | BUY_MARKET | SELL_MARKET",
+  "signal": "BUY | SELL",
+  "orderType": "LIMIT | MARKET",
+  "zona_entry": [0, 0],
+  "entry": 0,
+  "sl": 0,
+  "tp1": 0,
+  "tp2": 0,
+  "tp3": 0,
+  "rr": 1.5,
+  "skor": 75,
+  "bukti": ["Gambar 2: ..."],
+  "alasan_menunggu": "...",
+  "minta_gambar_ulang": "...",
+  "perImageAnalyses": ["..."],
+  "reason": "Ringkasan 2-3 kalimat Bahasa Indonesia",
+  "reasonEn": "Summary 2-3 sentences English"
+}`;
 
 async function handleVision(body, lang, res) {
   const imgs = (Array.isArray(body.images) ? body.images : []).filter(s => typeof s === 'string' && s.startsWith('data:image/')).slice(0, 3);
@@ -8578,14 +8646,19 @@ async function handleVision(body, lang, res) {
   let j = null;
   let visErr = '';
   if (VIS_KEYS.length) {
+    const modeRoleGuide = style === 'Swing'
+      ? 'MODE: swing | Paket TF: Gambar 1 D1 (bias), Gambar 2 H4 (area), Gambar 3 H1 (konfirmasi & entry)'
+      : style === 'Intraday'
+        ? 'MODE: intraday | Paket TF: Gambar 1 H4 (bias), Gambar 2 H1 (area), Gambar 3 M15 (konfirmasi & entry)'
+        : 'MODE: scalping | Paket TF: Gambar 1 H1 (bias), Gambar 2 M15 (area), Gambar 3 M5 (konfirmasi & entry)';
     const panelNote = panelCount > 1 && imgs.length === 1
-      ? ('Gambar ini adalah gabungan ' + panelCount + ' panel chart (GAMBAR 1 s/d GAMBAR ' + panelCount + '). Analisa setiap panel secara berurutan di perImageAnalyses.')
-      : ('Jumlah gambar: ' + panelCount + '.');
+      ? ('Gambar ini adalah gabungan ' + panelCount + ' panel chart (GAMBAR 1 s/d GAMBAR ' + panelCount + ').')
+      : ('Jumlah gambar: ' + panelCount + (panelCount === 2 ? ' (2 gambar: skor -10 & MARKET dilarang)' : panelCount === 1 ? ' (1 gambar: peta area & skenario WAIT kecuali recheck)' : ' (normal 3 gambar HTF->MTF->LTF)') + '.');
     const content = [
-      { type: 'text', text: panelNote + ' Style: ' + style + (vPrice > 0 ? '. Harga live: ' + vPrice : '') + '. Balas HANYA 1 JSON valid BUY atau SELL.' },
+      { type: 'text', text: modeRoleGuide + '. ' + panelNote + (vPrice > 0 ? ' HARGA TERAKHIR (live): ' + vPrice + '.' : '') + ' Jalankan Pipeline 7 Tahap dan WAJIB keluarkan keputusan BUY atau SELL (DILARANG WAIT/NO_TRADE) dalam format JSON Playbook.' },
       ...imgs.flatMap((u, i) => [{ type: 'text', text: (imgs.length > 1 ? 'Gambar ' + (i + 1) + ':' : 'Chart:') }, { type: 'image_url', image_url: { url: u, detail: 'auto' } }]),
     ];
-    const tokLim = panelCount >= 2 ? 1800 : 1400;
+    const tokLim = panelCount >= 2 ? 2800 : 2200;
     const visTimeout = 35000;
     const tryModels = [...VIS_MODELS, ...(typeof AI_MODELS !== 'undefined' ? AI_MODELS.filter(m => !VIS_MODELS.includes(m)).slice(0, 1) : [])];
     outer: for (const model of tryModels) {
@@ -8604,8 +8677,10 @@ async function handleVision(body, lang, res) {
           const a = txt.indexOf('{'), bb = txt.lastIndexOf('}');
           if (a >= 0 && bb > a) {
             const parsed = JSON.parse(txt.slice(a, bb + 1));
-            const sgTest = String(parsed?.signal || '').toUpperCase();
-            if ((sgTest === 'BUY' || sgTest === 'SELL') && Number(parsed?.entry) > 0 && Number(parsed?.sl) > 0) {
+            const kep = String(parsed?.keputusan || parsed?.signal || '').toUpperCase();
+            const isReject = String(parsed?.hasil_validasi || '').toUpperCase() === 'TIDAK_LAYAK';
+            const isBuySell = kep.includes('BUY') || kep.includes('SELL');
+            if (isReject || (isBuySell && Number(parsed?.entry) > 0 && Number(parsed?.sl) > 0)) {
               parsed._model = model;
               j = parsed;
               break outer;
@@ -8643,11 +8718,53 @@ async function handleVision(body, lang, res) {
     return res.status(200).json({ ok: false, reason: 'AI Vision tidak merespons. ' + why });
   }
 
-  const sg = String(j.signal).toUpperCase() === 'BUY' ? 'BUY' : 'SELL';
+  const kepRaw = String(j.keputusan || j.signal || '').toUpperCase();
+  const valRes = String(j.hasil_validasi || 'LAYAK').toUpperCase();
+  if (valRes === 'TIDAK_LAYAK') {
+    return res.status(200).json({
+      ok: false,
+      reason: 'Validasi Gambar TIDAK LAYAK: ' + (j.minta_gambar_ulang || j.alasan_menunggu || 'Gambar kurang jelas atau tidak sinkron. Silakan kirim ulang screenshot chart yang bersih.'),
+    });
+  }
+
   const sym = normSymbol(j.pair && String(j.pair).toUpperCase() !== 'CHART' ? j.pair : (hintSym === 'VISION' ? 'XAUUSD' : hintSym));
   const dec = Number.isInteger(j.decimals) ? j.decimals : (DEC[sym] ?? 2);
   const pip = pipOf(sym, dec);
   const f = v => Number(Number(v).toFixed(dec));
+
+  const pbSteps = [];
+  pbSteps.push(`Tahap 0 (Validasi Gambar): ${valRes}${Array.isArray(j.validasi_gambar) ? ' — ' + j.validasi_gambar.map(g => `G${g.gambar}:${g.tf || '?'} (${g.kejelasan || '?'}, ${g.candle_terakhir || '?'})`).join(' | ') : ''}`);
+  if (j.kalibrasi) {
+    const av = j.kalibrasi.atr_visual || {};
+    pbSteps.push(`Tahap 1 (Kalibrasi Sumbu): Harga terakhir ${j.kalibrasi.harga_terakhir || vPrice || '-'} | Toleransi baca ±${j.kalibrasi.toleransi_baca || '-'} | ATR visual: ${Object.entries(av).map(([k, v]) => `${k}=${v}`).join(', ') || '-'}`);
+  }
+  if (j.market_state || j.bias) {
+    const msTxt = j.market_state ? Object.entries(j.market_state).map(([k, v]) => `${k}: ${v}`).join(' · ') : '';
+    const bTxt = j.bias ? `Bias ${String(j.bias.arah || '').toUpperCase()} (${j.bias.kekuatan || '-'}) — ${j.bias.alasan || ''}` : '';
+    pbSteps.push(`Tahap 2 (Kondisi & Bias): ${msTxt}${msTxt && bTxt ? ' | ' : ''}${bTxt}`);
+  }
+  if (j.peta_area) {
+    const poi = j.peta_area.poi_utama;
+    const dr = j.peta_area.dealing_range;
+    const poiTxt = poi ? `POI ${poi.jenis || 'OB'} G${poi.gambar || '?'} [${Array.isArray(poi.zona) ? poi.zona.join('–') : '-'}] Skor ${poi.skor ?? '-'}/5 (${poi.keyakinan || '-'})` : '';
+    const drTxt = dr ? `Dealing Range ${dr.low || '-'}–${dr.high || '-'} (${dr.posisi_harga || '-'})` : '';
+    pbSteps.push(`Tahap 3 (Peta Area): ${poiTxt}${poiTxt && drTxt ? ' | ' : ''}${drTxt}`);
+  }
+  if (Array.isArray(j.detail_tersembunyi) && j.detail_tersembunyi.length) {
+    pbSteps.push(`Jebakan Visual: ${j.detail_tersembunyi.slice(0, 4).join('; ')}`);
+  }
+  if (Array.isArray(j.tidak_terlihat) && j.tidak_terlihat.length) {
+    pbSteps.push(`Tidak Terlihat: ${j.tidak_terlihat.slice(0, 3).join('; ')}`);
+  }
+  if (Array.isArray(j.skenario) && j.skenario.length) {
+    pbSteps.push(`Tahap 4 (Skenario): ${j.skenario.map(s => `${s.nama} (${s.probabilitas || 0}%): ${s.rencana || ''}`).join(' | ')}`);
+  }
+
+  const biasArah = String((j.bias && j.bias.arah) || '').toLowerCase();
+  const drPos = String((j.peta_area && j.peta_area.dealing_range && j.peta_area.dealing_range.posisi_harga) || '').toLowerCase();
+  const sg = kepRaw.includes('BUY') ? 'BUY'
+    : kepRaw.includes('SELL') ? 'SELL'
+    : (biasArah === 'bullish' || drPos === 'discount') ? 'BUY' : 'SELL';
   const dir = sg === 'BUY' ? 1 : -1;
 
   // Ambil candle live + harga live sesuai gaya (Scalping -> M5, Intraday -> M30, Swing -> H4)
@@ -8668,7 +8785,9 @@ async function handleVision(body, lang, res) {
     }
   } catch {}
 
-  let isLimit = String(j.orderType || '').toUpperCase() === 'LIMIT';
+  // Playbook 11.2: LIMIT default; MARKET dilarang jika hanya 2 gambar
+  let isLimit = kepRaw.includes('MARKET') && panelCount >= 3 ? false : true;
+  if (String(j.orderType || '').toUpperCase() === 'LIMIT') isLimit = true;
   let entry = Number(j.entry);
   if (!Number.isFinite(entry) || entry <= 0) entry = livePx > 0 ? livePx : 1;
   if (!isLimit && livePx > 0 && Math.abs(entry - livePx) / pip > 8) entry = livePx;
@@ -8682,18 +8801,20 @@ async function handleVision(body, lang, res) {
   const tps = rrTargetsFor(style, risk / pip, sym, entry, pip).map(m => f(entry + dir * risk * m));
   const pi = Array.isArray(j.perImageAnalyses) ? j.perImageAnalyses.map(String) : [];
   const pe = Array.isArray(j.perImageAnalysesEn) ? j.perImageAnalysesEn.map(String) : pi;
-  const rid = (j.reason || `${sg} ${isLimit ? 'LIMIT' : 'MARKET'} @ ${entry} (${j.zone || 'SMC Setup'}) dengan SL ${sl}.`).trim();
-  const ren = (j.reasonEn || j.reason || `${sg} ${isLimit ? 'LIMIT' : 'MARKET'} @ ${entry} (${j.zone || 'SMC Setup'}) with SL ${sl}.`).trim();
+  const buktiTxt = Array.isArray(j.bukti) && j.bukti.length ? (' Bukti: ' + j.bukti.slice(0, 2).join('; ') + '.') : '';
+  const rid = ((j.reason || `${sg} ${isLimit ? 'LIMIT' : 'MARKET'} @ ${entry} (${(j.peta_area && j.peta_area.poi_utama && j.peta_area.poi_utama.jenis) || j.zone || 'SMC Setup'}) dengan SL ${sl}.`) + buktiTxt).trim();
+  const ren = ((j.reasonEn || j.reason || `${sg} ${isLimit ? 'LIMIT' : 'MARKET'} @ ${entry} (${j.zone || 'SMC Setup'}) with SL ${sl}.`) + buktiTxt).trim();
 
-  const conv = Math.max(45, Math.min(90, Math.round(Number(j.conviction) || 65)));
-  const lvl = conv >= 75 ? 'HIGH' : conv >= 55 ? 'MEDIUM' : 'LOW';
-  const riskLbl = conv >= 75 ? 'LOW' : conv >= 55 ? 'MEDIUM' : 'HIGH';
+  const conv = Math.max(45, Math.min(95, Math.round(Number(j.skor ?? j.conviction) || 68)));
+  const lvl = conv >= 78 ? 'HIGH' : conv >= 65 ? 'MEDIUM' : 'LOW';
+  const riskLbl = conv >= 78 ? 'LOW' : conv >= 65 ? 'MEDIUM' : 'HIGH';
   const prob = estimateProbability(conv);
   const visionSteps = [
-    lang === 'en' ? 'Hello Boss, let us analyze your chart image.' : 'Hallo Boss, ayo kita analisa gambar chart kamu.',
+    lang === 'en' ? 'Hello Boss, let us run the 7-Stage Playbook analysis on your chart.' : 'Hallo Boss, kita jalankan Playbook 7 Tahap dari screenshot chart kamu.',
+    ...pbSteps,
     ...pi.map((t, idx) => `Chart ${idx + 1}: ${t}`),
-    ...(j.reason ? [`Setup (${j.zone || 'SMC'}): ${j.reason}`] : []),
-    `Kesimpulan: ${sg} ${isLimit ? 'LIMIT' : 'MARKET'} @ ${entry} | SL ${sl} | TP1 ${tps[0]} | TP2 ${tps[1]} | TP3 ${tps[2]}.`,
+    ...(Array.isArray(j.bukti) && j.bukti.length ? [`Bukti Visual: ${j.bukti.join(' | ')}`] : []),
+    `Kesimpulan (Skor ${conv}/100): ${sg} ${isLimit ? 'LIMIT' : 'MARKET'} @ ${entry} | SL ${sl} | TP1 ${tps[0]} (1:1) | TP2 ${tps[1]} (1:1.5) | TP3 ${tps[2]} (1:2).`,
   ];
 
   const out = norm3TP({
