@@ -6154,88 +6154,32 @@ window.addEventListener('load', async () => {
       };
     }
 
-    const isLimit = (sig.orderType === 'LIMIT' || sig.mode === 'LIMIT');
-    const driftTowardSL = dir === 1 ? (oldEntry - liveNow) : (liveNow - oldEntry);
-    const driftTowardTP = -driftTowardSL;
+    // WAJIB LIMIT ORDER SAJA: jangan pernah ubah ke MARKET/NOW agar tidak kena harga telat/kejar harga
+    sig.orderType = 'LIMIT'; sig.mode = 'LIMIT'; sig.fill = 'LIMIT'; sig.status = 'PENDING'; sig.state = 'LIMIT_PLACED';
+    const pipUnit = (MARKETS[sym] && MARKETS[sym].pip) ? MARKETS[sym].pip : 0.1;
+    const pullbackGap = Math.max(pipUnit * 5, risk * 0.25);
+    const wrongSideEntry = dir === 1 ? (oldEntry >= liveNow) : (oldEntry <= liveNow);
+    const passedSl = dir === 1 ? (liveNow <= oldSl) : (liveNow >= oldSl);
     let revised = false;
     let checkStep = '';
 
-    if (!isLimit) {
-      // MARKET: cek apakah harga live sudah masuk tengah range Entry-SL, tembus SL, atau lari jauh ke TP
-      if (driftTowardSL >= risk) {
-        const newEntry = fmt(liveNow);
-        const newSl = fmt(newEntry - dir * risk);
-        const newTp1 = fmt(newEntry + dir * risk * 1.2);
-        const newTp2 = fmt(newEntry + dir * risk * 2.0);
-        const newTp3 = fmt(newEntry + dir * risk * 3.0);
-        sig.entry = newEntry; sig.sl = newSl; sig.tp1 = newTp1; sig.tp2 = newTp2; sig.tp3 = newTp3;
-        revised = true;
-        checkStep = isEn
-          ? `Live Price Check (${fmtS(liveNow)}): Price passed initial SL (${fmtS(oldSl)}) during analysis. Revised to running price: ${sig.signal} MARKET @ ${fmtS(newEntry)} | SL ${fmtS(newSl)} | TP1 ${fmtS(newTp1)}.`
-          : `Validasi Harga Live (${fmtS(liveNow)}): Harga sudah melewati SL awal (${fmtS(oldSl)}) saat analisa berjalan. Revisi sesuai harga running: ${sig.signal} MARKET @ ${fmtS(newEntry)} | SL ${fmtS(newSl)} | TP1 ${fmtS(newTp1)}.`;
-      } else if (driftTowardSL >= risk * 0.25) {
-        const remRisk = Math.abs(liveNow - oldSl);
-        const newEntry = fmt(liveNow);
-        const newSl = remRisk >= risk * 0.65 ? fmt(oldSl) : fmt(newEntry - dir * risk);
-        const actualRisk = Math.abs(newEntry - newSl);
-        const newTp1 = fmt(newEntry + dir * actualRisk * 1.2);
-        const newTp2 = fmt(newEntry + dir * actualRisk * 2.0);
-        const newTp3 = fmt(newEntry + dir * actualRisk * 3.0);
-        sig.entry = newEntry; sig.sl = newSl; sig.tp1 = newTp1; sig.tp2 = newTp2; sig.tp3 = newTp3;
-        revised = true;
-        checkStep = isEn
-          ? `Live Price Check (${fmtS(liveNow)}): Running price is already mid-range between Entry–SL (${fmtS(oldEntry)}–${fmtS(oldSl)}). Auto-revised → ${sig.signal} MARKET @ ${fmtS(newEntry)} | SL ${fmtS(newSl)} | TP1 ${fmtS(newTp1)} to preserve healthy R:R.`
-          : `Validasi Harga Live (${fmtS(liveNow)}): Harga running sudah berada di tengah range Entry–SL (${fmtS(oldEntry)}–${fmtS(oldSl)}). Revisi otomatis → ${sig.signal} MARKET @ ${fmtS(newEntry)} | SL ${fmtS(newSl)} | TP1 ${fmtS(newTp1)} agar R:R tetap sehat.`;
-      } else if (driftTowardTP >= risk * 0.5) {
-        // Harga sudah lari jauh searah TP -> ubah ke LIMIT pullback di entry awal agar tidak kejar harga
-        sig.orderType = 'LIMIT'; sig.mode = 'LIMIT'; sig.fill = 'LIMIT'; sig.status = 'PENDING'; sig.state = 'LIMIT_PLACED';
-        revised = true;
-        checkStep = isEn
-          ? `Live Price Check (${fmtS(liveNow)}): Price already moved ${((driftTowardTP / risk) * 100).toFixed(0)}% toward TP. Revised to ${sig.signal} LIMIT @ ${fmtS(oldEntry)} | SL ${fmtS(oldSl)} to avoid chasing.`
-          : `Validasi Harga Live (${fmtS(liveNow)}): Harga sudah bergerak ${((driftTowardTP / risk) * 100).toFixed(0)}% menuju TP. Revisi ke ${sig.signal} LIMIT @ ${fmtS(oldEntry)} | SL ${fmtS(oldSl)} agar tidak mengejar harga.`;
-      } else {
-        if (Math.abs(liveNow - oldEntry) > 0) {
-          sig.entry = fmt(liveNow);
-        }
-        checkStep = isEn
-          ? `Live Price Check (${fmtS(liveNow)}): Price is still in ideal entry zone — ${sig.signal} MARKET setup is valid.`
-          : `Validasi Harga Live (${fmtS(liveNow)}): Harga masih di area entry ideal — setup ${sig.signal} MARKET layak diambil.`;
-      }
+    if (wrongSideEntry || passedSl) {
+      const newEntry = fmt(liveNow - dir * pullbackGap);
+      const remRisk = Math.abs(newEntry - oldSl);
+      const newSl = (!passedSl && remRisk >= risk * 0.6) ? fmt(oldSl) : fmt(newEntry - dir * risk);
+      const actualRisk = Math.abs(newEntry - newSl);
+      const newTp1 = fmt(newEntry + dir * actualRisk * 1.0);
+      const newTp2 = fmt(newEntry + dir * actualRisk * 1.5);
+      const newTp3 = fmt(newEntry + dir * actualRisk * 2.0);
+      sig.entry = newEntry; sig.sl = newSl; sig.tp1 = newTp1; sig.tp2 = newTp2; sig.tp3 = newTp3;
+      revised = true;
+      checkStep = isEn
+        ? `Live Price Check (${fmtS(liveNow)}): Adjusted to clean pullback ${sig.signal} LIMIT @ ${fmtS(newEntry)} | SL ${fmtS(newSl)} | TP1 ${fmtS(newTp1)}.`
+        : `Validasi Harga Live (${fmtS(liveNow)}): Disesuaikan ke pullback ${sig.signal} LIMIT @ ${fmtS(newEntry)} | SL ${fmtS(newSl)} | TP1 ${fmtS(newTp1)}.`;
     } else {
-      // LIMIT: cek apakah harga live sudah menyentuh area LIMIT atau tembus SL
-      const touchedEntry = dir === 1 ? (liveNow <= oldEntry && liveNow > oldSl) : (liveNow >= oldEntry && liveNow < oldSl);
-      const passedSl = dir === 1 ? (liveNow <= oldSl) : (liveNow >= oldSl);
-      if (passedSl) {
-        const newEntry = fmt(liveNow);
-        const newSl = fmt(newEntry - dir * risk);
-        const newTp1 = fmt(newEntry + dir * risk * 1.2);
-        const newTp2 = fmt(newEntry + dir * risk * 2.0);
-        const newTp3 = fmt(newEntry + dir * risk * 3.0);
-        sig.orderType = 'MARKET'; sig.mode = 'MARKET'; sig.fill = 'NOW'; sig.status = 'RUNNING'; sig.state = 'CONFIRMED';
-        sig.entry = newEntry; sig.sl = newSl; sig.tp1 = newTp1; sig.tp2 = newTp2; sig.tp3 = newTp3;
-        revised = true;
-        checkStep = isEn
-          ? `Live Price Check (${fmtS(liveNow)}): Price already crossed LIMIT & SL (${fmtS(oldSl)}). Re-anchored to ${sig.signal} MARKET @ ${fmtS(newEntry)} | SL ${fmtS(newSl)} | TP1 ${fmtS(newTp1)}.`
-          : `Validasi Harga Live (${fmtS(liveNow)}): Harga sudah melewati area LIMIT & SL (${fmtS(oldSl)}). Revisi mengikuti harga running: ${sig.signal} MARKET @ ${fmtS(newEntry)} | SL ${fmtS(newSl)} | TP1 ${fmtS(newTp1)}.`;
-      } else if (touchedEntry) {
-        const remRisk = Math.abs(liveNow - oldSl);
-        const newEntry = fmt(liveNow);
-        const newSl = remRisk >= risk * 0.6 ? fmt(oldSl) : fmt(newEntry - dir * risk);
-        const actualRisk = Math.abs(newEntry - newSl);
-        const newTp1 = fmt(newEntry + dir * actualRisk * 1.2);
-        const newTp2 = fmt(newEntry + dir * actualRisk * 2.0);
-        const newTp3 = fmt(newEntry + dir * actualRisk * 3.0);
-        sig.orderType = 'MARKET'; sig.mode = 'MARKET'; sig.fill = 'NOW'; sig.status = 'RUNNING'; sig.state = 'CONFIRMED';
-        sig.entry = newEntry; sig.sl = newSl; sig.tp1 = newTp1; sig.tp2 = newTp2; sig.tp3 = newTp3;
-        revised = true;
-        checkStep = isEn
-          ? `Live Price Check (${fmtS(liveNow)}): Price already entered LIMIT zone (${fmtS(oldEntry)}). Revised to ${sig.signal} MARKET @ ${fmtS(newEntry)} | SL ${fmtS(newSl)} | TP1 ${fmtS(newTp1)}.`
-          : `Validasi Harga Live (${fmtS(liveNow)}): Harga sudah masuk area LIMIT (${fmtS(oldEntry)}). Revisi menjadi ${sig.signal} MARKET @ ${fmtS(newEntry)} | SL ${fmtS(newSl)} | TP1 ${fmtS(newTp1)}.`;
-      } else {
-        checkStep = isEn
-          ? `Live Price Check (${fmtS(liveNow)}): Price has not reached LIMIT (${fmtS(oldEntry)}) — LIMIT setup remains valid.`
-          : `Validasi Harga Live (${fmtS(liveNow)}): Harga belum menyentuh area LIMIT (${fmtS(oldEntry)}) — setup LIMIT tetap valid.`;
-      }
+      checkStep = isEn
+        ? `Live Price Check (${fmtS(liveNow)}): ${sig.signal} LIMIT @ ${fmtS(oldEntry)} is valid below/above live price.`
+        : `Validasi Harga Live (${fmtS(liveNow)}): Setup ${sig.signal} LIMIT @ ${fmtS(oldEntry)} sudah valid di sisi pullback.`;
     }
 
     if (revised) {
