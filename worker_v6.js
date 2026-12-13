@@ -9198,13 +9198,16 @@ async function handleVision(body, lang, res) {
     const panelNote = panelCount > 1 && imgs.length === 1
       ? ('Gambar ini adalah gabungan ' + panelCount + ' panel chart (GAMBAR 1 s/d GAMBAR ' + panelCount + ').')
       : ('Jumlah gambar: ' + panelCount + (panelCount === 2 ? ' (2 gambar: skor -10 & MARKET dilarang)' : panelCount === 1 ? ' (1 gambar: peta area & skenario WAIT kecuali recheck)' : ' (normal 3 gambar HTF->MTF->LTF)') + '.');
-    visFundCtx = await getWorkerFundamentalContext({ symbol: hintSym, style }).catch(() => null);
+    visFundCtx = await Promise.race([
+      getWorkerFundamentalContext({ symbol: hintSym, style }).catch(() => null),
+      new Promise(r => setTimeout(() => r(null), 1500)),
+    ]);
     const content = [
-      { type: 'text', text: modeRoleGuide + '. ' + panelNote + (vPrice > 0 ? ' HARGA TERAKHIR (live): ' + vPrice + '.' : '') + (visFundCtx ? ' ' + visFundCtx.promptText : '') + ' Jalankan Pipeline 7 Tahap dan WAJIB keluarkan keputusan BUY atau SELL (DILARANG WAIT/NO_TRADE) dalam format JSON Playbook.' },
+      { type: 'text', text: modeRoleGuide + '. ' + panelNote + (vPrice > 0 ? ' HARGA TERAKHIR (live): ' + vPrice + '.' : '') + (visFundCtx ? ' ' + visFundCtx.promptText : '') + ' Jalankan Pipeline 7 Tahap secara ringkas & cepat, WAJIB keluarkan keputusan BUY atau SELL (DILARANG WAIT/NO_TRADE) dalam format JSON Playbook.' },
       ...imgs.flatMap((u, i) => [{ type: 'text', text: (imgs.length > 1 ? 'Gambar ' + (i + 1) + ':' : 'Chart:') }, { type: 'image_url', image_url: { url: u, detail: 'auto' } }]),
     ];
-    const tokLim = panelCount >= 2 ? 1800 : 1500;
-    const visTimeout = 60000;
+    const tokLim = panelCount >= 2 ? 1300 : 1100;
+    const visTimeout = 25000;
     const tryModels = [...VIS_MODELS, ...(typeof AI_MODELS !== 'undefined' ? AI_MODELS.filter(m => !VIS_MODELS.includes(m)).slice(0, 2) : [])];
     const SYS_VIS_FAST = `Kamu analis market structure chart (1-3 gambar HTF->LTF). Jalankan 7 tahap Playbook secara ringkas, WAJIB keluarkan BUY atau SELL (LIMIT default; 2 gambar dilarang MARKET; DILARANG WAIT/NO_TRADE) dengan SL balik sweep/zona + 0.15x ATR, TP1 1:1, TP2 1:1.5, TP3 1:2. Balas HANYA JSON valid: {"mode":"intraday","pair":"XAUUSD","decimals":2,"hasil_validasi":"LAYAK","bias":{"arah":"bullish|bearish","kekuatan":"kuat|sedang","alasan":"..."},"peta_area":{"poi_utama":{"jenis":"OB|FVG","gambar":1,"zona":[0,0],"skor":4,"keyakinan":"JELAS"},"dealing_range":{"high":0,"low":0,"posisi_harga":"discount|premium"}},"keputusan":"BUY_LIMIT|SELL_LIMIT","signal":"BUY|SELL","orderType":"LIMIT|MARKET","entry":0,"sl":0,"tp1":0,"tp2":0,"tp3":0,"skor":70,"bukti":["Gambar 1: ..."],"perImageAnalyses":["..."],"reason":"Ringkasan singkat ID","reasonEn":"Short summary EN"}`;
     const runVisReq = async (sysPrompt, model, key, maxTok, timeoutMs) => {
@@ -9242,7 +9245,7 @@ async function handleVision(body, lang, res) {
           // Retry cepat dengan prompt ringkas jika model lambat/abort
           if (/abort|timeout/i.test(visErr)) {
             try {
-              const rFast = await runVisReq(SYS_VIS_FAST, model, key, 950, 35000);
+              const rFast = await runVisReq(SYS_VIS_FAST, model, key, 850, 20000);
               const prFast = parseVisResp(rFast, model);
               if (prFast.ok) { j = prFast.parsed; break outer; }
               visErr = prFast.err;
@@ -10177,8 +10180,7 @@ let __traderChatMem = [];
 
 async function readTraderChat() {
   try {
-    const res = await __xKv(['GET', TRADER_CHAT_KEY]);
-    const raw = res && res.result;
+    const raw = await __xKv(['GET', TRADER_CHAT_KEY]);
     if (raw) {
       const arr = typeof raw === 'string' ? JSON.parse(raw) : raw;
       if (Array.isArray(arr)) { __traderChatMem = arr; return arr; }
@@ -10194,7 +10196,7 @@ async function writeTraderChat(arr) {
     clean = clean.slice(1);
   }
   __traderChatMem = clean;
-  try { await __xKv(['SET', TRADER_CHAT_KEY, JSON.stringify(clean), 'EX', '1209600']); } catch {}
+  try { await __xKv(['SET', TRADER_CHAT_KEY, JSON.stringify(clean), 'EX', 1209600]); } catch {}
 }
 
 function fmtWibShort(ts) {
