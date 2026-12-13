@@ -9206,8 +9206,8 @@ async function handleVision(body, lang, res) {
       { type: 'text', text: modeRoleGuide + '. ' + panelNote + (vPrice > 0 ? ' HARGA TERAKHIR (live): ' + vPrice + '.' : '') + (visFundCtx ? ' ' + visFundCtx.promptText : '') + ' Jalankan Pipeline 7 Tahap secara ringkas & cepat, WAJIB keluarkan keputusan BUY atau SELL (DILARANG WAIT/NO_TRADE) dalam format JSON Playbook.' },
       ...imgs.flatMap((u, i) => [{ type: 'text', text: (imgs.length > 1 ? 'Gambar ' + (i + 1) + ':' : 'Chart:') }, { type: 'image_url', image_url: { url: u, detail: 'auto' } }]),
     ];
-    const tokLim = panelCount >= 2 ? 1300 : 1100;
-    const visTimeout = 25000;
+    const tokLim = panelCount >= 2 ? 2200 : 1800;
+    const visTimeout = 45000;
     const tryModels = [...VIS_MODELS, ...(typeof AI_MODELS !== 'undefined' ? AI_MODELS.filter(m => !VIS_MODELS.includes(m)).slice(0, 2) : [])];
     const SYS_VIS_FAST = `Kamu analis market structure chart (1-3 gambar HTF->LTF). Jalankan 7 tahap Playbook secara ringkas, WAJIB keluarkan BUY atau SELL (LIMIT default; 2 gambar dilarang MARKET; DILARANG WAIT/NO_TRADE) dengan SL balik sweep/zona + 0.15x ATR, TP1 1:1, TP2 1:1.5, TP3 1:2. Balas HANYA JSON valid: {"mode":"intraday","pair":"XAUUSD","decimals":2,"hasil_validasi":"LAYAK","bias":{"arah":"bullish|bearish","kekuatan":"kuat|sedang","alasan":"..."},"peta_area":{"poi_utama":{"jenis":"OB|FVG","gambar":1,"zona":[0,0],"skor":4,"keyakinan":"JELAS"},"dealing_range":{"high":0,"low":0,"posisi_harga":"discount|premium"}},"keputusan":"BUY_LIMIT|SELL_LIMIT","signal":"BUY|SELL","orderType":"LIMIT|MARKET","entry":0,"sl":0,"tp1":0,"tp2":0,"tp3":0,"skor":70,"bukti":["Gambar 1: ..."],"perImageAnalyses":["..."],"reason":"Ringkasan singkat ID","reasonEn":"Short summary EN"}`;
     const runVisReq = async (sysPrompt, model, key, maxTok, timeoutMs) => {
@@ -9221,8 +9221,36 @@ async function handleVision(body, lang, res) {
       if (!(r && r.ok)) return { ok: false, err: 'HTTP ' + (r ? r.status : 'gagal') + ' ' + String((r && (r.text || '')) || '').slice(0, 160) + ' [model ' + model + ']' };
       const txt = String(r.data?.choices?.[0]?.message?.content || '').replace(/```(?:json)?/gi, '').replace(/```/g, '');
       const a = txt.indexOf('{'), bb = txt.lastIndexOf('}');
+      let parsed = null;
       if (a >= 0 && bb > a) {
-        const parsed = JSON.parse(txt.slice(a, bb + 1).replace(/,\s*([}\]])/g, '$1').replace(/[\u0000-\u001F]+/g, ' '));
+        try {
+          parsed = JSON.parse(txt.slice(a, bb + 1).replace(/,\s*([}\]])/g, '$1').replace(/[\u0000-\u001F]+/g, ' '));
+        } catch (_) {
+          const mSig = txt.match(/"(?:signal|keputusan)"\s*:\s*"([^"]*?(BUY|SELL)[^"]*)"/i);
+          const mEnt = txt.match(/"entry"\s*:\s*([0-9]+(?:\.[0-9]+)?)/i);
+          const mSl  = txt.match(/"sl"\s*:\s*([0-9]+(?:\.[0-9]+)?)/i);
+          const mTp1 = txt.match(/"tp1"\s*:\s*([0-9]+(?:\.[0-9]+)?)/i);
+          const mTp2 = txt.match(/"tp2"\s*:\s*([0-9]+(?:\.[0-9]+)?)/i);
+          const mTp3 = txt.match(/"tp3"\s*:\s*([0-9]+(?:\.[0-9]+)?)/i);
+          const mPair = txt.match(/"pair"\s*:\s*"([A-Z0-9_]+)"/i);
+          const mOt = txt.match(/"orderType"\s*:\s*"(LIMIT|MARKET)"/i);
+          const mReas = txt.match(/"reason"\s*:\s*"([^"]{5,400})"/i);
+          if (mSig && mEnt && mSl) {
+            parsed = {
+              pair: mPair ? mPair[1] : 'XAUUSD',
+              signal: mSig[2].toUpperCase(),
+              orderType: mOt ? mOt[1].toUpperCase() : 'LIMIT',
+              entry: Number(mEnt[1]),
+              sl: Number(mSl[1]),
+              tp1: mTp1 ? Number(mTp1[1]) : 0,
+              tp2: mTp2 ? Number(mTp2[1]) : 0,
+              tp3: mTp3 ? Number(mTp3[1]) : 0,
+              reason: mReas ? mReas[1] : 'Setup chart terdeteksi dari Vision AI.'
+            };
+          }
+        }
+      }
+      if (parsed) {
         const kep = String(parsed?.keputusan || parsed?.signal || '').toUpperCase();
         const isReject = String(parsed?.hasil_validasi || '').toUpperCase() === 'TIDAK_LAYAK';
         const isBuySell = kep.includes('BUY') || kep.includes('SELL');
@@ -9242,17 +9270,14 @@ async function handleVision(body, lang, res) {
           visErr = pr.err;
         } catch (e) {
           visErr = String((e && e.message) || e || 'timeout').slice(0, 160);
-          // Retry cepat dengan prompt ringkas jika model lambat/abort
-          if (/abort|timeout/i.test(visErr)) {
-            try {
-              const rFast = await runVisReq(SYS_VIS_FAST, model, key, 850, 20000);
-              const prFast = parseVisResp(rFast, model);
-              if (prFast.ok) { j = prFast.parsed; break outer; }
-              visErr = prFast.err;
-            } catch (e2) {
-              visErr = String((e2 && e2.message) || e2 || 'timeout').slice(0, 160);
-            }
-          }
+        }
+        try {
+          const rFast = await runVisReq(SYS_VIS_FAST, model, key, 1100, 25000);
+          const prFast = parseVisResp(rFast, model);
+          if (prFast.ok) { j = prFast.parsed; break outer; }
+          visErr = prFast.err;
+        } catch (e2) {
+          visErr = String((e2 && e2.message) || e2 || 'timeout').slice(0, 160);
         }
       }
     }
