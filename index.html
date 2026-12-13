@@ -170,14 +170,13 @@ html,body{overflow-x:hidden;max-width:100vw;-webkit-tap-highlight-color:transpar
         <div>
           <label class="text-[9px] font-bold text-gray-400 block mb-1">PAKET / STATUS</label>
           <select id="newClientStatus" onchange="toggleTrialQuotaField()" class="w-full bg-darkbg border border-panelborder text-xs font-bold text-white p-2.5 rounded-lg focus:outline-none">
-            <option value="trial">Trial 1 Bulan</option>
-            <option value="monthly">Langganan Bulanan (Monthly)</option>
+            <option value="regular">Regular (Top Up Kuota · 1 Bulan)</option>
             <option value="lifetime">Akses Selamanya (Lifetime)</option>
           </select>
         </div>
         <div id="newClientQuotaWrap">
-          <label class="text-[9px] font-bold text-gray-400 block mb-1">KUOTA SIGNAL TRIAL (TERHITUNG SEJAK DAFTAR)</label>
-          <input type="number" id="newClientQuota" min="0" value="5" placeholder="Kosongkan untuk default bertahap" class="w-full bg-darkbg border border-panelborder rounded-lg p-2.5 text-xs font-mono text-white focus:outline-none focus:border-accentblue">
+          <label class="text-[9px] font-bold text-gray-400 block mb-1">KUOTA TOKEN REQUEST (MASA AKTIF 30 HARI)</label>
+          <input type="number" id="newClientQuota" min="0" value="5" placeholder="Misal: 5 (trial), 50/100 (top up), 999999 (monthly)" class="w-full bg-darkbg border border-panelborder rounded-lg p-2.5 text-xs font-mono text-white focus:outline-none focus:border-accentblue">
         </div>
         <button onclick="registerClient()" class="w-full bg-emerald-600 hover:bg-emerald-500 text-white font-bold py-2.5 rounded-lg text-xs transition shadow-md">+ SIMPAN & DAFTARKAN KLIEN</button>
       </div>
@@ -186,6 +185,7 @@ html,body{overflow-x:hidden;max-width:100vw;-webkit-tap-highlight-color:transpar
           <span class="text-xs font-bold text-gray-300">Daftar Klien Terdaftar</span>
           <button onclick="loadClients()" class="text-[9px] text-accentblue hover:underline"><i class="fa-solid fa-rotate"></i> Refresh</button>
         </div>
+        <input type="search" id="adminClientSearch" oninput="filterClientsList()" placeholder="🔍 Cari email klien..." class="w-full bg-darkbg border border-panelborder rounded-lg px-2.5 py-1.5 text-xs font-mono text-white focus:outline-none focus:border-accentblue">
         <div id="adminClientTableList" class="space-y-1.5 max-h-[300px] overflow-y-auto pr-1"></div>
       </div>
     </div>
@@ -235,9 +235,20 @@ html,body{overflow-x:hidden;max-width:100vw;-webkit-tap-highlight-color:transpar
       <div class="bg-cardbg border border-panelborder rounded-xl p-4 space-y-3 shadow-lg">
         <h3 class="text-xs font-bold text-white flex items-center gap-1.5"><i class="fa-solid fa-tags text-yellow-400"></i> Pengaturan Harga Akses</h3>
         <p class="text-[9px] text-gray-400">Harga ini tampil di pendaftaran dan upgrade. Setelah admin mengonfirmasi pembayaran, harga ikut tercatat.</p>
+        <div class="bg-darkbg border border-yellow-500/30 rounded-lg p-3">
+          <label class="text-[9px] font-bold text-yellow-400 block mb-1">KELIPATAN TOKEN TOP UP ACCESS (CONTOH: 50, 25, 10)</label>
+          <div class="flex items-center gap-2">
+            <input id="hTopupStep" type="number" min="1" value="50" oninput="if(window.syncTopupStepLabels)window.syncTopupStepLabels()" placeholder="50" class="flex-1 bg-cardbg border border-panelborder rounded-lg p-2 text-xs font-mono text-white focus:outline-none focus:border-yellow-400">
+            <span class="text-xs font-bold text-gray-300">Token / Paket</span>
+          </div>
+        </div>
         <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
           <div class="bg-darkbg border border-panelborder rounded-lg p-3 space-y-2">
             <p class="text-[10px] font-bold text-emerald-400">CRYPTO (USDT TRC-20 / BEP20 / BTC)</p>
+            <div>
+              <label class="hTopupStepLbl text-[9px] font-bold text-yellow-400 block mb-1">TOP UP ACCESS (per 50 Token)</label>
+              <div class="flex items-center gap-2"><input id="hCryptoT" type="number" min="0" step="any" placeholder="1" class="flex-1 bg-cardbg border border-panelborder rounded-lg p-2 text-xs font-mono text-white focus:outline-none"><span class="text-xs font-bold text-gray-300">$</span></div>
+            </div>
             <div>
               <label class="text-[9px] font-bold text-gray-400 block mb-1">MONTHLY</label>
               <div class="flex items-center gap-2"><input id="hCryptoM" type="number" min="0" placeholder="___" class="flex-1 bg-cardbg border border-panelborder rounded-lg p-2 text-xs font-mono text-white focus:outline-none"><span class="text-xs font-bold text-gray-300">$</span></div>
@@ -249,6 +260,10 @@ html,body{overflow-x:hidden;max-width:100vw;-webkit-tap-highlight-color:transpar
           </div>
           <div class="bg-darkbg border border-panelborder rounded-lg p-3 space-y-2">
             <p class="text-[10px] font-bold text-sky-400">TRANSFER BANK (IDR)</p>
+            <div>
+              <label class="hTopupStepLbl text-[9px] font-bold text-yellow-400 block mb-1">TOP UP ACCESS (per 50 Token)</label>
+              <div class="flex items-center gap-2"><input id="hBankT" type="number" min="0" placeholder="25000" class="flex-1 bg-cardbg border border-panelborder rounded-lg p-2 text-xs font-mono text-white focus:outline-none"><span class="text-xs font-bold text-gray-300">IDR</span></div>
+            </div>
             <div>
               <label class="text-[9px] font-bold text-gray-400 block mb-1">MONTHLY</label>
               <div class="flex items-center gap-2"><input id="hBankM" type="number" min="0" placeholder="-----" class="flex-1 bg-cardbg border border-panelborder rounded-lg p-2 text-xs font-mono text-white focus:outline-none"><span class="text-xs font-bold text-gray-300">IDR</span></div>
@@ -295,7 +310,7 @@ function setAdminTab(t) {
 
     <div class="flex items-center gap-1.5 flex-wrap justify-end">
       <div id="userStatusBadge" class="hidden text-[9px] font-bold font-mono px-2 py-0.5 rounded border bg-darkbg text-gray-300 border-panelborder flex items-center gap-1.5 shadow-sm">
-        <span id="statusType">TRIAL</span>
+        <span id="statusType">REGULAR</span>
         <span id="statusTimer" class="text-yellow-400">--d --h left</span>
       </div>
       <button onclick="logout()" data-i18n="btnLogout" class="text-[9px] font-mono font-bold px-2 py-0.5 rounded bg-red-500/20 text-red-400 border border-red-500/40"></button>
@@ -1512,19 +1527,21 @@ function updateDynamicTicker(timerText) {
   const dotEl = $('dynDot');
   if (!bar || !track) return;
   bar.classList.remove('hidden');
-  const st = String(window.__userStatus || 'trial').toUpperCase();
+  const rawSt = String(window.__userStatus || 'regular').toUpperCase();
+  const st = (rawSt === 'LIFETIME' || rawSt === 'ADMIN') ? 'LIFETIME' : 'REGULAR';
   if (planEl) {
-    planEl.textContent = st === 'ADMIN' ? 'LIFETIME' : st;
-    planEl.className = 'text-[9px] font-mono font-extrabold ' + (st === 'MONTHLY' ? 'text-emerald-400' : 'text-yellow-400');
+    planEl.textContent = st;
+    planEl.className = 'text-[9px] font-mono font-extrabold text-yellow-400';
   }
   const q = window.__lastQuota;
+  const rem = q && q.limit != null ? Math.max(0, q.limit - q.used) : 0;
   const qText = q
     ? (q.limit == null ? T('tickerUnlim') : (lang === 'en'
-      ? `Remaining Quota: ${Math.max(0, q.limit - q.used)}/${q.limit} (${q.used} used)`
-      : `Sisa Kuota: ${Math.max(0, q.limit - q.used)}/${q.limit} (${q.used} terpakai)`))
+      ? `Balance: ${rem}/${q.limit}`
+      : `Sisa Saldo: ${rem}/${q.limit}`))
     : T('tickerSync');
-  const tText = timerText ? `${T('tickerActive')} ${timerText}` : (st === 'LIFETIME' || st === 'ADMIN' ? T('tickerLife') : '');
-  const full = st === 'TRIAL' && q && q.limit != null && q.used >= q.limit;
+  const tText = timerText ? `${T('tickerActive')} ${timerText}` : (st === 'LIFETIME' ? T('tickerLife') : '');
+  const full = st !== 'LIFETIME' && q && q.limit != null && q.used >= q.limit;
   if (dotEl) {
     dotEl.className = 'w-2 h-2 rounded-full ' + (full ? 'bg-red-500 animate-ping' : 'bg-emerald-400 animate-pulse');
   }
@@ -1537,18 +1554,19 @@ function renderQuotaBadge(used, limit) {
   const st = window.__userStatus;
   const isPaidUnlim = st === 'lifetime' || st === 'admin' || (st === 'monthly' && used != null && limit == null);
   const unlimited = isPaidUnlim || limit === Infinity;
-  let text = 'Request -/-';
+  let text = 'Saldo -/-';
   let cls = 'text-[9px] font-mono font-extrabold px-2 py-0.5 rounded-md border shrink-0 ';
   if (unlimited) {
     window.__lastQuota = { used: 0, limit: null };
-    text = 'Request ∞';
+    text = 'Saldo ∞';
     cls += 'border-yellow-500/40 bg-yellow-500/10 text-yellow-300';
   } else if (used != null && limit != null) {
     const u = Number(used) || 0;
     const l = Number(limit) || 0;
+    const rem = Math.max(0, l - u);
     window.__lastQuota = { used: u, limit: l };
-    text = `Request ${u}/${l}`;
-    cls += u >= l
+    text = `Saldo ${rem}/${l}`;
+    cls += rem <= 0
       ? 'border-red-500/50 bg-red-500/15 text-red-400'
       : 'border-emerald-500/40 bg-emerald-500/10 text-emerald-400';
   } else {
@@ -1622,17 +1640,10 @@ function startStatusTimer(data) {
     return;
   }
 
-  if (data.status === 'trial') {
-    elType.textContent = 'TRIAL';
-    elType.className = 'text-yellow-400';
-    const q = (data.quota && data.quota.used != null) ? data.quota : window.__lastQuota;
-    renderQuotaBadge(q ? q.used : null, q ? q.limit : null);
-  } else if (data.status === 'monthly') {
-    elType.textContent = 'MONTHLY';
-    elType.className = 'text-emerald-400';
-    const q = (data.quota && data.quota.limit != null) ? data.quota : null;
-    renderQuotaBadge(q ? q.used : 0, q ? q.limit : null);
-  }
+  elType.textContent = 'REGULAR';
+  elType.className = 'text-yellow-400';
+  const q = (data.quota && (data.quota.used != null || data.quota.limit != null)) ? data.quota : window.__lastQuota;
+  renderQuotaBadge(q ? (q.used ?? 0) : null, q ? q.limit : null);
 
   const expires = new Date(data.expires_at).getTime();
   const tick = () => {
@@ -1782,42 +1793,101 @@ function showAdmin() {
 function toggleTrialQuotaField() {
   const wrap = $('newClientQuotaWrap');
   const st = $('newClientStatus');
-  if (wrap && st) wrap.classList.toggle('hidden', st.value !== 'trial');
+  if (wrap && st) wrap.classList.toggle('hidden', st.value !== 'regular');
 }
-async function editClientQuota(email, curLimit) {
-  const val = prompt('Masukkan kuota baru untuk ' + email + ' (hitungan dipakai mulai 0 lagi sejak disimpan):', curLimit != null ? String(curLimit) : '5');
-  if (val === null) return;
-  const num = Number(val);
-  if (!Number.isFinite(num) || num < 0) return alert('Angka kuota tidak valid.');
-  const r = await post('/api/clients', { action: 'quota', email, quota: Math.round(num) }, adminH());
-  if (!r.ok || !r.data || !r.data.ok) return alert((r.data && r.data.msg) || 'Gagal mengubah kuota.');
-  loadClients();
+function editClientQuota(email, curRem, curLimit) {
+  let m = $('adminQuotaModal');
+  if (!m) {
+    m = document.createElement('div');
+    m.id = 'adminQuotaModal';
+    m.className = 'fixed inset-0 flex items-center justify-center p-4';
+    m.style.cssText = 'z-index:10050;background:rgba(0,0,0,.7)';
+    m.innerHTML = `<div class="w-full max-w-xs bg-cardbg border border-panelborder rounded-2xl p-4 space-y-3 shadow-2xl">
+      <div class="flex justify-between items-center">
+        <h3 class="text-xs font-extrabold text-white">Kelola Kuota Klien</h3>
+        <button type="button" id="aqClose" class="text-xs text-gray-400 hover:text-white">Tutup</button>
+      </div>
+      <p id="aqEmail" class="text-[11px] font-mono text-sky-400 break-all"></p>
+      <p id="aqInfo" class="text-[10px] font-mono text-yellow-300"></p>
+      <div>
+        <label class="text-[9px] font-bold text-gray-400 block mb-1">JUMLAH TOKEN REQUEST</label>
+        <input id="aqInput" type="number" min="0" value="50" class="w-full bg-darkbg border border-panelborder rounded-lg p-2.5 text-xs font-mono text-white focus:outline-none focus:border-accentblue">
+      </div>
+      <div class="grid grid-cols-1 gap-2">
+        <button type="button" id="aqBtnAdd" class="w-full bg-emerald-600 hover:bg-emerald-500 text-white font-bold py-2 rounded-lg text-xs">+Quota (Tambah Saldo &amp; Reset 30 Hari)</button>
+        <button type="button" id="aqBtnReset" class="w-full bg-sky-600 hover:bg-sky-500 text-white font-bold py-2 rounded-lg text-xs">Atur Ulang Quota (Ganti Total Saldo)</button>
+      </div>
+      <p class="text-[8px] text-gray-400 leading-snug">• <b>+Quota</b>: menambah sisa saldo dan memulai hitung mundur 1 bulan dari hari ke-1.<br>• <b>Atur Ulang Quota</b>: menimpa total saldo persis sesuai angka (jika salah input).</p>
+    </div>`;
+    document.body.appendChild(m);
+    m.querySelector('#aqClose').onclick = () => { m.style.display = 'none'; };
+    m.addEventListener('click', (e) => { if (e.target === m) m.style.display = 'none'; });
+  }
+  m.querySelector('#aqEmail').textContent = email;
+  m.querySelector('#aqInfo').textContent = curLimit != null ? `Sisa Saldo Saat Ini: ${curRem}/${curLimit}` : 'Sisa Saldo Saat Ini: -';
+  m.querySelector('#aqInput').value = '50';
+  m.style.display = 'flex';
+  const submitMode = async (mode) => {
+    const num = Number(m.querySelector('#aqInput').value);
+    if (!Number.isFinite(num) || num < 0) return alert('Angka kuota tidak valid.');
+    const r = await post('/api/clients', { action: 'quota', mode, email, quota: Math.round(num) }, adminH());
+    if (!r.ok || !r.data || !r.data.ok) return alert((r.data && r.data.msg) || 'Gagal mengubah kuota.');
+    m.style.display = 'none';
+    loadClients();
+  };
+  m.querySelector('#aqBtnAdd').onclick = () => submitMode('add');
+  m.querySelector('#aqBtnReset').onclick = () => submitMode('reset');
 }
 async function registerClient() {
   const email = $('newClientEmail').value.trim().toLowerCase();
   if (!email) return alert('Masukkan email klien.');
-  // Cek dulu: email yang sudah terdaftar tidak didaftarkan ulang
   const cur = await api('/api/clients', { headers: adminH() });
   const existing = cur.ok && Array.isArray(cur.data) ? cur.data.find(d => String(d.email).toLowerCase() === email) : null;
   if (existing) {
     const exp = existing.expires_at ? new Date(existing.expires_at).toLocaleDateString('id-ID') : '-';
-    return alert(`Email ini sudah terdaftar.\nStatus: ${existing.status}\nBerlaku s/d: ${exp}\n\nHapus dulu dari daftar jika ingin mendaftarkan ulang.`);
+    const dispSt = existing.status === 'lifetime' ? 'LIFETIME' : 'REGULAR';
+    return alert(`Email ini sudah terdaftar.\nStatus: ${dispSt}\nBerlaku s/d: ${exp}\n\nHapus dulu dari daftar jika ingin mendaftarkan ulang.`);
   }
   const st = $('newClientStatus').value;
   const qRaw = $('newClientQuota') ? $('newClientQuota').value.trim() : '';
   const body = { email, status: st };
-  if (st === 'trial' && qRaw !== '') body.quota = Math.max(0, Math.round(Number(qRaw) || 0));
+  if (st === 'regular') body.quota = qRaw !== '' ? Math.max(0, Math.round(Number(qRaw) || 0)) : 5;
   const r = await post('/api/clients', body, adminH());
-  // Server membalas HTTP 200 dengan ok:false untuk email duplikat, jadi cek data.ok juga
   if (!r.ok || !r.data || !r.data.ok) return alert((r.data && r.data.msg) || errOf(r, 'Gagal mendaftarkan klien.'));
   alert('Berhasil mendaftarkan klien: ' + email);
   $('newClientEmail').value = '';
   await loadClients();
-  // Tampilkan klien baru di tengah daftar agar tidak tertinggal di bawah
   setTimeout(() => {
     const el = [...document.querySelectorAll('#adminClientTableList p.font-mono')].find(p => p.textContent === email);
     if (el) el.scrollIntoView({ block: 'center', behavior: 'smooth' });
   }, 300);
+}
+function renderAdminClientsList(list) {
+  const box = $('adminClientTableList');
+  if (!box) return;
+  const q = (($('adminClientSearch') && $('adminClientSearch').value) || '').trim().toLowerCase();
+  const filtered = q ? list.filter(d => String(d.email || '').toLowerCase().includes(q)) : list;
+  if (!filtered.length) {
+    box.innerHTML = `<p class="text-[10px] text-gray-500 text-center py-2">${q ? 'Email tidak ditemukan.' : 'Belum ada klien.'}</p>`;
+    return;
+  }
+  box.innerHTML = filtered.map(d => {
+    const exp = new Date(d.expires_at) < new Date();
+    const isLife = d.status === 'lifetime' || d.status === 'admin';
+    const dispSt = isLife ? 'LIFETIME' : 'REGULAR';
+    const hasLim = !isLife && d.quota && d.quota.limit != null;
+    const rem = hasLim ? Math.max(0, Number(d.quota.limit) - (Number(d.quota.used) || 0)) : 0;
+    const qInfo = hasLim ? ` · Sisa ${rem}/${d.quota.limit}` : '';
+    const qBtn = !isLife ? `<button onclick="editClientQuota('${esc(d.email)}', ${rem}, ${hasLim ? Number(d.quota.limit) : 0})" class="text-sky-400 hover:text-sky-300 text-[9px] font-bold px-2 py-1 border border-sky-500/30 rounded mr-1">Kuota</button>` : '';
+    return `<div class="bg-darkbg border border-panelborder p-2 rounded flex justify-between items-center text-xs">
+      <div class="min-w-0"><p class="font-bold text-white font-mono truncate">${esc(d.email)}</p>
+      <p class="text-[9px] uppercase ${exp ? 'text-red-400' : 'text-yellow-400'}">Status: ${dispSt}${exp ? ' (exp)' : ''} · s/d ${new Date(d.expires_at).toLocaleDateString('id-ID')}${qInfo}</p></div>
+      <div class="flex items-center shrink-0">${qBtn}<button onclick="delClient('${esc(d.id)}')" class="text-red-400 hover:text-red-300 text-[10px] px-2 py-1"><i class="fa-solid fa-trash"></i></button></div>
+    </div>`;
+  }).join('');
+}
+function filterClientsList() {
+  if (Array.isArray(window.__adminClientsList)) renderAdminClientsList(window.__adminClientsList);
 }
 async function loadClients() {
   const box = $('adminClientTableList');
@@ -1826,17 +1896,8 @@ async function loadClients() {
   const r = await api('/api/clients', { headers: adminH() });
   if (!r.ok) { box.innerHTML = `<p class="text-[10px] text-red-400 text-center">${esc(errOf(r, 'Gagal memuat.'))}</p>`; return; }
   const list = Array.isArray(r.data) ? r.data : [];
-  if (!list.length) { box.innerHTML = '<p class="text-[10px] text-gray-500 text-center py-2">Belum ada klien.</p>'; return; }
-  box.innerHTML = list.map(d => {
-    const exp = new Date(d.expires_at) < new Date();
-    const qInfo = d.status === 'trial' && d.quota && d.quota.limit != null ? ` · Kuota ${d.quota.used}/${d.quota.limit}` : '';
-    const qBtn = d.status === 'trial' ? `<button onclick="editClientQuota('${esc(d.email)}', ${d.quota && d.quota.limit != null ? Number(d.quota.limit) : 5})" class="text-sky-400 hover:text-sky-300 text-[9px] font-bold px-2 py-1 border border-sky-500/30 rounded mr-1">Kuota</button>` : '';
-    return `<div class="bg-darkbg border border-panelborder p-2 rounded flex justify-between items-center text-xs">
-      <div class="min-w-0"><p class="font-bold text-white font-mono truncate">${esc(d.email)}</p>
-      <p class="text-[9px] uppercase ${exp ? 'text-red-400' : 'text-yellow-400'}">Status: ${esc(d.status)}${exp ? ' (exp)' : ''} · s/d ${new Date(d.expires_at).toLocaleDateString('id-ID')}${qInfo}</p></div>
-      <div class="flex items-center shrink-0">${qBtn}<button onclick="delClient('${esc(d.id)}')" class="text-red-400 hover:text-red-300 text-[10px] px-2 py-1"><i class="fa-solid fa-trash"></i></button></div>
-    </div>`;
-  }).join('');
+  window.__adminClientsList = list;
+  renderAdminClientsList(list);
 }
 async function delClient(id) {
   if (!confirm('Hapus klien ini?')) return;
@@ -6611,6 +6672,398 @@ setInterval(window.hideVisionDrawings, 700);
 <script src="./upgrade-fix.js"></script>
 <script src="./register-fix.js"></script>
 <script src="./popup-ticker.js"></script>
+<script>
+(function () {
+  'use strict';
+  var WA = '6282317895931';
+  var API_SET = '/api/settings';
+  var K_ADMIN = 'alu_admin_code';
+  var pricing = null, pricingAt = 0;
+
+  function isEn() { return document.documentElement.lang === 'en'; }
+  function pnum(v) { var n = Number(String(v == null ? '' : v).replace(/[^0-9.]/g, '')); return isFinite(n) && n > 0 ? n : null; }
+  function fmtUsd(n) { return n == null ? null : '$' + (n % 1 ? n.toFixed(2) : n); }
+  function fmtIdr(n) { return n == null ? null : 'Rp ' + Math.round(n).toLocaleString('id-ID'); }
+  function escH(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
+  function loadPricing(cb) {
+    if (pricing && Date.now() - pricingAt < 30000) return cb && cb();
+    fetch(API_SET).then(function (r) { return r.json(); }).then(function (j) {
+      if (j && j.ok && j.pricing) { pricing = j.pricing; pricingAt = Date.now(); }
+    }).catch(function () {}).then(function () { if (cb) cb(); });
+  }
+  function getStep() {
+    var s = pricing && Number(pricing.topupStep);
+    return (isFinite(s) && s >= 1) ? Math.round(s) : 50;
+  }
+  function calcTopupPrice(m, tokens) {
+    var step = getStep();
+    var base = pricing && pricing[m] ? pnum(pricing[m].topup50) : null;
+    if (base == null || !tokens || tokens < step || tokens % step !== 0) return null;
+    var total = (tokens / step) * base;
+    return m === 'crypto' ? fmtUsd(total) : fmtIdr(total);
+  }
+  function priceOf(m, k, tokens) {
+    if (k === 'topup' || k === 'regular') return calcTopupPrice(m, tokens);
+    var v = pricing && pricing[m] ? pnum(pricing[m][k]) : null;
+    return m === 'crypto' ? fmtUsd(v) : fmtIdr(v);
+  }
+
+  // 1) Override Admin Harga loadAdminSettings & saveHarga to include topupStep & topup50
+  function admHdrs() { return { 'Content-Type': 'application/json', 'x-admin-code': localStorage.getItem(K_ADMIN) || '' }; }
+  function setVal(id, v) { var e = document.getElementById(id); if (e) e.value = v == null ? '' : v; }
+  window.syncTopupStepLabels = function () {
+    var inp = document.getElementById('hTopupStep');
+    var s = inp ? Math.round(Number(inp.value)) : 50;
+    if (!isFinite(s) || s < 1) s = 50;
+    document.querySelectorAll('.hTopupStepLbl').forEach(function (el) {
+      el.textContent = 'TOP UP ACCESS (per ' + s + ' Token)';
+    });
+  };
+
+  window.loadAdminSettings = function () {
+    fetch(API_SET, { headers: admHdrs() }).then(function (r) { return r.json(); }).then(function (j) {
+      if (!j || !j.ok) return;
+      var p = j.pricing || {};
+      setVal('hTopupStep', p.topupStep || 50);
+      window.syncTopupStepLabels();
+      setVal('hCryptoT', p.crypto && p.crypto.topup50);
+      setVal('hCryptoM', p.crypto && p.crypto.monthly);
+      setVal('hCryptoL', p.crypto && p.crypto.lifetime);
+      setVal('hBankT', p.bank && p.bank.topup50);
+      setVal('hBankM', p.bank && p.bank.monthly);
+      setVal('hBankL', p.bank && p.bank.lifetime);
+      var box = document.getElementById('popList');
+      if (box) {
+        box.innerHTML = j.popups && j.popups.length ? j.popups.map(function (x) {
+          return '<div class="bg-darkbg border border-panelborder rounded-lg p-2 flex justify-between items-start gap-2">' +
+            '<div class="min-w-0"><p class="text-[9px] font-bold text-yellow-400">' + escH(x.jenis) + '</p>' +
+            '<p class="text-[10px] text-white break-words">' + escH(x.text_id) + '</p>' +
+            (x.text_en && x.text_en !== x.text_id ? '<p class="text-[10px] text-gray-400 break-words">EN: ' + escH(x.text_en) + '</p>' : '') + '</div>' +
+            '<button onclick="deletePopup(\'' + escH(x.id) + '\')" class="text-red-400 text-[10px] px-2 py-1 shrink-0">Hapus</button></div>';
+        }).join('') : '<p class="text-[10px] text-gray-500">Belum ada pop up.</p>';
+      }
+    }).catch(function () {});
+  };
+  window.saveHarga = function () {
+    var rawSt = Number((document.getElementById('hTopupStep') || {}).value);
+    var topupStep = (isFinite(rawSt) && rawSt >= 1) ? Math.round(rawSt) : 50;
+    var body = {
+      type: 'pricing',
+      pricing: {
+        topupStep: topupStep,
+        crypto: {
+          topup50: (document.getElementById('hCryptoT') || {}).value || '',
+          monthly: (document.getElementById('hCryptoM') || {}).value || '',
+          lifetime: (document.getElementById('hCryptoL') || {}).value || ''
+        },
+        bank: {
+          topup50: (document.getElementById('hBankT') || {}).value || '',
+          monthly: (document.getElementById('hBankM') || {}).value || '',
+          lifetime: (document.getElementById('hBankL') || {}).value || ''
+        }
+      }
+    };
+    fetch(API_SET, { method: 'POST', headers: admHdrs(), body: JSON.stringify(body) }).then(function (r) { return r.json(); })
+      .then(function (j) { pricingAt = 0; alert(j && j.ok ? 'Harga tersimpan.' : ((j && j.msg) || 'Gagal menyimpan harga.')); })
+      .catch(function () { alert('Koneksi gagal. Coba lagi.'); });
+  };
+
+  // 2) Top-Up Token Selector Widget (dynamic presets & multiple validation from admin topupStep)
+  function renderTopupWidget(tokens, lg) {
+    var step = getStep();
+    var presets = [step, step * 2, step * 3, step * 4];
+    var valid = Number.isFinite(tokens) && tokens >= step && tokens % step === 0;
+    var pc = valid ? calcTopupPrice('crypto', tokens) : null;
+    var pb = valid ? calcTopupPrice('bank', tokens) : null;
+    var tId = lg === 'en';
+    return '<div class="mt-2 p-2 rounded-lg bg-cardbg/90 border border-yellow-500/30 space-y-1.5" data-stop-plan="1">' +
+      '<div class="flex items-center justify-between gap-1">' +
+      '<span class="text-[9px] font-extrabold text-yellow-300 uppercase">Top Up Access</span>' +
+      '<span class="text-[8px] text-gray-400">' + (tId ? 'Top up signal request tokens · 30 days' : 'Top up token request signal · 30 hari') + '</span></div>' +
+      '<div class="grid grid-cols-4 gap-1">' +
+      presets.map(function (n) {
+        var on = tokens === n;
+        return '<button type="button" data-topup-preset="' + n + '" class="py-1 rounded text-[10px] font-mono font-bold border ' +
+          (on ? 'border-yellow-400 bg-yellow-500/20 text-yellow-300' : 'border-panelborder bg-darkbg text-gray-300') + '">' + n + '</button>';
+      }).join('') + '</div>' +
+      '<div class="flex items-center gap-1.5">' +
+      '<input type="number" min="' + step + '" step="' + step + '" data-topup-input="1" value="' + escH(tokens || '') + '" placeholder="' + (tId ? 'Custom (multiple of ' + step + ')' : 'Isi sendiri (kelipatan ' + step + ')') + '" class="flex-1 bg-darkbg border border-panelborder rounded px-2 py-1 text-[10px] font-mono text-white focus:outline-none">' +
+      '<span class="text-[9px] font-mono text-gray-400">Token</span></div>' +
+      (!valid
+        ? '<p class="text-[9px] text-red-400 font-bold">' + (tId ? 'Rejected: must be a multiple of ' + step + ' (min ' + step + ').' : 'Ditolak: jumlah harus kelipatan ' + step + ' (minimal ' + step + ').') + '</p>'
+        : '<div class="flex justify-between items-center text-[9px] font-mono pt-0.5"><span class="text-emerald-400">Crypto: ' + escH(pc || (tId ? 'Admin info' : 'Info admin')) + '</span><span class="text-sky-400">Bank: ' + escH(pb || (tId ? 'Admin info' : 'Info admin')) + '</span></div>') +
+      '<p class="text-[8px] text-gray-400">' + (tId ? 'Active 1 month (30-day countdown restarts from day 1 on top up).' : 'Masa aktif 1 bulan (hitung mundur mulai hari pertama lagi saat top up).') + '</p>' +
+      '</div>';
+  }
+
+  // 3) Request Access Modal (Trial / Regular / Monthly / Lifetime)
+  var rgBox = null;
+  var rgSt = { lang: null, email: '', plan: null, tokens: getStep(), pay: null, agree: false };
+  var RG_PAY = [
+    { k: 'usdt_trc20', id: 'USDT TRC-20', en: 'USDT TRC-20', cur: '$' },
+    { k: 'usdt_bep20', id: 'USDT BEP20', en: 'USDT BEP20', cur: '$' },
+    { k: 'btc', id: 'BTC', en: 'BTC', cur: '$' },
+    { k: 'bank', id: 'Bank Transfer (IDR)', en: 'Bank Transfer (IDR)', cur: 'IDR' }
+  ];
+  function rgRender() {
+    if (!rgBox) return;
+    var ei = document.getElementById('rg2Email'); if (ei) rgSt.email = ei.value;
+    var body = rgBox.querySelector('.rg2-body');
+    if (!rgSt.lang) {
+      body.innerHTML = '<h3 class="text-sm font-extrabold text-white mb-3">Pilih bahasa / Choose language</h3>' +
+        '<div class="grid grid-cols-2 gap-2">' +
+        '<button type="button" data-rg-lang="id" class="py-3 rounded-lg bg-yellow-500 text-darkbg font-bold text-xs">Bahasa Indonesia</button>' +
+        '<button type="button" data-rg-lang="en" class="py-3 rounded-lg bg-yellow-500 text-darkbg font-bold text-xs">English</button></div>' +
+        '<button type="button" data-rg-act="close" class="w-full mt-2 text-xs text-gray-400 py-1">Tutup / Close</button>';
+      return;
+    }
+    var en = rgSt.lang === 'en';
+    var plans = [
+      {
+        k: 'trial', name: en ? 'Trial (1 Month)' : 'Trial (1 Bulan)', pay: false,
+        feat: en ? ['Chart-Z & live market view', 'Token request quota set by admin', '30-day access period'] : ['Chart-Z & pantau market live', 'Kuota token request diisi manual oleh admin', 'Masa aktif 30 hari'],
+        tnc: en ? 'Trial uses top-up quota balance (does not reset daily).' : 'Trial menggunakan sistem saldo kuota top-up (tidak reset harian).'
+      },
+      {
+        k: 'regular', name: en ? 'Regular (Top Up Access)' : 'Regular (Top Up Access)', pay: true,
+        badge: en ? 'Top up signal request tokens' : 'Top up token request signal',
+        feat: en ? ['Choose ' + [getStep(), getStep()*2, getStep()*3, getStep()*4].join(' / ') + ' or multiples of ' + getStep(), 'Balance carries over (no daily reset)', '30-day countdown'] : ['Pilih ' + [getStep(), getStep()*2, getStep()*3, getStep()*4].join(' / ') + ' atau kelipatan ' + getStep(), 'Saldo berlanjut setiap hari (tidak reset harian)', 'Masa aktif 1 bulan + hitung mundur'],
+        tnc: en ? 'Top Up quota stays until used up or 30-day period ends. Non-multiples of ' + getStep() + ' are rejected.' : 'Kuota top up terus berlanjut sesuai sisa saldo selama masa aktif 1 bulan. Selain kelipatan ' + getStep() + ' ditolak.'
+      },
+      {
+        k: 'monthly', name: 'Monthly', pay: true,
+        feat: en ? ['High/unlimited signal request quota', '30-day active period'] : ['Kuota token request bulanan penuh', 'Masa aktif 30 hari (1 bulan)'],
+        tnc: en ? 'Valid for 30 days after admin confirmation.' : 'Berlaku 30 hari sejak dikonfirmasi admin.'
+      },
+      {
+        k: 'lifetime', name: 'Lifetime', pay: true,
+        feat: en ? ['Unlimited access to all features', 'Valid forever'] : ['Akses unlimited ke semua fitur', 'Berlaku selamanya'],
+        tnc: en ? 'Valid forever after admin confirmation.' : 'Berlaku selamanya setelah dikonfirmasi admin.'
+      }
+    ];
+    var h = '<button type="button" data-rg-act="back" class="text-[10px] text-accentblue mb-2">← ' + (en ? 'Back' : 'Kembali') + '</button>';
+    h += '<div class="flex justify-between items-center mb-3"><h3 class="text-sm font-extrabold text-white">' + (en ? 'Request Access' : 'Daftar Akses') + '</h3>' +
+      '<button type="button" data-rg-act="close" class="text-gray-400 text-xs">' + (en ? 'Close' : 'Tutup') + '</button></div>';
+    h += '<label class="text-[10px] font-bold text-gray-400 block mb-1">Email</label>' +
+      '<input id="rg2Email" type="email" placeholder="' + (en ? 'name@email.com' : 'nama@email.com') + '" value="' + escH(rgSt.email) + '" class="w-full bg-darkbg border border-panelborder rounded-lg p-2.5 text-xs font-mono text-white mb-3">';
+    h += '<p class="text-[10px] font-bold text-gray-400 mb-1">' + (en ? 'Choose plan' : 'Pilih paket') + '</p><div class="space-y-2 mb-3">';
+    plans.forEach(function (P) {
+      var on = rgSt.plan === P.k;
+      var pc = P.pay ? priceOf('crypto', P.k, rgSt.tokens) : null;
+      var pb = P.pay ? priceOf('bank', P.k, rgSt.tokens) : null;
+      h += '<div data-rg-plan="' + P.k + '" class="cursor-pointer rounded-lg border p-2.5 ' + (on ? 'border-yellow-500 bg-yellow-500/10' : 'border-panelborder bg-darkbg') + '">' +
+        '<div class="flex justify-between items-start gap-2"><div><span class="text-xs font-bold text-white">' + escH(P.name) + '</span>' +
+        (P.badge ? '<span class="block text-[9px] text-yellow-300 font-semibold">' + escH(P.badge) + '</span>' : '') + '</div>' +
+        (P.pay ? '<span class="text-[9px] font-mono text-yellow-400 text-right"><span class="block">Crypto: ' + escH(pc || (en ? 'Admin info' : 'Info admin')) + '</span><span class="block">Bank: ' + escH(pb || (en ? 'Admin info' : 'Info admin')) + '</span></span>' : '<span class="text-[9px] font-mono text-emerald-400 font-bold">FREE</span>') +
+        '</div><ul class="mt-1 space-y-0.5 text-[10px] text-gray-300">' + P.feat.map(function (f) { return '<li>• ' + escH(f) + '</li>'; }).join('') + '</ul>' +
+        (on && P.k === 'regular' ? renderTopupWidget(rgSt.tokens, rgSt.lang) : '') +
+        '</div>';
+    });
+    h += '</div>';
+    var selPlan = plans.find(function (x) { return x.k === rgSt.plan; });
+    if (selPlan && selPlan.pay) {
+      h += '<p class="text-[10px] font-bold text-gray-400 mb-1">' + (en ? 'Payment method' : 'Metode pembayaran') + '</p><div class="grid grid-cols-2 gap-1.5 mb-3">' +
+        RG_PAY.map(function (p) {
+          var on = rgSt.pay === p.k;
+          return '<button type="button" data-rg-pay="' + p.k + '" class="py-2 rounded-lg border text-[10px] font-bold ' + (on ? 'border-yellow-500 bg-yellow-500/15 text-yellow-300' : 'border-panelborder bg-darkbg text-gray-300') + '">' + escH(p[rgSt.lang]) + '</button>';
+        }).join('') + '</div>';
+    }
+    if (selPlan) {
+      h += '<div class="bg-darkbg border border-panelborder rounded-lg p-2.5 mb-2"><p class="text-[10px] font-bold text-gray-400 mb-1">' + (en ? 'Terms & conditions' : 'Syarat & ketentuan') + '</p><p class="text-[10px] text-gray-300 leading-relaxed">' + escH(selPlan.tnc) + '</p></div>';
+      h += '<label class="flex items-start gap-2 text-[10px] text-gray-300 mb-3"><input id="rg2Agree" type="checkbox" ' + (rgSt.agree ? 'checked' : '') + '> ' + (en ? 'I agree to the terms & conditions' : 'Saya menyetujui syarat & ketentuan') + '</label>';
+    }
+    h += '<button type="button" data-rg-act="send" class="w-full bg-emerald-600 hover:bg-emerald-500 text-white font-bold py-2.5 rounded-lg text-xs">' + (en ? 'Send Request via WhatsApp' : 'Kirim Permintaan via WhatsApp') + '</button>';
+    body.innerHTML = h;
+  }
+  function openRgModal() {
+    if (rgBox) { rgBox.remove(); rgBox = null; }
+    rgSt = { lang: null, email: '', plan: null, tokens: getStep(), pay: null, agree: false };
+    rgBox = document.createElement('div');
+    rgBox.id = 'rgOverlay';
+    rgBox.style.cssText = 'position:fixed;inset:0;z-index:10020;background:rgba(11,14,20,.94);display:flex;align-items:center;justify-content:center;padding:16px';
+    rgBox.innerHTML = '<div class="w-full max-w-sm bg-cardbg border border-panelborder rounded-2xl p-4 shadow-2xl max-h-[92vh] overflow-y-auto"><div class="rg2-body"></div></div>';
+    document.body.appendChild(rgBox);
+    loadPricing(function () { rgSt.tokens = getStep(); rgRender(); });
+    rgBox.addEventListener('click', function (e) {
+      var prBtn = e.target.closest('[data-topup-preset]');
+      if (prBtn) { rgSt.tokens = Number(prBtn.getAttribute('data-topup-preset')); return rgRender(); }
+      if (e.target.closest('[data-stop-plan]')) return;
+      var el = e.target.closest('[data-rg-lang],[data-rg-plan],[data-rg-pay],[data-rg-act]');
+      if (!el) return;
+      if (el.dataset.rgLang) { rgSt.lang = el.dataset.rgLang; }
+      else if (el.dataset.rgPlan) { rgSt.plan = el.dataset.rgPlan; rgSt.pay = null; rgSt.agree = false; }
+      else if (el.dataset.rgPay) { rgSt.pay = el.dataset.rgPay; }
+      else if (el.dataset.rgAct === 'close') { rgBox.remove(); rgBox = null; return; }
+      else if (el.dataset.rgAct === 'back') { rgSt.lang = null; }
+      else if (el.dataset.rgAct === 'send') {
+        var en = rgSt.lang === 'en';
+        var em = ((document.getElementById('rg2Email') || {}).value || '').trim();
+        rgSt.email = em;
+        var cb = document.getElementById('rg2Agree');
+        rgSt.agree = cb ? cb.checked : rgSt.agree;
+        if (!em || em.indexOf('@') < 0) return alert(en ? 'Enter your email first.' : 'Isi email dulu.');
+        if (!rgSt.plan) return alert(en ? 'Choose a plan first.' : 'Pilih paket dulu.');
+        var stpRg = getStep();
+        if (rgSt.plan === 'regular' && (!Number.isFinite(rgSt.tokens) || rgSt.tokens < stpRg || rgSt.tokens % stpRg !== 0)) {
+          return alert(en ? 'Token amount must be a multiple of ' + stpRg + '.' : 'Jumlah token harus kelipatan ' + stpRg + '.');
+        }
+        if (rgSt.plan !== 'trial' && !rgSt.pay) return alert(en ? 'Choose a payment method.' : 'Pilih metode pembayaran.');
+        if (!rgSt.agree) return alert(en ? 'Please accept the terms first.' : 'Centang syarat & ketentuan dulu.');
+        var msgTxt = '';
+        if (rgSt.plan === 'trial') {
+          msgTxt = en ? ('Hello, I would like to request Trial access to Signal Z\nEmail: ' + em) : ('Hallo, saya mau daftar akses Trial Signal Z\nEmail: ' + em);
+        } else {
+          var pObj = RG_PAY.find(function (x) { return x.k === rgSt.pay; });
+          var curType = pObj.cur === '$' ? 'crypto' : 'bank';
+          var nom = priceOf(curType, rgSt.plan, rgSt.tokens) || (en ? '(please confirm)' : '(mohon konfirmasi)');
+          var pLabel = rgSt.plan === 'regular' ? ('Regular Top Up (' + rgSt.tokens + ' Token)') : (rgSt.plan === 'monthly' ? 'Monthly' : 'Lifetime');
+          msgTxt = en
+            ? ['Hello admin, I want to request Signal Z access.', 'Plan: ' + pLabel, 'Email: ' + em, 'Price: ' + nom, 'Payment: ' + pObj.en].join('\n')
+            : ['Halo admin, saya mau daftar akses Signal Z.', 'Paket: ' + pLabel, 'Email: ' + em, 'Harga: ' + nom, 'Metode: ' + pObj.id].join('\n');
+        }
+        window.open('https://wa.me/' + WA + '?text=' + encodeURIComponent(msgTxt), '_blank', 'noopener');
+        return;
+      }
+      rgRender();
+    });
+    rgBox.addEventListener('input', function (e) {
+      if (e.target.matches('[data-topup-input]')) {
+        rgSt.tokens = Number(e.target.value);
+        rgRender();
+        var inp = rgBox.querySelector('[data-topup-input]');
+        if (inp) { inp.focus(); inp.setSelectionRange(inp.value.length, inp.value.length); }
+      }
+    });
+    rgBox.addEventListener('change', function (e) {
+      if (e.target.id === 'rg2Agree') rgSt.agree = e.target.checked;
+      if (e.target.id === 'rg2Email') rgSt.email = e.target.value;
+    });
+    rgRender();
+  }
+
+  // 4) Upgrade Modal (Top Up / Monthly / Lifetime)
+  var upgBox = null;
+  var upgSt = { method: 'crypto', plan: 'topup', tokens: 50 };
+  function upgRender() {
+    if (!upgBox) return;
+    var en = isEn();
+    var box = upgBox.querySelector('#upg2Body');
+    var stEl = document.getElementById('statusType');
+    var tmEl = document.getElementById('statusTimer');
+    var curTxt = ((stEl && stEl.textContent) || 'REGULAR') + (tmEl && tmEl.textContent ? ' · ' + tmEl.textContent.trim() : '');
+    var mBtn = function (k, label) {
+      return '<button type="button" data-u-method="' + k + '" class="flex-1 text-[10px] font-bold py-1.5 rounded-lg border ' +
+        (upgSt.method === k ? 'border-yellow-400 bg-yellow-500/15 text-yellow-300' : 'border-panelborder bg-darkbg text-gray-300') + '">' + label + '</button>';
+    };
+    var plans = [
+      {
+        k: 'topup', title: 'Top Up Access', badge: en ? 'Top up signal request tokens' : 'Top up token request signal',
+        lines: en ? ['Presets ' + [getStep(), getStep()*2, getStep()*3, getStep()*4].join(' / ') + ' or multiples of ' + getStep(), 'Active 1 month (restarts from day 1)'] : ['Pilihan ' + [getStep(), getStep()*2, getStep()*3, getStep()*4].join(' / ') + ' atau kelipatan ' + getStep(), 'Masa aktif 1 bulan (mulai dari hari ke-1 lagi)']
+      },
+      {
+        k: 'monthly', title: 'Monthly',
+        lines: en ? ['Full monthly signal access', '30-day active period'] : ['Kuota token request bulanan penuh', 'Masa aktif 30 hari']
+      },
+      {
+        k: 'lifetime', title: 'Lifetime',
+        lines: en ? ['Unlimited access to everything', 'Valid forever'] : ['Akses unlimited ke semua fitur', 'Berlaku selamanya']
+      }
+    ];
+    var cards = plans.map(function (P) {
+      var on = upgSt.plan === P.k;
+      var pc = priceOf('crypto', P.k, upgSt.tokens);
+      var pb = priceOf('bank', P.k, upgSt.tokens);
+      return '<div data-u-plan="' + P.k + '" class="cursor-pointer rounded-xl p-2.5 border ' + (on ? 'border-yellow-400 bg-yellow-500/10' : 'border-panelborder bg-darkbg') + '">' +
+        '<div class="flex justify-between items-start gap-2"><div><span class="text-xs font-extrabold text-white">' + escH(P.title) + '</span>' +
+        (P.badge ? '<span class="block text-[9px] text-yellow-300 font-semibold">' + escH(P.badge) + '</span>' : '') + '</div>' +
+        '<span class="text-[9px] font-mono font-bold text-yellow-400 text-right"><span class="block">Crypto: ' + escH(pc || (en ? 'Admin info' : 'Info admin')) + '</span><span class="block">Bank: ' + escH(pb || (en ? 'Admin info' : 'Info admin')) + '</span></span></div>' +
+        '<ul class="mt-1 text-[9px] text-gray-300 space-y-0.5">' + P.lines.map(function (l) { return '<li>• ' + escH(l) + '</li>'; }).join('') + '</ul>' +
+        (on && P.k === 'topup' ? renderTopupWidget(upgSt.tokens, en ? 'en' : 'id') : '') +
+        '</div>';
+    }).join('');
+    box.innerHTML =
+      '<p class="text-[9px] font-mono text-gray-400">' + (en ? 'Current plan' : 'Paket saat ini') + ': <span class="text-yellow-400 font-bold">' + escH(curTxt) + '</span></p>' +
+      '<p class="text-[9px] font-bold text-gray-400">' + (en ? 'Payment method' : 'Metode pembayaran') + '</p>' +
+      '<div class="flex gap-1.5">' + mBtn('crypto', 'Crypto (USDT / BTC)') + mBtn('bank', en ? 'Bank Transfer (IDR)' : 'Transfer Bank (IDR)') + '</div>' +
+      '<p class="text-[9px] font-bold text-gray-400">' + (en ? 'Choose upgrade / top up' : 'Pilih upgrade / top up') + '</p>' +
+      cards +
+      '<button id="upg2Send" type="button" class="w-full bg-emerald-600 hover:bg-emerald-500 text-white font-bold py-2.5 rounded-xl text-xs">' + (en ? 'Send Request via WhatsApp' : 'Kirim Request via WhatsApp') + '</button>';
+  }
+  function openUpgModal() {
+    if (!upgBox) {
+      upgBox = document.createElement('div');
+      upgBox.id = 'upg2Modal';
+      upgBox.className = 'fixed inset-0 flex items-center justify-center p-4';
+      upgBox.style.cssText = 'z-index:10020;background:rgba(0,0,0,.65)';
+      upgBox.innerHTML = '<div class="w-full max-w-sm bg-cardbg border border-panelborder rounded-2xl p-4 space-y-2.5 max-h-[90vh] overflow-y-auto">' +
+        '<div class="flex justify-between items-center"><h3 class="text-sm font-extrabold text-white" id="upg2Title"></h3>' +
+        '<button id="upg2Close" type="button" class="text-xs text-gray-400 hover:text-white">Tutup</button></div>' +
+        '<div id="upg2Body" class="space-y-2.5"></div></div>';
+      document.body.appendChild(upgBox);
+      upgBox.addEventListener('click', function (e) {
+        var prBtn = e.target.closest('[data-topup-preset]');
+        if (prBtn) { upgSt.tokens = Number(prBtn.getAttribute('data-topup-preset')); return upgRender(); }
+        if (e.target.closest('[data-stop-plan]')) return;
+        if (e.target === upgBox || e.target.closest('#upg2Close')) { upgBox.style.display = 'none'; return; }
+        var p = e.target.closest('[data-u-plan]');
+        if (p) { upgSt.plan = p.getAttribute('data-u-plan'); return upgRender(); }
+        var mt = e.target.closest('[data-u-method]');
+        if (mt) { upgSt.method = mt.getAttribute('data-u-method'); return upgRender(); }
+        if (e.target.closest('#upg2Send')) {
+          var en = isEn();
+          var stpUp = getStep();
+          if (upgSt.plan === 'topup' && (!Number.isFinite(upgSt.tokens) || upgSt.tokens < stpUp || upgSt.tokens % stpUp !== 0)) {
+            return alert(en ? 'Token amount must be a multiple of ' + stpUp + '.' : 'Jumlah token harus kelipatan ' + stpUp + '.');
+          }
+          var em = localStorage.getItem('alu_user_email') || '-';
+          var nom = priceOf(upgSt.method, upgSt.plan, upgSt.tokens) || (en ? '(please confirm)' : '(mohon konfirmasi)');
+          var mName = upgSt.method === 'crypto' ? 'Crypto (USDT TRC-20 / BEP20 / BTC)' : (en ? 'Bank Transfer (IDR)' : 'Transfer Bank (IDR)');
+          var pName = upgSt.plan === 'topup' ? ('Top Up Access (' + upgSt.tokens + ' Token)') : (upgSt.plan === 'monthly' ? 'Monthly' : 'Lifetime');
+          var txt = en
+            ? ['Hello admin, I would like to upgrade / top up Alu Signal Z.', 'Email: ' + em, 'Plan: ' + pName, 'Payment: ' + mName, 'Amount: ' + nom].join('\n')
+            : ['Halo admin, saya ingin upgrade / top up Alu Signal Z.', 'Email: ' + em, 'Paket: ' + pName, 'Pembayaran: ' + mName, 'Nominal: ' + nom].join('\n');
+          window.open('https://wa.me/' + WA + '?text=' + encodeURIComponent(txt), '_blank', 'noopener');
+        }
+      });
+      upgBox.addEventListener('input', function (e) {
+        if (e.target.matches('[data-topup-input]')) {
+          upgSt.tokens = Number(e.target.value);
+          upgRender();
+          var inp = upgBox.querySelector('[data-topup-input]');
+          if (inp) { inp.focus(); inp.setSelectionRange(inp.value.length, inp.value.length); }
+        }
+      });
+    }
+    upgBox.querySelector('#upg2Title').textContent = isEn() ? 'Upgrade / Top Up Access' : 'Upgrade / Top Up Akses';
+    upgBox.querySelector('#upg2Close').textContent = isEn() ? 'Close' : 'Tutup';
+    upgBox.style.display = 'flex';
+    upgRender();
+    loadPricing(function () { upgSt.tokens = getStep(); upgRender(); });
+  }
+
+  // Intercept #rgOpenBtn and #upgradeBtn in capture phase & ensure #upgradeBtn shows for REGULAR
+  document.addEventListener('click', function (e) {
+    if (e.target && e.target.closest && e.target.closest('#rgOpenBtn')) {
+      e.preventDefault(); e.stopImmediatePropagation();
+      openRgModal();
+    } else if (e.target && e.target.closest && e.target.closest('#upgradeBtn')) {
+      e.preventDefault(); e.stopImmediatePropagation();
+      openUpgModal();
+    }
+  }, true);
+
+  setInterval(function () {
+    var b = document.getElementById('upgradeBtn');
+    var badge = document.getElementById('userStatusBadge');
+    var ty = document.getElementById('statusType');
+    if (b && badge && ty) {
+      var t = String(ty.textContent || '').trim().toUpperCase();
+      var show = !badge.classList.contains('hidden') && (t === 'REGULAR' || t === 'TRIAL' || t === 'MONTHLY');
+      b.classList.toggle('hidden', !show);
+    }
+  }, 1000);
+})();
+</script>
 
 <script>
 function mountAluSignalZLogo(target, options = {}) {
