@@ -3463,7 +3463,7 @@ function refreshCard() {
     window.__aluRenderVisionFallbackCard(t);
   }
 
-  setTxt('cardSub', `${optOf(t.style)}${t.ocoId ? ' · OCO' : ''} · ${t.mode === 'LIMIT' ? T('modeLimit') : T('modeMarket')} / ${new Date(t.createdAt || Date.now()).toLocaleTimeString(lang === 'id' ? 'id-ID' : 'en-US', { hour12: false })}`);
+  setTxt('cardSub', `${t.key ? t.key + ' · ' : ''}${optOf(t.style)}${t.ocoId ? ' · OCO' : ''} · ${t.mode === 'LIMIT' ? T('modeLimit') : T('modeMarket')} / ${new Date(t.createdAt || Date.now()).toLocaleTimeString(lang === 'id' ? 'id-ID' : 'en-US', { hour12: false })}`);
 
   if (oco) {
     setTxt('cardZone', `BUY ${lvTxt(oco.buy.entry)} · SELL ${lvTxt(oco.sell.entry)}`);
