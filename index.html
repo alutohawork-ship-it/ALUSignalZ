@@ -302,7 +302,7 @@ function setAdminTab(t) {
       <button id="bellBtn" onclick="toggleBell()" class="relative text-[10px] px-2 py-0.5 rounded bg-panelborder text-gray-300 border border-panelborder hover:border-accentblue"><i class="fa-solid fa-bell"></i><span id="bellBadge" class="hidden absolute -top-1 -right-1 bg-red-500 text-white text-[8px] rounded-full px-1"></span></button>
       <div id="bellPanel" class="hidden fixed top-12 right-2 z-50 w-72 max-h-[60vh] overflow-y-auto bg-cardbg border border-panelborder rounded-xl p-2 shadow-2xl"></div>
       <button onclick="enablePush()" class="text-[9px] font-mono font-bold px-2 py-0.5 rounded bg-panelborder text-gray-300 border border-panelborder hover:border-accentblue" title="Aktifkan notifikasi push">🔔 PUSH</button>
-      <button id="hdrTraderRoomBtn" type="button" title="Buka Trader Room Chat" class="relative text-[9px] font-mono font-bold px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/35 hover:bg-emerald-500/25 flex items-center gap-1 transition whitespace-nowrap"><i class="fa-solid fa-comment-dots"></i><span>Trader Room Chat</span><span id="trHdrBadge" class="hidden w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span></button>
+      <button id="hdrTraderRoomBtn" type="button" title="Buka Trader Room Chat" class="relative text-[9px] font-mono font-bold px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/35 hover:bg-emerald-500/25 flex items-center gap-1 transition whitespace-nowrap"><i class="fa-solid fa-comment-dots"></i><span>Trader Room Chat</span><span id="trHdrBadge" class="hidden absolute -top-1.5 -right-1.5 min-w-[16px] h-[16px] px-1 rounded-full bg-red-500 text-white text-[9px] font-black leading-none flex items-center justify-center shadow ring-2 ring-[#0b0e14] animate-bounce">1</span></button>
       <button onclick="toggleLang()" id="langBtn" class="text-[9px] font-mono font-bold px-2 py-0.5 rounded bg-panelborder text-gray-300 border border-panelborder hover:border-accentblue">ID 🌐</button>
       <button onclick="connect()" id="wsStatus" class="text-[8px] font-mono px-2 py-0.5 rounded bg-red-500/20 text-red-400 border border-red-500/40 cursor-pointer" title="Klik untuk Reconnect WebSocket">WS: OFF</button>
     </div>
@@ -2322,7 +2322,7 @@ async function fitVisionImages(imgs) {
   }
 }
 
-function compressImage(file, maxSide = 1152, quality = 0.68) {
+function compressImage(file, maxSide = 960, quality = 0.72) {
   return new Promise((resolve, reject) => {
     const fr = new FileReader();
     fr.onerror = () => reject(new Error('read'));
@@ -5109,10 +5109,10 @@ function startThinkingWaiting() {
   (function tick() {
     if (!alive) return;
     if (i < intro.length) {
-      i = Math.min(intro.length, i + 4);
+      i = Math.min(intro.length, i + 6);
       body.innerHTML = esc(intro.slice(0, i)) + '<span class="ai-cursor"></span>';
       body.scrollTop = body.scrollHeight;
-      setTimeout(tick, 10);
+      setTimeout(tick, 8);
     }
   })();
 }
@@ -5150,13 +5150,13 @@ function playThinkingSteps(steps, onComplete) {
         if (!alive) return;
         box.classList.add('hidden');
         if (typeof onComplete === 'function') onComplete();
-      }, 1200);
+      }, 800);
       return;
     }
     const rawLine = String(list[idx] ?? '').trim();
     const line = rawLine + '\n\n';
-    const chunk = Math.max(12, Math.ceil(line.length / 8));
-    const readPauseMs = Math.min(2800, Math.max(1200, 1000 + rawLine.length * 7));
+    const chunk = Math.max(18, Math.ceil(line.length / 5));
+    const readPauseMs = Math.min(1850, Math.max(800, Math.round(650 + rawLine.length * 4.5)));
     let c = 0;
     function typeBurst() {
       if (!alive) return;
@@ -5166,7 +5166,7 @@ function playThinkingSteps(steps, onComplete) {
         c = nextC;
         body.innerHTML = esc(cur) + '<span class="ai-cursor"></span>';
         body.scrollTop = body.scrollHeight;
-        setTimeout(typeBurst, 14);
+        setTimeout(typeBurst, 9);
       } else {
         idx++;
         setTimeout(nextStep, readPauseMs);
@@ -6389,7 +6389,7 @@ window.addEventListener('load', async () => {
             card.classList.add('hidden');
             setTimeout(() => { if (typeof refreshCard === 'function') refreshCard(); }, 0);
             resolve();
-          }, 240);
+          }, 160);
           return;
         }
         const line = window.__aluTranslateText(cleanVisionText(queue[idx]), lang) + '\n\n';
@@ -6398,14 +6398,14 @@ window.addEventListener('load', async () => {
         function typeChar() {
           if (!alive) return;
           if (c < line.length) {
-            cur += line.slice(c, c + 4);
-            c += 4;
+            cur += line.slice(c, c + 6);
+            c += 6;
             textEl.innerHTML = escH(cur) + '<span class="ai-cursor"></span>';
             textEl.scrollTop = textEl.scrollHeight;
-            setTimeout(typeChar, 8);
+            setTimeout(typeChar, 5);
           } else {
             idx++;
-            setTimeout(nextStep, 65);
+            setTimeout(nextStep, 45);
           }
         }
         typeChar();
@@ -6687,26 +6687,63 @@ mountAluSignalZLogo('#aluHeaderLogo', { showText: false, width: 42 });
   }
   hideBottomMarqueeTicker();
   syncSzBottomVis();
+  function isVisionNavTabActive() {
+    try {
+      const btns = document.querySelectorAll('nav button, nav a, [data-nav], .alu-nav-btn');
+      for (const b of btns) {
+        const txt = String(b.textContent || '').trim().toLowerCase();
+        if (!txt.includes('vision')) continue;
+        const cls = String(b.className || '');
+        if (b.classList.contains('active') || b.getAttribute('aria-selected') === 'true' || /text-sky-400|bg-sky-500|text-blue-400/.test(cls)) {
+          return true;
+        }
+      }
+    } catch (_) {}
+    return false;
+  }
   function ensureVisionZVisible() {
     const sel = document.getElementById('marketSelect');
-    const isVis = (sel && sel.value === 'VISION') || (typeof market !== 'undefined' && market === 'VISION');
-    if (!isVis) return;
+    const navVis = isVisionNavTabActive();
+    const isVis = (sel && sel.value === 'VISION') || (typeof market !== 'undefined' && market === 'VISION') || navVis;
     const vp = document.getElementById('visionPanel');
+    if (!isVis) {
+      if (vp && vp.dataset.visForced === '1') {
+        delete vp.dataset.visForced;
+        vp.style.removeProperty('display');
+        if (vp.parentElement) vp.parentElement.style.removeProperty('display');
+      }
+      return;
+    }
+    if (navVis && sel && sel.value !== 'VISION' && typeof pickMarket === 'function') {
+      try { pickMarket('VISION'); } catch (_) {}
+    }
     if (vp) {
+      vp.dataset.visForced = '1';
       vp.classList.remove('hidden');
-      vp.style.removeProperty('display');
+      vp.style.setProperty('display', 'block', 'important');
       let p = vp.parentElement;
       while (p && p !== document.body) {
-        if (p.tagName === 'SECTION' || p.tagName === 'ASIDE' || p.tagName === 'MAIN' || p.id === 'mainApp') {
-          p.classList.remove('hidden');
-          p.style.removeProperty('display');
+        p.classList.remove('hidden');
+        if (p.id === 'mainApp' || p.classList.contains('flex-col') || p.classList.contains('flex')) {
+          p.style.setProperty('display', 'flex', 'important');
+        } else {
+          p.style.setProperty('display', 'block', 'important');
         }
         p = p.parentElement;
       }
     }
     const sb = document.getElementById('signalBtn');
-    if (sb) { sb.classList.remove('hidden'); sb.style.removeProperty('display'); }
+    if (sb) { sb.classList.remove('hidden'); sb.style.setProperty('display', 'flex', 'important'); }
+    const sc = document.getElementById('signalResultCard');
+    if (sc && !sc.classList.contains('hidden')) { sc.style.setProperty('display', 'block', 'important'); }
   }
+  document.addEventListener('click', ev => {
+    const b = ev.target && ev.target.closest ? ev.target.closest('button, a') : null;
+    if (b && /vision\s*z/i.test(b.textContent || '')) {
+      setTimeout(ensureVisionZVisible, 40);
+      setTimeout(ensureVisionZVisible, 220);
+    }
+  }, true);
   setInterval(() => {
     hideBottomMarqueeTicker();
     ensureVisionZVisible();
@@ -7616,33 +7653,46 @@ mountAluSignalZLogo('#aluHeaderLogo', { showText: false, width: 42 });
     if (nearBottom) box.scrollTop = box.scrollHeight;
   }
 
+  function updateUnreadBadge() {
+    const hBadge = document.getElementById('trHdrBadge');
+    const hBtn = document.getElementById('hdrTraderRoomBtn');
+    const unread = cachedItems.filter(m => Number(m.ts || 0) > lastSeenTs && !m.mine).length;
+    if (!isOpen && unread > 0) {
+      if (hBadge) {
+        hBadge.textContent = unread > 99 ? '99+' : String(unread);
+        hBadge.classList.remove('hidden');
+      }
+      if (hBtn) hBtn.classList.add('border-emerald-400');
+    } else {
+      if (hBadge) hBadge.classList.add('hidden');
+      if (hBtn && !isOpen) hBtn.classList.remove('border-emerald-400');
+    }
+  }
+
   async function fetchChat(scrollBottom = false) {
     const email = getEmail();
     try {
       const r = await fetch('/api/trader-chat?email=' + encodeURIComponent(email));
       const j = await r.json();
       if (!j || !j.ok || !Array.isArray(j.items)) return;
-      cachedItems = j.items;
+      if (j.items.length || !cachedItems.length) {
+        cachedItems = j.items;
+        try { localStorage.setItem('alu_tr_cache_v1', JSON.stringify(cachedItems.slice(-80))); } catch (_) {}
+      }
       const subEl = document.getElementById('trRoomSub');
       if (subEl) {
         const isEn = typeof lang !== 'undefined' && lang === 'en';
         subEl.textContent = (j.activeTraders || 1) + (isEn ? ' active traders · Live sync 3s' : ' trader aktif · Live sync 3 dtk');
       }
       const newestTs = cachedItems.length ? Number(cachedItems[cachedItems.length - 1].ts || 0) : 0;
-      const badge = document.getElementById('trNavBadge');
-      const hBadge = document.getElementById('trHdrBadge');
       if (isOpen) {
         renderMessages(cachedItems, scrollBottom);
         if (newestTs > lastSeenTs) {
           lastSeenTs = newestTs;
           localStorage.setItem('alu_tr_seen_ts', String(lastSeenTs));
         }
-        if (badge) badge.classList.add('hidden');
-        if (hBadge) hBadge.classList.add('hidden');
-      } else if (newestTs > lastSeenTs) {
-        if (badge) badge.classList.remove('hidden');
-        if (hBadge) hBadge.classList.remove('hidden');
       }
+      updateUnreadBadge();
     } catch (_) {}
   }
 
@@ -7723,6 +7773,13 @@ mountAluSignalZLogo('#aluHeaderLogo', { showText: false, width: 42 });
     if (inp) inp.placeholder = (typeof lang !== 'undefined' && lang === 'en') ? 'Type a message in Trader Room...' : 'Tulis pesan di Trader Room...';
     const hBtn = document.getElementById('hdrTraderRoomBtn');
     if (hBtn) { hBtn.classList.add('bg-emerald-500/30', 'border-emerald-400', 'text-white'); }
+    const newestTs = cachedItems.length ? Number(cachedItems[cachedItems.length - 1].ts || 0) : 0;
+    if (newestTs > lastSeenTs) {
+      lastSeenTs = newestTs;
+      localStorage.setItem('alu_tr_seen_ts', String(lastSeenTs));
+    }
+    updateUnreadBadge();
+    if (cachedItems.length) renderMessages(cachedItems, true);
     fetchChat(true);
   }
 
@@ -7986,11 +8043,19 @@ mountAluSignalZLogo('#aluHeaderLogo', { showText: false, width: 42 });
     });
   }
 
+  try {
+    const rawCache = localStorage.getItem('alu_tr_cache_v1');
+    if (rawCache) {
+      const parsed = JSON.parse(rawCache);
+      if (Array.isArray(parsed) && parsed.length) cachedItems = parsed;
+    }
+  } catch (_) {}
   updateProfileHeader();
   setTimeout(wireBottomNavClose, 700);
+  setTimeout(() => fetchChat(false), 1000);
   setInterval(wireBottomNavClose, 3000);
   setInterval(() => { if (isOpen) fetchChat(false); }, 3000);
-  setInterval(() => { if (!isOpen) fetchChat(false); }, 15000);
+  setInterval(() => { if (!isOpen) fetchChat(false); }, 5000);
 })();
 </script>
 
