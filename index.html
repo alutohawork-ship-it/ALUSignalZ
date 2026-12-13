@@ -8239,17 +8239,24 @@ mountAluSignalZLogo('#aluHeaderLogo', { showText: false, width: 42 });
 
 
 <script>
-/* ── News/Macro Tab Rename + Interactive Macro Dashboard ── */
+/* ── News/Macro Tab Rename + Interactive Macro Dashboard (Instant Cache + Clean Isolation) ── */
 (function () {
   if (window.__aluNewsMacroMounted) return;
   window.__aluNewsMacroMounted = true;
 
+  const CACHE_KEY = 'alu_macro_cache_v1';
   let activeSubTab = 'news';
   let macroData = null;
   let macroLoading = false;
+  let macroErr = '';
   let macroRange = '5Y';
   let visibleLines = { fedFunds: true, dgs10: true, cpiYoy: true, spread10y2y: true };
   let hoverIdx = -1;
+
+  try {
+    const cached = JSON.parse(localStorage.getItem(CACHE_KEY) || 'null');
+    if (cached && cached.ok) macroData = cached;
+  } catch (_) {}
 
   function renameNewsNavTabs() {
     const btns = document.querySelectorAll('nav button, nav a, aside button, aside a, [class*="bottom"] button, [class*="nav"] button');
@@ -8272,24 +8279,41 @@ mountAluSignalZLogo('#aluHeaderLogo', { showText: false, width: 42 });
     });
   }
 
+  function isNewsTabActive() {
+    const btns = document.querySelectorAll('nav button, nav a, aside button, aside a');
+    for (const b of btns) {
+      if (!/news\/macro|news|berita/i.test(b.textContent || '')) continue;
+      const cls = String(b.className || '');
+      if (/active|selected|text-sky|text-blue|bg-sky|bg-blue|border-sky|text-white/i.test(cls) && !/text-gray-400|text-gray-500/i.test(cls)) {
+        return true;
+      }
+      if (b.getAttribute('aria-selected') === 'true' || b.getAttribute('aria-current') === 'page') return true;
+    }
+    return false;
+  }
+
   function findNewsContainer() {
+    const blockedSel = '#visionPanel, #signalBtn, #signalResultCard, #botPanel, #chartPanel, #homeUnifiedGrid';
     const byId = document.getElementById('aluNewsView')
       || document.getElementById('newsPage')
       || document.getElementById('newsView')
       || document.getElementById('newsContainer')
       || document.querySelector('[data-tab-panel="news"], [data-page="news"], [data-view="news"]');
-    if (byId && byId.offsetParent !== null) return byId;
+    if (byId && byId.offsetParent !== null && !byId.querySelector(blockedSel)) return byId;
 
-    const candidates = Array.from(document.querySelectorAll('main > div, main > section, body > div, #app > div, section'));
-    for (const el of candidates) {
-      if (!el || el.offsetParent === null) continue;
-      if (el.id === 'homeUnifiedGrid' || el.closest('header') || el.closest('nav')) continue;
-      const txt = (el.textContent || '').slice(0, 600);
-      if ((/Berita Pasar|Market News|Berita Terkini/i.test(txt)) && (/Forex Factory|Kalender|Calendar|High|Impact/i.test(txt) || el.querySelectorAll('article, a[href*="http"], .news-item').length >= 1)) {
-        if (el.clientHeight > 120 && el.clientWidth > 200) return el;
-      }
-    }
-    return null;
+    const all = Array.from(document.querySelectorAll('section, div')).filter(el => {
+      if (!el || el.offsetParent === null) return false;
+      if (el.id === 'homeUnifiedGrid' || el.id === 'aluMacroDashboard' || el.id === 'aluNewsMacroBar') return false;
+      if (el.closest('header') || el.closest('nav') || el.closest('#aluMacroDashboard')) return false;
+      if (el.querySelector(blockedSel)) return false;
+      if (el.clientHeight < 90 || el.clientWidth < 200) return false;
+      const txt = (el.textContent || '').slice(0, 700);
+      return (/Berita Pasar|Market News|Berita Terkini|Economic Calendar|Kalender Ekonomi/i.test(txt))
+        && (/Forex Factory|Kalender|Calendar|High|Impact|USD|XAU|Fed|CPI/i.test(txt) || el.querySelectorAll('article, a[href*="http"], .news-item').length >= 1);
+    });
+    // Pick the deepest matching container so we never swallow outer page wrappers
+    all.sort((a, b) => a.querySelectorAll('*').length - b.querySelectorAll('*').length);
+    return all.length ? all[all.length - 1] : null;
   }
 
   function esc(s) {
@@ -8314,8 +8338,7 @@ mountAluSignalZLogo('#aluHeaderLogo', { showText: false, width: 42 });
     const arr = Array.isArray(macroData?.series) ? macroData.series : [];
     if (!arr.length) return [];
     const nMap = { '1Y': 12, '3Y': 36, '5Y': 60, 'MAX': arr.length };
-    const n = nMap[macroRange] || 60;
-    return arr.slice(-n);
+    return arr.slice(-(nMap[macroRange] || 60));
   }
 
   function drawMacroChart() {
@@ -8326,7 +8349,7 @@ mountAluSignalZLogo('#aluHeaderLogo', { showText: false, width: 42 });
     const wrap = canvas.parentElement;
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     const w = Math.max(280, wrap ? wrap.clientWidth : 340);
-    const h = 230;
+    const h = 225;
     canvas.width = w * dpr;
     canvas.height = h * dpr;
     canvas.style.width = w + 'px';
@@ -8340,7 +8363,7 @@ mountAluSignalZLogo('#aluHeaderLogo', { showText: false, width: 42 });
       ctx.fillStyle = '#9ca3af';
       ctx.font = '12px monospace';
       ctx.textAlign = 'center';
-      ctx.fillText(macroLoading ? 'Memuat data historis FRED...' : 'Data grafik belum tersedia', w / 2, h / 2);
+      ctx.fillText(macroLoading ? 'Memuat grafik FRED...' : 'Data grafik historis belum tersedia', w / 2, h / 2);
       return;
     }
 
@@ -8371,13 +8394,11 @@ mountAluSignalZLogo('#aluHeaderLogo', { showText: false, width: 42 });
     const xOf = (i) => pad.l + (pts.length <= 1 ? cw / 2 : (i / (pts.length - 1)) * cw);
     const yOf = (v) => pad.t + ch - ((v - minY) / (maxY - minY)) * ch;
 
-    // Grid & Y labels
     ctx.lineWidth = 1;
     ctx.font = '10px monospace';
     ctx.textAlign = 'right';
-    const steps = 4;
-    for (let s = 0; s <= steps; s++) {
-      const val = minY + ((maxY - minY) * s) / steps;
+    for (let s = 0; s <= 4; s++) {
+      const val = minY + ((maxY - minY) * s) / 4;
       const y = yOf(val);
       ctx.strokeStyle = Math.abs(val) < 0.05 ? 'rgba(148,163,184,0.35)' : 'rgba(148,163,184,0.10)';
       ctx.setLineDash(Math.abs(val) < 0.05 ? [4, 4] : []);
@@ -8390,17 +8411,14 @@ mountAluSignalZLogo('#aluHeaderLogo', { showText: false, width: 42 });
     }
     ctx.setLineDash([]);
 
-    // X labels
     ctx.textAlign = 'center';
     ctx.fillStyle = '#64748b';
     const xTicks = Math.min(5, pts.length);
     for (let t = 0; t < xTicks; t++) {
       const idx = xTicks === 1 ? 0 : Math.round((t * (pts.length - 1)) / (xTicks - 1));
-      const lbl = String(pts[idx].date || '').slice(0, 7);
-      ctx.fillText(lbl, xOf(idx), h - 7);
+      ctx.fillText(String(pts[idx].date || '').slice(0, 7), xOf(idx), h - 7);
     }
 
-    // Plot series
     for (const lc of linesCfg) {
       if (!visibleLines[lc.key]) continue;
       ctx.strokeStyle = lc.color;
@@ -8417,7 +8435,6 @@ mountAluSignalZLogo('#aluHeaderLogo', { showText: false, width: 42 });
       ctx.stroke();
     }
 
-    // Hover crosshair + tooltip
     const idx = (hoverIdx >= 0 && hoverIdx < pts.length) ? hoverIdx : pts.length - 1;
     const hp = pts[idx];
     if (hp) {
@@ -8452,11 +8469,11 @@ mountAluSignalZLogo('#aluHeaderLogo', { showText: false, width: 42 });
     const box = document.getElementById('aluMacroDashboard');
     if (!box) return;
     if (macroLoading && !macroData) {
-      box.innerHTML = `<div class="rounded-xl border border-panelborder bg-cardbg p-6 text-center text-xs font-mono text-gray-400"><i class="fa-solid fa-circle-notch fa-spin mr-2 text-sky-400"></i>Memuat Dashboard Makro Live (FRED · Biquote · Yahoo)...</div>`;
+      box.innerHTML = `<div class="rounded-xl border border-panelborder bg-cardbg p-5 text-center text-xs font-mono text-gray-400"><i class="fa-solid fa-circle-notch fa-spin mr-2 text-sky-400"></i>Memuat Dashboard Makro Live (FRED · Biquote · Yahoo)...</div>`;
       return;
     }
     if (!macroData || !macroData.ok) {
-      box.innerHTML = `<div class="rounded-xl border border-red-500/30 bg-cardbg p-5 text-center space-y-2"><p class="text-xs text-red-400 font-mono">Gagal memuat data makro.</p><button type="button" onclick="window.__aluReloadMacro()" class="px-3 py-1 rounded-lg bg-sky-500/20 text-sky-300 border border-sky-500/40 text-xs font-bold">Coba Lagi</button></div>`;
+      box.innerHTML = `<div class="rounded-xl border border-red-500/30 bg-cardbg p-5 text-center space-y-2"><p class="text-xs text-red-400 font-mono">${esc(macroErr || 'Gagal memuat data makro.')}</p><button type="button" onclick="window.__aluReloadMacro()" class="px-3 py-1 rounded-lg bg-sky-500/20 text-sky-300 border border-sky-500/40 text-xs font-bold">Muat Ulang</button></div>`;
       return;
     }
 
@@ -8465,7 +8482,6 @@ mountAluSignalZLogo('#aluHeaderLogo', { showText: false, width: 42 });
     const regCls = reg.includes('RISK-ON') ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
       : reg.includes('RISK-OFF') ? 'bg-red-500/20 text-red-300 border-red-500/40'
       : 'bg-amber-500/20 text-amber-300 border-amber-500/40';
-
     const realCls = m.realRate > 0 ? 'text-emerald-400' : 'text-red-400';
     const spCls = m.spread10y2y >= 0 ? 'text-sky-400' : 'text-amber-400';
     const updStr = macroData.updatedAt ? new Date(macroData.updatedAt).toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' }) + ' WIB' : '--';
@@ -8476,13 +8492,13 @@ mountAluSignalZLogo('#aluHeaderLogo', { showText: false, width: 42 });
           <div>
             <div class="flex items-center gap-2">
               <span class="text-xs sm:text-sm font-black text-white tracking-wide"><i class="fa-solid fa-globe text-sky-400 mr-1.5"></i>US &amp; Global Macro Dashboard</span>
-              <span class="text-[9px] font-mono px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">LIVE FEED</span>
+              <span class="text-[9px] font-mono px-2 py-0.5 rounded-full ${macroLoading ? 'bg-sky-500/15 text-sky-300 border-sky-500/30' : 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30'} border">${macroLoading ? 'SYNCING...' : 'LIVE FEED'}</span>
             </div>
             <p class="text-[10px] font-mono text-gray-400 mt-0.5">FRED (FEDFUNDS, CPI, DGS10, T10Y2Y, DE10Y, JGB10Y) · Biquote (DXY, USOIL, US500) · Yahoo (US10Y, VIX)</p>
           </div>
           <div class="flex items-center gap-2">
             <span class="text-[10px] font-mono text-gray-500">Update ${esc(updStr)}</span>
-            <button type="button" onclick="window.__aluReloadMacro()" class="px-2.5 py-1 rounded-lg bg-darkbg border border-panelborder text-[10px] font-bold text-sky-300 hover:border-sky-400/60"><i class="fa-solid fa-rotate mr-1"></i>Refresh</button>
+            <button type="button" onclick="window.__aluReloadMacro()" class="px-2.5 py-1 rounded-lg bg-darkbg border border-panelborder text-[10px] font-bold text-sky-300 hover:border-sky-400/60"><i class="fa-solid fa-rotate ${macroLoading ? 'fa-spin' : ''} mr-1"></i>Refresh</button>
           </div>
         </div>
 
@@ -8503,9 +8519,7 @@ mountAluSignalZLogo('#aluHeaderLogo', { showText: false, width: 42 });
           </div>
           <div class="rounded-xl border border-panelborder bg-cardbg p-2.5">
             <p class="text-[9px] font-mono text-gray-400 uppercase">DXY &amp; VIX</p>
-            <div class="flex items-center justify-between mt-0.5">
-              <span class="text-xs font-black font-mono text-white">DXY ${dirBadge(m.dxy?.macroDir, m.dxy?.macroPct)}</span>
-            </div>
+            <div class="text-xs font-black font-mono text-white mt-0.5">DXY ${dirBadge(m.dxy?.macroDir, m.dxy?.macroPct)}</div>
             <p class="text-[10px] font-mono text-gray-400 mt-0.5">VIX: <b class="text-white">${m.vix?.last ?? '--'}</b> ${dirBadge(m.vix?.dir, m.vix?.pct)}</p>
           </div>
           <div class="rounded-xl border border-panelborder bg-cardbg p-2.5">
@@ -8516,7 +8530,7 @@ mountAluSignalZLogo('#aluHeaderLogo', { showText: false, width: 42 });
           <div class="rounded-xl border border-panelborder bg-cardbg p-2.5">
             <p class="text-[9px] font-mono text-gray-400 uppercase">DE10Y &amp; JGB10Y</p>
             <p class="text-[11px] font-black font-mono text-white mt-0.5">DE ${m.de10y?.yieldPct ?? '--'}% | JP ${m.jp10y?.yieldPct ?? '--'}%</p>
-            <p class="text-[9px] font-mono text-gray-500">Spread US-DE ${fmtSign(m.spreadUsDe)} · US-JP ${fmtSign(m.spreadUsJp)}</p>
+            <p class="text-[9px] font-mono text-gray-500">US-DE ${fmtSign(m.spreadUsDe)} · US-JP ${fmtSign(m.spreadUsJp)}</p>
           </div>
           <div class="rounded-xl border border-panelborder bg-cardbg p-2.5">
             <p class="text-[9px] font-mono text-gray-400 uppercase">Oil (USOIL)</p>
@@ -8603,16 +8617,52 @@ mountAluSignalZLogo('#aluHeaderLogo', { showText: false, width: 42 });
       return;
     }
     macroLoading = true;
+    macroErr = '';
     renderMacroDashboard();
+    const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const tid = ctrl ? setTimeout(() => ctrl.abort(), 6500) : null;
     try {
-      const r = await fetch('/api/macro');
-      const j = await r.json();
-      if (j && j.ok) macroData = j;
-    } catch (_) {}
-    macroLoading = false;
-    renderMacroDashboard();
+      const r = await fetch('/api/macro', ctrl ? { signal: ctrl.signal } : undefined);
+      if (r.status === 404) {
+        macroErr = 'Endpoint /api/macro belum aktif di Worker — pastikan worker_v6.js terbaru sudah di-deploy.';
+      } else {
+        const j = await r.json();
+        if (j && j.ok) {
+          macroData = j;
+          try { localStorage.setItem(CACHE_KEY, JSON.stringify(j)); } catch (_) {}
+        } else {
+          macroErr = (j && j.error) || 'Respons data makro tidak valid.';
+        }
+      }
+    } catch (e) {
+      macroErr = (e && e.name === 'AbortError')
+        ? 'Koneksi ke server makro melebihi 6 detik. Klik Muat Ulang.'
+        : 'Gagal terhubung ke server makro.';
+    } finally {
+      if (tid) clearTimeout(tid);
+      macroLoading = false;
+      renderMacroDashboard();
+    }
   }
   window.__aluReloadMacro = () => loadMacroData(true);
+
+  function hideStrayVisionPanels(hide) {
+    const ids = ['visionPanel', 'styleContainer', 'signalBtn', 'signalResultCard', 'signalThinkingCard', 'visionHistoryWrap'];
+    ids.forEach(id => {
+      const el = document.getElementById(id);
+      if (!el) return;
+      if (hide) {
+        if (el.dataset.aluMacroHidden !== '1') {
+          el.dataset.aluMacroOrigDisp = el.style.display || '';
+          el.dataset.aluMacroHidden = '1';
+        }
+        el.style.setProperty('display', 'none', 'important');
+      } else if (el.dataset.aluMacroHidden === '1') {
+        el.style.display = el.dataset.aluMacroOrigDisp || '';
+        delete el.dataset.aluMacroHidden;
+      }
+    });
+  }
 
   function applySubTab(container, sub) {
     activeSubTab = sub;
@@ -8633,11 +8683,17 @@ mountAluSignalZLogo('#aluHeaderLogo', { showText: false, width: 42 });
       }
     });
     dash.style.display = sub === 'macro' ? 'block' : 'none';
+    hideStrayVisionPanels(sub === 'macro' && isNewsTabActive());
     if (sub === 'macro') loadMacroData(false);
   }
 
   function mountNewsMacro() {
     renameNewsNavTabs();
+    const onNews = isNewsTabActive();
+    if (!onNews) {
+      hideStrayVisionPanels(false);
+      return;
+    }
     const container = findNewsContainer();
     if (!container) return;
     if (!document.getElementById('aluNewsMacroBar')) {
@@ -8671,14 +8727,19 @@ mountAluSignalZLogo('#aluHeaderLogo', { showText: false, width: 42 });
   obs.observe(document.body, { childList: true, subtree: true });
   document.addEventListener('click', (e) => {
     const b = e.target && e.target.closest ? e.target.closest('button, a') : null;
-    if (b && /news|berita/i.test(b.textContent || '')) {
+    if (!b) return;
+    if (/news\/macro|news|berita/i.test(b.textContent || '')) {
       setTimeout(mountNewsMacro, 60);
-      setTimeout(mountNewsMacro, 300);
+      setTimeout(mountNewsMacro, 280);
+    } else if (b.closest('nav') || b.closest('aside')) {
+      hideStrayVisionPanels(false);
     }
   });
   window.addEventListener('load', () => {
     mountNewsMacro();
     setTimeout(mountNewsMacro, 600);
+    // Pre-fetch /api/macro in background so Dashboard Makro opens instantly
+    setTimeout(() => { loadMacroData(false); }, 900);
   });
 })();
 </script>
