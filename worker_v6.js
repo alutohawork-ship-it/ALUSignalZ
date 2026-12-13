@@ -9781,6 +9781,67 @@ async function __fundFetchCboeVix() {
   } catch { return null; }
 }
 
+async function __fundFetchDe10yFast() {
+  try {
+    const r = await fetch('https://api.statistiken.bundesbank.de/rest/data/BBSSY/D.REN.EUR.A630.000000WT1010.A?lastNObservations=5&format=csv', {
+      headers: { 'User-Agent': 'Mozilla/5.0 (compatible; AluSignalZ/1.0)' },
+      signal: AbortSignal.timeout(3500),
+    });
+    if (r.ok) {
+      const txt = await r.text();
+      const rows = txt.trim().split(/\r?\n/).filter(l => /^\d{4}-\d{2}-\d{2};[0-9.,]+/.test(l.trim()));
+      if (rows.length) {
+        const lastV = Number(rows[rows.length - 1].split(';')[1].replace(',', '.'));
+        const prevV = rows.length >= 2 ? Number(rows[rows.length - 2].split(';')[1].replace(',', '.')) : lastV;
+        if (Number.isFinite(lastV)) {
+          const diff = lastV - prevV;
+          return { yieldPct: Number(lastV.toFixed(2)), dir: diff > 0.02 ? 'UP' : diff < -0.02 ? 'DOWN' : 'FLAT', src: 'Bundesbank' };
+        }
+      }
+    }
+  } catch {}
+  try {
+    const r2 = await fetch('https://ec.europa.eu/eurostat/api/dissemination/sdmx/2.1/data/irt_lt_mcby_m/M.MCBY.DE?lastNObservations=3&format=SDMX-CSV', {
+      headers: { 'User-Agent': 'Mozilla/5.0 (compatible; AluSignalZ/1.0)' },
+      signal: AbortSignal.timeout(3500),
+    });
+    if (r2.ok) {
+      const txt = await r2.text();
+      const rows = txt.trim().split(/\r?\n/).filter(l => /,\d{4}-\d{2},[0-9.]+/.test(l));
+      if (rows.length) {
+        const m = rows[rows.length - 1].match(/,\d{4}-\d{2},([0-9.]+)/);
+        const v = m ? Number(m[1]) : NaN;
+        if (Number.isFinite(v)) return { yieldPct: Number(v.toFixed(2)), dir: 'FLAT', src: 'Eurostat' };
+      }
+    }
+  } catch {}
+  return null;
+}
+
+async function __fundFetchJp10yFast() {
+  try {
+    const r = await fetch('https://www.mof.go.jp/jgbs/reference/interest_rate/jgbcm.csv', {
+      headers: { 'User-Agent': 'Mozilla/5.0 (compatible; AluSignalZ/1.0)' },
+      signal: AbortSignal.timeout(3500),
+    });
+    if (r.ok) {
+      const txt = await r.text();
+      const rows = txt.trim().split(/\r?\n/).filter(l => /^R\d+\.\d+\.\d+,/.test(l.trim()));
+      if (rows.length) {
+        const cols = rows[rows.length - 1].split(',');
+        const prevCols = rows.length >= 2 ? rows[rows.length - 2].split(',') : cols;
+        const lastV = Number(cols[10]);
+        const prevV = Number(prevCols[10]);
+        if (Number.isFinite(lastV)) {
+          const diff = Number.isFinite(prevV) ? lastV - prevV : 0;
+          return { yieldPct: Number(lastV.toFixed(2)), dir: diff > 0.02 ? 'UP' : diff < -0.02 ? 'DOWN' : 'FLAT', src: 'MOF Japan' };
+        }
+      }
+    }
+  } catch {}
+  return null;
+}
+
 async function __fundFetchJsonDirect(url, ms = 4500) {
   try {
     const r = await fetch(url, {
@@ -9919,8 +9980,8 @@ async function __xMacroDashboardHandler(req, res) {
       fastTimeout(getNews({ limit: 35 }), [], 4500),
       fastTimeout(getCalendar({ impact: 'High,Medium', limit: 35 }), [], 4500),
       fastTimeout(histPromise, __fundCache.macroHist?.data || { series: [] }, 9000),
-      fastTimeout(__fundFetchDbNomics('OECD/MEI/DEU.IRLTLT01.ST.M').then(a => a.length ? { yieldPct: Number(a[a.length - 1].v.toFixed(2)), dir: 'FLAT' } : null), null, 5000),
-      fastTimeout(__fundFetchDbNomics('OECD/MEI/JPN.IRLTLT01.ST.M').then(a => a.length ? { yieldPct: Number(a[a.length - 1].v.toFixed(2)), dir: 'FLAT' } : null), null, 5000),
+      fastTimeout(__fundFetchDe10yFast(), null, 4500),
+      fastTimeout(__fundFetchJp10yFast(), null, 4500),
     ]);
 
     const bqPx = (k, dec = 2) => {
