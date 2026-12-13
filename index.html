@@ -1889,15 +1889,32 @@ function renderAdminClientsList(list) {
 function filterClientsList() {
   if (Array.isArray(window.__adminClientsList)) renderAdminClientsList(window.__adminClientsList);
 }
-async function loadClients() {
+async function loadClients(silent) {
   const box = $('adminClientTableList');
   if(!box) return;
-  box.innerHTML = '<p class="text-[10px] text-gray-500 text-center py-2">Memuat data...</p>';
+  if (!silent) box.innerHTML = '<p class="text-[10px] text-gray-500 text-center py-2">Memuat data...</p>';
   const r = await api('/api/clients', { headers: adminH() });
-  if (!r.ok) { box.innerHTML = `<p class="text-[10px] text-red-400 text-center">${esc(errOf(r, 'Gagal memuat.'))}</p>`; return; }
+  if (!r.ok) {
+    if (!silent) box.innerHTML = `<p class="text-[10px] text-red-400 text-center">${esc(errOf(r, 'Gagal memuat.'))}</p>`;
+    return;
+  }
   const list = Array.isArray(r.data) ? r.data : [];
   window.__adminClientsList = list;
   renderAdminClientsList(list);
+}
+if (!window.__aluLiveQuotaSync) {
+  window.__aluLiveQuotaSync = true;
+  setInterval(() => {
+    const reg = $('registerDashboard');
+    const tab = $('admTab-klien');
+    if (reg && !reg.classList.contains('hidden') && tab && !tab.classList.contains('hidden')) {
+      loadClients(true);
+    }
+    const app = $('mainApp');
+    if (app && !app.classList.contains('hidden') && localStorage.getItem(K.email)) {
+      fetchUserStatus();
+    }
+  }, 10000);
 }
 async function delClient(id) {
   if (!confirm('Hapus klien ini?')) return;
@@ -6789,11 +6806,30 @@ setInterval(window.hideVisionDrawings, 700);
       '<div class="flex items-center gap-1.5">' +
       '<input type="number" min="' + step + '" step="' + step + '" data-topup-input="1" value="' + escH(tokens || '') + '" placeholder="' + (tId ? 'Custom (multiple of ' + step + ')' : 'Isi sendiri (kelipatan ' + step + ')') + '" class="flex-1 bg-darkbg border border-panelborder rounded px-2 py-1 text-[10px] font-mono text-white focus:outline-none">' +
       '<span class="text-[9px] font-mono text-gray-400">Token</span></div>' +
-      (!valid
+      '<div data-topup-status="1">' + (!valid
         ? '<p class="text-[9px] text-red-400 font-bold">' + (tId ? 'Rejected: must be a multiple of ' + step + ' (min ' + step + ').' : 'Ditolak: jumlah harus kelipatan ' + step + ' (minimal ' + step + ').') + '</p>'
-        : '<div class="flex justify-between items-center text-[9px] font-mono pt-0.5"><span class="text-emerald-400">Crypto: ' + escH(pc || (tId ? 'Admin info' : 'Info admin')) + '</span><span class="text-sky-400">Bank: ' + escH(pb || (tId ? 'Admin info' : 'Info admin')) + '</span></div>') +
+        : '<div class="flex justify-between items-center text-[9px] font-mono pt-0.5"><span class="text-emerald-400">Crypto: ' + escH(pc || (tId ? 'Admin info' : 'Info admin')) + '</span><span class="text-sky-400">Bank: ' + escH(pb || (tId ? 'Admin info' : 'Info admin')) + '</span></div>') + '</div>' +
       '<p class="text-[8px] text-gray-400">' + (tId ? 'Active 1 month (30-day countdown restarts from day 1 on top up).' : 'Masa aktif 1 bulan (hitung mundur mulai hari pertama lagi saat top up).') + '</p>' +
       '</div>';
+  }
+
+  function updateTopupLiveUI(container, tokens, lg) {
+    var step = getStep();
+    var valid = Number.isFinite(tokens) && tokens >= step && tokens % step === 0;
+    var pc = valid ? calcTopupPrice('crypto', tokens) : null;
+    var pb = valid ? calcTopupPrice('bank', tokens) : null;
+    var tId = lg === 'en';
+    var stBox = container.querySelector('[data-topup-status]');
+    if (stBox) {
+      stBox.innerHTML = !valid
+        ? '<p class="text-[9px] text-red-400 font-bold">' + (tId ? 'Rejected: must be a multiple of ' + step + ' (min ' + step + ').' : 'Ditolak: jumlah harus kelipatan ' + step + ' (minimal ' + step + ').') + '</p>'
+        : '<div class="flex justify-between items-center text-[9px] font-mono pt-0.5"><span class="text-emerald-400">Crypto: ' + escH(pc || (tId ? 'Admin info' : 'Info admin')) + '</span><span class="text-sky-400">Bank: ' + escH(pb || (tId ? 'Admin info' : 'Info admin')) + '</span></div>';
+    }
+    container.querySelectorAll('[data-topup-preset]').forEach(function (b) {
+      var on = Number(b.getAttribute('data-topup-preset')) === tokens;
+      b.className = 'py-1 rounded text-[10px] font-mono font-bold border ' +
+        (on ? 'border-yellow-400 bg-yellow-500/20 text-yellow-300' : 'border-panelborder bg-darkbg text-gray-300');
+    });
   }
 
   // 3) Request Access Modal (Trial / Regular / Monthly / Lifetime)
@@ -6929,9 +6965,7 @@ setInterval(window.hideVisionDrawings, 700);
     rgBox.addEventListener('input', function (e) {
       if (e.target.matches('[data-topup-input]')) {
         rgSt.tokens = Number(e.target.value);
-        rgRender();
-        var inp = rgBox.querySelector('[data-topup-input]');
-        if (inp) { inp.focus(); inp.setSelectionRange(inp.value.length, inp.value.length); }
+        updateTopupLiveUI(rgBox, rgSt.tokens, rgSt.lang);
       }
     });
     rgBox.addEventListener('change', function (e) {
@@ -7028,9 +7062,7 @@ setInterval(window.hideVisionDrawings, 700);
       upgBox.addEventListener('input', function (e) {
         if (e.target.matches('[data-topup-input]')) {
           upgSt.tokens = Number(e.target.value);
-          upgRender();
-          var inp = upgBox.querySelector('[data-topup-input]');
-          if (inp) { inp.focus(); inp.setSelectionRange(inp.value.length, inp.value.length); }
+          updateTopupLiveUI(upgBox, upgSt.tokens, isEn() ? 'en' : 'id');
         }
       });
     }
