@@ -7073,27 +7073,38 @@ setInterval(window.hideVisionDrawings, 700);
     loadPricing(function () { upgSt.tokens = getStep(); upgRender(); });
   }
 
-  // Intercept #rgOpenBtn and #upgradeBtn in capture phase & ensure #upgradeBtn shows for REGULAR
+  // Intercept #rgOpenBtn and #upgrade2Btn/#upgradeBtn in capture phase & keep #upgrade2Btn steady (no blinking)
   document.addEventListener('click', function (e) {
     if (e.target && e.target.closest && e.target.closest('#rgOpenBtn')) {
       e.preventDefault(); e.stopImmediatePropagation();
       openRgModal();
-    } else if (e.target && e.target.closest && e.target.closest('#upgradeBtn')) {
+    } else if (e.target && e.target.closest && (e.target.closest('#upgrade2Btn') || e.target.closest('#upgradeBtn'))) {
       e.preventDefault(); e.stopImmediatePropagation();
       openUpgModal();
     }
   }, true);
 
-  setInterval(function () {
-    var b = document.getElementById('upgradeBtn');
+  function syncSteadyUpgradeBtn() {
+    var oldBtn = document.getElementById('upgradeBtn');
+    if (oldBtn) oldBtn.style.display = 'none';
     var badge = document.getElementById('userStatusBadge');
     var ty = document.getElementById('statusType');
-    if (b && badge && ty) {
-      var t = String(ty.textContent || '').trim().toUpperCase();
-      var show = !badge.classList.contains('hidden') && (t === 'REGULAR' || t === 'TRIAL' || t === 'MONTHLY');
-      b.classList.toggle('hidden', !show);
+    if (!badge || !ty || !badge.parentNode) return;
+    var b2 = document.getElementById('upgrade2Btn');
+    if (!b2) {
+      b2 = document.createElement('button');
+      b2.id = 'upgrade2Btn';
+      b2.type = 'button';
+      b2.className = 'hidden text-[9px] font-mono font-bold px-2 py-0.5 rounded bg-yellow-500/20 text-yellow-300 border border-yellow-500/50 hover:bg-yellow-500/30';
+      b2.textContent = '⬆ UPGRADE';
+      badge.parentNode.insertBefore(b2, badge.nextSibling);
     }
-  }, 1000);
+    var t = String(ty.textContent || '').trim().toUpperCase();
+    var show = !badge.classList.contains('hidden') && (t === 'REGULAR' || t === 'TRIAL' || t === 'MONTHLY');
+    b2.classList.toggle('hidden', !show);
+  }
+  syncSteadyUpgradeBtn();
+  setInterval(syncSteadyUpgradeBtn, 1000);
 })();
 </script>
 
@@ -7360,6 +7371,9 @@ mountAluSignalZLogo('#aluHeaderLogo', { showText: false, width: 42 });
     return Math.floor(diff / 86400) + 'h lalu';
   }
 
+  window.localTzLabel = localTzLabel;
+  window.formatLocalClock = formatLocalClock;
+  window.formatEventLocalTime = formatEventLocalTime;
   function localTzLabel() {
     try {
       const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || '';
@@ -9187,6 +9201,9 @@ mountAluSignalZLogo('#aluHeaderLogo', { showText: false, width: 42 });
     if (bMacro) bMacro.innerHTML = `<i class="fa-solid fa-chart-line mr-1.5"></i>${txt('Dashboard Makro', 'Macro Dashboard')}`;
   }
 
+  const localTzLabel = window.localTzLabel || (() => 'WIB');
+  const formatLocalClock = window.formatLocalClock || (ms => ms ? new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '--');
+  const formatEventLocalTime = window.formatEventLocalTime || (ev => (ev && ev.wib) || '--');
   function renderMacroDashboard() {
     renderSubTabBarLabels();
     const box = document.getElementById('aluMacroDashboard');
