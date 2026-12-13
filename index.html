@@ -948,6 +948,26 @@ function setAdminTab(t) {
     </div>
   </section>
 
+  <!-- HISTORY SIGNAL VISION (BADGE MODEL USER ACTIVITY) -->
+  <section id="visionHistoryWrap" class="hidden max-w-[1700px] mx-auto w-full px-2 lg:px-4 mt-3 mb-2">
+    <div class="bg-gradient-to-br from-[#0c111d] via-[#0a0f18] to-[#0b1322] border border-purple-500/30 rounded-2xl p-3 shadow-xl space-y-2.5">
+      <div class="flex flex-wrap items-center justify-between gap-2 border-b border-gray-800/80 pb-2">
+        <div class="flex items-center gap-2">
+          <span class="relative flex h-2.5 w-2.5">
+            <span class="animate-ping absolute inline-flex h-full w-full rounded-full bg-purple-400 opacity-75"></span>
+            <span class="relative inline-flex rounded-full h-2.5 w-2.5 bg-purple-500"></span>
+          </span>
+          <span class="text-[11px] font-black tracking-wide text-white uppercase">History Signal Vision</span>
+          <span id="vhCountBadge" class="text-[9px] font-mono font-bold px-2 py-0.5 rounded-full bg-purple-500/15 text-purple-300 border border-purple-500/30">0 Log</span>
+        </div>
+        <button type="button" onclick="window.__aluClearVisionHist()" title="Hapus History Vision" class="text-[9px] font-mono text-gray-400 hover:text-red-400 px-2 py-0.5 rounded-lg bg-darkbg border border-panelborder"><i class="fa-solid fa-trash"></i> Hapus</button>
+      </div>
+      <div id="visionHistoryStrip" class="flex gap-2.5 overflow-x-auto pb-1.5 snap-x snap-mandatory scroll-smooth no-scrollbar">
+        <div class="text-[10px] font-mono text-gray-500 py-3 px-2">Belum ada history analisa Vision Z.</div>
+      </div>
+    </div>
+  </section>
+
   <footer class="mt-6 pb-4 text-center">
     <p class="text-[9px] text-gray-500 font-mono leading-relaxed px-4">
       <strong data-i18n="disclaimerLbl"></strong> <span data-i18n="disclaimerTxt"></span>
@@ -5323,6 +5343,7 @@ async function generateSignal() {
     if (!vs.card) vs.card = { reason: vs.reason || '', reasons: vs.reasons || { id: vs.reason || '', en: vs.reason || '' } };
     if (vs.card && vs.card.reason) vs.card.reason = cleanReason(vs.card.reason);
     visionTrade = vs;
+    if (typeof window.__aluPushVisionHist === 'function') window.__aluPushVisionHist(vs);
     refreshCard();
     if (typeof window.hideVisionDrawings === 'function') window.hideVisionDrawings();
     return;
@@ -8103,6 +8124,114 @@ mountAluSignalZLogo('#aluHeaderLogo', { showText: false, width: 42 });
   setInterval(wireBottomNavClose, 3000);
   setInterval(() => { if (isOpen) fetchChat(false); }, 3000);
   setInterval(() => { if (!isOpen) fetchChat(false); }, 5000);
+})();
+</script>
+
+<script>
+(function initVisionHistoryBadges() {
+  if (window.__aluVhInit) return;
+  window.__aluVhInit = true;
+  const VH_KEY = 'alu_vision_hist_v1';
+  const esc = s => String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+  const fmtPx = (v, dec) => { const n = Number(v); return Number.isFinite(n) && n > 0 ? n.toFixed(Number.isInteger(dec) ? dec : 2) : '--'; };
+  const relTime = ts => {
+    const d = Math.max(0, Math.floor((Date.now() - Number(ts || Date.now())) / 1000));
+    if (d < 60) return d + 'd lalu';
+    if (d < 3600) return Math.floor(d / 60) + 'm lalu';
+    if (d < 86400) return Math.floor(d / 3600) + 'j lalu';
+    return Math.floor(d / 86400) + 'h lalu';
+  };
+  function loadVh() {
+    try { const a = JSON.parse(localStorage.getItem(VH_KEY) || '[]'); return Array.isArray(a) ? a : []; } catch (_) { return []; }
+  }
+  function saveVh(arr) {
+    try { localStorage.setItem(VH_KEY, JSON.stringify((arr || []).slice(0, 30))); } catch (_) {}
+  }
+  function vhStatusBadge(it) {
+    const h = it.hits || {};
+    if (h.tp3) return { text: 'TP3 MAX', cls: 'bg-emerald-500/20 text-emerald-300 border border-emerald-400/50', cardBorder: 'border-emerald-500/40' };
+    if (h.tp2) return { text: 'TP2 HIT', cls: 'bg-emerald-500/15 text-emerald-300 border border-emerald-400/40', cardBorder: 'border-emerald-500/35' };
+    if (h.tp1) return { text: 'TP1 HIT', cls: 'bg-emerald-500/15 text-emerald-300 border border-emerald-400/40', cardBorder: 'border-emerald-500/30' };
+    if (h.sl) return { text: 'SL HIT', cls: 'bg-red-500/20 text-red-300 border border-red-400/50', cardBorder: 'border-red-500/40' };
+    return { text: it.mode === 'MARKET' ? 'RUNNING' : 'LIMIT', cls: 'bg-purple-500/20 text-purple-300 border border-purple-400/40', cardBorder: 'border-purple-500/30' };
+  }
+  function renderVhStrip() {
+    const wrap = document.getElementById('visionHistoryWrap');
+    const strip = document.getElementById('visionHistoryStrip');
+    const cnt = document.getElementById('vhCountBadge');
+    if (!wrap || !strip) return;
+    const list = loadVh();
+    const mainApp = document.getElementById('mainApp');
+    const appVisible = mainApp && !mainApp.classList.contains('hidden');
+    const isVis = (typeof market !== 'undefined' && market === 'VISION') || ($('#marketSelect') && $('#marketSelect').value === 'VISION');
+    const show = appVisible && (list.length > 0 || isVis);
+    wrap.classList.toggle('hidden', !show);
+    if (cnt) {
+      const tpCnt = list.filter(x => x.hits && (x.hits.tp1 || x.hits.tp2 || x.hits.tp3)).length;
+      cnt.textContent = list.length + ' Log · ' + tpCnt + ' TP Hit';
+    }
+    if (!list.length) {
+      strip.innerHTML = '<div class="text-[10px] font-mono text-gray-500 py-3 px-2">Belum ada history analisa Vision Z.</div>';
+      return;
+    }
+    strip.innerHTML = list.map(it => {
+      const st = vhStatusBadge(it);
+      const isBuy = String(it.signal || '').toUpperCase() === 'BUY';
+      const sigCls = isBuy ? 'bg-sky-500/20 text-sky-300 border-sky-500/40' : 'bg-red-500/20 text-red-300 border-red-500/40';
+      const h = it.hits || {};
+      const dec = Number.isInteger(it.dec) ? it.dec : 2;
+      const tpPill = (lbl, val, hit) => {
+        const pCls = hit ? 'bg-emerald-500/25 border-emerald-400 text-emerald-300' : 'bg-darkbg/80 border-panelborder text-gray-400';
+        return '<div class="rounded-lg border px-1.5 py-1 text-center font-mono ' + pCls + '"><p class="text-[7px] font-bold leading-none">' + (hit ? '✓ ' : '') + lbl + '</p><p class="text-[9px] font-extrabold mt-0.5">' + esc(fmtPx(val, dec)) + '</p></div>';
+      };
+      return '<div class="min-w-[260px] sm:min-w-[288px] max-w-[300px] shrink-0 snap-start rounded-xl bg-[#0e1422]/90 border p-2.5 space-y-2 ' + st.cardBorder + '">'
+        + '<div class="flex items-center justify-between gap-1.5"><span class="px-2 py-0.5 rounded-full text-[8px] font-black uppercase ' + st.cls + '">' + esc(st.text) + '</span><span class="text-[8px] font-mono text-gray-500">' + esc(relTime(it.createdAt)) + '</span></div>'
+        + '<div class="flex items-center justify-between gap-2"><span class="text-[10px] font-black text-purple-300"><i class="fa-solid fa-eye mr-1"></i>VISION Z</span><div class="flex items-center gap-1"><span class="text-[9px] font-black text-amber-300 bg-amber-500/10 border border-amber-500/30 px-1.5 py-0.5 rounded">' + esc(it.symbol) + '</span><span class="text-[8px] font-mono text-gray-300 bg-darkbg border border-panelborder px-1.5 py-0.5 rounded">' + esc(it.style || 'intraday') + '</span></div></div>'
+        + '<div class="flex items-center justify-between gap-1.5 bg-darkbg/70 border border-panelborder/80 rounded-lg px-2 py-1 text-[9px] font-mono"><span class="px-1.5 py-0.5 rounded border font-black ' + sigCls + '">' + esc(it.signal) + ' ' + esc(it.mode || 'LIMIT') + '</span><span class="text-white font-bold">E: ' + esc(fmtPx(it.entry, dec)) + '</span><span class="text-red-400 font-bold">SL: ' + esc(fmtPx(it.sl, dec)) + '</span></div>'
+        + '<div class="grid grid-cols-3 gap-1.5">' + tpPill('TP1', it.tp1, !!h.tp1) + tpPill('TP2', it.tp2, !!h.tp2) + tpPill('TP3', it.tp3, !!h.tp3) + '</div>'
+        + '</div>';
+    }).join('');
+  }
+  function checkVhHits() {
+    if (typeof prices === 'undefined') return;
+    const list = loadVh();
+    let changed = false;
+    for (const it of list) {
+      const px = prices[it.symbol] && Number(prices[it.symbol].price);
+      if (!Number.isFinite(px) || px <= 0) continue;
+      if (!it.hits) it.hits = {};
+      if (it.hits.sl || it.hits.tp3) continue;
+      const buy = String(it.signal || '').toUpperCase() === 'BUY';
+      if (Number(it.sl) > 0 && (buy ? px <= Number(it.sl) : px >= Number(it.sl))) { it.hits.sl = true; changed = true; continue; }
+      if (Number(it.tp1) > 0 && (buy ? px >= Number(it.tp1) : px <= Number(it.tp1)) && !it.hits.tp1) { it.hits.tp1 = true; changed = true; }
+      if (Number(it.tp2) > 0 && (buy ? px >= Number(it.tp2) : px <= Number(it.tp2)) && !it.hits.tp2) { it.hits.tp2 = true; changed = true; }
+      if (Number(it.tp3) > 0 && (buy ? px >= Number(it.tp3) : px <= Number(it.tp3)) && !it.hits.tp3) { it.hits.tp3 = true; changed = true; }
+    }
+    if (changed) saveVh(list);
+    renderVhStrip();
+  }
+  window.__aluPushVisionHist = function (vs) {
+    if (!vs || (vs.signal !== 'BUY' && vs.signal !== 'SELL')) return;
+    const list = loadVh();
+    list.unshift({
+      symbol: vs.key || vs.symbol || 'XAUUSD',
+      style: vs.style || (document.getElementById('tradingStyleSelect')?.value || 'intraday'),
+      signal: vs.signal,
+      mode: vs.mode || vs.orderType || 'LIMIT',
+      entry: vs.entry, sl: vs.sl, tp1: vs.tp1, tp2: vs.tp2, tp3: vs.tp3,
+      dec: vs.dec ?? 2,
+      hits: vs.hits || {},
+      createdAt: Date.now()
+    });
+    saveVh(list);
+    renderVhStrip();
+  };
+  window.__aluClearVisionHist = function () {
+    saveVh([]);
+    renderVhStrip();
+  };
+  setTimeout(renderVhStrip, 1000);
+  setInterval(checkVhHits, 2500);
 })();
 </script>
 
