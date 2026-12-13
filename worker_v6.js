@@ -10418,14 +10418,16 @@ async function __fundFetchFredSeries(seriesId) {
   try {
     const res = await fetch(`https://fred.stlouisfed.org/graph/fredgraph.csv?id=${encodeURIComponent(seriesId)}`, {
       headers: { 'User-Agent': 'Mozilla/5.0 (compatible; Google-Agent; +https://developers.google.com/crawling/docs/crawlers-fetchers/google-agent)' },
-      signal: AbortSignal.timeout(3500),
+      signal: AbortSignal.timeout(2500),
     });
     if (!res.ok) return [];
     const txt = await res.text();
+    const lines = txt.trim().split(/\r?\n/);
+    const tail = lines.length > 260 ? lines.slice(-260) : lines;
     const out = [];
-    for (const line of txt.trim().split(/\r?\n/)) {
+    for (const line of tail) {
       const m = line.trim().match(/^(\d{4}-\d{2}-\d{2}),([0-9.-]+)$/);
-      if (m) {
+      if (m && m[1] >= '2014-01-01') {
         const v = Number(m[2]);
         if (Number.isFinite(v)) out.push({ date: m[1], v });
       }
@@ -10442,12 +10444,13 @@ async function __xMacroDashboardHandler(req, res) {
     }
 
     const needHist = !(__fundCache.macroHist && now < __fundCache.macroHist.exp);
-    const [dxy, yv, rawNews, rawCal, histData] = await Promise.all([
-      __fundFetchDxy().catch(() => ({ microDir: 'FLAT', microPct: 0, macroDir: 'FLAT', macroPct: 0 })),
-      __fundFetchYieldVix().catch(() => ({ us10y: null, vix: null, oil: null, us500: null, de10y: null, jp10y: null })),
-      getNews({ limit: 35 }).catch(() => []),
-      getCalendar({ impact: 'High,Medium', limit: 35 }).catch(() => []),
-      needHist ? Promise.all([
+    const [dxy, yv, rawNews, rawCal, histData] = await Promise.race([
+      Promise.all([
+        __fundFetchDxy().catch(() => ({ microDir: 'FLAT', microPct: 0, macroDir: 'FLAT', macroPct: 0 })),
+        __fundFetchYieldVix().catch(() => ({ us10y: null, vix: null, oil: null, us500: null, de10y: null, jp10y: null })),
+        getNews({ limit: 35 }).catch(() => []),
+        getCalendar({ impact: 'High,Medium', limit: 35 }).catch(() => []),
+        needHist ? Promise.all([
         __fundFetchFredSeries('FEDFUNDS'),
         __fundFetchFredSeries('CPIAUCSL'),
         __fundFetchFredSeries('DGS10'),
@@ -10499,6 +10502,13 @@ async function __xMacroDashboardHandler(req, res) {
         if (series.length) __fundCache.macroHist = { exp: Date.now() + 6 * 3600 * 1000, data: outH };
         return outH;
       }).catch(() => ({ series: [] })) : Promise.resolve(__fundCache.macroHist.data),
+      ]),
+      new Promise(r => setTimeout(() => r([
+        __fundCache.dxy.data || { microDir: 'FLAT', microPct: 0, macroDir: 'FLAT', macroPct: 0 },
+        __fundCache.yv.data || { us10y: null, vix: null, oil: null, us500: null, de10y: null, jp10y: null },
+        [], [],
+        __fundCache.macroHist?.data || { series: [] },
+      ]), 3500)),
     ]);
 
     const us10yYield = yv?.us10y?.yieldPct ?? histData?.latestDgs?.v ?? null;
