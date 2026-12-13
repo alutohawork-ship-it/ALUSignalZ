@@ -3864,21 +3864,21 @@ return __exp;
 })();
 __m['lib/quota.js'] = (() => {
 const __exp = {};
-// lib/quota.js — kuota signal per hari (zona WIB). Penyimpanan: Upstash REST (KV_REST_API_*).
+// lib/quota.js — kuota signal sistem top-up persisten (tidak reset harian). Penyimpanan: Upstash REST (KV_REST_API_*).
 const KV_URL = (process.env.KV_REST_API_URL || process.env.UPSTASH_REDIS_REST_URL || '').replace(/\/+$/, '');
 const KV_TOK = process.env.KV_REST_API_TOKEN || process.env.UPSTASH_REDIS_REST_TOKEN || '';
 const DAY = 86400000, WIB = 7 * 3600000, TRIAL_DAYS = 30;
+const CFG_TTL = String(365 * 86400);
 
 const wibDate = (ms = Date.now()) => new Date(ms + WIB).toISOString().slice(0, 10);
 const wibWeekday = (ms = Date.now()) => new Date(ms + WIB).getUTCDay(); // 0=Min .. 6=Sab
 
-// Hari trial dihitung dari (expires_at - 30 hari). Hari ke-1 = hari pertama.
+// Hari dihitung dari (expires_at - 30 hari). Hari ke-1 = hari pertama.
 function trialDay(expiresAt) {
   const start = new Date(expiresAt).getTime() - TRIAL_DAYS * DAY;
   return Math.floor((Date.parse(wibDate()) - Date.parse(wibDate(start))) / DAY) + 1;
 }
 
-// Aturan trial: hari 1=5, 2=4, 3=3, 4–7=2, 8–14=1, 15–30=0 (chart tetap aktif)
 function trialLimit(day) {
   if (day < 1) return 0;
   if (day === 1) return 5;
@@ -3897,20 +3897,21 @@ function planLimit(client) {
     const wd = wibWeekday();
     return wd === 0 || wd === 6 ? 5 : Infinity;
   }
-  if (client.status === 'trial') return trialLimit(trialDay(client.expires_at));
+  if (client.status === 'trial' || client.status === 'regular') return 0;
   return 0;
 }
 
 const msg = (lang, k, used, limit) => {
+  const rem = Math.max(0, (Number(limit) || 0) - (Number(used) || 0));
   const id = {
-    none: 'Masa signal trial sudah habis. Akses Chart-Z tetap aktif.',
-    full: `Kuota signal hari ini habis (${used}/${limit}). Reset 00:00 WIB.`,
-    full_trial: `Kuota signal trial habis (${used}/${limit}). Hubungi admin untuk upgrade atau tambah kuota.`
+    none: 'Kuota token signal habis (0). Hubungi admin untuk top up atau upgrade.',
+    full: `Kuota signal hari ini habis (${rem}/${limit}).`,
+    full_trial: `Saldo kuota signal habis (${rem}/${limit}). Silakan top up token atau upgrade paket.`
   };
   const en = {
-    none: 'Trial signal quota has ended. Chart-Z access remains active.',
-    full: `Today's signal quota is used up (${used}/${limit}). Resets at 00:00 WIB.`,
-    full_trial: `Trial signal quota is used up (${used}/${limit}). Contact admin to upgrade or add quota.`
+    none: 'Signal token balance is 0. Contact admin to top up or upgrade.',
+    full: `Today's signal quota is used up (${rem}/${limit}).`,
+    full_trial: `Signal quota balance is empty (${rem}/${limit}). Please top up tokens or upgrade your plan.`
   };
   return (lang === 'en' ? en : id)[k];
 };
@@ -3946,8 +3947,25 @@ async function getQuotaCfg(email) {
 async function setQuotaCfg(email, limit, since = Date.now()) {
   const cleanLimit = Math.max(0, Math.round(Number(limit) || 0));
   const cfg = { limit: cleanLimit, since: Number(since) || Date.now() };
-  await kvPost(['SET', cfgKey(email), JSON.stringify(cfg), 'EX', String(35 * 86400)]);
+  await kvPost(['SET', cfgKey(email), JSON.stringify(cfg), 'EX', CFG_TTL]);
   return cfg;
+}
+// Top up: tambahkan kuota ke sisa saldo yang masih ada, lalu reset counter used = 0 sejak waktu baru
+async function topupQuotaCfg(email, addAmount) {
+  const add = Math.max(0, Math.round(Number(addAmount) || 0));
+  const old = await getQuotaCfg(email);
+  let remaining = 0;
+  if (old) {
+    const used = Number(await kvPost(['GET', admUseKey(email, old.since)])) || 0;
+    remaining = Math.max(0, old.limit - used);
+  }
+  const newLimit = remaining + add;
+  return await setQuotaCfg(email, newLimit, Date.now());
+}
+// Atur ulang kuota: set limit persis sesuai input baru dan reset used = 0
+async function resetQuotaCfg(email, exactLimit) {
+  const cleanLimit = Math.max(0, Math.round(Number(exactLimit) || 0));
+  return await setQuotaCfg(email, cleanLimit, Date.now());
 }
 async function delQuotaCfg(email) {
   const old = await getQuotaCfg(email);
@@ -3955,18 +3973,22 @@ async function delQuotaCfg(email) {
   if (old) await kvPost(['DEL', admUseKey(email, old.since)]);
 }
 
+const isTopupPlan = (st) => st === 'regular' || st === 'trial';
+
 // Cek sebelum generate (tidak menambah pemakaian)
 async function quotaCheck(client, email, lang = 'id') {
   if (!client) return { ok: false, limit: 0, used: 0, reason: msg(lang, 'none') };
-  if (client.status === 'trial') {
-    const cfg = await getQuotaCfg(email);
-    if (cfg) {
-      const limit = cfg.limit;
-      if (limit <= 0) return { ok: false, limit: 0, used: 0, reason: msg(lang, 'full_trial', 0, 0) };
-      const used = Number(await kvPost(['GET', admUseKey(email, cfg.since)])) || 0;
-      if (used >= limit) return { ok: false, limit, used, reason: msg(lang, 'full_trial', used, limit) };
-      return { ok: true, limit, used };
-    }
+  if (client.status === 'lifetime' || client.status === 'admin') return { ok: true, limit: null, used: 0 };
+  const cfg = await getQuotaCfg(email);
+  if (cfg) {
+    const limit = cfg.limit;
+    if (limit <= 0) return { ok: false, limit: 0, used: 0, reason: msg(lang, 'full_trial', 0, 0) };
+    const used = Number(await kvPost(['GET', admUseKey(email, cfg.since)])) || 0;
+    if (used >= limit) return { ok: false, limit, used, reason: msg(lang, 'full_trial', used, limit) };
+    return { ok: true, limit, used };
+  }
+  if (isTopupPlan(client.status)) {
+    return { ok: false, limit: 0, used: 0, reason: msg(lang, 'none') };
   }
   const limit = planLimit(client);
   if (limit === Infinity) return { ok: true, limit: null, used: 0 };
@@ -3982,7 +4004,7 @@ async function quotaConsume(email) {
   if (cfg) {
     const k = admUseKey(email, cfg.since);
     await kvPost(['INCR', k]);
-    await kvPost(['EXPIRE', k, String(35 * 86400)]);
+    await kvPost(['EXPIRE', k, CFG_TTL]);
     return;
   }
   const k = keyOf(email);
@@ -3992,12 +4014,14 @@ async function quotaConsume(email) {
 
 async function quotaStatus(client, email) {
   if (!client) return { ok: false, limit: 0, used: 0 };
-  if (client.status === 'trial') {
-    const cfg = await getQuotaCfg(email);
-    if (cfg) {
-      const used = Number(await kvPost(['GET', admUseKey(email, cfg.since)])) || 0;
-      return { ok: used < cfg.limit, limit: cfg.limit, used, since: cfg.since };
-    }
+  if (client.status === 'lifetime' || client.status === 'admin') return { ok: true, limit: null, used: 0 };
+  const cfg = await getQuotaCfg(email);
+  if (cfg) {
+    const used = Number(await kvPost(['GET', admUseKey(email, cfg.since)])) || 0;
+    return { ok: used < cfg.limit, limit: cfg.limit, used, since: cfg.since };
+  }
+  if (isTopupPlan(client.status)) {
+    return { ok: false, limit: 0, used: 0 };
   }
   const limit = planLimit(client);
   if (limit === Infinity) return { ok: true, limit: null, used: 0 };
@@ -4011,6 +4035,8 @@ __exp.trialLimit = trialLimit;
 __exp.planLimit = planLimit;
 __exp.getQuotaCfg = getQuotaCfg;
 __exp.setQuotaCfg = setQuotaCfg;
+__exp.topupQuotaCfg = topupQuotaCfg;
+__exp.resetQuotaCfg = resetQuotaCfg;
 __exp.delQuotaCfg = delQuotaCfg;
 __exp.quotaCheck = quotaCheck;
 __exp.quotaStatus = quotaStatus;
@@ -10044,6 +10070,7 @@ async function __xMacroDashboardHandler(req, res) {
       .map(c => ({
         currency: String(c.country || c.currency || 'USD').toUpperCase(),
         title: String(c.title || c.name || 'Event').trim(),
+        t: Number.isFinite(Number(c.t)) ? Number(c.t) : null,
         wib: c.wib || '',
         forecast: c.forecast || '',
         previous: c.previous || '',
@@ -10090,7 +10117,7 @@ return __exp;
 })();
 __m['api/clients.js'] = (() => {
 const __exp = {};
-// api/clients.js — dashboard admin: daftar, tambah, hapus klien. Semua wajib header x-admin-code = ADMIN_CODE.
+// api/clients.js — dashboard admin: daftar, tambah, hapus klien, top-up & atur ulang kuota.
 const { db } = __m['lib/db.js'];
 
 const DAY = 86400000;
@@ -10099,18 +10126,18 @@ const isAdmin = (req) => {
   const k = String((req.headers && (req.headers['x-admin-code'] || req.headers['X-Admin-Code'])) || '').trim();
   return !!adminKey() && k === adminKey();
 };
-// Trial & Monthly = 30 hari dari sekarang. Lifetime = jauh di masa depan.
+// Regular/Trial/Monthly = 30 hari dari sekarang. Lifetime = jauh di masa depan.
 const expiryFor = (status) => new Date(Date.now() + (status === 'lifetime' ? 36500 : 30) * DAY).toISOString();
 
 __exp.default = async function handler(req, res) {
   if (!isAdmin(req)) return res.status(401).json({ ok: false, msg: 'Akses admin ditolak.' });
   try {
-    const { quotaStatus, setQuotaCfg, delQuotaCfg } = __m['lib/quota.js'];
+    const { quotaStatus, setQuotaCfg, topupQuotaCfg, resetQuotaCfg, delQuotaCfg } = __m['lib/quota.js'];
     if (req.method === 'GET') {
       const r = await db.query('select email as id, email, status, expires_at from clients order by expires_at desc limit 500', []);
       const rows = r.rows || [];
       await Promise.all(rows.map(async row => {
-        if (row.status === 'trial') {
+        if (row.status !== 'lifetime' && row.status !== 'admin') {
           try {
             const q = await quotaStatus(row, row.email);
             row.quota = { used: Number(q.used) || 0, limit: q.limit == null ? null : Number(q.limit) };
@@ -10125,19 +10152,26 @@ __exp.default = async function handler(req, res) {
       if (!email || !email.includes('@')) return res.status(200).json({ ok: false, msg: 'Email tidak valid.' });
       const qVal = Number(body.quota);
       if (!Number.isFinite(qVal) || qVal < 0) return res.status(200).json({ ok: false, msg: 'Kuota tidak valid.' });
-      await setQuotaCfg(email, qVal, Date.now());
+      const mode = body.mode === 'add' ? 'add' : 'reset';
+      if (mode === 'add') {
+        await topupQuotaCfg(email, qVal);
+        // Reset masa aktif 30 hari mulai dari hari pertama lagi saat top-up
+        await db.query('update clients set expires_at = $1 where email = $2', [expiryFor('regular'), email]);
+      } else {
+        await resetQuotaCfg(email, qVal);
+      }
       return res.status(200).json({ ok: true });
     }
     if (req.method === 'POST') {
       const email = String(body.email || '').trim().toLowerCase();
-      const status = ['trial', 'monthly', 'lifetime'].includes(body.status) ? body.status : 'trial';
+      const status = ['regular', 'trial', 'monthly', 'lifetime'].includes(body.status) ? body.status : 'regular';
       if (!email || !email.includes('@')) return res.status(200).json({ ok: false, msg: 'Email tidak valid.' });
       const dup = await db.query('select email from clients where email = $1', [email]);
       if (dup.rows && dup.rows.length) return res.status(200).json({ ok: false, msg: 'Email ini sudah terdaftar.' });
       await db.query('insert into clients (email, status, expires_at) values ($1, $2, $3)', [email, status, expiryFor(status)]);
-      if (status === 'trial' && body.quota !== '' && body.quota != null) {
-        const qVal = Number(body.quota);
-        if (Number.isFinite(qVal) && qVal >= 0) await setQuotaCfg(email, qVal, Date.now());
+      if (status === 'regular' || status === 'trial') {
+        const qVal = (body.quota !== '' && body.quota != null) ? Number(body.quota) : 5;
+        await setQuotaCfg(email, Number.isFinite(qVal) && qVal >= 0 ? qVal : 5, Date.now());
       } else {
         await delQuotaCfg(email);
       }
@@ -10170,7 +10204,7 @@ const isAdmin = (req) => {
   const k = String((req.headers && (req.headers['x-admin-code'] || req.headers['X-Admin-Code'])) || '').trim();
   return !!adminKey() && k === adminKey();
 };
-const DEF_PRICING = { crypto: { monthly: '', lifetime: '' }, bank: { monthly: '', lifetime: '' } };
+const DEF_PRICING = { topupStep: 50, crypto: { topup50: '', monthly: '', lifetime: '' }, bank: { topup50: '', monthly: '', lifetime: '' } };
 
 async function kvCmd(arr) {
   const r = await fetch(KV_URL, {
@@ -10201,9 +10235,12 @@ __exp.default = async function handler(req, res) {
 
     if (req.method === 'POST' && body.type === 'pricing') {
       const p = body.pricing || {};
+      const rawStep = Number(p.topupStep);
+      const topupStep = (Number.isFinite(rawStep) && rawStep >= 1) ? Math.round(rawStep) : 50;
       const pricing = {
-        crypto: { monthly: clean(p.crypto && p.crypto.monthly), lifetime: clean(p.crypto && p.crypto.lifetime) },
-        bank: { monthly: clean(p.bank && p.bank.monthly), lifetime: clean(p.bank && p.bank.lifetime) },
+        topupStep,
+        crypto: { topup50: clean(p.crypto && p.crypto.topup50), monthly: clean(p.crypto && p.crypto.monthly), lifetime: clean(p.crypto && p.crypto.lifetime) },
+        bank: { topup50: clean(p.bank && p.bank.topup50), monthly: clean(p.bank && p.bank.monthly), lifetime: clean(p.bank && p.bank.lifetime) },
       };
       await setJSON('settings:pricing', pricing);
       return res.status(200).json({ ok: true });
