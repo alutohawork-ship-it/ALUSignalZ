@@ -5,7 +5,7 @@
 <script src="./biquote-feed-fix.js" defer></script>
 
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover, interactive-widget=resizes-content">
 <title>Alu Signal Z</title>
 <script>
 function showErr(t){var b=document.getElementById('errBox');if(!b){b=document.createElement('div');b.id='errBox';b.style.cssText='position:fixed;top:0;left:0;right:0;z-index:99999;background:#7f1d1d;color:#fff;font:11px monospace;padding:8px;white-space:pre-wrap;word-break:break-all;max-height:40vh;overflow:auto';(document.body||document.documentElement).appendChild(b);}b.textContent+=(b.textContent?'\n':'')+t;}
@@ -60,6 +60,21 @@ if (window.tailwind) tailwind.config = { darkMode: 'class', theme: { extend: { c
 .ai-thinking-inline-av{width:24px;height:24px;border-radius:9999px;background:linear-gradient(135deg,#00b4d8,#0077b6);display:flex;align-items:center;justify-content:center;font-size:12px;flex-shrink:0}
 .ai-thinking-inline-body{color:#cbd5e1;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:10px;line-height:1.6;max-height:190px;overflow-y:auto;white-space:pre-wrap;word-break:break-word}
 .ai-cursor{display:inline-block;width:6px;height:11px;background:#00b4d8;margin-left:2px;vertical-align:middle;animation:blink 1s step-end infinite}
+html,body{overflow-x:hidden;max-width:100vw;-webkit-tap-highlight-color:transparent;}
+.no-scrollbar::-webkit-scrollbar{display:none;}
+.no-scrollbar{-ms-overflow-style:none;scrollbar-width:none;}
+@media (max-width: 1023px){
+  body{padding-bottom:calc(74px + env(safe-area-inset-bottom, 0px)) !important;}
+  .ai-thinking-inline-body{max-height:180px;font-size:10px;}
+}
+@media (min-width: 1024px){
+  .ai-thinking-inline-body{max-height:240px;font-size:11px;}
+  #trMessagesBox::-webkit-scrollbar{width:6px;}
+  #trMessagesBox::-webkit-scrollbar-thumb{background:rgba(148,163,184,0.25);border-radius:9999px;}
+}
+@media (max-width: 420px){
+  #navTraderRoomBtn{padding-left:4px !important;padding-right:4px !important;}
+}
 </style>
 </head>
 <body class="bg-darkbg text-gray-200 font-sans min-h-screen flex flex-col justify-between p-2 sm:p-4">
@@ -287,6 +302,7 @@ function setAdminTab(t) {
       <button id="bellBtn" onclick="toggleBell()" class="relative text-[10px] px-2 py-0.5 rounded bg-panelborder text-gray-300 border border-panelborder hover:border-accentblue"><i class="fa-solid fa-bell"></i><span id="bellBadge" class="hidden absolute -top-1 -right-1 bg-red-500 text-white text-[8px] rounded-full px-1"></span></button>
       <div id="bellPanel" class="hidden fixed top-12 right-2 z-50 w-72 max-h-[60vh] overflow-y-auto bg-cardbg border border-panelborder rounded-xl p-2 shadow-2xl"></div>
       <button onclick="enablePush()" class="text-[9px] font-mono font-bold px-2 py-0.5 rounded bg-panelborder text-gray-300 border border-panelborder hover:border-accentblue" title="Aktifkan notifikasi push">🔔 PUSH</button>
+      <button id="hdrTraderRoomBtn" type="button" title="Buka Trader Room Chat" class="relative text-[9px] font-mono font-bold px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/35 hover:bg-emerald-500/25 flex items-center gap-1 transition whitespace-nowrap"><i class="fa-solid fa-comment-dots"></i><span>Trader Room Chat</span><span id="trHdrBadge" class="hidden w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span></button>
       <button onclick="toggleLang()" id="langBtn" class="text-[9px] font-mono font-bold px-2 py-0.5 rounded bg-panelborder text-gray-300 border border-panelborder hover:border-accentblue">ID 🌐</button>
       <button onclick="connect()" id="wsStatus" class="text-[8px] font-mono px-2 py-0.5 rounded bg-red-500/20 text-red-400 border border-red-500/40 cursor-pointer" title="Klik untuk Reconnect WebSocket">WS: OFF</button>
     </div>
@@ -376,7 +392,7 @@ function setAdminTab(t) {
             </span>
             <span class="text-[8px] font-mono text-gray-400">2 BARIS · FOREX · CRYPTO · INDEX</span>
           </div>
-          <div id="homeUnifiedGrid" class="grid grid-flow-col grid-rows-2 gap-2 overflow-x-auto pb-1 snap-x"></div>
+          <div id="homeUnifiedGrid" class="grid grid-flow-col grid-rows-2 gap-2 overflow-x-auto pb-1 snap-x touch-pan-x no-scrollbar"></div>
         </div>
 
         <div id="sessionPanel" class="bg-cardbg rounded-xl border border-panelborder p-2.5 shadow-md space-y-2 shrink-0">
@@ -7223,5 +7239,760 @@ mountAluSignalZLogo('#aluHeaderLogo', { showText: false, width: 42 });
   setInterval(pollStaleTickers, 5000);
 })();
 </script>
+
+<!-- ═══════════════ TRADER ROOM (WHATSAPP / TELEGRAM POV CHAT) ═══════════════ -->
+<style>
+  @keyframes trFadeUp { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: translateY(0); } }
+  .tr-msg-anim { animation: trFadeUp 0.18s ease-out; }
+  #trMessagesBox { scroll-behavior: smooth; -webkit-overflow-scrolling: touch; overscroll-behavior: contain; }
+</style>
+<div id="traderRoomView" class="hidden fixed inset-x-0 top-0 bottom-[62px] lg:inset-0 lg:p-5 lg:bg-black/75 lg:backdrop-blur-sm z-[9990] flex items-stretch justify-center">
+  <div class="w-full h-full lg:max-w-[1080px] lg:h-[88vh] lg:my-auto bg-[#0b141a] lg:rounded-2xl lg:border lg:border-gray-700/80 shadow-2xl flex overflow-hidden">
+    <!-- Desktop Sidebar (Telegram Desktop Style, hidden on Mobile) -->
+    <aside class="hidden lg:flex lg:w-64 bg-[#111b21] border-r border-gray-800 flex-col justify-between p-3.5 shrink-0">
+      <div class="space-y-4">
+        <div class="flex items-center gap-2.5 pb-3 border-b border-gray-800">
+          <div class="w-10 h-10 rounded-full bg-gradient-to-br from-emerald-500 to-sky-600 flex items-center justify-center text-white text-sm shadow">
+            <i class="fa-solid fa-comments"></i>
+          </div>
+          <div>
+            <p class="text-sm font-black text-white leading-tight">Trader Room</p>
+            <p class="text-[10px] font-mono text-emerald-400">Komunitas Alu Signal Z</p>
+          </div>
+        </div>
+        <div class="bg-[#16222a] border border-gray-800 rounded-xl p-2.5 space-y-2">
+          <p class="text-[10px] font-bold text-gray-400 uppercase tracking-wider">Filter Tag Cepat</p>
+          <div class="flex flex-wrap gap-1.5">
+            <button type="button" data-tr-tag="#XAUUSD" class="px-2 py-1 rounded-lg bg-[#1c2933] hover:bg-sky-500/20 border border-gray-700 text-[10px] font-mono text-amber-300">#XAUUSD</button>
+            <button type="button" data-tr-tag="#BTCUSD" class="px-2 py-1 rounded-lg bg-[#1c2933] hover:bg-sky-500/20 border border-gray-700 text-[10px] font-mono text-sky-300">#BTCUSD</button>
+            <button type="button" data-tr-tag="#USTEC" class="px-2 py-1 rounded-lg bg-[#1c2933] hover:bg-sky-500/20 border border-gray-700 text-[10px] font-mono text-emerald-300">#USTEC</button>
+            <button type="button" data-tr-tag="#EURUSD" class="px-2 py-1 rounded-lg bg-[#1c2933] hover:bg-sky-500/20 border border-gray-700 text-[10px] font-mono text-gray-200">#EURUSD</button>
+            <button type="button" data-tr-tag="#JP225" class="px-2 py-1 rounded-lg bg-[#1c2933] hover:bg-sky-500/20 border border-gray-700 text-[10px] font-mono text-gray-200">#JP225</button>
+          </div>
+        </div>
+        <div class="bg-[#16222a] border border-gray-800 rounded-xl p-2.5 space-y-1.5 text-[10px] text-gray-300 leading-relaxed">
+          <p class="font-bold text-sky-300"><i class="fa-solid fa-shield-halved mr-1"></i> Etika Room</p>
+          <p class="text-gray-400">• Sharing setup, chart, &amp; analisa makro.</p>
+          <p class="text-gray-400">• Paste screenshot langsung dengan Ctrl+V.</p>
+          <p class="text-gray-400">• Enter untuk kirim, Shift+Enter baris baru.</p>
+        </div>
+      </div>
+      <div class="text-[9px] font-mono text-gray-500 border-t border-gray-800 pt-2.5">
+        Desktop &amp; Mobile Live Sync · 3s
+      </div>
+    </aside>
+
+    <!-- Main Chat Column -->
+    <div class="flex-1 flex flex-col min-w-0 h-full bg-[#0b141a]">
+      <!-- Header: Trader Room + Profile Icon -->
+      <div class="bg-[#111b21] border-b border-gray-800 px-3 py-2 flex items-center justify-between gap-2 shrink-0" style="padding-top: max(8px, env(safe-area-inset-top));">
+    <div class="flex items-center gap-2.5 min-w-0">
+      <div class="w-9 h-9 rounded-full bg-gradient-to-br from-emerald-500 to-sky-600 flex items-center justify-center text-white font-black text-xs shrink-0 shadow">
+        <i class="fa-solid fa-comments"></i>
+      </div>
+      <div class="min-w-0">
+        <p class="text-xs font-black text-white truncate flex items-center gap-1.5">
+          <span id="trRoomTitle">Trader Room</span>
+          <span class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
+        </p>
+        <p id="trRoomSub" class="text-[9px] font-mono text-emerald-400/90 truncate">Live Community · Sync 3s</p>
+      </div>
+    </div>
+    <div class="flex items-center gap-1.5 shrink-0">
+      <button id="trProfileBtn" type="button" title="Profil & Avatar" class="px-2 py-1 rounded-full bg-[#1c2933] hover:bg-[#243440] border border-gray-700 text-[10px] font-bold text-white flex items-center gap-1.5 transition">
+        <span id="trMyAvatarPreview" class="w-5 h-5 rounded-full bg-sky-500/20 flex items-center justify-center overflow-hidden text-xs">🐂</span>
+        <span id="trMyFlagPreview" class="text-xs leading-none">🇮🇩</span>
+        <span id="trNickLabel" class="text-[9px] text-sky-300 max-w-[78px] truncate">Profil</span>
+      </button>
+      <button id="trCloseBtn" type="button" class="w-7 h-7 rounded-full bg-[#1c2933] hover:bg-red-500/20 border border-gray-700 text-gray-300 hover:text-red-300 text-xs flex items-center justify-center">
+        <i class="fa-solid fa-xmark"></i>
+      </button>
+    </div>
+  </div>
+
+  <!-- Toast Copy -->
+  <div id="trToast" class="hidden fixed top-14 left-1/2 -translate-x-1/2 z-[9999] bg-emerald-600 text-white text-[10px] font-bold px-3 py-1 rounded-full shadow-lg">Tersalin</div>
+
+  <!-- Area Bubble Chat -->
+  <div id="trMessagesBox" class="flex-1 overflow-y-auto px-3 py-3 space-y-2.5 bg-[#0b141a]" style="background-image: radial-gradient(rgba(56,189,248,0.06) 1px, transparent 1px); background-size: 18px 18px;">
+    <div class="text-center py-6 text-[10px] font-mono text-gray-500">Memuat percakapan Trader Room...</div>
+  </div>
+
+  <!-- Reply Preview Bar -->
+  <div id="trReplyBar" class="hidden bg-[#16222a] border-t border-gray-800 px-3 py-1.5 flex items-center justify-between gap-2 shrink-0">
+    <div class="border-l-2 border-emerald-400 pl-2 min-w-0">
+      <p id="trReplyAuthor" class="text-[9px] font-bold text-emerald-400 truncate"></p>
+      <p id="trReplyText" class="text-[10px] text-gray-300 truncate"></p>
+    </div>
+    <button id="trReplyCancel" type="button" class="text-gray-400 hover:text-white text-xs px-1"><i class="fa-solid fa-xmark"></i></button>
+  </div>
+
+  <!-- Drawer Emoticon & Sticker Trading -->
+  <div id="trEmojiDrawer" class="hidden bg-[#111b21] border-t border-gray-800 px-2.5 py-2 space-y-2 shrink-0 max-h-48 overflow-y-auto">
+    <div class="flex items-center justify-between border-b border-gray-800 pb-1">
+      <div class="flex gap-1.5">
+        <button type="button" id="trTabEmoji" class="px-2.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 text-[9px] font-bold">Emoticon</button>
+        <button type="button" id="trTabSticker" class="px-2.5 py-0.5 rounded-full bg-[#1c2933] text-gray-300 border border-gray-700 text-[9px] font-bold">Sticker Trading</button>
+      </div>
+      <button type="button" id="trCloseDrawer" class="text-gray-400 hover:text-white text-xs px-1"><i class="fa-solid fa-chevron-down"></i></button>
+    </div>
+    <div id="trEmojiPanel" class="grid grid-cols-8 gap-1.5 text-center text-lg">
+      <button type="button" data-tr-emoji="🚀" class="hover:bg-white/10 rounded py-0.5">🚀</button>
+      <button type="button" data-tr-emoji="📈" class="hover:bg-white/10 rounded py-0.5">📈</button>
+      <button type="button" data-tr-emoji="📉" class="hover:bg-white/10 rounded py-0.5">📉</button>
+      <button type="button" data-tr-emoji="💰" class="hover:bg-white/10 rounded py-0.5">💰</button>
+      <button type="button" data-tr-emoji="💎" class="hover:bg-white/10 rounded py-0.5">💎</button>
+      <button type="button" data-tr-emoji="🔥" class="hover:bg-white/10 rounded py-0.5">🔥</button>
+      <button type="button" data-tr-emoji="🎯" class="hover:bg-white/10 rounded py-0.5">🎯</button>
+      <button type="button" data-tr-emoji="⚡" class="hover:bg-white/10 rounded py-0.5">⚡</button>
+      <button type="button" data-tr-emoji="🐂" class="hover:bg-white/10 rounded py-0.5">🐂</button>
+      <button type="button" data-tr-emoji="🐻" class="hover:bg-white/10 rounded py-0.5">🐻</button>
+      <button type="button" data-tr-emoji="🤑" class="hover:bg-white/10 rounded py-0.5">🤑</button>
+      <button type="button" data-tr-emoji="😎" class="hover:bg-white/10 rounded py-0.5">😎</button>
+      <button type="button" data-tr-emoji="🙏" class="hover:bg-white/10 rounded py-0.5">🙏</button>
+      <button type="button" data-tr-emoji="👏" class="hover:bg-white/10 rounded py-0.5">👏</button>
+      <button type="button" data-tr-emoji="😂" class="hover:bg-white/10 rounded py-0.5">😂</button>
+      <button type="button" data-tr-emoji="😭" class="hover:bg-white/10 rounded py-0.5">😭</button>
+    </div>
+    <div id="trStickerPanel" class="hidden grid grid-cols-3 sm:grid-cols-4 gap-1.5">
+      <button type="button" data-tr-stk='{"icon":"🐂","label":"BULLISH!","sub":"Gas Buy","tone":"emerald"}' class="p-2 rounded-xl bg-emerald-500/15 border border-emerald-500/35 text-center hover:bg-emerald-500/25"><div class="text-xl">🐂</div><div class="text-[9px] font-black text-emerald-300">BULLISH!</div></button>
+      <button type="button" data-tr-stk='{"icon":"🐻","label":"BEARISH!","sub":"Tekan Sell","tone":"red"}' class="p-2 rounded-xl bg-red-500/15 border border-red-500/35 text-center hover:bg-red-500/25"><div class="text-xl">🐻</div><div class="text-[9px] font-black text-red-300">BEARISH!</div></button>
+      <button type="button" data-tr-stk='{"icon":"🎯","label":"TP HIT!","sub":"Cuan Cair","tone":"emerald"}' class="p-2 rounded-xl bg-emerald-500/15 border border-emerald-500/35 text-center hover:bg-emerald-500/25"><div class="text-xl">🎯</div><div class="text-[9px] font-black text-emerald-300">TP HIT!</div></button>
+      <button type="button" data-tr-stk='{"icon":"🛑","label":"KENA SL","sub":"Tetap Disiplin","tone":"red"}' class="p-2 rounded-xl bg-red-500/15 border border-red-500/35 text-center hover:bg-red-500/25"><div class="text-xl">🛑</div><div class="text-[9px] font-black text-red-300">KENA SL</div></button>
+      <button type="button" data-tr-stk='{"icon":"🚀","label":"TO THE MOON","sub":"Breakout Kuat","tone":"sky"}' class="p-2 rounded-xl bg-sky-500/15 border border-sky-500/35 text-center hover:bg-sky-500/25"><div class="text-xl">🚀</div><div class="text-[9px] font-black text-sky-300">TO THE MOON</div></button>
+      <button type="button" data-tr-stk='{"icon":"💎","label":"HOLD PROFIT","sub":"Incar TP3","tone":"sky"}' class="p-2 rounded-xl bg-sky-500/15 border border-sky-500/35 text-center hover:bg-sky-500/25"><div class="text-xl">💎</div><div class="text-[9px] font-black text-sky-300">HOLD PROFIT</div></button>
+      <button type="button" data-tr-stk='{"icon":"⏳","label":"WAIT PULLBACK","sub":"Jangan FOMO","tone":"amber"}' class="p-2 rounded-xl bg-amber-500/15 border border-amber-500/35 text-center hover:bg-amber-500/25"><div class="text-xl">⏳</div><div class="text-[9px] font-black text-amber-300">WAIT PULLBACK</div></button>
+      <button type="button" data-tr-stk='{"icon":"⚡","label":"ENTRY NOW","sub":"Setup Valid","tone":"amber"}' class="p-2 rounded-xl bg-amber-500/15 border border-amber-500/35 text-center hover:bg-amber-500/25"><div class="text-xl">⚡</div><div class="text-[9px] font-black text-amber-300">ENTRY NOW</div></button>
+    </div>
+  </div>
+
+  <!-- Attachment Menu (Galeri & Dokumen) -->
+  <div id="trAttachMenu" class="hidden bg-[#16222a] border-t border-gray-800 px-3 py-2 flex items-center gap-2 shrink-0">
+    <label class="cursor-pointer px-3 py-1.5 rounded-xl bg-sky-500/20 hover:bg-sky-500/30 border border-sky-500/40 text-[10px] font-bold text-sky-300 flex items-center gap-1.5">
+      <i class="fa-solid fa-image"></i> Galeri Gambar
+      <input id="trImgInput" type="file" accept="image/*" class="hidden">
+    </label>
+    <label class="cursor-pointer px-3 py-1.5 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-[10px] font-bold text-amber-300 flex items-center gap-1.5">
+      <i class="fa-solid fa-file-lines"></i> Dokumen
+      <input id="trDocInput" type="file" accept=".pdf,.txt,.csv,.json,.pine,.mq4,.mq5,.doc,.docx,.xls,.xlsx,.zip" class="hidden">
+    </label>
+    <span class="text-[9px] text-gray-400 ml-auto">Maks ~300KB</span>
+  </div>
+
+  <!-- Quick Pair Tags + Input Bar -->
+  <div class="bg-[#111b21] border-t border-gray-800 px-2 pt-1.5 pb-2 space-y-1.5 shrink-0">
+    <div id="trQuickTags" class="flex items-center gap-1 overflow-x-auto pb-0.5">
+      <button type="button" data-tr-tag="#XAUUSD" class="px-2 py-0.5 rounded-full bg-[#1c2933] hover:bg-sky-500/20 border border-gray-700 text-[9px] font-mono text-amber-300 shrink-0">#XAUUSD</button>
+      <button type="button" data-tr-tag="#BTCUSD" class="px-2 py-0.5 rounded-full bg-[#1c2933] hover:bg-sky-500/20 border border-gray-700 text-[9px] font-mono text-sky-300 shrink-0">#BTCUSD</button>
+      <button type="button" data-tr-tag="#USTEC" class="px-2 py-0.5 rounded-full bg-[#1c2933] hover:bg-sky-500/20 border border-gray-700 text-[9px] font-mono text-emerald-300 shrink-0">#USTEC</button>
+      <button type="button" data-tr-tag="#EURUSD" class="px-2 py-0.5 rounded-full bg-[#1c2933] hover:bg-sky-500/20 border border-gray-700 text-[9px] font-mono text-gray-200 shrink-0">#EURUSD</button>
+      <button type="button" data-tr-tag="#JP225" class="px-2 py-0.5 rounded-full bg-[#1c2933] hover:bg-sky-500/20 border border-gray-700 text-[9px] font-mono text-gray-200 shrink-0">#JP225</button>
+    </div>
+    <div class="flex items-end gap-1.5">
+      <button id="trEmojiBtn" type="button" title="Emoticon & Sticker" class="w-9 h-9 rounded-full bg-[#1c2933] hover:bg-[#243440] text-amber-300 flex items-center justify-center shrink-0">
+        <i class="fa-regular fa-face-smile text-sm"></i>
+      </button>
+      <button id="trAttachBtn" type="button" title="Kirim Gambar / Dokumen" class="w-9 h-9 rounded-full bg-[#1c2933] hover:bg-[#243440] text-sky-300 flex items-center justify-center shrink-0">
+        <i class="fa-solid fa-paperclip text-sm"></i>
+      </button>
+      <textarea id="trInput" rows="1" maxlength="600" placeholder="Tulis pesan di Trader Room..." class="flex-1 bg-[#1c2933] border border-gray-700 focus:border-emerald-500 rounded-2xl px-3 py-2 text-xs text-white placeholder-gray-400 resize-none focus:outline-none max-h-24"></textarea>
+      <button id="trSendBtn" type="button" class="w-9 h-9 rounded-full bg-emerald-500 hover:bg-emerald-400 text-white flex items-center justify-center shrink-0 shadow-lg transition">
+        <i class="fa-solid fa-paper-plane text-xs"></i>
+      </button>
+    </div>
+  </div>
+    </div>
+  </div>
+</div>
+
+<!-- Modal Profil (Nickname, Avatar, Bendera Negara) -->
+<div id="trProfileModal" class="hidden fixed inset-0 z-[9995] bg-black/75 flex items-center justify-center p-4">
+  <div class="bg-[#111b21] border border-gray-700 rounded-2xl w-full max-w-sm p-4 space-y-3 shadow-2xl">
+    <div class="flex items-center justify-between border-b border-gray-800 pb-2">
+      <h3 class="text-xs font-black text-white flex items-center gap-1.5"><i class="fa-solid fa-id-badge text-emerald-400"></i> Profil Trader Room</h3>
+      <button id="trProfClose" type="button" class="text-gray-400 hover:text-white text-sm"><i class="fa-solid fa-xmark"></i></button>
+    </div>
+    <div class="space-y-1">
+      <label class="text-[10px] font-bold text-gray-300">Nickname</label>
+      <input id="trProfNick" type="text" maxlength="24" placeholder="Contoh: Andi_FX" class="w-full bg-[#1c2933] border border-gray-700 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-emerald-500">
+    </div>
+    <div class="space-y-1">
+      <label class="text-[10px] font-bold text-gray-300">Negara (Logo Bendera)</label>
+      <select id="trProfCountry" class="w-full bg-[#1c2933] border border-gray-700 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-emerald-500">
+        <option value="🇮🇩">🇮🇩 Indonesia</option>
+        <option value="🇲🇾">🇲🇾 Malaysia</option>
+        <option value="🇸🇬">🇸🇬 Singapore</option>
+        <option value="🇺🇸">🇺🇸 United States</option>
+        <option value="🇬🇧">🇬🇧 United Kingdom</option>
+        <option value="🇯🇵">🇯🇵 Japan</option>
+        <option value="🇦🇪">🇦🇪 UAE</option>
+        <option value="🇦🇺">🇦🇺 Australia</option>
+        <option value="🌍">🌍 Global</option>
+      </select>
+    </div>
+    <div class="space-y-1.5">
+      <div class="flex items-center justify-between">
+        <label class="text-[10px] font-bold text-gray-300">Pilih Avatar</label>
+        <label class="cursor-pointer text-[9px] font-bold text-sky-300 hover:underline">
+          <i class="fa-solid fa-upload"></i> Upload Foto
+          <input id="trProfAvatarFile" type="file" accept="image/*" class="hidden">
+        </label>
+      </div>
+      <div id="trProfAvGrid" class="grid grid-cols-8 gap-1.5">
+        <button type="button" data-tr-av="🐂" class="py-1.5 rounded-lg bg-[#1c2933] border border-gray-700 text-base">🐂</button>
+        <button type="button" data-tr-av="🐻" class="py-1.5 rounded-lg bg-[#1c2933] border border-gray-700 text-base">🐻</button>
+        <button type="button" data-tr-av="🦅" class="py-1.5 rounded-lg bg-[#1c2933] border border-gray-700 text-base">🦅</button>
+        <button type="button" data-tr-av="🦈" class="py-1.5 rounded-lg bg-[#1c2933] border border-gray-700 text-base">🦈</button>
+        <button type="button" data-tr-av="🦁" class="py-1.5 rounded-lg bg-[#1c2933] border border-gray-700 text-base">🦁</button>
+        <button type="button" data-tr-av="🚀" class="py-1.5 rounded-lg bg-[#1c2933] border border-gray-700 text-base">🚀</button>
+        <button type="button" data-tr-av="💎" class="py-1.5 rounded-lg bg-[#1c2933] border border-gray-700 text-base">💎</button>
+        <button type="button" data-tr-av="🤖" class="py-1.5 rounded-lg bg-[#1c2933] border border-gray-700 text-base">🤖</button>
+      </div>
+    </div>
+    <button id="trProfSave" type="button" class="w-full py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-xs font-black text-white shadow">Simpan Profil</button>
+  </div>
+</div>
+
+<!-- Modal Zoom Gambar -->
+<div id="trImgZoomModal" class="hidden fixed inset-0 z-[9998] bg-black/90 flex items-center justify-center p-3">
+  <button id="trImgZoomClose" type="button" class="absolute top-3 right-3 w-8 h-8 rounded-full bg-white/15 text-white text-sm flex items-center justify-center"><i class="fa-solid fa-xmark"></i></button>
+  <img id="trImgZoomEl" src="" alt="Preview" class="max-w-full max-h-[88vh] rounded-xl shadow-2xl object-contain">
+</div>
+
+<script>
+(function initTraderRoom() {
+  if (window.__aluTraderRoomInit) return;
+  window.__aluTraderRoomInit = true;
+
+  let isOpen = false;
+  let lastSeenTs = Number(localStorage.getItem('alu_tr_seen_ts') || 0);
+  let replyTarget = null;
+  let sending = false;
+  let cachedItems = [];
+  let selectedAvatar = localStorage.getItem('alu_trader_avatar') || '🐂';
+
+  const getEmail = () => (localStorage.getItem((typeof K !== 'undefined' && K.email) ? K.email : 'alu_user_email') || '').trim().toLowerCase();
+  const getNick = () => (localStorage.getItem('alu_trader_nick') || '').trim();
+  const getCountry = () => (localStorage.getItem('alu_trader_country') || '🇮🇩').trim();
+  const getAvatar = () => (localStorage.getItem('alu_trader_avatar') || '🐂').trim();
+  const escHtml = (v) => String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  const nameColor = (n) => {
+    const pal = ['text-sky-300', 'text-amber-300', 'text-emerald-300', 'text-pink-300', 'text-purple-300', 'text-cyan-300'];
+    let h = 0;
+    for (let i = 0; i < n.length; i++) h = (h * 31 + n.charCodeAt(i)) >>> 0;
+    return pal[h % pal.length];
+  };
+
+  function showToast(msg) {
+    const t = document.getElementById('trToast');
+    if (!t) return;
+    t.textContent = msg;
+    t.classList.remove('hidden');
+    setTimeout(() => t.classList.add('hidden'), 1500);
+  }
+
+  function renderAvatarHtml(av, sizeCls = 'w-6 h-6 text-xs') {
+    if (String(av || '').startsWith('data:image/')) {
+      return '<img src="' + escHtml(av) + '" class="' + sizeCls + ' rounded-full object-cover shrink-0 border border-white/15">';
+    }
+    return '<span class="' + sizeCls + ' rounded-full bg-sky-500/20 border border-white/10 flex items-center justify-center shrink-0">' + escHtml(av || '🐂') + '</span>';
+  }
+
+  function updateProfileHeader() {
+    const nickEl = document.getElementById('trNickLabel');
+    const avEl = document.getElementById('trMyAvatarPreview');
+    const flEl = document.getElementById('trMyFlagPreview');
+    const av = getAvatar();
+    const fl = getCountry();
+    const n = getNick();
+    const isEn = typeof lang !== 'undefined' && lang === 'en';
+    if (nickEl) nickEl.textContent = n ? n : (isEn ? 'Profile' : 'Profil');
+    if (flEl) flEl.textContent = fl;
+    if (avEl) {
+      avEl.innerHTML = av.startsWith('data:image/')
+        ? '<img src="' + escHtml(av) + '" class="w-full h-full object-cover">'
+        : escHtml(av);
+    }
+  }
+
+  function syncKeyboardViewport() {
+    const view = document.getElementById('traderRoomView');
+    if (!view || !isOpen) return;
+    const isDesktop = window.innerWidth >= 1024;
+    if (isDesktop) {
+      view.style.top = '';
+      view.style.height = '';
+      view.style.bottom = '';
+      return;
+    }
+    const vv = window.visualViewport;
+    if (!vv) {
+      view.style.top = '0px';
+      view.style.height = '';
+      view.style.bottom = 'calc(62px + env(safe-area-inset-bottom, 0px))';
+      return;
+    }
+    const kbOpen = vv.height < window.innerHeight - 110;
+    if (kbOpen) {
+      view.style.top = vv.offsetTop + 'px';
+      view.style.height = vv.height + 'px';
+      view.style.bottom = 'auto';
+      const box = document.getElementById('trMessagesBox');
+      if (box) setTimeout(() => { box.scrollTop = box.scrollHeight; }, 60);
+    } else {
+      view.style.top = '0px';
+      view.style.height = '';
+      view.style.bottom = 'calc(62px + env(safe-area-inset-bottom, 0px))';
+    }
+  }
+
+  function renderMessages(items, scrollBottom) {
+    const box = document.getElementById('trMessagesBox');
+    if (!box) return;
+    const isEn = typeof lang !== 'undefined' && lang === 'en';
+    if (!items || !items.length) {
+      box.innerHTML = '<div class="text-center py-8 text-[11px] text-gray-400">' + (isEn ? 'No messages yet. Say hello in Trader Room!' : 'Belum ada pesan. Mulai sapa trader lain di Trader Room!') + '</div>';
+      return;
+    }
+    const nearBottom = scrollBottom || (box.scrollHeight - box.scrollTop - box.clientHeight < 120);
+    box.innerHTML = items.map(m => {
+      const mine = !!m.mine;
+      const isStk = m.msgType === 'sticker' && m.sticker;
+      const bubbleCls = isStk
+        ? (mine ? 'ml-auto bg-transparent' : 'mr-auto bg-transparent')
+        : (mine
+          ? 'bg-[#005c4b] border border-emerald-400/25 text-white rounded-2xl rounded-br-sm ml-auto px-3 py-2 shadow'
+          : 'bg-[#141c2c] border border-gray-700/80 text-gray-100 rounded-2xl rounded-bl-sm mr-auto px-3 py-2 shadow');
+      const replyHtml = m.replyTo
+        ? '<div class="mb-1.5 px-2 py-1 rounded-lg bg-black/30 border-l-2 border-emerald-400 text-[9px]"><p class="font-bold text-emerald-300 truncate">' + escHtml(m.replyTo.name) + '</p><p class="text-gray-300 truncate">' + escHtml(m.replyTo.text) + '</p></div>'
+        : '';
+      const adminBadge = m.isAdmin ? '<span class="ml-1 px-1 rounded bg-amber-500/20 border border-amber-400/40 text-amber-300 text-[7px] font-black">ADMIN</span>' : '';
+      const flagTxt = escHtml(m.country || '🇮🇩');
+      const senderLine = mine ? '' : (
+        '<div class="flex items-center gap-1.5 mb-1">'
+        + renderAvatarHtml(m.avatar, 'w-5 h-5 text-[10px]')
+        + '<p class="text-[9px] font-extrabold ' + nameColor(m.name || 'Trader') + ' flex items-center gap-1">' + flagTxt + ' ' + escHtml(m.name || 'Trader') + adminBadge + '</p>'
+        + '</div>'
+      );
+
+      let bodyHtml = '';
+      if (isStk) {
+        const toneMap = { emerald: 'bg-emerald-500/20 border-emerald-400/40 text-emerald-300', red: 'bg-red-500/20 border-red-400/40 text-red-300', sky: 'bg-sky-500/20 border-sky-400/40 text-sky-300', amber: 'bg-amber-500/20 border-amber-400/40 text-amber-300' };
+        const tc = toneMap[m.sticker.tone] || toneMap.sky;
+        bodyHtml = '<div class="rounded-2xl border px-4 py-2.5 text-center shadow-lg ' + tc + '">'
+          + '<div class="text-3xl leading-none">' + escHtml(m.sticker.icon) + '</div>'
+          + '<p class="text-[11px] font-black tracking-wide mt-1">' + escHtml(m.sticker.label) + '</p>'
+          + (m.sticker.sub ? '<p class="text-[8px] font-mono opacity-85">' + escHtml(m.sticker.sub) + '</p>' : '')
+          + '</div>';
+      } else {
+        if (m.media && m.media.kind === 'image' && m.media.dataUrl) {
+          bodyHtml += '<img data-tr-zoom="' + escHtml(m.media.dataUrl) + '" src="' + escHtml(m.media.dataUrl) + '" class="cursor-pointer max-h-56 w-auto rounded-xl mb-1.5 border border-white/10 object-contain">';
+        } else if (m.media && m.media.dataUrl) {
+          const kb = m.media.size ? Math.max(1, Math.round(m.media.size / 1024)) + ' KB' : 'File';
+          bodyHtml += '<a href="' + escHtml(m.media.dataUrl) + '" download="' + escHtml(m.media.name || 'dokumen') + '" class="mb-1.5 flex items-center gap-2 bg-black/30 hover:bg-black/45 border border-white/15 rounded-xl px-2.5 py-2 text-[10px]">'
+            + '<i class="fa-solid fa-file-arrow-down text-amber-300 text-sm"></i>'
+            + '<div class="min-w-0"><p class="font-bold text-white truncate max-w-[170px]">' + escHtml(m.media.name || 'Dokumen') + '</p><p class="text-[8px] font-mono text-gray-400">' + kb + ' · Tap untuk unduh</p></div></a>';
+        }
+        if (m.text) {
+          bodyHtml += '<p class="text-[11px] leading-relaxed whitespace-pre-wrap break-words select-text">' + escHtml(m.text) + '</p>';
+        }
+      }
+
+      const actionBtns = '<span class="inline-flex items-center gap-2 ml-2 opacity-75">'
+        + (m.text ? '<button type="button" data-tr-copy="' + escHtml(m.id) + '" title="Copy" class="hover:text-emerald-300"><i class="fa-regular fa-copy text-[9px]"></i></button>' : '')
+        + '<button type="button" data-tr-reply="' + escHtml(m.id) + '" title="Balas" class="hover:text-sky-300"><i class="fa-solid fa-reply text-[9px]"></i></button>'
+        + (mine ? '<button type="button" data-tr-del="' + escHtml(m.id) + '" title="Hapus" class="hover:text-red-300"><i class="fa-solid fa-trash text-[9px]"></i></button>' : '')
+        + '</span>';
+
+      return '<div class="tr-msg-anim flex ' + (mine ? 'justify-end' : 'justify-start') + '">'
+        + '<div class="max-w-[85%] sm:max-w-[72%] ' + bubbleCls + '">'
+        + senderLine + replyHtml + bodyHtml
+        + '<div class="mt-1 flex items-center justify-end gap-1 text-[8px] font-mono text-gray-300/80">'
+        + '<span>' + escHtml(m.wib || '') + '</span>'
+        + (mine ? '<i class="fa-solid fa-check-double text-sky-300 text-[8px]"></i>' : '')
+        + actionBtns
+        + '</div></div></div>';
+    }).join('');
+    if (nearBottom) box.scrollTop = box.scrollHeight;
+  }
+
+  async function fetchChat(scrollBottom = false) {
+    const email = getEmail();
+    try {
+      const r = await fetch('/api/trader-chat?email=' + encodeURIComponent(email));
+      const j = await r.json();
+      if (!j || !j.ok || !Array.isArray(j.items)) return;
+      cachedItems = j.items;
+      const subEl = document.getElementById('trRoomSub');
+      if (subEl) {
+        const isEn = typeof lang !== 'undefined' && lang === 'en';
+        subEl.textContent = (j.activeTraders || 1) + (isEn ? ' active traders · Live sync 3s' : ' trader aktif · Live sync 3 dtk');
+      }
+      const newestTs = cachedItems.length ? Number(cachedItems[cachedItems.length - 1].ts || 0) : 0;
+      const badge = document.getElementById('trNavBadge');
+      const hBadge = document.getElementById('trHdrBadge');
+      if (isOpen) {
+        renderMessages(cachedItems, scrollBottom);
+        if (newestTs > lastSeenTs) {
+          lastSeenTs = newestTs;
+          localStorage.setItem('alu_tr_seen_ts', String(lastSeenTs));
+        }
+        if (badge) badge.classList.add('hidden');
+        if (hBadge) hBadge.classList.add('hidden');
+      } else if (newestTs > lastSeenTs) {
+        if (badge) badge.classList.remove('hidden');
+        if (hBadge) hBadge.classList.remove('hidden');
+      }
+    } catch (_) {}
+  }
+
+  async function postChatPayload(extra) {
+    if (sending) return;
+    const email = getEmail();
+    if (!email) { alert('Silakan login terlebih dahulu.'); return; }
+    sending = true;
+    try {
+      const r = await fetch('/api/trader-chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          email,
+          name: getNick(),
+          avatar: getAvatar(),
+          country: getCountry(),
+          replyTo: replyTarget,
+          ...extra
+        })
+      });
+      const j = await r.json();
+      if (j && j.ok && Array.isArray(j.items)) {
+        replyTarget = null;
+        const rBar = document.getElementById('trReplyBar');
+        if (rBar) rBar.classList.add('hidden');
+        cachedItems = j.items;
+        renderMessages(cachedItems, true);
+        const newestTs = cachedItems.length ? Number(cachedItems[cachedItems.length - 1].ts || 0) : 0;
+        if (newestTs) {
+          lastSeenTs = newestTs;
+          localStorage.setItem('alu_tr_seen_ts', String(lastSeenTs));
+        }
+      } else if (j && j.error) {
+        alert(j.error);
+      }
+    } catch (_) {}
+    finally { sending = false; }
+  }
+
+  async function sendTextChat() {
+    const inp = document.getElementById('trInput');
+    const txt = inp ? inp.value.trim() : '';
+    if (!txt) return;
+    if (inp) { inp.value = ''; inp.style.height = ''; }
+    await postChatPayload({ msgType: 'text', text: txt });
+  }
+
+  function compressImageFile(file, maxDim, quality, cb) {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const img = new Image();
+      img.onload = () => {
+        let w = img.width, h = img.height;
+        if (w > maxDim || h > maxDim) {
+          if (w >= h) { h = Math.round(h * maxDim / w); w = maxDim; }
+          else { w = Math.round(w * maxDim / h); h = maxDim; }
+        }
+        const cv = document.createElement('canvas');
+        cv.width = w; cv.height = h;
+        cv.getContext('2d').drawImage(img, 0, 0, w, h);
+        cb(cv.toDataURL('image/jpeg', quality));
+      };
+      img.src = reader.result;
+    };
+    reader.readAsDataURL(file);
+  }
+
+  function openTraderRoom() {
+    const view = document.getElementById('traderRoomView');
+    if (!view) return;
+    isOpen = true;
+    view.classList.remove('hidden');
+    document.body.style.overflow = 'hidden';
+    updateProfileHeader();
+    syncKeyboardViewport();
+    const inp = document.getElementById('trInput');
+    if (inp) inp.placeholder = (typeof lang !== 'undefined' && lang === 'en') ? 'Type a message in Trader Room...' : 'Tulis pesan di Trader Room...';
+    const hBtn = document.getElementById('hdrTraderRoomBtn');
+    if (hBtn) { hBtn.classList.add('bg-emerald-500/30', 'border-emerald-400', 'text-white'); }
+    fetchChat(true);
+  }
+
+  function closeTraderRoom() {
+    const view = document.getElementById('traderRoomView');
+    if (view) view.classList.add('hidden');
+    document.body.style.overflow = '';
+    isOpen = false;
+    const hBtn = document.getElementById('hdrTraderRoomBtn');
+    if (hBtn) { hBtn.classList.remove('bg-emerald-500/30', 'border-emerald-400', 'text-white'); }
+  }
+
+  function wireBottomNavClose() {
+    const navs = Array.from(document.querySelectorAll('nav, div')).filter(el => {
+      const t = el.textContent || '';
+      return t.includes('Home') && t.includes('Signal Z') && t.includes('History') && el.querySelectorAll('button, a').length >= 5 && el.querySelectorAll('button, a').length <= 10;
+    });
+    const nav = navs[navs.length - 1];
+    if (!nav || nav.__trCloseWired) return;
+    nav.__trCloseWired = true;
+    nav.addEventListener('click', ev => {
+      if (ev.target.closest('button, a') && isOpen) closeTraderRoom();
+    });
+  }
+
+  if (window.visualViewport) {
+    window.visualViewport.addEventListener('resize', syncKeyboardViewport);
+    window.visualViewport.addEventListener('scroll', syncKeyboardViewport);
+  }
+  window.addEventListener('resize', syncKeyboardViewport);
+
+  document.addEventListener('click', async ev => {
+    if (ev.target.closest('#hdrTraderRoomBtn')) { if (isOpen) closeTraderRoom(); else openTraderRoom(); return; }
+    if (ev.target.closest('#trCloseBtn') || ev.target.id === 'traderRoomView') { closeTraderRoom(); return; }
+    if (ev.target.closest('#trSendBtn')) { sendTextChat(); return; }
+    if (ev.target.closest('#trEmojiBtn')) {
+      document.getElementById('trAttachMenu')?.classList.add('hidden');
+      document.getElementById('trEmojiDrawer')?.classList.toggle('hidden');
+      return;
+    }
+    if (ev.target.closest('#trCloseDrawer')) {
+      document.getElementById('trEmojiDrawer')?.classList.add('hidden');
+      return;
+    }
+    if (ev.target.closest('#trAttachBtn')) {
+      document.getElementById('trEmojiDrawer')?.classList.add('hidden');
+      document.getElementById('trAttachMenu')?.classList.toggle('hidden');
+      return;
+    }
+    if (ev.target.closest('#trTabEmoji')) {
+      document.getElementById('trEmojiPanel')?.classList.remove('hidden');
+      document.getElementById('trStickerPanel')?.classList.add('hidden');
+      return;
+    }
+    if (ev.target.closest('#trTabSticker')) {
+      document.getElementById('trEmojiPanel')?.classList.add('hidden');
+      document.getElementById('trStickerPanel')?.classList.remove('hidden');
+      return;
+    }
+    if (ev.target.closest('#trReplyCancel')) {
+      replyTarget = null;
+      document.getElementById('trReplyBar')?.classList.add('hidden');
+      return;
+    }
+    if (ev.target.closest('#trProfileBtn')) {
+      const m = document.getElementById('trProfileModal');
+      if (m) {
+        document.getElementById('trProfNick').value = getNick();
+        document.getElementById('trProfCountry').value = getCountry();
+        selectedAvatar = getAvatar();
+        m.classList.remove('hidden');
+      }
+      return;
+    }
+    if (ev.target.closest('#trProfClose')) {
+      document.getElementById('trProfileModal')?.classList.add('hidden');
+      return;
+    }
+    const avPick = ev.target.closest('[data-tr-av]');
+    if (avPick) {
+      selectedAvatar = avPick.getAttribute('data-tr-av') || '🐂';
+      document.querySelectorAll('[data-tr-av]').forEach(b => b.classList.toggle('border-emerald-400', b === avPick));
+      return;
+    }
+    if (ev.target.closest('#trProfSave')) {
+      const n = (document.getElementById('trProfNick')?.value || '').trim().slice(0, 24);
+      const c = document.getElementById('trProfCountry')?.value || '🇮🇩';
+      localStorage.setItem('alu_trader_nick', n);
+      localStorage.setItem('alu_trader_country', c);
+      localStorage.setItem('alu_trader_avatar', selectedAvatar || '🐂');
+      updateProfileHeader();
+      document.getElementById('trProfileModal')?.classList.add('hidden');
+      showToast('Profil tersimpan');
+      return;
+    }
+    const emBtn = ev.target.closest('[data-tr-emoji]');
+    if (emBtn) {
+      const inp = document.getElementById('trInput');
+      if (inp) {
+        inp.value += emBtn.getAttribute('data-tr-emoji') || '';
+        inp.focus();
+      }
+      return;
+    }
+    const stkBtn = ev.target.closest('[data-tr-stk]');
+    if (stkBtn) {
+      try {
+        const st = JSON.parse(stkBtn.getAttribute('data-tr-stk'));
+        document.getElementById('trEmojiDrawer')?.classList.add('hidden');
+        await postChatPayload({ msgType: 'sticker', text: '', sticker: st });
+      } catch (_) {}
+      return;
+    }
+    const tagBtn = ev.target.closest('[data-tr-tag]');
+    if (tagBtn) {
+      const inp = document.getElementById('trInput');
+      if (inp) {
+        const tg = tagBtn.getAttribute('data-tr-tag');
+        inp.value = (inp.value ? inp.value.trimEnd() + ' ' : '') + tg + ' ';
+        inp.focus();
+      }
+      return;
+    }
+    const zoomImg = ev.target.closest('[data-tr-zoom]');
+    if (zoomImg) {
+      const zm = document.getElementById('trImgZoomModal');
+      const ze = document.getElementById('trImgZoomEl');
+      if (zm && ze) {
+        ze.src = zoomImg.getAttribute('data-tr-zoom');
+        zm.classList.remove('hidden');
+      }
+      return;
+    }
+    if (ev.target.closest('#trImgZoomClose') || ev.target.id === 'trImgZoomModal') {
+      document.getElementById('trImgZoomModal')?.classList.add('hidden');
+      return;
+    }
+    const cBtn = ev.target.closest('[data-tr-copy]');
+    if (cBtn) {
+      const id = cBtn.getAttribute('data-tr-copy');
+      const msg = cachedItems.find(x => x.id === id);
+      if (msg && msg.text && navigator.clipboard) {
+        navigator.clipboard.writeText(msg.text).then(() => showToast('Tersalin')).catch(() => {});
+      }
+      return;
+    }
+    const rBtn = ev.target.closest('[data-tr-reply]');
+    if (rBtn) {
+      const id = rBtn.getAttribute('data-tr-reply');
+      const msg = cachedItems.find(x => x.id === id);
+      if (msg) {
+        replyTarget = { id: msg.id, name: (msg.country || '') + ' ' + msg.name, text: (msg.text || msg.sticker?.label || msg.media?.name || 'Media').slice(0, 90) };
+        const ra = document.getElementById('trReplyAuthor');
+        const rt = document.getElementById('trReplyText');
+        const rb = document.getElementById('trReplyBar');
+        if (ra) ra.textContent = 'Membalas ' + replyTarget.name;
+        if (rt) rt.textContent = replyTarget.text;
+        if (rb) rb.classList.remove('hidden');
+        document.getElementById('trInput')?.focus();
+      }
+      return;
+    }
+    const dBtn = ev.target.closest('[data-tr-del]');
+    if (dBtn) {
+      const id = dBtn.getAttribute('data-tr-del');
+      const email = getEmail();
+      if (!id || !email) return;
+      try {
+        await fetch('/api/trader-chat?id=' + encodeURIComponent(id) + '&email=' + encodeURIComponent(email), { method: 'DELETE' });
+        fetchChat(false);
+      } catch (_) {}
+    }
+  });
+
+  // Upload Galeri Gambar
+  const imgInp = document.getElementById('trImgInput');
+  if (imgInp) {
+    imgInp.addEventListener('change', ev => {
+      const file = ev.target.files && ev.target.files[0];
+      ev.target.value = '';
+      if (!file) return;
+      document.getElementById('trAttachMenu')?.classList.add('hidden');
+      compressImageFile(file, 720, 0.72, async (dataUrl) => {
+        const caption = (document.getElementById('trInput')?.value || '').trim();
+        if (document.getElementById('trInput')) document.getElementById('trInput').value = '';
+        await postChatPayload({
+          msgType: 'image',
+          text: caption,
+          media: { kind: 'image', name: file.name, mime: 'image/jpeg', size: dataUrl.length, dataUrl }
+        });
+      });
+    });
+  }
+
+  // Upload Dokumen
+  const docInp = document.getElementById('trDocInput');
+  if (docInp) {
+    docInp.addEventListener('change', ev => {
+      const file = ev.target.files && ev.target.files[0];
+      ev.target.value = '';
+      if (!file) return;
+      if (file.size > 300 * 1024) { alert('Ukuran dokumen maksimal 300 KB.'); return; }
+      document.getElementById('trAttachMenu')?.classList.add('hidden');
+      const reader = new FileReader();
+      reader.onload = async () => {
+        const caption = (document.getElementById('trInput')?.value || '').trim();
+        if (document.getElementById('trInput')) document.getElementById('trInput').value = '';
+        await postChatPayload({
+          msgType: 'file',
+          text: caption,
+          media: { kind: 'file', name: file.name, mime: file.type || 'application/octet-stream', size: file.size, dataUrl: reader.result }
+        });
+      };
+      reader.readAsDataURL(file);
+    });
+  }
+
+  // Upload Avatar Foto
+  const profAvFile = document.getElementById('trProfAvatarFile');
+  if (profAvFile) {
+    profAvFile.addEventListener('change', ev => {
+      const file = ev.target.files && ev.target.files[0];
+      ev.target.value = '';
+      if (!file) return;
+      compressImageFile(file, 96, 0.75, (dataUrl) => {
+        selectedAvatar = dataUrl;
+        showToast('Foto avatar siap disimpan');
+      });
+    });
+  }
+
+  // Auto-resize textarea + Enter to send + Paste image
+  const inpEl = document.getElementById('trInput');
+  if (inpEl) {
+    inpEl.addEventListener('input', () => {
+      inpEl.style.height = 'auto';
+      inpEl.style.height = Math.min(96, inpEl.scrollHeight) + 'px';
+    });
+    inpEl.addEventListener('focus', () => { setTimeout(syncKeyboardViewport, 180); });
+    inpEl.addEventListener('keydown', ev => {
+      if (ev.key === 'Enter' && !ev.shiftKey) {
+        ev.preventDefault();
+        sendTextChat();
+      }
+    });
+    inpEl.addEventListener('paste', ev => {
+      const items = ev.clipboardData && ev.clipboardData.items;
+      if (!items) return;
+      for (const it of items) {
+        if (it.type && it.type.startsWith('image/')) {
+          const f = it.getAsFile();
+          if (f) {
+            ev.preventDefault();
+            compressImageFile(f, 720, 0.72, async (dataUrl) => {
+              await postChatPayload({ msgType: 'image', text: '', media: { kind: 'image', name: 'paste.jpg', mime: 'image/jpeg', size: dataUrl.length, dataUrl } });
+            });
+            break;
+          }
+        }
+      }
+    });
+  }
+
+  updateProfileHeader();
+  setTimeout(wireBottomNavClose, 700);
+  setInterval(wireBottomNavClose, 3000);
+  setInterval(() => { if (isOpen) fetchChat(false); }, 3000);
+  setInterval(() => { if (!isOpen) fetchChat(false); }, 15000);
+})();
+</script>
+
 </body>
 </html>
