@@ -3932,9 +3932,9 @@ async function kvPost(args) {
     return null;
   }
 }
-const keyOf = (email) => `sigq:${String(email).toLowerCase()}:${wibDate()}`;
-const cfgKey = (email) => `quota_cfg:${String(email).toLowerCase()}`;
-const admUseKey = (email, since) => `sigq_adm:${String(email).toLowerCase()}:${since || 0}`;
+const keyOf = (email) => `sigq:${String(email).trim().toLowerCase()}:${wibDate()}`;
+const cfgKey = (email) => `quota_cfg:${String(email).trim().toLowerCase()}`;
+const admUseKey = (email, since) => `sigq_adm:${String(email).trim().toLowerCase()}:${since || 0}`;
 
 async function getQuotaCfg(email) {
   try {
@@ -4038,8 +4038,71 @@ __exp.setQuotaCfg = setQuotaCfg;
 __exp.topupQuotaCfg = topupQuotaCfg;
 __exp.resetQuotaCfg = resetQuotaCfg;
 __exp.delQuotaCfg = delQuotaCfg;
+async function batchQuotaStatus(rows) {
+  const out = new Map();
+  if (!Array.isArray(rows) || !rows.length) return out;
+  const targets = rows.filter(r => r && r.email && r.status !== 'lifetime' && r.status !== 'admin');
+  if (!targets.length) return out;
+  const emails = targets.map(r => String(r.email).trim().toLowerCase());
+  const cfgKeys = emails.map(e => cfgKey(e));
+  const rawCfgs = await kvPost(['MGET', ...cfgKeys]);
+  const cfgs = emails.map((e, i) => {
+    try {
+      const raw = Array.isArray(rawCfgs) ? rawCfgs[i] : null;
+      if (!raw) return null;
+      const j = typeof raw === 'string' ? JSON.parse(raw) : raw;
+      return j && Number.isFinite(Number(j.limit)) ? { limit: Math.max(0, Number(j.limit)), since: Number(j.since) || 0 } : null;
+    } catch { return null; }
+  });
+  const admIdx = [];
+  const admKeys = [];
+  const dailyIdx = [];
+  const dailyKeys = [];
+  targets.forEach((row, i) => {
+    if (cfgs[i]) {
+      admIdx.push(i);
+      admKeys.push(admUseKey(emails[i], cfgs[i].since));
+    } else if (!isTopupPlan(row.status)) {
+      const lim = planLimit(row);
+      if (lim !== Infinity && lim > 0) {
+        dailyIdx.push(i);
+        dailyKeys.push(keyOf(emails[i]));
+      }
+    }
+  });
+  const [admVals, dailyVals] = await Promise.all([
+    admKeys.length ? kvPost(['MGET', ...admKeys]) : Promise.resolve([]),
+    dailyKeys.length ? kvPost(['MGET', ...dailyKeys]) : Promise.resolve([]),
+  ]);
+  const admMap = new Map();
+  admIdx.forEach((rowI, k) => admMap.set(rowI, Number(Array.isArray(admVals) ? admVals[k] : 0) || 0));
+  const dailyMap = new Map();
+  dailyIdx.forEach((rowI, k) => dailyMap.set(rowI, Number(Array.isArray(dailyVals) ? dailyVals[k] : 0) || 0));
+
+  targets.forEach((row, i) => {
+    const em = emails[i];
+    const cfg = cfgs[i];
+    if (cfg) {
+      const used = admMap.get(i) || 0;
+      out.set(em, { ok: used < cfg.limit, limit: cfg.limit, used, since: cfg.since });
+    } else if (isTopupPlan(row.status)) {
+      out.set(em, { ok: false, limit: 0, used: 0 });
+    } else {
+      const lim = planLimit(row);
+      if (lim === Infinity) out.set(em, { ok: true, limit: null, used: 0 });
+      else if (lim === 0) out.set(em, { ok: false, limit: 0, used: 0 });
+      else {
+        const used = dailyMap.get(i) || 0;
+        out.set(em, { ok: used < lim, limit: lim, used });
+      }
+    }
+  });
+  return out;
+}
+
 __exp.quotaCheck = quotaCheck;
 __exp.quotaStatus = quotaStatus;
+__exp.batchQuotaStatus = batchQuotaStatus;
 __exp.quotaConsume = quotaConsume;
 return __exp;
 })();
@@ -10132,18 +10195,19 @@ const expiryFor = (status) => new Date(Date.now() + (status === 'lifetime' ? 365
 __exp.default = async function handler(req, res) {
   if (!isAdmin(req)) return res.status(401).json({ ok: false, msg: 'Akses admin ditolak.' });
   try {
-    const { quotaStatus, setQuotaCfg, topupQuotaCfg, resetQuotaCfg, delQuotaCfg } = __m['lib/quota.js'];
+    const { batchQuotaStatus, setQuotaCfg, topupQuotaCfg, resetQuotaCfg, delQuotaCfg } = __m['lib/quota.js'];
     if (req.method === 'GET') {
       const r = await db.query('select email as id, email, status, expires_at from clients order by expires_at desc limit 500', []);
       const rows = r.rows || [];
-      await Promise.all(rows.map(async row => {
-        if (row.status !== 'lifetime' && row.status !== 'admin') {
-          try {
-            const q = await quotaStatus(row, row.email);
-            row.quota = { used: Number(q.used) || 0, limit: q.limit == null ? null : Number(q.limit) };
-          } catch {}
+      try {
+        const qMap = await batchQuotaStatus(rows);
+        for (const row of rows) {
+          if (row.status !== 'lifetime' && row.status !== 'admin') {
+            const q = qMap.get(String(row.email || '').trim().toLowerCase());
+            if (q) row.quota = { used: Number(q.used) || 0, limit: q.limit == null ? null : Number(q.limit) };
+          }
         }
-      }));
+      } catch {}
       return res.status(200).json(rows);
     }
     const body = typeof req.body === 'string' ? JSON.parse(req.body) : (req.body || {});
