@@ -10170,6 +10170,159 @@ async function __xUserActivityHandler(req, res) {
   }
 }
 
+
+const TRADER_CHAT_KEY = 'alu_trader_chat_v1';
+const TRADER_CHAT_MAX = 350;
+let __traderChatMem = [];
+
+async function readTraderChat() {
+  try {
+    const res = await __xKv(['GET', TRADER_CHAT_KEY]);
+    const raw = res && res.result;
+    if (raw) {
+      const arr = typeof raw === 'string' ? JSON.parse(raw) : raw;
+      if (Array.isArray(arr)) { __traderChatMem = arr; return arr; }
+    }
+  } catch {}
+  return Array.isArray(__traderChatMem) ? __traderChatMem : [];
+}
+
+async function writeTraderChat(arr) {
+  let clean = Array.isArray(arr) ? arr.slice(-TRADER_CHAT_MAX) : [];
+  // Jaga ukuran total di KV agar tidak melebihi ~900KB bila banyak gambar/dokumen
+  while (clean.length > 20 && JSON.stringify(clean).length > 850000) {
+    clean = clean.slice(1);
+  }
+  __traderChatMem = clean;
+  try { await __xKv(['SET', TRADER_CHAT_KEY, JSON.stringify(clean), 'EX', '1209600']); } catch {}
+}
+
+function fmtWibShort(ts) {
+  const d = new Date((ts || Date.now()) + 7 * 3600000);
+  return String(d.getUTCHours()).padStart(2, '0') + ':' + String(d.getUTCMinutes()).padStart(2, '0');
+}
+
+function defaultNickFromEmail(em) {
+  const local = String(em || 'trader').split('@')[0] || 'trader';
+  if (local.length <= 3) return local + '*';
+  return local.slice(0, 3) + '***' + (local.length > 6 ? local.slice(-1) : '');
+}
+
+function mapChatOut(m, reqEmail, isAdminReq) {
+  return {
+    id: m.id,
+    name: m.name,
+    avatar: m.avatar || '🐂',
+    country: m.country || '🇮🇩',
+    isAdmin: !!m.isAdmin,
+    msgType: m.msgType || 'text',
+    text: m.text || '',
+    sticker: m.sticker || null,
+    media: m.media || null,
+    replyTo: m.replyTo || null,
+    ts: m.ts,
+    wib: m.wib || fmtWibShort(m.ts),
+    mine: !!reqEmail && m.email === reqEmail,
+    ...(isAdminReq ? { email: m.email } : {})
+  };
+}
+
+async function __xTraderChatHandler(req, res) {
+  try {
+    const isAdminReq = __xAdmin(req);
+    const reqEmail = String((req.query && req.query.email) || (req.body && req.body.email) || '').trim().toLowerCase();
+
+    if (req.method === 'POST') {
+      const b = (req.body && typeof req.body === 'object') ? req.body : {};
+      const email = String(b.email || '').trim().toLowerCase();
+      const text = String(b.text || '').replace(/\r/g, '').trim().slice(0, 600);
+      const customNick = String(b.name || b.nick || '').replace(/[<>\r\n]/g, '').trim().slice(0, 24);
+      const avatar = String(b.avatar || '🐂').slice(0, 24000);
+      const country = String(b.country || '🇮🇩').slice(0, 12);
+      const msgType = ['text', 'sticker', 'image', 'file'].includes(b.msgType) ? b.msgType : 'text';
+
+      let sticker = null;
+      if (b.sticker && typeof b.sticker === 'object') {
+        sticker = {
+          icon: String(b.sticker.icon || '🚀').slice(0, 16),
+          label: String(b.sticker.label || 'BULLISH').slice(0, 32),
+          sub: String(b.sticker.sub || '').slice(0, 40),
+          tone: String(b.sticker.tone || 'emerald').slice(0, 20),
+        };
+      }
+
+      let media = null;
+      if (b.media && typeof b.media === 'object' && typeof b.media.dataUrl === 'string' && b.media.dataUrl.startsWith('data:')) {
+        if (b.media.dataUrl.length > 420000) {
+          return res.status(400).json({ ok: false, error: 'Ukuran file/gambar terlalu besar (maks ~300 KB).' });
+        }
+        media = {
+          kind: b.media.kind === 'image' ? 'image' : 'file',
+          name: String(b.media.name || 'attachment').slice(0, 80),
+          mime: String(b.media.mime || 'application/octet-stream').slice(0, 80),
+          size: Number(b.media.size) || 0,
+          dataUrl: b.media.dataUrl,
+        };
+      }
+
+      if (!email || !email.includes('@')) return res.status(400).json({ ok: false, error: 'Email diperlukan untuk chat.' });
+      if (!text && !sticker && !media) return res.status(400).json({ ok: false, error: 'Pesan tidak boleh kosong.' });
+
+      const list = await readTraderChat();
+      const now = Date.now();
+      const lastOwn = [...list].reverse().find(x => x.email === email);
+      if (lastOwn && now - lastOwn.ts < 1200) {
+        return res.status(429).json({ ok: false, error: 'Tunggu sebentar sebelum mengirim pesan lagi.' });
+      }
+      const replyRaw = (b.replyTo && typeof b.replyTo === 'object') ? {
+        id: String(b.replyTo.id || '').slice(0, 40),
+        name: String(b.replyTo.name || 'Trader').slice(0, 28),
+        text: String(b.replyTo.text || '').slice(0, 90),
+      } : null;
+
+      const item = {
+        id: 'tc_' + now + '_' + Math.random().toString(36).slice(2, 7),
+        email,
+        name: customNick || defaultNickFromEmail(email),
+        avatar,
+        country,
+        isAdmin: !!isAdminReq,
+        msgType,
+        text,
+        sticker,
+        media,
+        replyTo: replyRaw && replyRaw.text ? replyRaw : null,
+        ts: now,
+        wib: fmtWibShort(now),
+      };
+      const next = [...list, item].slice(-TRADER_CHAT_MAX);
+      await writeTraderChat(next);
+
+      const outItems = next.map(m => mapChatOut(m, email, isAdminReq));
+      return res.status(200).json({ ok: true, item: outItems[outItems.length - 1], items: outItems });
+    }
+
+    if (req.method === 'DELETE') {
+      const b = (req.body && typeof req.body === 'object') ? req.body : {};
+      const msgId = String((req.query && req.query.id) || b.id || '').trim();
+      if (!msgId) return res.status(400).json({ ok: false, error: 'ID pesan diperlukan.' });
+      const list = await readTraderChat();
+      const next = list.filter(m => !(m.id === msgId && (isAdminReq || (reqEmail && m.email === reqEmail))));
+      if (next.length !== list.length) await writeTraderChat(next);
+      return res.status(200).json({ ok: true, deleted: list.length - next.length });
+    }
+
+    const after = Number((req.query && req.query.after) || 0);
+    const list = await readTraderChat();
+    const filtered = after > 0 ? list.filter(m => Number(m.ts) > after) : list;
+    const uniqUsers = new Set(list.filter(m => Date.now() - m.ts < 3600000).map(m => m.email)).size;
+    const items = filtered.map(m => mapChatOut(m, reqEmail, isAdminReq));
+    return res.status(200).json({ ok: true, items, activeTraders: Math.max(1, uniqUsers), isAdmin: isAdminReq });
+  } catch (e) {
+    return res.status(200).json({ ok: false, items: [], error: String((e && e.message) || e) });
+  }
+}
+
 __m['src/index.js'] = (() => {
 const __exp = {};
 // Adapter Cloudflare Worker: handler gaya Vercel (req, res) -> Response.
@@ -10193,6 +10346,7 @@ const ROUTES = {
   '/api/bot-signals': __xBotSignalsHandler,
   '/api/activity': __xUserActivityHandler,
   '/api/activity/hit': __xUserActivityHandler,
+  '/api/trader-chat': __xTraderChatHandler,
   '/api/push-key': __xPushDisabled,
   '/api/push-subscribe': __xPushDisabled,
 };
