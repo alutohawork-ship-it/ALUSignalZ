@@ -9712,8 +9712,8 @@ __exp.default = async function handler(req, res) {
 async function __fundFetchFredSeries(seriesId) {
   try {
     const res = await fetch(`https://fred.stlouisfed.org/graph/fredgraph.csv?id=${encodeURIComponent(seriesId)}`, {
-      headers: { 'User-Agent': 'Mozilla/5.0 (compatible; Google-Agent; +https://developers.google.com/crawling/docs/crawlers-fetchers/google-agent)' },
-      signal: AbortSignal.timeout(2500),
+      headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36' },
+      signal: AbortSignal.timeout(5500),
     });
     if (!res.ok) return [];
     const txt = await res.text();
@@ -9738,89 +9738,105 @@ async function __xMacroDashboardHandler(req, res) {
       return res.status(200).json(__fundCache.macroResp.data);
     }
 
-    const needHist = !(__fundCache.macroHist && now < __fundCache.macroHist.exp);
-    const [dxy, yv, rawNews, rawCal, histData] = await Promise.race([
+    const needHist = !(__fundCache.macroHist && now < __fundCache.macroHist.exp && __fundCache.macroHist.data?.series?.length);
+    const [dxy, yv, bqLive, rawNews, rawCal, histData, vixFred] = await Promise.race([
       Promise.all([
         __fundFetchDxy().catch(() => ({ microDir: 'FLAT', microPct: 0, macroDir: 'FLAT', macroPct: 0 })),
         __fundFetchYieldVix().catch(() => ({ us10y: null, vix: null, oil: null, us500: null, de10y: null, jp10y: null })),
+        fetchFallbackLiveSnapshot(['DXY', 'USOIL', 'US500']).catch(() => []),
         getNews({ limit: 35 }).catch(() => []),
         getCalendar({ impact: 'High,Medium', limit: 35 }).catch(() => []),
         needHist ? Promise.all([
-        __fundFetchFredSeries('FEDFUNDS'),
-        __fundFetchFredSeries('CPIAUCSL'),
-        __fundFetchFredSeries('DGS10'),
-        __fundFetchFredSeries('T10Y2Y'),
-      ]).then(([ff, cpi, dgs10, t10y2y]) => {
-        const toMonthMap = (arr) => {
-          const mp = new Map();
-          for (const it of arr) mp.set(it.date.slice(0, 7), it.v);
-          return mp;
-        };
-        const ffM = toMonthMap(ff);
-        const dgsM = toMonthMap(dgs10);
-        const spM = toMonthMap(t10y2y);
-        const cpiRawM = toMonthMap(cpi);
-        const cpiYoyM = new Map();
-        for (const [ym, val] of cpiRawM.entries()) {
-          const [y, m] = ym.split('-').map(Number);
-          const prevYm = `${y - 1}-${String(m).padStart(2, '0')}`;
-          const prevV = cpiRawM.get(prevYm);
-          if (prevV > 0) cpiYoyM.set(ym, Number((((val - prevV) / prevV) * 100).toFixed(2)));
-        }
-        const months = Array.from(new Set([...ffM.keys(), ...cpiYoyM.keys(), ...dgsM.keys(), ...spM.keys()]))
-          .filter(ym => ym >= '2010-01')
-          .sort();
-        const series = [];
-        let lastFf = null, lastCpi = null, lastDgs = null, lastSp = null;
-        for (const ym of months) {
-          if (ffM.has(ym)) lastFf = ffM.get(ym);
-          if (cpiYoyM.has(ym)) lastCpi = cpiYoyM.get(ym);
-          if (dgsM.has(ym)) lastDgs = dgsM.get(ym);
-          if (spM.has(ym)) lastSp = spM.get(ym);
-          if (lastFf !== null && lastCpi !== null && lastDgs !== null && lastSp !== null) {
-            series.push({
-              date: ym + '-01',
-              fedFunds: Number(lastFf.toFixed(2)),
-              cpiYoy: Number(lastCpi.toFixed(2)),
-              dgs10: Number(lastDgs.toFixed(2)),
-              spread10y2y: Number(lastSp.toFixed(2)),
-              realRate: Number((lastFf - lastCpi).toFixed(2)),
-            });
+          __fundFetchFredSeries('FEDFUNDS'),
+          __fundFetchFredSeries('CPIAUCSL'),
+          __fundFetchFredSeries('DGS10'),
+          __fundFetchFredSeries('T10Y2Y'),
+        ]).then(([ff, cpi, dgs10, t10y2y]) => {
+          const toMonthMap = (arr) => {
+            const mp = new Map();
+            for (const it of arr) mp.set(it.date.slice(0, 7), it.v);
+            return mp;
+          };
+          const ffM = toMonthMap(ff);
+          const dgsM = toMonthMap(dgs10);
+          const spM = toMonthMap(t10y2y);
+          const cpiRawM = toMonthMap(cpi);
+          const cpiYoyM = new Map();
+          for (const [ym, val] of cpiRawM.entries()) {
+            const [y, m] = ym.split('-').map(Number);
+            const prevYm = `${y - 1}-${String(m).padStart(2, '0')}`;
+            const prevV = cpiRawM.get(prevYm);
+            if (prevV > 0) cpiYoyM.set(ym, Number((((val - prevV) / prevV) * 100).toFixed(2)));
           }
-        }
-        const latestDgs = dgs10.length ? dgs10[dgs10.length - 1] : null;
-        const latestSp = t10y2y.length ? t10y2y[t10y2y.length - 1] : null;
-        const latestFf = ff.length ? ff[ff.length - 1] : null;
-        const latestCpiYm = Array.from(cpiYoyM.keys()).sort().pop();
-        const latestCpi = latestCpiYm ? { date: latestCpiYm + '-01', v: cpiYoyM.get(latestCpiYm) } : null;
-        const outH = { series, latestFf, latestCpi, latestDgs, latestSp };
-        if (series.length) __fundCache.macroHist = { exp: Date.now() + 6 * 3600 * 1000, data: outH };
-        return outH;
-      }).catch(() => ({ series: [] })) : Promise.resolve(__fundCache.macroHist.data),
+          const months = Array.from(new Set([...ffM.keys(), ...cpiYoyM.keys(), ...dgsM.keys(), ...spM.keys()]))
+            .filter(ym => ym >= '2014-01')
+            .sort();
+          const series = [];
+          let lastFf = null, lastCpi = null, lastDgs = null, lastSp = null;
+          for (const ym of months) {
+            if (ffM.has(ym)) lastFf = ffM.get(ym);
+            if (cpiYoyM.has(ym)) lastCpi = cpiYoyM.get(ym);
+            if (dgsM.has(ym)) lastDgs = dgsM.get(ym);
+            if (spM.has(ym)) lastSp = spM.get(ym);
+            if (lastFf !== null && lastCpi !== null && lastDgs !== null && lastSp !== null) {
+              series.push({
+                date: ym + '-01',
+                fedFunds: Number(lastFf.toFixed(2)),
+                cpiYoy: Number(lastCpi.toFixed(2)),
+                dgs10: Number(lastDgs.toFixed(2)),
+                spread10y2y: Number(lastSp.toFixed(2)),
+                realRate: Number((lastFf - lastCpi).toFixed(2)),
+              });
+            }
+          }
+          const latestDgs = dgs10.length ? dgs10[dgs10.length - 1] : null;
+          const latestSp = t10y2y.length ? t10y2y[t10y2y.length - 1] : null;
+          const latestFf = ff.length ? ff[ff.length - 1] : null;
+          const latestCpiYm = Array.from(cpiYoyM.keys()).sort().pop();
+          const latestCpi = latestCpiYm ? { date: latestCpiYm + '-01', v: cpiYoyM.get(latestCpiYm) } : null;
+          const outH = { series, latestFf, latestCpi, latestDgs, latestSp };
+          if (series.length) __fundCache.macroHist = { exp: Date.now() + 6 * 3600 * 1000, data: outH };
+          return outH;
+        }).catch(() => ({ series: [] })) : Promise.resolve(__fundCache.macroHist.data),
+        __fundFetchFredSeries('VIXCLS').then(arr => arr.length ? arr[arr.length - 1].v : null).catch(() => null),
       ]),
       new Promise(r => setTimeout(() => r([
         __fundCache.dxy.data || { microDir: 'FLAT', microPct: 0, macroDir: 'FLAT', macroPct: 0 },
         __fundCache.yv.data || { us10y: null, vix: null, oil: null, us500: null, de10y: null, jp10y: null },
-        [], [],
+        [], [], [],
         __fundCache.macroHist?.data || { series: [] },
-      ]), 3500)),
+        null,
+      ]), 7500)),
     ]);
 
-    const us10yYield = yv?.us10y?.yieldPct ?? histData?.latestDgs?.v ?? null;
+    const bqPx = (k, dec = 2) => {
+      const q = Array.isArray(bqLive) ? bqLive.find(x => String(x?.symbol || '').toUpperCase() === k) : null;
+      const px = q ? (q.ask > 0 && q.bid > 0 ? (q.bid + q.ask) / 2 : (q.bid || q.price || 0)) : 0;
+      return (px > 0) ? { last: Number(px.toFixed(dec)), pct: 0, dir: 'FLAT', src: 'Biquote' } : null;
+    };
+
+    const lastPt = (histData?.series && histData.series.length) ? histData.series[histData.series.length - 1] : null;
+    const us10yYield = yv?.us10y?.yieldPct ?? histData?.latestDgs?.v ?? lastPt?.dgs10 ?? null;
     const de10yYield = yv?.de10y?.yieldPct ?? null;
     const jp10yYield = yv?.jp10y?.yieldPct ?? null;
     const spreadUsDe = (us10yYield !== null && de10yYield !== null) ? Number((us10yYield - de10yYield).toFixed(2)) : null;
     const spreadUsJp = (us10yYield !== null && jp10yYield !== null) ? Number((us10yYield - jp10yYield).toFixed(2)) : null;
 
-    const fedFunds = histData?.latestFf?.v ?? null;
-    const cpiYoy = histData?.latestCpi?.v ?? null;
+    const fedFunds = histData?.latestFf?.v ?? lastPt?.fedFunds ?? null;
+    const cpiYoy = histData?.latestCpi?.v ?? lastPt?.cpiYoy ?? null;
     const realRate = (fedFunds !== null && cpiYoy !== null) ? Number((fedFunds - cpiYoy).toFixed(2)) : null;
-    const spread10y2y = histData?.latestSp?.v ?? null;
+    const spread10y2y = histData?.latestSp?.v ?? lastPt?.spread10y2y ?? null;
 
-    const vixVal = yv?.vix?.last ?? null;
+    const oilObj = yv?.oil || bqPx('USOIL', 2);
+    const us500Obj = yv?.us500 || bqPx('US500', 1);
+    const vixObj = yv?.vix || (vixFred !== null ? { last: Number(vixFred.toFixed(2)), pct: 0, dir: 'FLAT', src: 'FRED' } : null);
+    const dxyLive = bqPx('DXY', 2);
+    const dxyOut = dxyLive ? { ...dxy, last: dxyLive.last } : dxy;
+
+    const vixVal = vixObj?.last ?? null;
     let regime = 'MIXED / TRANSITION';
-    if (vixVal >= 22 || (dxy.macroDir === 'UP' && yv?.us500?.dir === 'DOWN')) regime = 'RISK-OFF / FLIGHT TO SAFETY';
-    else if (vixVal !== null && vixVal < 17 && yv?.us500?.dir !== 'DOWN') regime = 'RISK-ON EXPANSION';
+    if (vixVal >= 22 || (dxyOut.macroDir === 'UP' && us500Obj?.dir === 'DOWN')) regime = 'RISK-OFF / FLIGHT TO SAFETY';
+    else if (vixVal !== null && vixVal < 17 && us500Obj?.dir !== 'DOWN') regime = 'RISK-ON EXPANSION';
     else if (realRate !== null && realRate > 1.0 && spread10y2y !== null && spread10y2y < 0.25) regime = 'TIGHTENING / LATE CYCLE';
 
     const geoRx = /war|missile|attack|strike|escalation|tariff|sanction|ceasefire|nuclear|iran|israel|gaza|lebanon|ukraine|russia|taiwan|china|trump|opec|hormuz|red sea|boj|intervention|emergency|oil surge|crude|shutdown/i;
@@ -9851,15 +9867,15 @@ async function __xMacroDashboardHandler(req, res) {
       updatedAt: now,
       regime,
       metrics: {
-        dxy,
+        dxy: dxyOut,
         us10y: yv?.us10y || (us10yYield !== null ? { yieldPct: us10yYield, dir: 'FLAT', pct: 0 } : null),
         de10y: yv?.de10y || null,
         jp10y: yv?.jp10y || null,
         spreadUsDe,
         spreadUsJp,
-        vix: yv?.vix || null,
-        oil: yv?.oil || null,
-        us500: yv?.us500 || null,
+        vix: vixObj,
+        oil: oilObj,
+        us500: us500Obj,
         fedFunds,
         cpiYoy,
         realRate,
@@ -9871,7 +9887,10 @@ async function __xMacroDashboardHandler(req, res) {
       highEvents,
     };
 
-    __fundCache.macroResp = { exp: now + 3 * 60 * 1000, data: payload };
+    const hasRealData = (payload.series.length > 0) || (us10yYield !== null) || (oilObj !== null);
+    if (hasRealData) {
+      __fundCache.macroResp = { exp: now + 3 * 60 * 1000, data: payload };
+    }
     return res.status(200).json(payload);
   } catch (e) {
     return res.status(200).json({ ok: false, error: String((e && e.message) || e) });
