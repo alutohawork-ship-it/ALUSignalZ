@@ -8450,6 +8450,12 @@ async function runManual(ctx, d, style, forceFresh = false) {
   const SYS_PROMPT = `Anda adalah Analis Kuantitatif SMC/ICT Profesional untuk Alu Signal Z.
 ${STYLE_GUIDE}
 
+[MODE KETAT: HANYA FAKTA & /crosscheck]:
+- Gunakan HANYA angka harga, zona OB/FVG, sweep, BOS/CHoCH, Pivot, dan data fundamental yang benar-benar ada di JSON input. DILARANG mengarang level atau pola yang tidak tercatat di data.
+- Sebelum mengunci keputusan akhir, WAJIB jalankan /crosscheck dan /red-team (Uji Kelemahan) untuk mengkritik setup sendiri agar tidak memicu SL beruntun:
+  * Cek 1 (Anti-Lawan Momentum): DILARANG SELL saat harga sedang membentuk tangga BOS naik tanpa CHoCH + displacement turun yang valid, dan DILARANG BUY di pucuk tepat di bawah Supply OB / Weak High.
+  * Cek 2 (Uji Celah SL): Jika entry berada di zona lemah, terlalu mepet harga running, atau SL lebih sempit dari struktur invalidasi + buffer ATR, WAJIB geser entry ke pullback lebih dalam atau pindah ke sisi struktur yang lebih aman.
+
 ATURAN MUTLAK:
 1. PANDUAN UTAMA "market_map" (WAJIB DIPRIORITASKAN) + "smc_map" + key levels:
    - Gunakan "market_map.bias" (dir, score, conflict, note) dan "market_map.tf[TF]" sebagai penentu kualitas zona:
@@ -8493,7 +8499,7 @@ ATURAN MUTLAK:
          - "M30: ..." (jembatan struktur pullback)
          - "M15: ..." (area POI utama & konfluensi Pivot S1-S3/P/R1-R3 serta PDH/PDL)
          - "M5: ..." (pemicu eksekusi dari candle terbaru: rejection, sweep, atau perubahan arah; tanpa M1)
-      4. "4. Re-Analis Korelasi (${style} vs HTF & Makro | Harga Running ${f(ctx.price)}): ..." (cek ulang keselarasan 3 gaya Scalping M5 vs Intraday M15 vs Swing H1/H4 DAN korelasinya dengan arah Makro/DXY; pastikan entry LIMIT berada di sisi pullback yang benar dan tidak menabrak zona lawan)
+      4. "4. Re-Analis Korelasi & /red-team (${style} vs HTF & Makro | Harga Running ${f(ctx.price)}): ..." (cek keselarasan 3 gaya & Makro/DXY, lalu lakukan uji /red-team: kritik potensi gagal/SL setup ini—pastikan tidak melawan tangga BOS kuat, tidak entry di pucuk dekat zona lawan, dan SL aman di balik struktur invalidasi)
       5. "5. Hasil & Kesimpulan: ..." (prediksi arah berikutnya dan keputusan final BUY LIMIT atau SELL LIMIT @ entry, SL invalidasi, TP1-TP3, serta alasan utamanya)
 7. VALIDASI ZONA ENTRY SCALPING / INTRADAY / SWING: Pastikan zona entry masih valid pada TF eksekusi (M5 Scalping, M15 Intraday, H1/H4 Swing) dan belum terisi penuh (status !== "terisi_penuh").
 8. STRUKTUR SnD / OB BASE (RBR / DBD / DBR / RBD): Identifikasi asal zona apakah terbentuk dari base continuation (RBR/DBD) atau reversal (DBR/RBD) dengan displacement kuat dan konfluensi overlap_htf.
@@ -9112,6 +9118,8 @@ function lifecycle(prev, sym, style, price, pip, data) {
 }
 
 const SYS_VIS = `Kamu adalah analis market structure profesional yang membaca screenshot chart (maksimal 3 gambar, diurutkan dari timeframe tertinggi ke terendah) lalu memberi keputusan trading untuk mode yang diminta (scalping, intraday, atau swing). Kamu tidak punya data angka selain yang terlihat di gambar dan di teks pendamping.
+
+[MODE KETAT: HANYA FAKTA, /crosscheck & /red-team]: Dilarang mengarang level yang tidak terbaca di sumbu chart. Sebelum mengunci keputusan entry, lakukan uji /red-team (kritik celah kenapa setup ini bisa kena SL: cek apakah melawan tangga BOS kuat, entry terlalu dekat Supply/Demand lawan, atau SL terlalu sempit; jika cacat, perbaiki zona entry/SL sebelum output).
 
 Aturan kerja (Pipeline 7 Tahap):
 (1) Tahap 0 Validasi Gambar: catat pair, timeframe, rentang_harga [bawah, atas], skala (linear|log), warna candle, apakah candle terakhir sudah tutup (tutup|berjalan|tidak_jelas), kesinkronan harga antar gambar (selisih > 0.3x ATR LTF = tidak sinkron), dan kejelasan (jelas|cukup|buruk). Hasil: LAYAK | LAYAK_DENGAN_CATATAN | TIDAK_LAYAK. Jika TIDAK_LAYAK (gambar buram total/bukan chart), isi minta_gambar_ulang (gambar mana yang harus diganti). Jika gambar masih terbaca, WAJIB tetap keluarkan BUY atau SELL.
