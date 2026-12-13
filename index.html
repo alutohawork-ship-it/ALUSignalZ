@@ -6875,6 +6875,44 @@ mountAluSignalZLogo('#aluHeaderLogo', { showText: false, width: 42 });
     return Math.floor(diff / 86400) + 'h lalu';
   }
 
+  function localTzLabel() {
+    try {
+      const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || '';
+      if (tz === 'Asia/Jakarta' || tz === 'Asia/Pontianak') return 'WIB';
+      if (tz === 'Asia/Makassar') return 'WITA';
+      if (tz === 'Asia/Jayapura') return 'WIT';
+      const parts = new Intl.DateTimeFormat('en-US', { timeZoneName: 'short' }).formatToParts(new Date());
+      const p = parts.find(x => x.type === 'timeZoneName');
+      if (p && p.value) return p.value;
+    } catch (_) {}
+    const offH = -new Date().getTimezoneOffset() / 60;
+    return 'UTC' + (offH >= 0 ? '+' : '') + offH;
+  }
+
+  function formatLocalClock(ms) {
+    if (!Number.isFinite(Number(ms))) return '--';
+    const d = new Date(Number(ms));
+    const hh = String(d.getHours()).padStart(2, '0');
+    const mm = String(d.getMinutes()).padStart(2, '0');
+    return `${hh}:${mm} ${localTzLabel()}`;
+  }
+
+  function formatEventLocalTime(ev) {
+    if (ev && Number.isFinite(Number(ev.t)) && Number(ev.t) > 0) {
+      return formatLocalClock(ev.t);
+    }
+    const raw = String(ev?.wib || '').trim();
+    const m = raw.match(/(\d{1,2})[:.](\d{2})/);
+    if (!m) return raw || '--';
+    // ev.wib is UTC+7; shift to user's local timezone offset
+    const wibMins = Number(m[1]) * 60 + Number(m[2]);
+    const localOffsetMins = -new Date().getTimezoneOffset(); // e.g. +420 for WIB, +480 for WITA
+    const shifted = ((wibMins + (localOffsetMins - 420)) % 1440 + 1440) % 1440;
+    const hh = String(Math.floor(shifted / 60)).padStart(2, '0');
+    const mm = String(shifted % 60).padStart(2, '0');
+    return `${hh}:${mm} ${localTzLabel()}`;
+  }
+
   function esc(s) {
     return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   }
@@ -8509,6 +8547,16 @@ mountAluSignalZLogo('#aluHeaderLogo', { showText: false, width: 42 });
         : `${riskOff ? `Sentimen Risk-Off (VIX ${vix ?? '--'}) menopang safe haven Emas` : `Sentimen risiko stabil (VIX ${vix ?? '--'})`}${rr !== null ? `, namun Real Rate ${fmtSign(rr)} ${rr > 0 ? 'menahan kenaikan agresif' : 'mendukung reli Emas'}` : ''}${us10yDir === 'DOWN' ? '; turunnya US10Y ikut membantu.' : '.'}`,
     });
 
+    // 1b. XAGUSD (Silver)
+    let xagSc = xauSc + (us500Dir === 'DOWN' ? -1 : 0);
+    items.push({
+      pair: 'XAGUSD',
+      ...badge(xagSc),
+      note: en
+        ? `Tracks Gold on Real Rate (${fmtSign(rr)}) & DXY, ${riskOff ? `but industrial sensitivity & VIX ${vix ?? '--'} make Silver more volatile than Gold.` : 'with industrial upside if equities stay firm.'}`
+        : `Mengikuti arah Emas dari Real Rate (${fmtSign(rr)}) & DXY, ${riskOff ? `namun sifat logam industri & VIX ${vix ?? '--'} membuat Perak lebih volatil daripada Emas.` : 'dengan dorongan tambahan jika ekuitas menguat.'}`,
+    });
+
     // 2. EURUSD
     let eurSc = 0;
     if (dxyDir === 'DOWN') eurSc += 1;
@@ -8674,7 +8722,7 @@ mountAluSignalZLogo('#aluHeaderLogo', { showText: false, width: 42 });
       : 'bg-amber-500/20 text-amber-300 border-amber-500/40';
     const realCls = m.realRate > 0 ? 'text-emerald-400' : 'text-red-400';
     const spCls = m.spread10y2y >= 0 ? 'text-sky-400' : 'text-amber-400';
-    const updStr = macroData.updatedAt ? new Date(macroData.updatedAt).toLocaleTimeString(isEn() ? 'en-US' : 'id-ID', { hour: '2-digit', minute: '2-digit' }) + (isEn() ? '' : ' WIB') : '--';
+    const updStr = macroData.updatedAt ? formatLocalClock(macroData.updatedAt) : '--';
 
     box.innerHTML = `
       <div class="space-y-3 pb-4">
@@ -8790,7 +8838,7 @@ mountAluSignalZLogo('#aluHeaderLogo', { showText: false, width: 42 });
           <div class="rounded-xl border border-panelborder bg-cardbg p-3 space-y-2">
             <h4 class="text-xs font-black text-red-300"><i class="fa-solid fa-calendar-exclamation mr-1.5"></i>${txt('Jadwal High-Impact Terdekat', 'Upcoming High-Impact Events')}</h4>
             ${(macroData.highEvents && macroData.highEvents.length)
-              ? macroData.highEvents.map(ev => `<div class="flex items-center justify-between gap-2 border-b border-panelborder/50 pb-1.5 last:border-0 last:pb-0 text-[11px]"><div><span class="px-1.5 py-0.5 rounded bg-red-500/20 text-red-300 font-mono text-[9px] font-bold mr-1.5">${esc(ev.currency)}</span><span class="text-gray-200">${esc(ev.title)}</span></div><span class="text-[9px] font-mono text-gray-400 shrink-0">${esc(ev.wib || '--')}</span></div>`).join('')
+              ? macroData.highEvents.map(ev => `<div class="flex items-center justify-between gap-2 border-b border-panelborder/50 pb-1.5 last:border-0 last:pb-0 text-[11px]"><div><span class="px-1.5 py-0.5 rounded bg-red-500/20 text-red-300 font-mono text-[9px] font-bold mr-1.5">${esc(ev.currency)}</span><span class="text-gray-200">${esc(ev.title)}</span></div><span class="text-[9px] font-mono text-gray-400 shrink-0">${esc(formatEventLocalTime(ev))}</span></div>`).join('')
               : `<p class="text-[11px] text-gray-500 font-mono">${txt('Tidak ada event High-Impact terdekat.', 'No upcoming High-Impact events.')}</p>`}
           </div>
         </div>
