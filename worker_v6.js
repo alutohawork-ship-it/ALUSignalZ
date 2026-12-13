@@ -5798,10 +5798,20 @@ const isForex = s => FOREX_SYMS.has(s);
 function normSymbol(raw) {
   let s = String(raw || 'XAUUSD').toUpperCase().trim();
   if (s.includes(':')) s = s.split(':').pop();
-  s = s.replace(/\.(ECN|PRO|RAW|STD|M|C|I|X|MICRO|CENT)$/i, '');
-  s = s.replace(/[^A-Z0-9]/g, '');
-  if (s === 'GOLD' || s === 'XAUUSDX' || s === 'XAUUSDPRO' || s === 'XAUUSDM') return 'XAUUSD';
-  if (s === 'SILVER' || s === 'XAGUSDX') return 'XAGUSD';
+  if (s.includes('/')) s = s.replace(/\//g, '');
+  s = s.replace(/\.(ECN|PRO|RAW|STD|M|C|I|X|R|MICRO|CENT)$/i, '');
+  s = s.replace(/[^A-Z0-9_]/g, '');
+  s = s.replace(/(ECN|PRO|RAW|STD|MICRO|CENT|CASH)$/i, '');
+  if (/^[A-Z]{6}[MCIX]$/.test(s) && !['USTEC','US500','JP225','DE30'].includes(s)) s = s.slice(0, 6);
+  if (s === 'GOLD' || s === 'XAU' || s === 'XAUUSDT' || s === 'XAUUSDX' || s === 'XAUUSDM') return 'XAUUSD';
+  if (s === 'SILVER' || s === 'XAG' || s === 'XAGUSDT' || s === 'XAGUSDX') return 'XAGUSD';
+  if (s === 'BTC' || s === 'BITCOIN' || s === 'BTCUSDT' || s === 'XBTUSD') return 'BTCUSD';
+  if (s === 'ETH' || s === 'ETHEREUM' || s === 'ETHUSDT') return 'ETHUSD';
+  if (s === 'NAS100' || s === 'NDX' || s === 'NDX100' || s === 'US100' || s === 'NASDAQ' || s === 'USTEC100') return 'USTEC';
+  if (s === 'DJ30' || s === 'DJI' || s === 'DOW' || s === 'WS30' || s === 'US30CASH') return 'US30';
+  if (s === 'SPX500' || s === 'SP500' || s === 'SPX' || s === 'US500CASH') return 'US500';
+  if (s === 'GER40' || s === 'GER30' || s === 'DE40' || s === 'DAX' || s === 'DAX40') return 'DE30';
+  if (s === 'JPN225' || s === 'NI225' || s === 'NIKKEI' || s === 'NIKKEI225' || s === 'J225') return 'JP225';
   return s || 'XAUUSD';
 }
 
@@ -8334,7 +8344,7 @@ async function getWorkerFundamentalContext({ symbol, style = 'intraday' }) {
 }
 
 
-function formatReasoningCard({ signal, orderType = 'LIMIT', entry, sl, tp1, tp2, tp3, style = 'Intraday', sessName = 'GLOBAL', fundCtx = null, summaryText = '', lang = 'id' }) {
+function formatReasoningCard({ symbol = '', signal, orderType = 'LIMIT', entry, sl, tp1, tp2, tp3, style = 'Intraday', sessName = 'GLOBAL', fundCtx = null, summaryText = '', lang = 'id' }) {
   const sig = String(signal || 'BUY').toUpperCase();
   const ot = String(orderType || 'LIMIT').toUpperCase();
   const macroBias = fundCtx ? fundCtx.bias : 'NEUTRAL';
@@ -8348,7 +8358,7 @@ function formatReasoningCard({ signal, orderType = 'LIMIT', entry, sl, tp1, tp2,
   const cleanSummary = String(summaryText || '').replace(/\s+/g, ' ').trim().slice(0, 320) || (lang === 'en' ? 'Price reacting at key SMC structure & liquidity zone.' : 'Harga bereaksi di area struktur SMC & likuiditas utama.');
   if (lang === 'en') {
     return [
-      `${sig} ${ot} ${entry}`,
+      `${symbol ? symbol + ' · ' : ''}${sig} ${ot} ${entry}`,
       `Session : ${sessName} (${style})`,
       `Macro Bias : ${macroBias} · ${regime} (${alignTxt})${alertTxt}`,
       `Overview : ${cleanSummary}`,
@@ -8356,7 +8366,7 @@ function formatReasoningCard({ signal, orderType = 'LIMIT', entry, sl, tp1, tp2,
     ].join('\n');
   }
   return [
-    `${sig} ${ot} ${entry}`,
+    `${symbol ? symbol + ' · ' : ''}${sig} ${ot} ${entry}`,
     `Sesi : ${sessName} (${style})`,
     `Arah Macro : ${macroBias} · ${regime} (${alignTxt})${alertTxt}`,
     `Garis Besar : ${cleanSummary}`,
@@ -9203,13 +9213,13 @@ async function handleVision(body, lang, res) {
       new Promise(r => setTimeout(() => r(null), 1500)),
     ]);
     const content = [
-      { type: 'text', text: modeRoleGuide + '. ' + panelNote + (vPrice > 0 ? ' HARGA TERAKHIR (live): ' + vPrice + '.' : '') + (visFundCtx ? ' ' + visFundCtx.promptText : '') + ' Jalankan Pipeline 7 Tahap secara ringkas & cepat, WAJIB keluarkan keputusan BUY atau SELL (DILARANG WAIT/NO_TRADE) dalam format JSON Playbook.' },
+      { type: 'text', text: modeRoleGuide + '. ' + panelNote + (vPrice > 0 ? ' HARGA TERAKHIR (live): ' + vPrice + '.' : '') + (visFundCtx ? ' ' + visFundCtx.promptText : '') + ' WAJIB baca nama PAIR/instrumen dari pojok kiri atas/header/tab/watermark chart (baik TradingView, MT5, MT4, cTrader, Exness, XM, Octa, dll, mis. XAUUSD, BTCUSD, EURUSD, GBPJPY, USTEC/NAS100, US30, JP225) dan isi di field pair secara akurat (jangan asal tulis XAUUSD jika pair berbeda). Jalankan Pipeline 7 Tahap secara ringkas & cepat, WAJIB keluarkan keputusan BUY atau SELL (DILARANG WAIT/NO_TRADE) dalam format JSON Playbook.' },
       ...imgs.flatMap((u, i) => [{ type: 'text', text: (imgs.length > 1 ? 'Gambar ' + (i + 1) + ':' : 'Chart:') }, { type: 'image_url', image_url: { url: u, detail: 'auto' } }]),
     ];
     const tokLim = panelCount >= 2 ? 2200 : 1800;
     const visTimeout = 45000;
     const tryModels = [...VIS_MODELS, ...(typeof AI_MODELS !== 'undefined' ? AI_MODELS.filter(m => !VIS_MODELS.includes(m)).slice(0, 2) : [])];
-    const SYS_VIS_FAST = `Kamu analis market structure chart (1-3 gambar HTF->LTF). Jalankan 7 tahap Playbook secara ringkas, WAJIB keluarkan BUY atau SELL (LIMIT default; 2 gambar dilarang MARKET; DILARANG WAIT/NO_TRADE) dengan SL balik sweep/zona + 0.15x ATR, TP1 1:1, TP2 1:1.5, TP3 1:2. Balas HANYA JSON valid: {"mode":"intraday","pair":"XAUUSD","decimals":2,"hasil_validasi":"LAYAK","bias":{"arah":"bullish|bearish","kekuatan":"kuat|sedang","alasan":"..."},"peta_area":{"poi_utama":{"jenis":"OB|FVG","gambar":1,"zona":[0,0],"skor":4,"keyakinan":"JELAS"},"dealing_range":{"high":0,"low":0,"posisi_harga":"discount|premium"}},"keputusan":"BUY_LIMIT|SELL_LIMIT","signal":"BUY|SELL","orderType":"LIMIT|MARKET","entry":0,"sl":0,"tp1":0,"tp2":0,"tp3":0,"skor":70,"bukti":["Gambar 1: ..."],"perImageAnalyses":["..."],"reason":"Ringkasan singkat ID","reasonEn":"Short summary EN"}`;
+    const SYS_VIS_FAST = `Kamu analis market structure chart (1-3 gambar HTF->LTF). WAJIB baca nama pair dari header/pojok kiri atas chart (TradingView/MT5/MT4/cTrader/dll) dan isi di field "pair" sesuai gambar. Jalankan 7 tahap Playbook secara ringkas, WAJIB keluarkan BUY atau SELL (LIMIT default; 2 gambar dilarang MARKET; DILARANG WAIT/NO_TRADE) dengan SL balik sweep/zona + 0.15x ATR, TP1 1:1, TP2 1:1.5, TP3 1:2. Balas HANYA JSON valid: {"mode":"intraday","pair":"XAUUSD","decimals":2,"hasil_validasi":"LAYAK","bias":{"arah":"bullish|bearish","kekuatan":"kuat|sedang","alasan":"..."},"peta_area":{"poi_utama":{"jenis":"OB|FVG","gambar":1,"zona":[0,0],"skor":4,"keyakinan":"JELAS"},"dealing_range":{"high":0,"low":0,"posisi_harga":"discount|premium"}},"keputusan":"BUY_LIMIT|SELL_LIMIT","signal":"BUY|SELL","orderType":"LIMIT|MARKET","entry":0,"sl":0,"tp1":0,"tp2":0,"tp3":0,"skor":70,"bukti":["Gambar 1: ..."],"perImageAnalyses":["..."],"reason":"Ringkasan singkat ID","reasonEn":"Short summary EN"}`;
     const runVisReq = async (sysPrompt, model, key, maxTok, timeoutMs) => {
       return await httpJson(VIS_BASE + '/chat/completions', {
         method: 'POST',
@@ -9396,12 +9406,12 @@ async function handleVision(body, lang, res) {
   const visSessObj = sessionOf(Date.now(), sym);
   const visSessName = visSessObj ? `${visSessObj.key} (${visSessObj.wib} WIB)` : (visFundCtx ? visFundCtx.session : 'GLOBAL');
   const rid = formatReasoningCard({
-    signal: sg, orderType: isLimit ? 'LIMIT' : 'MARKET', entry, sl,
+    symbol: sym, signal: sg, orderType: isLimit ? 'LIMIT' : 'MARKET', entry, sl,
     tp1: tps[0], tp2: tps[1], tp3: tps[2], style,
     sessName: visSessName, fundCtx: visFundCtx, summaryText: rawVisId, lang: 'id'
   });
   const ren = formatReasoningCard({
-    signal: sg, orderType: isLimit ? 'LIMIT' : 'MARKET', entry, sl,
+    symbol: sym, signal: sg, orderType: isLimit ? 'LIMIT' : 'MARKET', entry, sl,
     tp1: tps[0], tp2: tps[1], tp3: tps[2], style,
     sessName: visSessName, fundCtx: visFundCtx, summaryText: rawVisEn, lang: 'en'
   });
@@ -9417,19 +9427,19 @@ async function handleVision(body, lang, res) {
     ? `2. Fundamental & Macro Update: ${visFundCtx.promptTextEn || visFundCtx.promptText}`
     : '2. Fundamental & Macro Update: Focusing on chart structure (neutral macro backdrop).';
   const visionStepsId = [
-    `1. Sesi Berjalan (${visSessName} | Mode ${style}): Memeriksa kondisi sesi dan screenshot chart.`,
+    `1. Sesi Berjalan (${sym} | ${visSessName} | Mode ${style}): Memeriksa kondisi sesi dan screenshot chart.`,
     visMacroStepId,
     ...pbSteps,
     ...pi.map((t, idx) => `Chart ${idx + 1}: ${t}`),
     ...(Array.isArray(j.bukti) && j.bukti.length ? [`Bukti Visual: ${j.bukti.join(' | ')}`] : []),
-    `5. Hasil & Kesimpulan (Skor ${conv}/100): ${sg} ${isLimit ? 'LIMIT' : 'MARKET'} @ ${entry} | SL ${sl} | TP1 ${tps[0]} | TP2 ${tps[1]} | TP3 ${tps[2]}.`,
+    `5. Hasil & Kesimpulan (${sym} | Skor ${conv}/100): ${sg} ${isLimit ? 'LIMIT' : 'MARKET'} @ ${entry} | SL ${sl} | TP1 ${tps[0]} | TP2 ${tps[1]} | TP3 ${tps[2]}.`,
   ];
   const visionStepsEn = [
-    `1. Active Session (${visSessName} | ${style} Mode): Checking session conditions and chart screenshots.`,
+    `1. Active Session (${sym} | ${visSessName} | ${style} Mode): Checking session conditions and chart screenshots.`,
     visMacroStepEn,
     ...pe.map((t, idx) => `Chart ${idx + 1}: ${t}`),
     ...(Array.isArray(j.bukti) && j.bukti.length ? [`Visual Evidence: ${j.bukti.join(' | ')}`] : []),
-    `5. Result & Conclusion (Score ${conv}/100): ${sg} ${isLimit ? 'LIMIT' : 'MARKET'} @ ${entry} | SL ${sl} | TP1 ${tps[0]} | TP2 ${tps[1]} | TP3 ${tps[2]}.`,
+    `5. Result & Conclusion (${sym} | Score ${conv}/100): ${sg} ${isLimit ? 'LIMIT' : 'MARKET'} @ ${entry} | SL ${sl} | TP1 ${tps[0]} | TP2 ${tps[1]} | TP3 ${tps[2]}.`,
   ];
   const visionSteps = lang === 'en' ? visionStepsEn : visionStepsId;
 
