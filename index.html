@@ -8469,6 +8469,182 @@ mountAluSignalZLogo('#aluHeaderLogo', { showText: false, width: 42 });
     }
   }
 
+  function computePairImpacts(m, reg) {
+    const en = isEn();
+    const dxyDir = m?.dxy?.macroDir || 'FLAT';
+    const dxyVal = m?.dxy?.last;
+    const us10y = m?.us10y?.yieldPct ?? m?.dgs10 ?? null;
+    const us10yDir = m?.us10y?.dir || 'FLAT';
+    const de10y = m?.de10y?.yieldPct ?? null;
+    const jp10y = m?.jp10y?.yieldPct ?? null;
+    const vix = m?.vix?.last ?? null;
+    const rr = m?.realRate ?? null;
+    const sp10y2y = m?.spread10y2y ?? null;
+    const spDe = m?.spreadUsDe ?? null;
+    const spJp = m?.spreadUsJp ?? null;
+    const us500Dir = m?.us500?.dir || 'FLAT';
+    const riskOff = (vix !== null && vix >= 21) || reg.includes('RISK-OFF');
+    const riskOn = (vix !== null && vix < 17) || reg.includes('RISK-ON');
+
+    const badge = (sc) => sc >= 1
+      ? { lbl: 'BULLISH', cls: 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40' }
+      : sc <= -1
+        ? { lbl: 'BEARISH', cls: 'bg-red-500/20 text-red-300 border-red-500/40' }
+        : { lbl: en ? 'MIXED' : 'MIXED / NETRAL', cls: 'bg-amber-500/20 text-amber-300 border-amber-500/40' };
+
+    const items = [];
+
+    // 1. XAUUSD
+    let xauSc = 0;
+    if (riskOff) xauSc += 1;
+    if (us10yDir === 'DOWN') xauSc += 1;
+    if (dxyDir === 'UP') xauSc -= 1;
+    if (rr !== null && rr > 1.0) xauSc -= 1;
+    if (dxyDir === 'DOWN') xauSc += 1;
+    items.push({
+      pair: 'XAUUSD',
+      ...badge(xauSc),
+      note: en
+        ? `${riskOff ? `Risk-Off (VIX ${vix ?? '--'}) boosts safe-haven Gold` : `Neutral risk mood (VIX ${vix ?? '--'})`}${rr !== null ? `, while Real Rate ${fmtSign(rr)} ${rr > 0 ? 'caps upside' : 'supports Gold'}` : ''}${us10yDir === 'DOWN' ? '; falling US10Y helps.' : '.'}`
+        : `${riskOff ? `Sentimen Risk-Off (VIX ${vix ?? '--'}) menopang safe haven Emas` : `Sentimen risiko stabil (VIX ${vix ?? '--'})`}${rr !== null ? `, namun Real Rate ${fmtSign(rr)} ${rr > 0 ? 'menahan kenaikan agresif' : 'mendukung reli Emas'}` : ''}${us10yDir === 'DOWN' ? '; turunnya US10Y ikut membantu.' : '.'}`,
+    });
+
+    // 2. EURUSD
+    let eurSc = 0;
+    if (dxyDir === 'DOWN') eurSc += 1;
+    if (dxyDir === 'UP') eurSc -= 1;
+    if (spDe !== null && spDe > 1.2) eurSc -= 1;
+    if (riskOff) eurSc -= 1;
+    items.push({
+      pair: 'EURUSD',
+      ...badge(eurSc),
+      note: en
+        ? `${spDe !== null ? `US-DE spread ${fmtSign(spDe)} favors USD yield` : 'Watching US-DE yield gap'}${dxyVal ? ` with DXY at ${dxyVal}` : ''}${riskOff ? '; Risk-Off pressures EUR.' : '.'}`
+        : `${spDe !== null ? `Selisih yield US-DE ${fmtSign(spDe)} masih menguntungkan USD` : 'Menunggu arah selisih yield US-DE'}${dxyVal ? ` (DXY ${dxyVal})` : ''}${riskOff ? '; Risk-Off menekan Euro.' : '.'}`,
+    });
+
+    // 3. GBPUSD
+    let gbpSc = 0;
+    if (dxyDir === 'DOWN') gbpSc += 1;
+    if (dxyDir === 'UP') gbpSc -= 1;
+    if (riskOff) gbpSc -= 1;
+    if (riskOn) gbpSc += 1;
+    items.push({
+      pair: 'GBPUSD',
+      ...badge(gbpSc),
+      note: en
+        ? `${riskOff ? `High VIX (${vix ?? '--'}) & Risk-Off weigh on GBP` : `Stable risk appetite supports GBP`}${dxyVal ? ` against DXY ${dxyVal}.` : '.'}`
+        : `${riskOff ? `VIX tinggi (${vix ?? '--'}) & Risk-Off cenderung menekan GBP` : `Risk appetite stabil menjaga peluang GBP`}${dxyVal ? ` terhadap DXY ${dxyVal}.` : '.'}`,
+    });
+
+    // 4. USDJPY
+    let ujSc = 0;
+    if (spJp !== null && spJp > 1.5) ujSc += 1;
+    if (us10yDir === 'DOWN') ujSc -= 1;
+    if (riskOff) ujSc -= 1;
+    items.push({
+      pair: 'USDJPY',
+      ...badge(ujSc),
+      note: en
+        ? `${spJp !== null ? `Wide US-JP spread (${fmtSign(spJp)}) supports carry` : 'US-JP yield gap drives trend'}, ${riskOff ? `but VIX ${vix ?? '--'} raises Yen safe-haven rebound risk.` : 'and calm VIX keeps carry steady.'}`
+        : `${spJp !== null ? `Spread US-JP lebar (${fmtSign(spJp)}) menopang carry USD` : 'Dipengaruhi selisih yield US-JP'}, ${riskOff ? `namun VIX ${vix ?? '--'} memicu risiko penguatan Yen (safe haven).` : 'dan VIX tenang menjaga carry.'}`,
+    });
+
+    // 5. GBPJPY
+    let gjSc = 0;
+    if (riskOff) gjSc -= 1;
+    if (riskOn) gjSc += 1;
+    if (us500Dir === 'DOWN') gjSc -= 1;
+    items.push({
+      pair: 'GBPJPY',
+      ...badge(gjSc),
+      note: en
+        ? `${riskOff ? `Risk-Off (VIX ${vix ?? '--'}) triggers Yen inflows and sharp pullbacks on GBPJPY.` : `Risk-On mood supports carry buying on GBPJPY.`}`
+        : `${riskOff ? `Mode Risk-Off (VIX ${vix ?? '--'}) memicu aliran ke Yen sehingga GBPJPY rawan koreksi tajam.` : `Mode Risk-On mendukung carry trade BUY pada GBPJPY.`}`,
+    });
+
+    // 6. BTCUSD (Crypto)
+    let btcSc = 0;
+    if (riskOff) btcSc -= 1;
+    if (riskOn) btcSc += 1;
+    if (rr !== null && rr > 1.0) btcSc -= 1;
+    if (dxyDir === 'DOWN') btcSc += 1;
+    items.push({
+      pair: 'BTCUSD (Crypto)',
+      ...badge(btcSc),
+      note: en
+        ? `${riskOff ? `Risk-Off (VIX ${vix ?? '--'})` : `Risk-On`} & Real Rate ${fmtSign(rr)} ${rr > 0.5 || riskOff ? 'tighten liquidity and make BTC selective.' : 'support crypto inflows.'}`
+        : `${riskOff ? `Risk-Off (VIX ${vix ?? '--'})` : `Risk-On`} & Real Rate ${fmtSign(rr)} ${rr > 0.5 || riskOff ? 'membuat likuiditas ketat dan BTC lebih selektif/volatil.' : 'mendukung aliran dana ke Bitcoin.'}`,
+    });
+
+    // 7. ETHUSD (Crypto)
+    let ethSc = btcSc + (us10yDir === 'UP' ? -1 : 0);
+    items.push({
+      pair: 'ETHUSD (Crypto)',
+      ...badge(ethSc),
+      note: en
+        ? `High-beta altcoin sensitive to VIX (${vix ?? '--'}) & Real Rate (${fmtSign(rr)}); ${riskOff ? 'prone to deeper swings than BTC in Risk-Off.' : 'outperforms when Risk-On & yields ease.'}`
+        : `Aset high-beta yang sensitif terhadap VIX (${vix ?? '--'}) & Real Rate (${fmtSign(rr)}); ${riskOff ? 'cenderung koreksi lebih tajam dari BTC saat Risk-Off.' : 'unggul saat Risk-On & yield turun.'}`,
+    });
+
+    // 8. USTEC (Nasdaq 100)
+    let ndxSc = 0;
+    if (riskOff) ndxSc -= 1;
+    if (riskOn) ndxSc += 1;
+    if (us10yDir === 'DOWN') ndxSc += 1;
+    if (us10yDir === 'UP') ndxSc -= 1;
+    if (rr !== null && rr > 1.0) ndxSc -= 1;
+    items.push({
+      pair: 'USTEC (Nasdaq 100)',
+      ...badge(ndxSc),
+      note: en
+        ? `Tech stocks react strongly to US10Y (${us10y ?? '--'}%) & Real Rate (${fmtSign(rr)}); ${riskOff ? `VIX ${vix ?? '--'} adds pressure.` : 'easing yields support growth stocks.'}`
+        : `Saham teknologi sangat sensitif ke US10Y (${us10y ?? '--'}%) & Real Rate (${fmtSign(rr)}); ${riskOff ? `VIX ${vix ?? '--'} memberi tekanan.` : 'penurunan yield menopang reli tech.'}`,
+    });
+
+    // 9. US500 & US30 (S&P 500 / Dow Jones)
+    let usEqSc = 0;
+    if (riskOff) usEqSc -= 1;
+    if (riskOn) usEqSc += 1;
+    if (sp10y2y !== null && sp10y2y >= 0) usEqSc += 1;
+    if (us500Dir === 'DOWN') usEqSc -= 1;
+    items.push({
+      pair: 'US500 & US30',
+      ...badge(usEqSc),
+      note: en
+        ? `10Y-2Y Spread ${fmtSign(sp10y2y)} avoids inversion, ${riskOff ? `but VIX ${vix ?? '--'} signals defensive rotation / pullback risk.` : 'supporting broad US equity stability.'}`
+        : `Spread 10Y-2Y (${fmtSign(sp10y2y)}) normal menopang ekonomi AS, ${riskOff ? `namun VIX ${vix ?? '--'} memicu rotasi defensif & risiko pullback.` : 'menjaga stabilitas saham AS.'}`,
+    });
+
+    // 10. DE30 (DAX 40 / GER40)
+    let deSc = 0;
+    if (riskOff) deSc -= 1;
+    if (riskOn) deSc += 1;
+    if (de10y !== null && de10y > 3.0) deSc -= 1;
+    items.push({
+      pair: 'DE30 (DAX 40)',
+      ...badge(deSc),
+      note: en
+        ? `DE10Y at ${de10y ?? '--'}% & VIX ${vix ?? '--'}; ${riskOff ? 'global Risk-Off weighs on European cyclicals.' : 'steady yields & risk mood support DAX.'}`
+        : `DE10Y di ${de10y ?? '--'}% & VIX ${vix ?? '--'}; ${riskOff ? 'Risk-Off global menekan saham siklikal Eropa.' : 'yield stabil & sentimen Risk-On menopang DAX.'}`,
+    });
+
+    // 11. JP225 (Nikkei 225)
+    let jpSc = 0;
+    if (riskOff) jpSc -= 1;
+    if (riskOn) jpSc += 1;
+    if (jp10y !== null && jp10y > 2.5) jpSc -= 1;
+    items.push({
+      pair: 'JP225 (Nikkei 225)',
+      ...badge(jpSc),
+      note: en
+        ? `JGB10Y at ${jp10y ?? '--'}%; ${riskOff ? `Risk-Off (VIX ${vix ?? '--'}) strengthens JPY and typically pressures Nikkei.` : 'stable/weak JPY keeps Nikkei exporters supported.'}`
+        : `JGB10Y di ${jp10y ?? '--'}%; ${riskOff ? `Risk-Off (VIX ${vix ?? '--'}) menguatkan Yen yang umumnya menekan indeks Nikkei.` : 'Yen yang tenang menopang emiten ekspor Nikkei.'}`,
+    });
+
+    return items;
+  }
+
   function renderSubTabBarLabels() {
     const bar = document.getElementById('aluNewsMacroBar');
     if (!bar) return;
@@ -8581,6 +8757,26 @@ mountAluSignalZLogo('#aluHeaderLogo', { showText: false, width: 42 });
           <div class="relative w-full">
             <canvas id="aluMacroChart" class="w-full rounded-lg bg-[#0b0e14] border border-panelborder/60 block cursor-crosshair"></canvas>
             <div id="aluMacroTooltip" class="mt-2 rounded-lg bg-[#0e1422] border border-panelborder p-2"></div>
+          </div>
+        </div>
+
+        <div class="rounded-xl border border-panelborder bg-cardbg p-3 space-y-2.5">
+          <div class="flex items-center justify-between gap-2">
+            <div>
+              <h4 class="text-xs font-black text-sky-300"><i class="fa-solid fa-compass mr-1.5"></i>${txt('Dampak Data Makro ke Setiap Pair', 'Macro Impact by Pair')}</h4>
+              <p class="text-[10px] font-mono text-gray-400">${txt('Terjemahan otomatis angka makro di atas untuk arah fundamental tiap instrumen.', 'Auto-translated fundamental bias for each instrument from the live macro numbers above.')}</p>
+            </div>
+          </div>
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            ${computePairImpacts(m, reg).map(it => `
+              <div class="rounded-lg border border-panelborder/80 bg-darkbg/70 p-2.5 space-y-1">
+                <div class="flex items-center justify-between gap-2">
+                  <span class="text-xs font-black font-mono text-white">${esc(it.pair)}</span>
+                  <span class="px-2 py-0.5 rounded border text-[9px] font-black ${it.cls}">${esc(it.lbl)}</span>
+                </div>
+                <p class="text-[11px] text-gray-300 leading-snug">${esc(it.note)}</p>
+              </div>
+            `).join('')}
           </div>
         </div>
 
