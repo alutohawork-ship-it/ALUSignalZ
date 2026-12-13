@@ -9222,7 +9222,7 @@ async function handleVision(body, lang, res) {
       const txt = String(r.data?.choices?.[0]?.message?.content || '').replace(/```(?:json)?/gi, '').replace(/```/g, '');
       const a = txt.indexOf('{'), bb = txt.lastIndexOf('}');
       if (a >= 0 && bb > a) {
-        const parsed = JSON.parse(txt.slice(a, bb + 1));
+        const parsed = JSON.parse(txt.slice(a, bb + 1).replace(/,\s*([}\]])/g, '$1').replace(/[\u0000-\u001F]+/g, ' '));
         const kep = String(parsed?.keputusan || parsed?.signal || '').toUpperCase();
         const isReject = String(parsed?.hasil_validasi || '').toUpperCase() === 'TIDAK_LAYAK';
         const isBuySell = kep.includes('BUY') || kep.includes('SELL');
