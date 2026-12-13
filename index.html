@@ -2302,15 +2302,15 @@ function loadImgEl(src) {
 
 async function fitVisionImages(imgs) {
   if (!Array.isArray(imgs) || !imgs.length) return [];
-  if (imgs.length === 1) return [await recompressDataUrl(imgs[0], 1080, 0.66)];
+  if (imgs.length === 1) return [await recompressDataUrl(imgs[0], 880, 0.65)];
   try {
     const els = await Promise.all(imgs.slice(0, 3).map(loadImgEl));
     const avgPortrait = els.filter(im => im.height > im.width * 1.1).length >= Math.ceil(els.length / 2);
-    const pad = 10, hdr = 28;
+    const pad = 8, hdr = 24;
     const c = document.createElement('canvas');
     const g = c.getContext('2d');
     if (avgPortrait) {
-      const targetH = 920;
+      const targetH = 760;
       const rects = els.map(im => ({ im, w: Math.max(220, Math.round(im.width * (targetH / im.height))), h: targetH }));
       c.width = rects.reduce((s, r) => s + r.w, 0) + pad * (rects.length + 1);
       c.height = targetH + hdr + pad * 2;
@@ -2323,7 +2323,7 @@ async function fitVisionImages(imgs) {
         x += r.w + pad;
       });
     } else {
-      const targetW = 920;
+      const targetW = 760;
       const rects = els.map(im => ({ im, w: targetW, h: Math.max(180, Math.round(im.height * (targetW / im.width))) }));
       c.width = targetW + pad * 2;
       c.height = rects.reduce((s, r) => s + r.h + hdr, 0) + pad * (rects.length + 1);
@@ -2336,7 +2336,9 @@ async function fitVisionImages(imgs) {
         y += r.h + hdr + pad;
       });
     }
-    return [c.toDataURL('image/jpeg', 0.68)];
+    let out = c.toDataURL('image/jpeg', 0.64);
+    if (out.length > 280000) out = c.toDataURL('image/jpeg', 0.50);
+    return [out];
   } catch (_) {
     return Promise.all(imgs.slice(0, 3).map(u => recompressDataUrl(u, 820, 0.50)));
   }
@@ -5176,10 +5178,10 @@ function startThinkingWaiting() {
   (function tick() {
     if (!alive) return;
     if (i < intro.length) {
-      i = Math.min(intro.length, i + 6);
+      i = Math.min(intro.length, i + 9);
       body.innerHTML = esc(intro.slice(0, i)) + '<span class="ai-cursor"></span>';
       body.scrollTop = body.scrollHeight;
-      setTimeout(tick, 8);
+      setTimeout(tick, 5);
     }
   })();
 }
@@ -5217,13 +5219,13 @@ function playThinkingSteps(steps, onComplete) {
         if (!alive) return;
         box.classList.add('hidden');
         if (typeof onComplete === 'function') onComplete();
-      }, 800);
+      }, 500);
       return;
     }
     const rawLine = String(list[idx] ?? '').trim();
     const line = rawLine + '\n\n';
-    const chunk = Math.max(18, Math.ceil(line.length / 5));
-    const readPauseMs = Math.min(1850, Math.max(800, Math.round(650 + rawLine.length * 4.5)));
+    const chunk = Math.max(28, Math.ceil(line.length / 3));
+    const readPauseMs = Math.min(1250, Math.max(550, Math.round(450 + rawLine.length * 3)));
     let c = 0;
     function typeBurst() {
       if (!alive) return;
@@ -5233,7 +5235,7 @@ function playThinkingSteps(steps, onComplete) {
         c = nextC;
         body.innerHTML = esc(cur) + '<span class="ai-cursor"></span>';
         body.scrollTop = body.scrollHeight;
-        setTimeout(typeBurst, 9);
+        setTimeout(typeBurst, 5);
       } else {
         idx++;
         setTimeout(nextStep, readPauseMs);
@@ -6457,7 +6459,7 @@ window.addEventListener('load', async () => {
             card.classList.add('hidden');
             setTimeout(() => { if (typeof refreshCard === 'function') refreshCard(); }, 0);
             resolve();
-          }, 160);
+          }, 100);
           return;
         }
         const line = window.__aluTranslateText(cleanVisionText(queue[idx]), lang) + '\n\n';
@@ -6466,14 +6468,14 @@ window.addEventListener('load', async () => {
         function typeChar() {
           if (!alive) return;
           if (c < line.length) {
-            cur += line.slice(c, c + 6);
-            c += 6;
+            cur += line.slice(c, c + 10);
+            c += 10;
             textEl.innerHTML = escH(cur) + '<span class="ai-cursor"></span>';
             textEl.scrollTop = textEl.scrollHeight;
-            setTimeout(typeChar, 5);
+            setTimeout(typeChar, 3);
           } else {
             idx++;
-            setTimeout(nextStep, 45);
+            setTimeout(nextStep, 28);
           }
         }
         typeChar();
