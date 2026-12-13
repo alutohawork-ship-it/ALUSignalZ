@@ -180,6 +180,10 @@
     const pre = t && t.ocoId ? (t.signal === 'BUY' ? 'B ' : 'S ') : '';
     const L = showLv ? [
       { label: pre + 'ENTRY', main: true, v: t.entry, c: '#93c5fd', bg: 'rgba(147,197,253,.14)', dash: [] },
+      ...((() => {
+        const spV = (t && t.fill !== 'STOP' && t.src !== 'bot' && typeof calcSpreadEntryEdge === 'function') ? calcSpreadEntryEdge(t) : null;
+        return Number.isFinite(spV) ? [{ label: pre + 'SPREAD', v: spV, c: '#facc15', bg: 'rgba(250,204,21,.14)', dash: [4, 4] }] : [];
+      })()),
       { label: pre + slLabel(t), v: effSL(t), c: '#f87171', bg: 'rgba(248,113,113,.14)', dash: [4, 4], hit: t.result === 'SL' },
       { label: pre + 'TP1', v: t.tp1, c: '#34d399', bg: 'rgba(52,211,153,.14)', dash: [4, 4], hit: !!(t.hits && t.hits.tp1) },
       { label: pre + 'TP2', v: t.tp2, c: '#34d399', bg: 'rgba(52,211,153,.14)', dash: [4, 4], hit: !!(t.hits && t.hits.tp2) },
