@@ -8239,7 +8239,7 @@ mountAluSignalZLogo('#aluHeaderLogo', { showText: false, width: 42 });
 
 
 <script>
-/* ── News/Macro Tab Rename + Interactive Macro Dashboard (Instant Cache + Clean Isolation) ── */
+/* ── News/Macro Tab Rename + Interactive Macro Dashboard (Bilingual ID/EN + Instant Cache) ── */
 (function () {
   if (window.__aluNewsMacroMounted) return;
   window.__aluNewsMacroMounted = true;
@@ -8253,9 +8253,14 @@ mountAluSignalZLogo('#aluHeaderLogo', { showText: false, width: 42 });
   let visibleLines = { fedFunds: true, dgs10: true, cpiYoy: true, spread10y2y: true };
   let hoverIdx = -1;
 
+  const isEn = () => document.documentElement.lang === 'en' || (typeof window.lang !== 'undefined' && window.lang === 'en');
+  const txt = (id, en) => (isEn() ? en : id);
+  const hasPayloadData = (j) => !!(j && j.ok && ((Array.isArray(j.series) && j.series.length > 0) || j.metrics?.us10y || j.metrics?.oil || j.metrics?.vix));
+
   try {
     const cached = JSON.parse(localStorage.getItem(CACHE_KEY) || 'null');
-    if (cached && cached.ok) macroData = cached;
+    if (hasPayloadData(cached)) macroData = cached;
+    else localStorage.removeItem(CACHE_KEY);
   } catch (_) {}
 
   function renameNewsNavTabs() {
@@ -8307,11 +8312,10 @@ mountAluSignalZLogo('#aluHeaderLogo', { showText: false, width: 42 });
       if (el.closest('header') || el.closest('nav') || el.closest('#aluMacroDashboard')) return false;
       if (el.querySelector(blockedSel)) return false;
       if (el.clientHeight < 90 || el.clientWidth < 200) return false;
-      const txt = (el.textContent || '').slice(0, 700);
-      return (/Berita Pasar|Market News|Berita Terkini|Economic Calendar|Kalender Ekonomi/i.test(txt))
-        && (/Forex Factory|Kalender|Calendar|High|Impact|USD|XAU|Fed|CPI/i.test(txt) || el.querySelectorAll('article, a[href*="http"], .news-item').length >= 1);
+      const t = (el.textContent || '').slice(0, 700);
+      return (/Berita Pasar|Market News|Berita Terkini|Economic Calendar|Kalender Ekonomi/i.test(t))
+        && (/Forex Factory|Kalender|Calendar|High|Impact|USD|XAU|Fed|CPI/i.test(t) || el.querySelectorAll('article, a[href*="http"], .news-item').length >= 1);
     });
-    // Pick the deepest matching container so we never swallow outer page wrappers
     all.sort((a, b) => a.querySelectorAll('*').length - b.querySelectorAll('*').length);
     return all.length ? all[all.length - 1] : null;
   }
@@ -8330,7 +8334,7 @@ mountAluSignalZLogo('#aluHeaderLogo', { showText: false, width: 42 });
     if (!dir) return '';
     const cls = dir === 'UP' ? 'text-emerald-400' : dir === 'DOWN' ? 'text-red-400' : 'text-gray-400';
     const arrow = dir === 'UP' ? '▲' : dir === 'DOWN' ? '▼' : '•';
-    const pTxt = Number.isFinite(Number(pct)) ? ` ${Number(pct) > 0 ? '+' : ''}${Number(pct).toFixed(2)}%` : '';
+    const pTxt = Number.isFinite(Number(pct)) && Number(pct) !== 0 ? ` ${Number(pct) > 0 ? '+' : ''}${Number(pct).toFixed(2)}%` : '';
     return `<span class="text-[10px] font-mono font-bold ${cls}">${arrow}${pTxt}</span>`;
   }
 
@@ -8363,7 +8367,7 @@ mountAluSignalZLogo('#aluHeaderLogo', { showText: false, width: 42 });
       ctx.fillStyle = '#9ca3af';
       ctx.font = '12px monospace';
       ctx.textAlign = 'center';
-      ctx.fillText(macroLoading ? 'Memuat grafik FRED...' : 'Data grafik historis belum tersedia', w / 2, h / 2);
+      ctx.fillText(macroLoading ? txt('Memuat grafik FRED...', 'Loading FRED chart...') : txt('Data grafik historis belum tersedia', 'Historical chart data unavailable'), w / 2, h / 2);
       return;
     }
 
@@ -8374,7 +8378,7 @@ mountAluSignalZLogo('#aluHeaderLogo', { showText: false, width: 42 });
     const linesCfg = [
       { key: 'fedFunds', label: 'Fed Funds Rate (%)', color: '#38bdf8' },
       { key: 'dgs10', label: '10Y Treasury (DGS10)', color: '#a78bfa' },
-      { key: 'cpiYoy', label: 'Inflasi CPI YoY (%)', color: '#f87171' },
+      { key: 'cpiYoy', label: txt('Inflasi CPI YoY (%)', 'CPI Inflation YoY (%)'), color: '#f87171' },
       { key: 'spread10y2y', label: 'Spread 10Y-2Y (T10Y2Y)', color: '#34d399' },
     ];
 
@@ -8465,15 +8469,25 @@ mountAluSignalZLogo('#aluHeaderLogo', { showText: false, width: 42 });
     }
   }
 
+  function renderSubTabBarLabels() {
+    const bar = document.getElementById('aluNewsMacroBar');
+    if (!bar) return;
+    const bNews = bar.querySelector('button[data-sub="news"]');
+    const bMacro = bar.querySelector('button[data-sub="macro"]');
+    if (bNews) bNews.innerHTML = `<i class="fa-solid fa-newspaper mr-1.5"></i>${txt('Berita & Kalender', 'News & Calendar')}`;
+    if (bMacro) bMacro.innerHTML = `<i class="fa-solid fa-chart-line mr-1.5"></i>${txt('Dashboard Makro', 'Macro Dashboard')}`;
+  }
+
   function renderMacroDashboard() {
+    renderSubTabBarLabels();
     const box = document.getElementById('aluMacroDashboard');
     if (!box) return;
     if (macroLoading && !macroData) {
-      box.innerHTML = `<div class="rounded-xl border border-panelborder bg-cardbg p-5 text-center text-xs font-mono text-gray-400"><i class="fa-solid fa-circle-notch fa-spin mr-2 text-sky-400"></i>Memuat Dashboard Makro Live (FRED · Biquote · Yahoo)...</div>`;
+      box.innerHTML = `<div class="rounded-xl border border-panelborder bg-cardbg p-5 text-center text-xs font-mono text-gray-400"><i class="fa-solid fa-circle-notch fa-spin mr-2 text-sky-400"></i>${txt('Memuat Dashboard Makro Live (FRED · Biquote · Yahoo)...', 'Loading Live Macro Dashboard (FRED · Biquote · Yahoo)...')}</div>`;
       return;
     }
     if (!macroData || !macroData.ok) {
-      box.innerHTML = `<div class="rounded-xl border border-red-500/30 bg-cardbg p-5 text-center space-y-2"><p class="text-xs text-red-400 font-mono">${esc(macroErr || 'Gagal memuat data makro.')}</p><button type="button" onclick="window.__aluReloadMacro()" class="px-3 py-1 rounded-lg bg-sky-500/20 text-sky-300 border border-sky-500/40 text-xs font-bold">Muat Ulang</button></div>`;
+      box.innerHTML = `<div class="rounded-xl border border-red-500/30 bg-cardbg p-5 text-center space-y-2"><p class="text-xs text-red-400 font-mono">${esc(macroErr || txt('Gagal memuat data makro.', 'Failed to load macro data.'))}</p><button type="button" onclick="window.__aluReloadMacro()" class="px-3 py-1 rounded-lg bg-sky-500/20 text-sky-300 border border-sky-500/40 text-xs font-bold">${txt('Muat Ulang', 'Reload')}</button></div>`;
       return;
     }
 
@@ -8484,27 +8498,27 @@ mountAluSignalZLogo('#aluHeaderLogo', { showText: false, width: 42 });
       : 'bg-amber-500/20 text-amber-300 border-amber-500/40';
     const realCls = m.realRate > 0 ? 'text-emerald-400' : 'text-red-400';
     const spCls = m.spread10y2y >= 0 ? 'text-sky-400' : 'text-amber-400';
-    const updStr = macroData.updatedAt ? new Date(macroData.updatedAt).toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' }) + ' WIB' : '--';
+    const updStr = macroData.updatedAt ? new Date(macroData.updatedAt).toLocaleTimeString(isEn() ? 'en-US' : 'id-ID', { hour: '2-digit', minute: '2-digit' }) + (isEn() ? '' : ' WIB') : '--';
 
     box.innerHTML = `
       <div class="space-y-3 pb-4">
         <div class="rounded-xl border border-panelborder bg-cardbg p-3 flex flex-wrap items-center justify-between gap-2">
           <div>
             <div class="flex items-center gap-2">
-              <span class="text-xs sm:text-sm font-black text-white tracking-wide"><i class="fa-solid fa-globe text-sky-400 mr-1.5"></i>US &amp; Global Macro Dashboard</span>
-              <span class="text-[9px] font-mono px-2 py-0.5 rounded-full ${macroLoading ? 'bg-sky-500/15 text-sky-300 border-sky-500/30' : 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30'} border">${macroLoading ? 'SYNCING...' : 'LIVE FEED'}</span>
+              <span class="text-xs sm:text-sm font-black text-white tracking-wide"><i class="fa-solid fa-globe text-sky-400 mr-1.5"></i>${txt('US & Global Macro Dashboard', 'US & Global Macro Dashboard')}</span>
+              <span class="text-[9px] font-mono px-2 py-0.5 rounded-full ${macroLoading ? 'bg-sky-500/15 text-sky-300 border-sky-500/30' : 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30'} border">${macroLoading ? txt('MENYINKRONKAN...', 'SYNCING...') : 'LIVE FEED'}</span>
             </div>
             <p class="text-[10px] font-mono text-gray-400 mt-0.5">FRED (FEDFUNDS, CPI, DGS10, T10Y2Y, DE10Y, JGB10Y) · Biquote (DXY, USOIL, US500) · Yahoo (US10Y, VIX)</p>
           </div>
           <div class="flex items-center gap-2">
-            <span class="text-[10px] font-mono text-gray-500">Update ${esc(updStr)}</span>
-            <button type="button" onclick="window.__aluReloadMacro()" class="px-2.5 py-1 rounded-lg bg-darkbg border border-panelborder text-[10px] font-bold text-sky-300 hover:border-sky-400/60"><i class="fa-solid fa-rotate ${macroLoading ? 'fa-spin' : ''} mr-1"></i>Refresh</button>
+            <span class="text-[10px] font-mono text-gray-500">${txt('Update', 'Updated')} ${esc(updStr)}</span>
+            <button type="button" onclick="window.__aluReloadMacro()" class="px-2.5 py-1 rounded-lg bg-darkbg border border-panelborder text-[10px] font-bold text-sky-300 hover:border-sky-400/60"><i class="fa-solid fa-rotate ${macroLoading ? 'fa-spin' : ''} mr-1"></i>${txt('Refresh', 'Refresh')}</button>
           </div>
         </div>
 
         <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">
           <div class="rounded-xl border border-panelborder bg-cardbg p-2.5">
-            <p class="text-[9px] font-mono text-gray-400 uppercase">Regime Makro</p>
+            <p class="text-[9px] font-mono text-gray-400 uppercase">${txt('Regime Makro', 'Macro Regime')}</p>
             <span class="inline-block mt-1 px-2 py-0.5 rounded border text-[10px] font-black ${regCls}">${esc(reg)}</span>
           </div>
           <div class="rounded-xl border border-panelborder bg-cardbg p-2.5">
@@ -8515,11 +8529,11 @@ mountAluSignalZLogo('#aluHeaderLogo', { showText: false, width: 42 });
           <div class="rounded-xl border border-panelborder bg-cardbg p-2.5">
             <p class="text-[9px] font-mono text-gray-400 uppercase">10Y–2Y Spread (T10Y2Y)</p>
             <p class="text-sm font-black font-mono mt-0.5 ${spCls}">${esc(fmtSign(m.spread10y2y))}</p>
-            <p class="text-[9px] font-mono text-gray-500">${m.spread10y2y < 0 ? 'Inversi (Waspada Slowdown)' : 'Kurva Normal'}</p>
+            <p class="text-[9px] font-mono text-gray-500">${m.spread10y2y < 0 ? txt('Inversi (Waspada Slowdown)', 'Inverted (Slowdown Watch)') : txt('Kurva Normal', 'Normal Curve')}</p>
           </div>
           <div class="rounded-xl border border-panelborder bg-cardbg p-2.5">
             <p class="text-[9px] font-mono text-gray-400 uppercase">DXY &amp; VIX</p>
-            <div class="text-xs font-black font-mono text-white mt-0.5">DXY ${dirBadge(m.dxy?.macroDir, m.dxy?.macroPct)}</div>
+            <div class="text-xs font-black font-mono text-white mt-0.5">DXY ${m.dxy?.last ? m.dxy.last + ' ' : ''}${dirBadge(m.dxy?.macroDir, m.dxy?.macroPct)}</div>
             <p class="text-[10px] font-mono text-gray-400 mt-0.5">VIX: <b class="text-white">${m.vix?.last ?? '--'}</b> ${dirBadge(m.vix?.dir, m.vix?.pct)}</p>
           </div>
           <div class="rounded-xl border border-panelborder bg-cardbg p-2.5">
@@ -8535,12 +8549,12 @@ mountAluSignalZLogo('#aluHeaderLogo', { showText: false, width: 42 });
           <div class="rounded-xl border border-panelborder bg-cardbg p-2.5">
             <p class="text-[9px] font-mono text-gray-400 uppercase">Oil (USOIL)</p>
             <p class="text-sm font-black font-mono text-white mt-0.5">${m.oil?.last ?? '--'} ${dirBadge(m.oil?.dir, m.oil?.pct)}</p>
-            <p class="text-[9px] font-mono text-gray-500">Katalis Inflasi &amp; CAD</p>
+            <p class="text-[9px] font-mono text-gray-500">${txt('Katalis Inflasi & CAD', 'Inflation & CAD Catalyst')}</p>
           </div>
           <div class="rounded-xl border border-panelborder bg-cardbg p-2.5">
             <p class="text-[9px] font-mono text-gray-400 uppercase">S&amp;P 500 (US500)</p>
             <p class="text-sm font-black font-mono text-white mt-0.5">${m.us500?.last ?? '--'} ${dirBadge(m.us500?.dir, m.us500?.pct)}</p>
-            <p class="text-[9px] font-mono text-gray-500">Risk Appetite Ekuitas</p>
+            <p class="text-[9px] font-mono text-gray-500">${txt('Risk Appetite Ekuitas', 'Equity Risk Appetite')}</p>
           </div>
         </div>
 
@@ -8559,7 +8573,7 @@ mountAluSignalZLogo('#aluHeaderLogo', { showText: false, width: 42 });
             ${[
               { k: 'fedFunds', l: 'Fed Funds Rate (%)', c: '#38bdf8' },
               { k: 'dgs10', l: '10Y Treasury (DGS10)', c: '#a78bfa' },
-              { k: 'cpiYoy', l: 'Inflasi CPI YoY (%)', c: '#f87171' },
+              { k: 'cpiYoy', l: txt('Inflasi CPI YoY (%)', 'CPI Inflation YoY (%)'), c: '#f87171' },
               { k: 'spread10y2y', l: 'Spread 10Y-2Y (T10Y2Y)', c: '#34d399' },
             ].map(it => `<button type="button" data-mleg="${it.k}" class="px-2 py-0.5 rounded-full border transition ${visibleLines[it.k] ? 'border-gray-600 bg-darkbg text-white' : 'border-panelborder bg-darkbg/40 text-gray-600 line-through'}"><span style="color:${it.c}">●</span> ${esc(it.l)}</button>`).join('')}
           </div>
@@ -8572,16 +8586,16 @@ mountAluSignalZLogo('#aluHeaderLogo', { showText: false, width: 42 });
 
         <div class="grid grid-cols-1 md:grid-cols-2 gap-2.5">
           <div class="rounded-xl border border-panelborder bg-cardbg p-3 space-y-2">
-            <h4 class="text-xs font-black text-amber-300"><i class="fa-solid fa-fire mr-1.5"></i>Katalis Geopolitik &amp; Makro Panas</h4>
+            <h4 class="text-xs font-black text-amber-300"><i class="fa-solid fa-fire mr-1.5"></i>${txt('Katalis Geopolitik & Makro Panas', 'Hot Geopolitical & Macro Catalysts')}</h4>
             ${(macroData.geopolitics && macroData.geopolitics.length)
               ? macroData.geopolitics.map(g => `<div class="border-b border-panelborder/50 pb-1.5 last:border-0 last:pb-0"><p class="text-[11px] text-gray-200 leading-snug">${esc(g.title)}</p><p class="text-[9px] font-mono text-gray-500 mt-0.5">${esc(g.source)}</p></div>`).join('')
-              : '<p class="text-[11px] text-gray-500 font-mono">Belum ada eskalasi geopolitik baru di feed saat ini.</p>'}
+              : `<p class="text-[11px] text-gray-500 font-mono">${txt('Belum ada eskalasi geopolitik baru di feed saat ini.', 'No major geopolitical escalation in feed right now.')}</p>`}
           </div>
           <div class="rounded-xl border border-panelborder bg-cardbg p-3 space-y-2">
-            <h4 class="text-xs font-black text-red-300"><i class="fa-solid fa-calendar-exclamation mr-1.5"></i>Jadwal High-Impact Terdekat</h4>
+            <h4 class="text-xs font-black text-red-300"><i class="fa-solid fa-calendar-exclamation mr-1.5"></i>${txt('Jadwal High-Impact Terdekat', 'Upcoming High-Impact Events')}</h4>
             ${(macroData.highEvents && macroData.highEvents.length)
               ? macroData.highEvents.map(ev => `<div class="flex items-center justify-between gap-2 border-b border-panelborder/50 pb-1.5 last:border-0 last:pb-0 text-[11px]"><div><span class="px-1.5 py-0.5 rounded bg-red-500/20 text-red-300 font-mono text-[9px] font-bold mr-1.5">${esc(ev.currency)}</span><span class="text-gray-200">${esc(ev.title)}</span></div><span class="text-[9px] font-mono text-gray-400 shrink-0">${esc(ev.wib || '--')}</span></div>`).join('')
-              : '<p class="text-[11px] text-gray-500 font-mono">Tidak ada event High-Impact terdekat.</p>'}
+              : `<p class="text-[11px] text-gray-500 font-mono">${txt('Tidak ada event High-Impact terdekat.', 'No upcoming High-Impact events.')}</p>`}
           </div>
         </div>
       </div>`;
@@ -8612,7 +8626,7 @@ mountAluSignalZLogo('#aluHeaderLogo', { showText: false, width: 42 });
 
   async function loadMacroData(force) {
     if (macroLoading) return;
-    if (macroData && !force && Date.now() - (macroData.updatedAt || 0) < 120000) {
+    if (hasPayloadData(macroData) && !force && Date.now() - (macroData.updatedAt || 0) < 120000) {
       renderMacroDashboard();
       return;
     }
@@ -8620,24 +8634,24 @@ mountAluSignalZLogo('#aluHeaderLogo', { showText: false, width: 42 });
     macroErr = '';
     renderMacroDashboard();
     const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
-    const tid = ctrl ? setTimeout(() => ctrl.abort(), 6500) : null;
+    const tid = ctrl ? setTimeout(() => ctrl.abort(), 9000) : null;
     try {
       const r = await fetch('/api/macro', ctrl ? { signal: ctrl.signal } : undefined);
       if (r.status === 404) {
-        macroErr = 'Endpoint /api/macro belum aktif di Worker — pastikan worker_v6.js terbaru sudah di-deploy.';
+        macroErr = txt('Endpoint /api/macro belum aktif di Worker — pastikan worker_v6.js terbaru sudah di-deploy.', '/api/macro endpoint is not active yet — please deploy the latest worker_v6.js.');
       } else {
         const j = await r.json();
-        if (j && j.ok) {
+        if (hasPayloadData(j)) {
           macroData = j;
           try { localStorage.setItem(CACHE_KEY, JSON.stringify(j)); } catch (_) {}
         } else {
-          macroErr = (j && j.error) || 'Respons data makro tidak valid.';
+          macroErr = (j && j.error) || txt('Data makro sedang kosong — klik Muat Ulang.', 'Macro feed returned empty — click Reload.');
         }
       }
     } catch (e) {
       macroErr = (e && e.name === 'AbortError')
-        ? 'Koneksi ke server makro melebihi 6 detik. Klik Muat Ulang.'
-        : 'Gagal terhubung ke server makro.';
+        ? txt('Koneksi ke server makro melebihi 9 detik. Klik Muat Ulang.', 'Macro server request timed out (>9s). Click Reload.')
+        : txt('Gagal terhubung ke server makro.', 'Failed to connect to macro server.');
     } finally {
       if (tid) clearTimeout(tid);
       macroLoading = false;
@@ -8669,6 +8683,7 @@ mountAluSignalZLogo('#aluHeaderLogo', { showText: false, width: 42 });
     const bar = document.getElementById('aluNewsMacroBar');
     const dash = document.getElementById('aluMacroDashboard');
     if (!container || !bar || !dash) return;
+    renderSubTabBarLabels();
     bar.querySelectorAll('button[data-sub]').forEach(b => {
       const on = b.dataset.sub === sub;
       b.className = 'flex-1 py-1.5 px-3 rounded-lg text-xs font-bold transition ' + (on ? 'bg-sky-500 text-white shadow' : 'text-gray-400 hover:text-white');
@@ -8700,7 +8715,7 @@ mountAluSignalZLogo('#aluHeaderLogo', { showText: false, width: 42 });
       const bar = document.createElement('div');
       bar.id = 'aluNewsMacroBar';
       bar.className = 'flex items-center gap-1.5 bg-darkbg/90 border border-panelborder rounded-xl p-1 mb-3';
-      bar.innerHTML = `<button type="button" data-sub="news"><i class="fa-solid fa-newspaper mr-1.5"></i>Berita &amp; Kalender</button><button type="button" data-sub="macro"><i class="fa-solid fa-chart-line mr-1.5"></i>Dashboard Makro</button>`;
+      bar.innerHTML = `<button type="button" data-sub="news"></button><button type="button" data-sub="macro"></button>`;
       container.prepend(bar);
 
       const dash = document.createElement('div');
@@ -8728,6 +8743,10 @@ mountAluSignalZLogo('#aluHeaderLogo', { showText: false, width: 42 });
   document.addEventListener('click', (e) => {
     const b = e.target && e.target.closest ? e.target.closest('button, a') : null;
     if (!b) return;
+    if (b.id === 'langBtn' || b.closest('#langBtn')) {
+      setTimeout(() => { renderMacroDashboard(); }, 40);
+      return;
+    }
     if (/news\/macro|news|berita/i.test(b.textContent || '')) {
       setTimeout(mountNewsMacro, 60);
       setTimeout(mountNewsMacro, 280);
@@ -8735,10 +8754,14 @@ mountAluSignalZLogo('#aluHeaderLogo', { showText: false, width: 42 });
       hideStrayVisionPanels(false);
     }
   });
+  document.addEventListener('change', (e) => {
+    if (e.target && e.target.matches && e.target.matches('select[data-k="lang"]')) {
+      setTimeout(() => { renderMacroDashboard(); }, 40);
+    }
+  });
   window.addEventListener('load', () => {
     mountNewsMacro();
     setTimeout(mountNewsMacro, 600);
-    // Pre-fetch /api/macro in background so Dashboard Makro opens instantly
     setTimeout(() => { loadMacroData(false); }, 900);
   });
 })();
