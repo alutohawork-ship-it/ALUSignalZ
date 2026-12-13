@@ -584,10 +584,10 @@ function setAdminTab(t) {
 
         <div id="visionPanel" class="hidden bg-cardbg rounded-xl border border-panelborder p-3 shadow-md space-y-3 shrink-0">
           <div class="text-center">
-            <label for="visionInput" class="relative overflow-hidden cursor-pointer inline-flex items-center gap-2 bg-panelborder hover:bg-gray-700 text-white font-bold py-2 px-4 rounded-lg transition text-xs">
+            <button id="visionUploadBtn" type="button" onclick="var vi=document.getElementById('visionInput');if(vi){vi.value='';vi.click();}" class="cursor-pointer inline-flex items-center gap-2 bg-panelborder hover:bg-gray-700 active:scale-95 text-white font-bold py-2 px-4 rounded-lg transition text-xs">
               <i class="fa-solid fa-cloud-arrow-up"></i> <span data-i18n="visionUpload"></span>
-              <input type="file" id="visionInput" accept="image/*,.jpg,.jpeg,.png,.webp" multiple style="position:absolute;inset:0;width:100%;height:100%;opacity:0.001;cursor:pointer;" onchange="handleImageUpload(event)">
-            </label>
+            </button>
+            <input type="file" id="visionInput" accept="image/*" multiple class="hidden">
             <p data-i18n="visionFmt" class="text-[8px] text-gray-500 mt-1"></p>
           </div>
           <div id="visionPreview" class="grid grid-cols-3 gap-2"></div>
@@ -2324,57 +2324,104 @@ async function fitVisionImages(imgs) {
 
 function compressImage(file, maxSide = 960, quality = 0.72) {
   return new Promise((resolve, reject) => {
-    const fr = new FileReader();
-    fr.onerror = () => reject(new Error('read'));
-    fr.onload = () => {
-      const img = new Image();
-      img.onerror = () => reject(new Error('decode'));
-      img.onload = () => {
-        const sc = Math.min(1, maxSide / Math.max(img.width, img.height));
+    const drawImg = (img, cleanup) => {
+      try {
+        const w0 = img.naturalWidth || img.width || 1;
+        const h0 = img.naturalHeight || img.height || 1;
+        const sc = Math.min(1, maxSide / Math.max(w0, h0));
         const c = document.createElement('canvas');
-        c.width = Math.round(img.width * sc); c.height = Math.round(img.height * sc);
+        c.width = Math.max(1, Math.round(w0 * sc));
+        c.height = Math.max(1, Math.round(h0 * sc));
         const g = c.getContext('2d');
-        g.fillStyle = '#000'; g.fillRect(0, 0, c.width, c.height);
+        g.fillStyle = '#000';
+        g.fillRect(0, 0, c.width, c.height);
         g.drawImage(img, 0, 0, c.width, c.height);
-        resolve(c.toDataURL('image/jpeg', quality));
-      };
-      img.src = fr.result;
+        const out = c.toDataURL('image/jpeg', quality);
+        if (cleanup) cleanup();
+        resolve(out);
+      } catch (e) {
+        if (cleanup) cleanup();
+        reject(e);
+      }
     };
-    fr.readAsDataURL(file);
+    const viaReader = () => {
+      const fr = new FileReader();
+      fr.onerror = () => reject(new Error('read'));
+      fr.onload = () => {
+        const img = new Image();
+        img.onerror = () => reject(new Error('decode'));
+        img.onload = () => drawImg(img);
+        img.src = fr.result;
+      };
+      fr.readAsDataURL(file);
+    };
+    try {
+      if (window.URL && URL.createObjectURL) {
+        const objUrl = URL.createObjectURL(file);
+        const img = new Image();
+        img.onload = () => drawImg(img, () => URL.revokeObjectURL(objUrl));
+        img.onerror = () => { URL.revokeObjectURL(objUrl); viaReader(); };
+        img.src = objUrl;
+        return;
+      }
+    } catch (_) {}
+    viaReader();
   });
 }
 
+let __visionUploading = false;
 async function handleImageUpload(e) {
-  const inputEl = e && e.target;
+  if (__visionUploading) return;
+  const inputEl = (e && e.target) || document.getElementById('visionInput');
   const files = Array.from((inputEl && inputEl.files) || []);
   if (!files.length) return;
+  __visionUploading = true;
+  const box = $('visionPreview');
+  if (box && !visionImages.length) {
+    box.innerHTML = '<div class="col-span-3 text-center py-2 text-[10px] font-mono text-sky-300 animate-pulse">Memproses gambar chart...</div>';
+  }
   try {
     const room = 3 - visionImages.length;
     if (room <= 0) return alert('Maksimal 3 gambar.');
     if (files.length > room) alert('Maksimal 3 gambar. Hanya ' + room + ' gambar pertama yang dipakai.');
     for (const file of files.slice(0, room)) {
-      if (file.size > 15 * 1024 * 1024) { alert('Ukuran gambar terlalu besar: ' + file.name); continue; }
+      if (file.size > 20 * 1024 * 1024) { alert('Ukuran gambar terlalu besar: ' + file.name); continue; }
       try {
-        visionImages.push(await compressImage(file));
+        const dataUrl = await compressImage(file);
+        visionImages.push(dataUrl);
         renderVisionPreview();
-      } catch (err) { alert('Gagal membaca gambar: ' + file.name); }
+      } catch (err) {
+        alert('Gagal membaca gambar: ' + (file.name || 'chart'));
+      }
     }
   } finally {
-    if (inputEl) inputEl.value = '';
+    __visionUploading = false;
+    renderVisionPreview();
+    setTimeout(() => { if (inputEl) inputEl.value = ''; }, 50);
   }
 }
 
+document.addEventListener('change', function(ev) {
+  if (ev && ev.target && ev.target.id === 'visionInput') {
+    handleImageUpload(ev);
+  }
+}, true);
+
 function renderVisionPreview() {
-  const box = $('visionPreview');
-  if(!box) return;
-  box.innerHTML = visionImages.map((src, idx) => `
+  const boxes = document.querySelectorAll('#visionPreview');
+  if (!boxes.length) return;
+  const htmlStr = visionImages.map((src, idx) => `
     <div class="relative group rounded-lg overflow-hidden border border-panelborder aspect-video bg-black flex items-center justify-center">
       <img src="${src}" class="object-contain w-full h-full">
-      <button onclick="removeVisionImage(${idx})" class="absolute top-1 right-1 bg-red-500 text-white rounded-full w-5 h-5 flex items-center justify-center text-[10px] opacity-80 hover:opacity-100 transition">
+      <button type="button" onclick="removeVisionImage(${idx})" class="absolute top-1 right-1 bg-red-500 text-white rounded-full w-5 h-5 flex items-center justify-center text-[10px] opacity-90 hover:opacity-100 transition">
         <i class="fa-solid fa-times"></i>
       </button>
     </div>
   `).join('');
+  boxes.forEach(b => {
+    b.classList.remove('hidden');
+    b.innerHTML = htmlStr;
+  });
 }
 
 function removeVisionImage(idx) {
