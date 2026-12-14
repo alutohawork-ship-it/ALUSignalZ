@@ -8623,8 +8623,8 @@ ${STYLE_GUIDE}
 ATURAN MUTLAK:
 1. PANDUAN UTAMA "market_map" (WAJIB DIPRIORITASKAN) + "smc_map" + key levels:
    - Gunakan "market_map.bias" (dir, score, conflict, note) dan "market_map.tf[TF]" sebagai penentu kualitas zona:
-     * HANYA pilih zona dengan kekuatan >= 50 (label "strong" atau "medium") dan utamakan status "fresh" (sentuhan 0). DILARANG masuk di zona "weak" (<50) atau sudah tersentuh >= 3x!
-     * Wajib cek "reaksi.prediksi" pada zona: gunakan "PANTUL" atau "SWEEP_LALU_PANTUL" untuk entry bounce/reversal di zona tersebut; jika "TEMBUS" (displacement kuat mendekati zona), JANGAN lawan arus di zona itu!
+     * PENGETATAN ZONA WAJIB (ANTI ZONA TIDAK LAYAK): Prioritaskan zona dengan kekuatan >= 60 (label "strong"), status "fresh" (sentuhan 0), memiliki FVG/displacement jelas, dan berada di area Extremum (Discount <40% untuk BUY / Premium >60% untuk SELL). DILARANG masuk di zona "weak" (<60), sudah tersentuh >= 2x, atau di tengah range (Equilibrium) jika masih ada zona Extremum fresh!
+     * Wajib cek "reaksi.prediksi" pada zona: gunakan "PANTUL" atau "SWEEP_LALU_PANTUL" untuk entry bounce/reversal; jika "TEMBUS" (displacement kuat mendekati zona) atau di depan zona masih ada inducement (EQH/EQL/IDM), wajib mundur ke zona di balik inducement tersebut!
      * Gunakan "strong_weak.strong" (protected high/low) atau garis akhir zona (bawah untuk demand, atas untuk supply) + buffer 15% sebagai SL invalidasi, dan "strong_weak.weak" atau EQH/EQL sebagai target TP.
      * Perhatikan "hal_tersembunyi" (inducement sebelum zona, IFVG/BREAKER yang berbalik fungsi, sweep terbaru) agar tidak masuk perangkap sebelum inducement tersapu.
    - Data pelengkap dari "smc_map" + key levels (swingTrend, internalTrend, BOS/CHoCH/MSS, priceZone PREMIUM/DISCOUNT/EQUILIBRIUM, swing/internal OB, MSNR FVG, msnrA/msnrV, cisd +CISD/-CISD, bsl/ssl, eqh/eql, retracementIDM, grabs $$$ [Turtle Soup], sweeps $, pdh/pdl, pivot_levels [S1/S2/S3/Pivot/R1/R2/R3], tdo_1100_wib, marketRegime [TRENDING_UP/TRENDING_DOWN/CHOPPY_SIDEWAYS], dan deretan candles OHLC terbaru yang diperbanyak pada TF utama). Gunakan pivot_levels (S1-S3, P, R1-R3) dan PDH/PDL sebagai area konfluensi key level S/R dan target TP bila cocok.
@@ -8669,10 +8669,14 @@ ATURAN MUTLAK:
 8. STRUKTUR SnD / OB BASE (RBR / DBD / DBR / RBD): Identifikasi asal zona apakah terbentuk dari base continuation (RBR/DBD) atau reversal (DBR/RBD) dengan displacement kuat dan konfluensi overlap_htf.
 9. SINKRONISASI SNR / PIVOT LTF–HTF (M5–H4): Sinkronkan pivot_levels (S1–S3, P, R1–R3), pdh/pdl, dan strong_weak antar TF M5–H4 sebagai konfluensi entry atau batas target TP.
 10. LIQUIDITY VOID / FVG & KORELASI WAKTU LTF–HTF: Gunakan FVG/IFVG & Liquidity Void sebagai magnet/zona pantulan harga, serta pastikan timing M5/M15 selaras dengan struktur H1/H4 (atau terkonfirmasi CISD/CHoCH reversal).
-11. PLAYBOOK MAKRO & LIKUIDITAS FUNDAMENTAL ("fundamental_map" — Fundamental menentukan arah, Teknikal menentukan lokasi):
-   - Evaluasi 5 lapis di "fundamental_map": (a) Regime Global (Risk-On/Risk-Off/Tightening), (b) Divergensi Bank Sentral & kalender mata uang pair, (c) Arah DXY & US10Y Yield, (d) Sentimen Risiko VIX & berita khusus pair, (e) Filter News High-Impact terdekat.
-   - SCALPING (M5): Cukup pakai korelasi cepat DXY live M15 sebagai konfirmasi momentum searah/anti-fakeout + waspadai news High-Impact agar SL tidak tersapu wick.
-   - INTRADAY (M15) & SWING (H1/H4): Bobot makro paling kuat di sesi LONDON & NEW YORK. Jika setup searah "fundamental_map.bias" (Macro Aligned -> Buy on Pullback di Discount / Sell on Rally di Premium), tingkatkan conviction dan incar TP2/TP3 di likuiditas eksternal; jika berlawanan arus (Counter-Macro), JANGAN memblokir sinyal teknikal—tetap eksekusi zona terkuat dengan catatan risiko di "reason".
+11. PLAYBOOK MAKRO & LIKUIDITAS FUNDAMENTAL ("fundamental_map" — Penyelarasan Ketat per Gaya):
+   - SCALPING (M5 — DOMINAN TEKNIKAL MURNI + FILTER HOT NEWS):
+     * Di kondisi normal (tidak ada Hot News / High-Impact terdekat), jalankan 100% TEKNIKAL MURNI M15/M5 (fokus struktur BOS/CHoCH, zona OB/FVG fresh berkekuatan >= 60 + displacement, bebas inducement; jangan biarkan bias makro jangka panjang D1/H4 membatalkan setup M5 yang bersih).
+     * HANYA saat ada Hot News / High-Impact terdekat, isu geopolitik mendadak, atau lonjakan DXY M15: aktifkan pengaman volatilitas—wajib geser entry ke zona Extremum M5/M15 yang lebih dalam (di balik sweep/inducement) agar SL tidak tersapu wick berita, atau ikuti arah dorongan impulsif bila sejalan berita.
+   - INTRADAY (M15) & SWING (H1/H4 — FULL PLAYBOOK MAKRO):
+     * Evaluasi 5 lapis di "fundamental_map": (a) Regime Global (Risk-On/Risk-Off/Tightening), (b) Divergensi Bank Sentral & kalender mata uang pair, (c) Arah DXY & US10Y Yield, (d) Sentimen Risiko VIX & berita khusus pair, (e) Filter News High-Impact terdekat (bobot terkuat di sesi LONDON & NEW YORK).
+     * JIKA SEARAH MAKRO (Macro Aligned -> searah "fundamental_map.bias"): Boleh ambil zona fresh kekuatan >= 60 di area Discount (<50% / bullOTE) untuk BUY atau Premium (>50% / bearOTE) untuk SELL, tingkatkan conviction dan incar TP2–TP3 di likuiditas eksternal.
+     * JIKA MELAWAN MAKRO (Counter-Macro atau high_impact_warning aktif): DILARANG masuk di zona medium atau tengah range (Equilibrium)! WAJIB mundur ke zona Extremum terdalam yang masih fresh (kekuatan >= 70, punya FVG + overlap_htf, dan di balik inducement EQH/EQL), serta batasi target konservatif di TP1–TP2 dengan catatan risiko di "reason".
 FORMAT OUTPUT (HANYA JSON valid):
 {
   "signal": "BUY" | "SELL",
@@ -9294,7 +9298,7 @@ Aturan kerja (Pipeline 7 Tahap):
 (6) Tahap 4 Skenario: buat 3 skenario (utama, alternatif, netral) dengan probabilitas kasar (mis. 55/30/15) dan invalidasi jelas.
 (7) Tahap 5 Trigger & Eksekusi:
    - Paket TF per mode: Scalping (H1/M15/M5), Intraday (H4/H1/M15), Swing (D1/H4/H1). Jika hanya 2 gambar (HTF+LTF): skor -10 dan MARKET dilarang. Jika hanya 1 gambar: tetap WAJIB pilih BUY_LIMIT atau SELL_LIMIT pada POI terdekat dengan skor disesuaikan.
-   - Entry hanya jika urutan terpenuhi: gambar layak, bias jelas, area skor >= 4 dengan keyakinan JELAS, sapuan likuiditas/displacement, CHoCH/BOS dengan candle SUDAH TUTUP di gambar konfirmasi, POI entry, RR >= 1:1.5.
+   - PENGETATAN ZONA ENTRY (WAJIB): Pilih HANYA POI berkeyakinan JELAS (skor >= 4) yang berada di area Extremum (Discount untuk BUY / Premium untuk SELL), memiliki displacement/FVG nyata, belum termitigasi penuh, dan berada di balik inducement (EQH/EQL); DILARANG mengambil zona tengah range (Equilibrium) atau zona lemah yang belum menyapu likuiditas di depannya!
    - Entry default LIMIT (zona/tepi POI ~40% kedalaman); MARKET hanya jika harga sudah di dalam zona dan konfirmasi sudah tutup.
 (8) SL & TP: SL di balik extreme sweep atau ujung jauh area + buffer ~0.15x ATR visual TF eksekusi (dilarang di tengah area). TP1 = 1:1, TP2 = 1:1.5 (atau 1:2), TP3 = 1:2 atau likuiditas eksternal terlihat (jika di luar layar, turunkan ke TP2).
 (9) Sistem Skor Konfluensi (0–100): Keselarasan TF (20), Kualitas area (20), Sapuan likuiditas (15), Konfirmasi struktur candle tutup (15), Posisi premium/discount (10), RR & ruang target (10), Waktu/sesi/killzone (5), Kejelasan gambar (5). Penalti Risiko: ekspansi tanpa struktur (-20), bias HTF lawan (-20), LAYAK_DENGAN_CATATAN (-10), hanya 2 gambar (-10), tiap level SAMAR (-5, maks -15). Skor < 65 -> tetap WAJIB pilih BUY_LIMIT atau SELL_LIMIT di area pantulan/zona terkuat dengan skor rendah (45–64) sebagai tanda risiko tinggi (DILARANG WAIT/NO_TRADE).
