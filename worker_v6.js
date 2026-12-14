@@ -3786,6 +3786,8 @@ __exp.default = async function handler(req, res) {
 }
 
 __exp.fetchFallbackCandles = fetchFallbackCandles;
+__exp.fetchBiquoteCandles = fetchBiquoteCandles;
+__exp.fetchJsonSafe = fetchJsonSafe;
 __exp.fetchFallbackLiveSnapshot = fetchFallbackLiveSnapshot;
 __exp.config = config;
 __exp.ADDED_PAIRS = ADDED_PAIRS;
@@ -5850,7 +5852,9 @@ const { getCalendar } = __m['lib/calendar.js'];
 const { checkAccess, markTrialBotUsed, getClient } = __m['lib/access.js'];
 const { quotaCheck, quotaConsume } = __m['lib/quota.js'];
 const { planBot, structure: ictStructure, findOBs: ictFindOBs, findFVGs: ictFindFVGs, atrOf: ictAtrOf } = __m['lib/bot-ict.js'];
-const { fetchFallbackCandles, fetchFallbackLiveSnapshot } = __m['api/candles.js'];
+const { fetchFallbackCandles, fetchFallbackLiveSnapshot, fetchBiquoteCandles, fetchJsonSafe } = __m['api/candles.js'];
+const BQ_BASE = 'https://biquote.io/api';
+const bqHeaders = () => (process.env.BIQUOTE_API_KEY ? { 'x-api-key': process.env.BIQUOTE_API_KEY } : {});
 const { runBotSma: runBotFlex } = __m['lib/bot_3candle.js'];
 const { sessionOf, asianRange, asianSweep, sessionScore, volatilityRegime } = __m['lib/session.js'];
 const { findPools, sweepVsBreak, doubleSweep, nearestDraw, slBeyondPool } = __m['lib/liquidity.js'];
@@ -7665,6 +7669,7 @@ function guardManualAI_v255(raw, ctx, style, smcMap, marketMapPayload = null, ex
     reason: (String(raw.reason || raw.reasonId || '').trim() + slReasonNote).trim(),
     reasonEn: String(raw.reasonEn || raw.reason || '').trim(),
     thinking_steps: Array.isArray(raw.thinking_steps) ? raw.thinking_steps.map(String) : null,
+    thinking_steps_en: Array.isArray(raw.thinking_steps_en) ? raw.thinking_steps_en.map(String) : null,
   };
 }
 
@@ -8339,36 +8344,62 @@ async function __fundFetchYieldVix() {
   };
   const needFred = !(__fundCache.fred.data && now < __fundCache.fred.exp);
   const [tnx, vix, oil, us500, de10y, jp10y] = await Promise.all([
-    pullY('^TNX'),
-    pullY('^VIX'),
+    pullY('^TNX').then(r => r || (typeof __fundFetchTreasuryCurve === 'function' ? __fundFetchTreasuryCurve().then(t => t?.us10y || null) : null)),
+    pullY('^VIX').then(r => r || (typeof __fundFetchCboeVix === 'function' ? __fundFetchCboeVix() : null)),
     pullBq('USOIL', 2).then(o => o || pullY('CL=F')),
     pullBq('US500', 1),
-    needFred ? __fundFetchFredYield('IRLTLT01DEM156N') : Promise.resolve(__fundCache.fred.data.de10y),
-    needFred ? __fundFetchFredYield('IRLTLT01JPM156N') : Promise.resolve(__fundCache.fred.data.jp10y),
+    needFred ? __fundFetchFredYield('IRLTLT01DEM156N').then(r => r || (typeof __fundFetchDe10yFast === 'function' ? __fundFetchDe10yFast() : null)) : Promise.resolve(__fundCache.fred.data.de10y),
+    needFred ? __fundFetchFredYield('IRLTLT01JPM156N').then(r => r || (typeof __fundFetchJp10yFast === 'function' ? __fundFetchJp10yFast() : null)) : Promise.resolve(__fundCache.fred.data.jp10y),
   ]);
   if (needFred && (de10y || jp10y)) __fundCache.fred = { exp: now + 6 * 3600 * 1000, data: { de10y, jp10y } };
-  const out = { us10y: tnx ? { ...tnx, yieldPct: Number((tnx.last / 10).toFixed(3)) } : null, vix, oil, us500, de10y, jp10y };
-  __fundCache.yv = { exp: now + 3 * 60 * 1000, hour: curH, data: out };
+  const us10yOut = tnx ? (tnx.yieldPct != null ? tnx : { ...tnx, yieldPct: Number((tnx.last > 15 ? tnx.last / 10 : tnx.last).toFixed(3)) }) : null;
+  const out = { us10y: us10yOut, vix, oil, us500, de10y, jp10y };
+  if (us10yOut || vix || oil || us500) __fundCache.yv = { exp: now + 3 * 60 * 1000, hour: curH, data: out };
   return out;
 }
 
 async function __fundFetchDxy() {
   const now = Date.now();
   if (__fundCache.dxy.data && now < __fundCache.dxy.exp) return __fundCache.dxy.data;
-  const calcDir = (bars) => {
-    if (!Array.isArray(bars) || bars.length < 4) return { dir: 'FLAT', pct: 0 };
+  const calcDir = (bars, thr = 0.03) => {
+    if (!Array.isArray(bars) || bars.length < 3) return { dir: 'FLAT', pct: 0, last: null };
     const f0 = Number(bars[0].o ?? bars[0].c), l0 = Number(bars[bars.length - 1].c);
-    if (!(f0 > 0 && l0 > 0)) return { dir: 'FLAT', pct: 0 };
+    if (!(f0 > 0 && l0 > 0)) return { dir: 'FLAT', pct: 0, last: null };
     const pct = ((l0 - f0) / f0) * 100;
-    return { dir: pct > 0.06 ? 'UP' : pct < -0.06 ? 'DOWN' : 'FLAT', pct: Number(pct.toFixed(3)) };
+    return { dir: pct > thr ? 'UP' : pct < -thr ? 'DOWN' : 'FLAT', pct: Number(pct.toFixed(3)), last: Number(l0.toFixed(3)) };
   };
-  const [m15, h1] = await Promise.all([
+  const [m15, h1, liveRes] = await Promise.all([
     fetchBiquoteCandles('DXY', 'm15', 14).catch(() => []),
-    fetchBiquoteCandles('DXY', 'h1', 20).catch(() => [])
+    fetchBiquoteCandles('DXY', 'h1', 20).catch(() => []),
+    fetchJsonSafe(`${BQ_BASE}/latest?symbols=DXY`, bqHeaders(), 3000).catch(() => null),
   ]);
-  const micro = calcDir(m15), macro = calcDir(h1);
-  const out = { microDir: micro.dir, microPct: micro.pct, macroDir: macro.dir, macroPct: macro.pct };
-  __fundCache.dxy = { exp: now + 60 * 1000, data: out };
+  const liveNode = liveRes && (liveRes.DXY || liveRes.dxy || (liveRes.symbol ? liveRes : null));
+  const liveMid = liveNode ? (Number(liveNode.mid) || ((Number(liveNode.bid) + Number(liveNode.ask)) / 2) || Number(liveNode.bid)) : null;
+  const dayPct = liveNode && Number.isFinite(Number(liveNode.dayDiffPercent)) ? Number(Number(liveNode.dayDiffPercent).toFixed(3)) : null;
+
+  let micro = calcDir(m15, 0.02);
+  let macro = calcDir(h1, 0.04);
+  if (micro.dir === 'FLAT' && Array.isArray(m15) && m15.length >= 4) {
+    const m4 = calcDir(m15.slice(-4), 0.015);
+    if (m4.dir !== 'FLAT') micro = m4;
+  }
+  if (macro.dir === 'FLAT' && dayPct !== null && Math.abs(dayPct) >= 0.04) {
+    macro = { dir: dayPct > 0 ? 'UP' : 'DOWN', pct: dayPct, last: liveMid || macro.last };
+  }
+  if (micro.dir === 'FLAT' && dayPct !== null && Math.abs(dayPct) >= 0.08) {
+    micro = { dir: dayPct > 0 ? 'UP' : 'DOWN', pct: dayPct, last: liveMid || micro.last };
+  }
+  const out = {
+    microDir: micro.dir,
+    microPct: micro.pct,
+    macroDir: macro.dir,
+    macroPct: macro.pct,
+    last: (liveMid && liveMid > 0) ? Number(liveMid.toFixed(3)) : (micro.last || macro.last || null),
+    dayPct,
+  };
+  if (m15.length || h1.length || out.last) {
+    __fundCache.dxy = { exp: now + 45 * 1000, data: out };
+  }
   return out;
 }
 
@@ -8386,14 +8417,12 @@ async function getWorkerFundamentalContext({ symbol, style = 'intraday' }) {
       ? ['ecb', 'boe', 'europe', 'eurozone', 'germany', 'uk', 'dax', 'lagarde', 'bailey', 'london']
       : ['fed', 'fomc', 'powell', 'us ', 'nasdaq', 'wall street', 'treasury', 'nfp', 'cpi'];
 
-  const [dxy, yv, rawNews, rawCal] = await Promise.race([
-    Promise.all([
-      __fundFetchDxy().catch(() => ({ microDir: 'FLAT', microPct: 0, macroDir: 'FLAT', macroPct: 0 })),
-      normSt === 'scalping' ? Promise.resolve({ us10y: null, vix: null }) : __fundFetchYieldVix().catch(() => ({ us10y: null, vix: null })),
-      getNews({ limit: 45 }).catch(() => []),
-      getCalendar({ impact: 'High,Medium', limit: 60 }).catch(() => [])
-    ]),
-    new Promise(r => setTimeout(() => r([{ microDir: 'FLAT', microPct: 0, macroDir: 'FLAT', macroPct: 0 }, { us10y: null, vix: null }, [], []]), 3200))
+  const withT = (p, fb, ms) => Promise.race([p.catch(() => fb), new Promise(r => setTimeout(() => r(fb), ms))]);
+  const [dxy, yv, rawNews, rawCal] = await Promise.all([
+    withT(__fundFetchDxy(), __fundCache.dxy.data || { microDir: 'FLAT', microPct: 0, macroDir: 'FLAT', macroPct: 0, last: null }, 3000),
+    normSt === 'scalping' ? Promise.resolve({ us10y: null, vix: null }) : withT(__fundFetchYieldVix(), __fundCache.yv.data || { us10y: null, vix: null }, 3800),
+    withT(getNews({ limit: 45 }), [], 3200),
+    withT(getCalendar({ impact: 'High,Medium', limit: 60 }), [], 3200),
   ]);
 
   const nowMs = Date.now();
@@ -8474,7 +8503,7 @@ async function getWorkerFundamentalContext({ symbol, style = 'intraday' }) {
     return {
       symbol: sym, style: 'scalping', session: sess, bias: microBias, regime, highImpactWarning: imminentHigh.length > 0 || geoAlerts.length > 0,
       geoExplainId, geoExplainEn,
-      promptText: `[KONTEKS SCALPING · ${sym} (${drv.alias}) · Sesi ${sess}] ${srcList} | DXY Live M15 [Biquote]: ${dxy.microDir} (${dxy.microPct}%) -> bias cepat ${microBias}. ${highWarn}${geoExplainId ? ' | ' + geoExplainId : ''}`,
+      promptText: `[KONTEKS SCALPING · ${sym} (${drv.alias}) · Sesi ${sess}] ${srcList} | DXY Live${dxy.last ? ' ' + dxy.last : ''} M15 [Biquote]: ${dxy.microDir} (${dxy.microPct}%${dxy.dayPct != null ? ', harian ' + dxy.dayPct + '%' : ''}) -> bias cepat ${microBias}. ${highWarn}${geoExplainId ? ' | ' + geoExplainId : ''}`,
       promptTextEn: `[SCALPING CONTEXT · ${sym} (${drv.alias}) · ${sess} Session] Sources: DXY/US500/USOIL [Biquote], US10Y/VIX [Yahoo], JGB10Y/DE10Y [FRED], Calendar [Forex Factory/Biquote], News [FXStreet/ForexLive/BBC World] | Live DXY M15: ${dxy.microDir} (${dxy.microPct}%) -> quick bias ${microBias}. ${geoExplainEn || 'No imminent High-Impact release.'}`
     };
   }
@@ -8491,7 +8520,7 @@ async function getWorkerFundamentalContext({ symbol, style = 'intraday' }) {
     symbol: sym, style: normSt, session: sess, bias: macroBias, regime, highImpactWarning: imminentHigh.length > 0 || geoAlerts.length > 0,
     geoExplainId, geoExplainEn,
     dominantFactors: domFactors,
-    promptText: `[PETA FUNDAMENTAL ${sym} (${drv.alias}) · ${normSt.toUpperCase()} · Sesi ${sess}] ${srcList} | Regime=${regime} | Faktor Dominan=${domFactors.join(', ') || 'Netral'} | DXY H1 [Biquote]=${dxy.macroDir}(${dxy.macroPct}%) | US500 H1 [Biquote]=${us500Txt} | Oil USOIL [Biquote]=${oilTxt} | US10Y [Yahoo ^TNX]=${us10yTxt} | DE10Y [FRED]=${de10yTxt} (Spread US-DE=${spUsDe}) | JGB10Y [FRED]=${jp10yTxt} (Spread US-JP=${spUsJp}) | VIX [Yahoo ^VIX]=${yv.vix ? yv.vix.last + '(' + yv.vix.dir + ')' : 'N/A'} | Bias Makro=${macroBias}. ${geoExplainId ? geoExplainId + ' ' : ''}Alert: ${highWarn}. News Pair: ${newsTxt}. Kalender: ${calTxt}.`,
+    promptText: `[PETA FUNDAMENTAL ${sym} (${drv.alias}) · ${normSt.toUpperCase()} · Sesi ${sess}] ${srcList} | Regime=${regime} | Faktor Dominan=${domFactors.join(', ') || 'Netral'} | DXY${dxy.last ? ' ' + dxy.last : ''} H1 [Biquote]=${dxy.macroDir}(${dxy.macroPct}%${dxy.dayPct != null ? ', harian ' + dxy.dayPct + '%' : ''}) | US500 H1 [Biquote]=${us500Txt} | Oil USOIL [Biquote]=${oilTxt} | US10Y [Yahoo ^TNX]=${us10yTxt} | DE10Y [FRED]=${de10yTxt} (Spread US-DE=${spUsDe}) | JGB10Y [FRED]=${jp10yTxt} (Spread US-JP=${spUsJp}) | VIX [Yahoo ^VIX]=${yv.vix ? yv.vix.last + '(' + yv.vix.dir + ')' : 'N/A'} | Bias Makro=${macroBias}. ${geoExplainId ? geoExplainId + ' ' : ''}Alert: ${highWarn}. News Pair: ${newsTxt}. Kalender: ${calTxt}.`,
     promptTextEn: `[FUNDAMENTAL MAP ${sym} (${drv.alias}) · ${normSt.toUpperCase()} · ${sess} Session] Sources: DXY/US500/USOIL [Biquote], US10Y/VIX [Yahoo Finance], JGB10Y/DE10Y [FRED], Calendar [Forex Factory/Biquote], News [FXStreet/ForexLive/BBC World] | Regime=${regime} | DXY H1=${dxy.macroDir}(${dxy.macroPct}%) | US500 H1=${us500Txt} | Oil WTI=${oilTxt} | US10Y=${us10yTxt} | DE10Y=${de10yTxt} (Spread US-DE=${spUsDe}) | JGB10Y=${jp10yTxt} (Spread US-JP=${spUsJp}) | VIX=${yv.vix ? yv.vix.last + '(' + yv.vix.dir + ')' : 'N/A'} | Macro Bias=${macroBias}. ${geoExplainEn ? geoExplainEn + ' ' : ''}News: ${newsTxt}. Calendar: ${calTxt}.`
   };
 }
@@ -8614,6 +8643,8 @@ async function runManual(ctx, d, style, forceFresh = false) {
 ${STYLE_GUIDE}
 
 [MODE KETAT: HANYA FAKTA] [/crosscheck] [Verifikasi Fakta] [Sertakan Sumber] [Ultrathink / Berpikir Bertahap] [/red-team] [First Principles]:
+- WAJIB BACA "live_candles_momentum" dan "recent_ohlc" (candle M5/M15/H1 terbaru beserta jam WIB) SEBELUM menyimpulkan siapa yang dominan! Jika "market_map.tf[TF].struktur" masih bertuliskan "bull" dari swing lama tetapi "live_candles_momentum" / "recent_ohlc" menunjukkan tekanan jual aktif (misal STRONG_BEARISH / mayoritas candle terakhir merah turun tajam), DILARANG KERAS menulis "buyer mendominasi"—jelaskan apa adanya bahwa tekanan candle terbaru sedang bearish/terjun menekan struktur lama!
+- Petakan LEBIH DARI 1 likuiditas bila tersedia ("likuiditas_belum_terambil" EQH/EQL, PDH/PDL, dan "sweep_terbaru") agar narasi tidak terpaku pada satu likuiditas saja dan bervariasi sesuai data live terkini.
 - Gunakan HANYA angka harga, zona OB/FVG, sweep, BOS/CHoCH, Pivot, dan data fundamental yang benar-benar ada di JSON input. Jika informasi tidak pasti atau tidak ada di data valid, katakan 'Tidak tersedia' dan jangan menebak/mengarang.
 - [Sertakan Sumber] & [First Principles]: Bedah akar kendali buyer/seller, likuiditas, dan struktur dasar secara bertahap (Ultrathink / Chain-of-Thought), serta cantumkan sumber referensi/dasar data di setiap klaim.
 - Sebelum mengunci keputusan akhir, WAJIB jalankan /crosscheck dan /red-team (Uji Kelemahan) untuk mengkritik setup sendiri agar tidak memicu SL beruntun:
@@ -8719,11 +8750,59 @@ FORMAT OUTPUT (HANYA JSON valid):
     if (dt.getUTCHours() === 11 && dt.getUTCMinutes() === 0) { tdo1100 = f(tdoRows[i].o); break; }
   }
 
+  const calcCandleMomentum = (rows, take = 10) => {
+    if (!Array.isArray(rows) || rows.length < 3) return null;
+    const slc = rows.slice(-take);
+    let bull = 0, bear = 0, hi = -Infinity, lo = Infinity;
+    for (const c of slc) {
+      if (c.c > c.o) bull++; else if (c.c < c.o) bear++;
+      if (c.h > hi) hi = c.h;
+      if (c.l < lo) lo = c.l;
+    }
+    const firstO = slc[0].o || slc[0].c;
+    const lastC = slc[slc.length - 1].c;
+    const netChg = f(lastC - firstO);
+    const netPct = firstO > 0 ? Number((((lastC - firstO) / firstO) * 100).toFixed(3)) : 0;
+    const last5 = slc.slice(-5);
+    let b5 = 0, s5 = 0;
+    for (const c of last5) { if (c.c > c.o) b5++; else if (c.c < c.o) s5++; }
+    const last5Chg = f(last5[last5.length - 1].c - (last5[0].o || last5[0].c));
+    const dir = (s5 >= 4 || (bear >= 7 && netChg < 0)) ? 'STRONG_BEARISH'
+      : (b5 >= 4 || (bull >= 7 && netChg > 0)) ? 'STRONG_BULLISH'
+      : (netChg < 0 && s5 >= 3) ? 'BEARISH'
+      : (netChg > 0 && b5 >= 3) ? 'BULLISH' : 'MIXED';
+    return {
+      candles_checked: slc.length,
+      bull_bars: bull, bear_bars: bear,
+      last5_bull: b5, last5_bear: s5, last5_chg: last5Chg,
+      net_chg: netChg, net_pct: netPct,
+      recent_high: f(hi), recent_low: f(lo),
+      last_close: f(lastC),
+      pressure: dir,
+    };
+  };
+  const packOhlc = (rows, take) => (Array.isArray(rows) ? rows.slice(-take) : []).map(c => ({
+    t: new Date(tsMs(c.t) + 7 * 3600000).toISOString().slice(11, 16) + ' WIB',
+    o: f(c.o), h: f(c.h), l: f(c.l), c: f(c.c),
+  }));
+  const liveMomentum = {
+    M5: calcCandleMomentum(d.m5, 10),
+    M15: calcCandleMomentum(d.m15, 10),
+    H1: calcCandleMomentum(d.h1, 8),
+  };
+  const recentOhlc = {
+    M5: packOhlc(d.m5, 10),
+    M15: packOhlc(d.m15, 8),
+    H1: packOhlc(d.h1, 6),
+  };
+
   const fundamentalCtx = await getWorkerFundamentalContext({ symbol: ctx.symbol, style }).catch(() => null);
   const payloadAI = {
     symbol: ctx.symbol,
     style,
     live_price: f(ctx.price),
+    live_candles_momentum: liveMomentum,
+    recent_ohlc: recentOhlc,
     session: sess ? sess.key : 'GLOBAL',
     session_info: {
       key: sess ? sess.key : 'GLOBAL',
@@ -8757,19 +8836,28 @@ FORMAT OUTPUT (HANYA JSON valid):
     for (const tfKey of ['D1', 'H4', 'H1', 'M15', 'M5']) {
       const mt = marketMapPayload && marketMapPayload.tf ? marketMapPayload.tf[tfKey] : null;
       if (!mt) continue;
-      const ctrl = mt.struktur === 'bull'
-        ? 'Buyer memegang kendali struktur'
-        : mt.struktur === 'bear'
-          ? 'Seller menekan struktur utama'
-          : 'Struktur bergerak sideways/range';
+      const lm = liveMomentum[tfKey];
+      const ctrl = (lm && (lm.pressure === 'STRONG_BEARISH' || lm.pressure === 'BEARISH') && mt.struktur === 'bull')
+        ? `Struktur swing masih bull, namun ${lm.last5_bear}/5 candle terakhir menekan turun (${lm.net_chg})`
+        : (lm && (lm.pressure === 'STRONG_BULLISH' || lm.pressure === 'BULLISH') && mt.struktur === 'bear')
+          ? `Struktur swing masih bear, namun ${lm.last5_bull}/5 candle terakhir memantul naik (+${lm.net_chg})`
+          : mt.struktur === 'bull'
+            ? `Buyer memegang kendali struktur${lm ? ` (${lm.bull_bars}/${lm.candles_checked} candle hijau)` : ''}`
+            : mt.struktur === 'bear'
+              ? `Seller menekan struktur utama${lm ? ` (${lm.bear_bars}/${lm.candles_checked} candle merah)` : ''}`
+              : 'Struktur bergerak sideways/range';
       const intAct = mt.struktur_internal === 'bull'
-        ? 'dengan dorongan internal mulai mengarah naik'
+        ? 'dengan dorongan internal mengarah naik'
         : mt.struktur_internal === 'bear'
-          ? 'dengan tekanan internal masih condong turun'
+          ? 'dengan tekanan internal condong turun'
           : 'dengan gerak internal cenderung tertahan';
       const drTxt = mt.dealing_range ? `di area ${mt.dealing_range.posisi}` : '';
       const swp = mt.sweep_terbaru && mt.sweep_terbaru.length ? mt.sweep_terbaru[mt.sweep_terbaru.length - 1] : null;
-      const liqAct = swp ? `Baru terlihat sweep ${swp.sisi} di ${swp.level} (${swp.candle_lalu} candle lalu).` : '';
+      const pools = (mt.likuiditas_belum_terambil || []).slice(0, 2).map(e => `${e.jenis} ${e.level}`).join(' & ');
+      const liqAct = [
+        swp ? `Sweep ${swp.sisi} di ${swp.level} (${swp.candle_lalu} candle lalu)` : '',
+        pools ? `Target likuiditas terbuka: ${pools}` : ''
+      ].filter(Boolean).join('; ') + (swp || pools ? '.' : '');
       const allZ = mt.zona ? [...(mt.zona.di_dalam || []), ...(mt.zona.di_bawah || []), ...(mt.zona.di_atas || [])] : [];
       const bestZ = allZ.find(z => z.peran === (dirHint >= 0 ? 'demand' : 'supply') && z.kekuatan >= 50) || allZ[0];
       const areaTxt = bestZ
@@ -9654,7 +9742,12 @@ async function handleCandles(body, lang, res, isBot, email) {
 
   const need = isBot ? ['m1', 'm5', 'm15'] : (NEED[style] || NEED.Scalping);
   await Promise.all(need.map(async tf => {
-    if (data[tf].length >= 120) return;
+    if (data[tf].length >= 120) {
+      const lastBar = data[tf][data[tf].length - 1];
+      const lastT = tsMs(lastBar && lastBar.t);
+      const maxAge = tf === 'm1' ? 120e3 : tf === 'm5' ? 6 * 60e3 : tf === 'm15' ? 16 * 60e3 : tf === 'm30' ? 32 * 60e3 : tf === 'h1' ? 65 * 60e3 : 4 * 3600e3;
+      if (lastT > 0 && (Date.now() - lastT) <= maxAge) return;
+    }
     try {
       const fb = await fetchFallbackCandles(symbol, tf, 200);
       if (fb && Array.isArray(fb.rows) && fb.rows.length) {
