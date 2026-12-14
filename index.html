@@ -2000,7 +2000,7 @@ async function adminDelNotice(id) {
   loadNotices();
 }
 setTimeout(loadNotices, 1500);
-setInterval(loadNotices, 60000);
+setInterval(() => { if (!document.hidden) loadNotices(); }, 180000);
 
 // ── Sinkron dengan server: pemantauan Intraday/Swing + sinyal bot server ──
 const MON_STYLES_SRV = ['Intraday', 'Swing'];
@@ -2127,7 +2127,7 @@ async function syncServer() {
   srvTabLabels();
 }
 setTimeout(syncServer, 2500);
-setInterval(syncServer, 30000);
+setInterval(() => { if (!document.hidden) syncServer(); }, 120000);
 
 // ── Web Push: notifikasi walaupun browser tertutup ──
 function urlB64ToUint8(b64) {
@@ -7107,7 +7107,7 @@ setInterval(window.hideVisionDrawings, 3500);
     b2.classList.toggle('hidden', !show);
   }
   syncSteadyUpgradeBtn();
-  setInterval(syncSteadyUpgradeBtn, 1000);
+  setInterval(() => { if (!document.hidden) syncSteadyUpgradeBtn(); }, 2500);
 })();
 </script>
 
@@ -7632,8 +7632,8 @@ mountAluSignalZLogo('#aluHeaderLogo', { showText: false, width: 42 });
   }
 
   setTimeout(() => { syncUaVisibility(); fetchUa(true); }, 900);
-  setInterval(() => { syncUaVisibility(); checkLiveHitsAndSync(); }, 2500);
-  setInterval(() => { fetchUa(false); }, 12000);
+  setInterval(() => { if (!document.hidden) { syncUaVisibility(); checkLiveHitsAndSync(); } }, 4000);
+  setInterval(() => { if (!document.hidden && !(window.__aluApiRateLimitedUntil > Date.now())) fetchUa(false); }, 45000);
 })();
 </script>
 
@@ -7725,7 +7725,7 @@ mountAluSignalZLogo('#aluHeaderLogo', { showText: false, width: 42 });
   }
 
   setTimeout(renderPairBadges, 200);
-  setInterval(renderPairBadges, 1200);
+  setInterval(() => { if (!document.hidden) renderPairBadges(); }, 3000);
 })();
 </script>
 
@@ -7734,9 +7734,10 @@ mountAluSignalZLogo('#aluHeaderLogo', { showText: false, width: 42 });
   if (window.__aluLivePollerInit) return;
   window.__aluLivePollerInit = true;
   let busy = false;
+  const histAttemptAt = {};
 
   async function pollStaleTickers() {
-    if (busy || typeof MARKETS === 'undefined' || typeof prices === 'undefined') return;
+    if (busy || document.hidden || (window.__aluApiRateLimitedUntil > Date.now()) || typeof MARKETS === 'undefined' || typeof prices === 'undefined') return;
     busy = true;
     try {
       const now = Date.now();
@@ -7773,9 +7774,10 @@ mountAluSignalZLogo('#aluHeaderLogo', { showText: false, width: 42 });
         } catch (_) {}
       }
       // 2. Untuk pair yang belum punya riwayat sparkline, ambil 25 candle 1m dari Biquote via POST /api/candles
-      const needHistKeys = allKeys.filter(k => typeof candles !== 'undefined' && (!candles[k] || !candles[k][1] || candles[k][1].length < 10)).slice(0, 6);
+      const needHistKeys = allKeys.filter(k => typeof candles !== 'undefined' && (!candles[k] || !candles[k][1] || candles[k][1].length < 10) && (!histAttemptAt[k] || now - histAttemptAt[k] > 90000)).slice(0, 2);
       if (needHistKeys.length) {
         await Promise.all(needHistKeys.map(async (k) => {
+          histAttemptAt[k] = Date.now();
           try {
             const r = await fetch('/api/candles', {
               method: 'POST',
@@ -7899,9 +7901,9 @@ mountAluSignalZLogo('#aluHeaderLogo', { showText: false, width: 42 });
 
   setTimeout(mountAndRenderUnified, 350);
   setTimeout(mountAndRenderUnified, 1200);
-  setInterval(mountAndRenderUnified, 3500);
-  setTimeout(pollStaleTickers, 1200);
-  setInterval(pollStaleTickers, 5000);
+  setInterval(() => { if (!document.hidden) mountAndRenderUnified(); }, 4500);
+  setTimeout(pollStaleTickers, 1500);
+  setInterval(pollStaleTickers, 15000);
 })();
 </script>
 
@@ -8681,9 +8683,9 @@ mountAluSignalZLogo('#aluHeaderLogo', { showText: false, width: 42 });
   updateProfileHeader();
   setTimeout(wireBottomNavClose, 700);
   setTimeout(() => fetchChat(false), 1000);
-  setInterval(wireBottomNavClose, 3000);
-  setInterval(() => { if (isOpen) fetchChat(false); }, 3000);
-  setInterval(() => { if (!isOpen) fetchChat(false); }, 5000);
+  setInterval(() => { if (!document.hidden) wireBottomNavClose(); }, 4000);
+  setInterval(() => { if (!document.hidden && isOpen && !(window.__aluApiRateLimitedUntil > Date.now())) fetchChat(false); }, 8000);
+  setInterval(() => { if (!document.hidden && !isOpen && !(window.__aluApiRateLimitedUntil > Date.now())) fetchChat(false); }, 45000);
 })();
 </script>
 
