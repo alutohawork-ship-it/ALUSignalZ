@@ -6658,6 +6658,9 @@ window.addEventListener('load', async () => {
 })();
 
 window.hideVisionDrawings = function () {
+  if (document.hidden) return;
+  const app = document.getElementById('mainApp');
+  if (!app || app.classList.contains('hidden')) return;
   const box = document.getElementById('szVisionCleanChartBox');
   if (box) box.classList.add('hidden');
   document.querySelectorAll('div, section').forEach(el => {
@@ -6669,7 +6672,7 @@ window.hideVisionDrawings = function () {
     }
   });
 };
-setInterval(window.hideVisionDrawings, 700);
+setInterval(window.hideVisionDrawings, 3500);
 </script>
 
 <script src="./botz-fix.js"></script>
@@ -7311,9 +7314,17 @@ mountAluSignalZLogo('#aluHeaderLogo', { showText: false, width: 42 });
     }
   }, true);
   setInterval(() => {
+    if (document.hidden) return;
+    const app = document.getElementById('mainApp');
+    if (!app || app.classList.contains('hidden')) return;
     hideBottomMarqueeTicker();
     ensureVisionZVisible();
     syncSzBottomVis();
+  }, 4000);
+  setInterval(() => {
+    if (document.hidden) return;
+    const app = document.getElementById('mainApp');
+    if (!app || app.classList.contains('hidden')) return;
     if (typeof prices !== 'undefined') {
       const btcPx = prices.BTCUSD && prices.BTCUSD.price ? Number(prices.BTCUSD.price) : 0;
       const xauPx = prices.XAUUSD && prices.XAUUSD.price ? Number(prices.XAUUSD.price) : 0;
@@ -7323,10 +7334,12 @@ mountAluSignalZLogo('#aluHeaderLogo', { showText: false, width: 42 });
       if (sigPx !== window.__aluFeedWatch.sig && (btcPx > 0 || xauPx > 0)) {
         window.__aluFeedWatch.sig = sigPx;
         window.__aluFeedWatch.at = nowMs;
-      } else if ((btcPx > 0 || xauPx > 0) && nowMs - window.__aluFeedWatch.at > 25000 && nowMs - window.__aluFeedWatch.lastRecon > 30000) {
+      } else {
         const wsEl = document.getElementById('wsStatus');
         const wsTxt = wsEl ? (wsEl.textContent || '') : '';
-        if (/LIVE|PUB/i.test(wsTxt) && typeof connect === 'function') {
+        const isClosed = /CLOSED|OFF/i.test(wsTxt);
+        const isStale = (btcPx > 0 || xauPx > 0) && (nowMs - window.__aluFeedWatch.at > 60000);
+        if ((isClosed || isStale) && (nowMs - window.__aluFeedWatch.lastRecon > 30000) && typeof connect === 'function') {
           window.__aluFeedWatch.lastRecon = nowMs;
           window.__aluFeedWatch.at = nowMs;
           try { connect(); } catch (_) {}
@@ -7341,9 +7354,17 @@ mountAluSignalZLogo('#aluHeaderLogo', { showText: false, width: 42 });
         }
       }
     }
-  }, 700);
+  }, 1500);
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState !== 'visible') return;
+    const wsEl = document.getElementById('wsStatus');
+    const wsTxt = wsEl ? (wsEl.textContent || '') : '';
+    if (/CLOSED|OFF/i.test(wsTxt) && typeof connect === 'function' && localStorage.getItem('alu_user_email')) {
+      try { connect(); } catch (_) {}
+    }
+  });
   if (document.body) {
-    window.__aluLangObs.observe(document.body, { childList: true, subtree: true, characterData: true });
+    window.__aluLangObs.observe(document.body, { childList: true, subtree: true });
   }
 })();
 </script>
