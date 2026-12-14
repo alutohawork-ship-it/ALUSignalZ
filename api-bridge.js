@@ -8,7 +8,28 @@
    - Badge WS: teks XBTFX diganti jadi status API. */
 (function () {
   window.SIG_PAIRS = ['XAUUSD', 'BTCUSD', 'USDJPY', 'GBPUSD', 'EURUSD', 'ETHUSD', 'GBPJPY', 'XAGUSD'];
-  var API_BASE = 'https://alusignalz.alutoha-work.workers.dev'; // ganti jika memakai domain sendiri (tanpa / di akhir)
+  // Daftar Worker: Utama + Cadangan (isi URL Worker cadangan dari akun Cloudflare ke-2 / host lain, tanpa / di akhir)
+  var API_BASES = [
+    'https://alusignalz.alutoha-work.workers.dev',
+    'https://alusignalz-cadangan.aliyudintoha1.workers.dev'
+  ];
+  try {
+    var savedBackup = localStorage.getItem('alu_api_backup_url');
+    if (savedBackup && /^https?:\/\//i.test(savedBackup.trim())) API_BASES.push(savedBackup.trim().replace(/\/+$/, ''));
+  } catch (e) {}
+  API_BASES = API_BASES.map(function (s) { return String(s || '').trim().replace(/\/+$/, ''); }).filter(function (s, i, a) { return s && a.indexOf(s) === i; });
+  var activeBaseIdx = 0;
+  var workerCooldownUntil = {};
+  var API_BASE = API_BASES[0];
+  window.setAluBackupWorker = function (url) {
+    var clean = String(url || '').trim().replace(/\/+$/, '');
+    try { if (clean) localStorage.setItem('alu_api_backup_url', clean); else localStorage.removeItem('alu_api_backup_url'); } catch (e) {}
+    if (clean && API_BASES.indexOf(clean) === -1) API_BASES.push(clean);
+    return API_BASES.slice();
+  };
+  window.__aluApiStatus = function () {
+    return { active: API_BASES[activeBaseIdx] || API_BASE, activeIndex: activeBaseIdx, bases: API_BASES.slice(), cooldowns: Object.assign({}, workerCooldownUntil) };
+  };
   var LASTSRC = {};
   var apiOk = null; // null = belum tahu, true = poll berhasil, false = gagal
   var LABEL_OF = {
@@ -51,7 +72,7 @@
     if (now < rateLimitUntil) return Promise.resolve({ passthrough: jsonResp({ ok: false, error: 'Rate limit cooldown' }, 429) });
     var want = Object.keys(liveSeen).filter(function (s) { return now - liveSeen[s] < 60000; }).slice(0, 12);
     var b = Object.assign({}, body, { symbols: want });
-    return _fetch.call(window, API_BASE + u, Object.assign({}, o, { body: JSON.stringify(b) })).then(function (r) {
+    return fetchWithFailover(u, Object.assign({}, o, { body: JSON.stringify(b) })).then(function (r) {
       if (r.status === 429) {
         rateLimitUntil = Date.now() + 30000;
         window.__aluApiRateLimitedUntil = rateLimitUntil;
@@ -71,7 +92,7 @@
   }
   function liveRequest(u, o, body, depth) {
     var syms = (Array.isArray(body.symbols) ? body.symbols : []).map(nsym).filter(Boolean);
-    if (!syms.length) return _fetch.call(window, API_BASE + u, o);
+    if (!syms.length) return fetchWithFailover(u, o);
     var t0 = Date.now();
     syms.forEach(function (s) { liveSeen[s] = t0; });
     var ttl = document.hidden ? LIVE_TTL_HIDDEN : LIVE_TTL;
@@ -94,8 +115,53 @@
     });
   }
 
-  // Pengalih fetch
+  // Failover otomatis antar-Worker (jika Worker utama kena 429/1027 atau 5xx/offline, pindah ke Worker cadangan)
   var _fetch = window.fetch;
+  function pickHealthyBaseIdx(startIdx) {
+    var now = Date.now(), n = API_BASES.length;
+    for (var step = 0; step < n; step++) {
+      var idx = (startIdx + step) % n;
+      var base = API_BASES[idx];
+      if (!workerCooldownUntil[base] || now >= workerCooldownUntil[base]) return idx;
+    }
+    return -1;
+  }
+  function fetchWithFailover(u, o, triedCount, startIdx) {
+    var n = API_BASES.length;
+    var attempt = triedCount || 0;
+    var idx = pickHealthyBaseIdx(startIdx != null ? startIdx : activeBaseIdx);
+    if (idx === -1) idx = activeBaseIdx;
+    activeBaseIdx = idx;
+    API_BASE = API_BASES[idx];
+    return _fetch.call(window, API_BASE + u, o).then(function (r) {
+      var failStatus = r && (r.status === 429 || r.status === 502 || r.status === 503 || r.status === 504);
+      if (failStatus && n > 1 && attempt + 1 < n) {
+        workerCooldownUntil[API_BASE] = Date.now() + 300000; // 5 menit cooldown untuk Worker yg limit/down
+        var nextIdx = pickHealthyBaseIdx((idx + 1) % n);
+        if (nextIdx !== -1 && nextIdx !== idx) {
+          activeBaseIdx = nextIdx;
+          API_BASE = API_BASES[nextIdx];
+          return fetchWithFailover(u, o, attempt + 1, nextIdx);
+        }
+      }
+      if (r && r.status === 429) {
+        rateLimitUntil = Date.now() + 30000;
+        window.__aluApiRateLimitedUntil = rateLimitUntil;
+      }
+      return r;
+    }, function (err) {
+      if (n > 1 && attempt + 1 < n) {
+        workerCooldownUntil[API_BASE] = Date.now() + 120000;
+        var nextIdx = pickHealthyBaseIdx((idx + 1) % n);
+        if (nextIdx !== -1 && nextIdx !== idx) {
+          activeBaseIdx = nextIdx;
+          API_BASE = API_BASES[nextIdx];
+          return fetchWithFailover(u, o, attempt + 1, nextIdx);
+        }
+      }
+      throw err;
+    });
+  }
   window.fetch = function (u, o) {
     var isApi = typeof u === 'string' && u.indexOf('/api/') === 0;
     if (isApi && u.indexOf('/api/stream-token') === 0) {
@@ -113,11 +179,10 @@
         if (bq.mode === undefined && bq.symbol && !bq.allowAnySymbol) { bq.allowAnySymbol = true; o = Object.assign({}, o, { body: JSON.stringify(bq) }); }
       } catch (e) {}
     }
-    var url = isApi ? API_BASE + u : u;
     if (isApi && window.__aluApiRateLimitedUntil && Date.now() < window.__aluApiRateLimitedUntil && u.indexOf('/api/generate') !== 0 && u.indexOf('/api/user-info') !== 0) {
       return Promise.resolve(jsonResp({ ok: false, error: 'Worker rate limit cooldown (1027)' }, 429));
     }
-    var p = _fetch.call(this, url, o);
+    var p = isApi ? fetchWithFailover(u, o) : _fetch.call(this, u, o);
     if (isApi) {
       p.then(function (r) {
         if (r && r.status === 429) window.__aluApiRateLimitedUntil = Date.now() + 30000;
@@ -195,7 +260,8 @@
   function setBadge() {
     if (typeof window.wsBadge !== 'function') return;
     if (apiOk === 'limit') return window.wsBadge('API LIMIT', 'red');
-    window.wsBadge(apiOk === null ? 'API MENCARI...' : apiOk === true ? 'API LIVE' : 'API OFF', apiOk === true ? 'green' : apiOk === false ? 'red' : 'yellow');
+    var okLabel = activeBaseIdx > 0 ? 'API CADANGAN' : 'API LIVE';
+    window.wsBadge(apiOk === null ? 'API MENCARI...' : apiOk === true ? okLabel : 'API OFF', apiOk === true ? 'green' : apiOk === false ? 'red' : 'yellow');
   }
 
   // Gambar ulang ringan: 500 ms, dan berhenti saat jari menyentuh SMC atau halaman tidak terlihat
