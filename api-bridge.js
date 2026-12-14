@@ -7,7 +7,7 @@
    - Harga live: poll /api/candles mode live, masuk ke onQuote() halaman.
    - Badge WS: teks XBTFX diganti jadi status API. */
 (function () {
-  window.SIG_PAIRS = ['XAUUSD', 'BTCUSD', 'ETHUSD', 'XAGUSD', 'EURUSD', 'GBPUSD', 'GBPJPY', 'USDJPY', 'USTEC', 'USTEC_X100', 'US30', 'US500', 'DE30', 'JP225'];
+  window.SIG_PAIRS = ['XAUUSD', 'BTCUSD', 'USDJPY', 'GBPUSD', 'EURUSD', 'ETHUSD', 'GBPJPY', 'XAGUSD'];
   var API_BASE = 'https://alusignalz.alutoha-work.workers.dev'; // ganti jika memakai domain sendiri (tanpa / di akhir)
   var LASTSRC = {};
   var apiOk = null; // null = belum tahu, true = poll berhasil, false = gagal
@@ -25,8 +25,9 @@
   function saveLocalDrawings(em, by) { try { var all = JSON.parse(localStorage.getItem(DKEY) || '{}'); all[em] = by || {}; localStorage.setItem(DKEY, JSON.stringify(all)); } catch (e) {} }
 
   // ── Penggabung request harga live: banyak poller -> satu request ──
-  var LIVE_TTL = 2500;          // umur cache saat tab terlihat
-  var LIVE_TTL_HIDDEN = 30000;  // umur cache saat tab tersembunyi
+  var LIVE_TTL = 5000;          // umur cache saat tab terlihat
+  var LIVE_TTL_HIDDEN = 60000;  // umur cache saat tab tersembunyi
+  var rateLimitUntil = 0;
   var liveCache = {};           // SYM -> { q, at, stale }
   var liveTried = {};           // SYM -> waktu terakhir diminta ke server (juga untuk simbol yang tidak dijawab)
   var liveSeen = {};            // SYM -> waktu terakhir diminta oleh poller mana pun
@@ -47,15 +48,22 @@
   }
   function realLive(u, o, body) {
     var now = Date.now();
-    var want = Object.keys(liveSeen).filter(function (s) { return now - liveSeen[s] < 60000; }).slice(0, 32);
+    if (now < rateLimitUntil) return Promise.resolve({ passthrough: jsonResp({ ok: false, error: 'Rate limit cooldown' }, 429) });
+    var want = Object.keys(liveSeen).filter(function (s) { return now - liveSeen[s] < 60000; }).slice(0, 12);
     var b = Object.assign({}, body, { symbols: want });
-    want.forEach(function (s) { liveTried[s] = now; });
     return _fetch.call(window, API_BASE + u, Object.assign({}, o, { body: JSON.stringify(b) })).then(function (r) {
+      if (r.status === 429) {
+        rateLimitUntil = Date.now() + 30000;
+        window.__aluApiRateLimitedUntil = rateLimitUntil;
+        return { passthrough: r };
+      }
       return r.clone().json().then(function (j) {
         if (!r.ok || !j || !j.ok || !Array.isArray(j.quotes)) return { passthrough: r };
+        var tOk = Date.now();
+        want.forEach(function (s) { liveTried[s] = tOk; });
         j.quotes.forEach(function (q) {
           var k = nsym(q && q.symbol);
-          if (k) liveCache[k] = { q: q, at: Date.now(), stale: !!j.stale };
+          if (k) liveCache[k] = { q: q, at: tOk, stale: !!j.stale };
         });
         return {};
       }, function () { return { passthrough: r }; });
@@ -106,7 +114,15 @@
       } catch (e) {}
     }
     var url = isApi ? API_BASE + u : u;
+    if (isApi && window.__aluApiRateLimitedUntil && Date.now() < window.__aluApiRateLimitedUntil && u.indexOf('/api/generate') !== 0 && u.indexOf('/api/user-info') !== 0) {
+      return Promise.resolve(jsonResp({ ok: false, error: 'Worker rate limit cooldown (1027)' }, 429));
+    }
     var p = _fetch.call(this, url, o);
+    if (isApi) {
+      p.then(function (r) {
+        if (r && r.status === 429) window.__aluApiRateLimitedUntil = Date.now() + 30000;
+      }).catch(function () {});
+    }
     if (isApi && u.indexOf('/api/candles') === 0 && o && typeof o.body === 'string') {
       try {
         var b = JSON.parse(o.body);
@@ -163,19 +179,23 @@
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ mode: 'live', email: email, value: email, symbols: liveSyms() })
     })
-      .then(function (r) { return r.json(); })
+      .then(function (r) {
+        if (r.status === 429) { apiOk = 'limit'; setBadge(); throw new Error('limit'); }
+        return r.json();
+      })
       .then(function (j) {
-        if (!j || !j.ok || !Array.isArray(j.quotes)) throw new Error('bad');
+        if (!j || !j.ok || !Array.isArray(j.quotes) || j.quotes.length === 0) throw new Error('bad');
         j.quotes.forEach(function (q) {
           window.onQuote({ channel: 'quote', symbol: q.symbol, bid: q.bid, ask: q.ask, price: q.price });
         });
         apiOk = true; setBadge();
       })
-      .catch(function () { apiOk = false; setBadge(); });
+      .catch(function () { if (apiOk !== 'limit') apiOk = false; setBadge(); });
   }
   function setBadge() {
     if (typeof window.wsBadge !== 'function') return;
-    window.wsBadge(apiOk === null ? 'API MENCARI...' : apiOk ? 'API LIVE' : 'API OFF', apiOk ? 'green' : apiOk === false ? 'red' : 'yellow');
+    if (apiOk === 'limit') return window.wsBadge('API LIMIT', 'red');
+    window.wsBadge(apiOk === null ? 'API MENCARI...' : apiOk === true ? 'API LIVE' : 'API OFF', apiOk === true ? 'green' : apiOk === false ? 'red' : 'yellow');
   }
 
   // Gambar ulang ringan: 500 ms, dan berhenti saat jari menyentuh SMC atau halaman tidak terlihat
@@ -191,7 +211,7 @@
     if (typeof window.market === 'string' && window.market === 'VISION') return;
     if (typeof window.drawChart === 'function') window.drawChart();
     if (typeof window.drawSMC === 'function') window.drawSMC();
-  }, 500);
+  }, 1000);
 
   window.addEventListener('load', function () {
     // Badge: teks XBTFX dari halaman diganti status API
@@ -204,7 +224,7 @@
     }
     setBadge();
     poll();
-    setInterval(poll, 3000);
+    setInterval(poll, 6000);
 
     // Label sumber candle
     if (typeof window.srcOf === 'function') {
@@ -249,8 +269,7 @@
   }
   function ensureMarket(k) {
     if (typeof MARKETS === 'undefined' || MARKETS[k]) return;
-    var isIdx = /^(USTEC|US30|US500|DE30|JP225)/.test(k);
-    MARKETS[k] = { aliases: [k], min: 0, max: 1e12, pip: isIdx ? 1 : (k.indexOf('JPY') > -1 ? 0.001 : (k === 'XAGUSD' ? 0.01 : 0.0001)), tv: '', h24: !isIdx };
+    MARKETS[k] = { aliases: [k], min: 0, max: 1e12, pip: k.indexOf('JPY') > -1 ? 0.001 : (k === 'XAGUSD' ? 0.01 : 0.0001), tv: '', h24: true };
     if (typeof ALIAS_MAP !== 'undefined') ALIAS_MAP.set(k.replace(/[^A-Z0-9]/g, ''), k);
   }
   setInterval(function () {
@@ -272,8 +291,7 @@
   var pairs = window.SIG_PAIRS || [];
   pairs.forEach(function (k) {
     if (typeof MARKETS === 'undefined' || MARKETS[k]) return;
-    var isIdx = /^(USTEC|US30|US500|DE30|JP225)/.test(k);
-    MARKETS[k] = { aliases: [k], min: 0, max: 1e12, pip: isIdx ? 1 : (k.indexOf('JPY') > -1 ? 0.001 : (k === 'ETHUSD' ? 0.1 : (k === 'XAGUSD' ? 0.01 : 0.0001))), tv: '', h24: !isIdx };
+    MARKETS[k] = { aliases: [k], min: 0, max: 1e12, pip: k.indexOf('JPY') > -1 ? 0.001 : (k === 'ETHUSD' ? 0.1 : (k === 'XAGUSD' ? 0.01 : 0.0001)), tv: '', h24: true };
     if (typeof ALIAS_MAP !== 'undefined') ALIAS_MAP.set(k.replace(/[^A-Z0-9]/g, ''), k);
     if (typeof KEYS !== 'undefined' && KEYS.indexOf(k) < 0) KEYS.push(k);
   });
