@@ -7615,41 +7615,10 @@ function guardManualAI_v255(raw, ctx, style, smcMap, marketMapPayload = null, ex
     ? ` Invalidasi ${invLabel} @ ${f(invPoint)} + buffer 15% (${f(appliedBufPx)} / ${appliedBufPip} pip) → SL ${sl}.`
     : '';
 
-  // TP1 wajib 1:1; Intraday TP2 & TP3 psikologis sesuai struktur; Swing sesuai Range H1; Scalping RR 1:1 / 1:1.5 / 1:2
+  // TP seragam untuk semua gaya sesuai Playbook Final & market_map.js: TP1 = 1:1 | TP2 = 1:1.5 | TP3 = 1:2
   const tp1 = f(entry + dir * dist * 1.0);
-  let tp2, tp3;
-  if (style === 'Intraday') {
-    const intraTps = pickIntradayPsychTargets(entry, sl, dir, ctx, smcMap, marketMapPayload, extraLevels);
-    const minGap = Math.max(dist * 0.25, atrVal * 0.35, ctx.pip * 8);
-    const maxTpD = Math.max(dist * 4.5, atrVal * 5.5);
-    const rTp2 = Number(raw.tp2);
-    const rTp3 = Number(raw.tp3);
-    const validRawTp2 = Number.isFinite(rTp2) && dir * (rTp2 - tp1) >= minGap * 0.75 && dir * (rTp2 - entry) <= maxTpD;
-    tp2 = validRawTp2 ? f(rTp2) : intraTps.tp2;
-    const validRawTp3 = Number.isFinite(rTp3) && dir * (rTp3 - tp2) >= minGap * 0.75 && dir * (rTp3 - entry) <= maxTpD * 1.25;
-    tp3 = validRawTp3 ? f(rTp3) : (dir * (intraTps.tp3 - tp2) >= minGap * 0.6 ? intraTps.tp3 : f(tp2 + dir * Math.max(minGap, dist * 0.6)));
-  } else if (style === 'Swing') {
-    const rTp2 = Number(raw.tp2);
-    const rTp3 = Number(raw.tp3);
-    const h1Edge = (ctx.h1Range && Number.isFinite(dir === 1 ? ctx.h1Range.hi : ctx.h1Range.lo))
-      ? (dir === 1 ? ctx.h1Range.hi : ctx.h1Range.lo)
-      : NaN;
-    const refSpan = h1Span > 0 ? h1Span : dist * 2.5;
-    const maxSwTp = Math.max(dist * 4.5, refSpan * 1.3);
-    const validSwTp2 = Number.isFinite(rTp2) && dir * (rTp2 - tp1) >= dist * 0.3 && dir * (rTp2 - entry) <= maxSwTp * 0.85;
-    tp2 = validSwTp2 ? f(rTp2) : f(entry + dir * Math.max(dist * 1.5, Math.min(dist * 2.4, refSpan * 0.55)));
-    const validSwTp3 = Number.isFinite(rTp3) && dir * (rTp3 - tp2) >= dist * 0.35 && dir * (rTp3 - entry) <= maxSwTp;
-    if (validSwTp3) {
-      tp3 = f(rTp3);
-    } else if (Number.isFinite(h1Edge) && dir * (h1Edge - tp2) >= dist * 0.35 && dir * (h1Edge - entry) <= maxSwTp) {
-      tp3 = f(h1Edge);
-    } else {
-      tp3 = f(entry + dir * Math.max(dist * 2.0, Math.min(maxSwTp, refSpan * 0.9)));
-    }
-  } else {
-    tp2 = f(entry + dir * dist * 1.5);
-    tp3 = f(entry + dir * dist * 2.0);
-  }
+  const tp2 = f(entry + dir * dist * 1.5);
+  const tp3 = f(entry + dir * dist * 2.0);
 
   // Pertahankan keputusan MARKET/LIMIT dari AI agar sinkron dengan reason & thinking_steps
   const finalDir = dir;
@@ -7674,34 +7643,64 @@ function guardManualAI_v255(raw, ctx, style, smcMap, marketMapPayload = null, ex
 }
 
 
-// ── MARKET_MAP ENGINE (D1 -> M1 Structure, Zone Strength, Reaction Prediction) ──
-const MM_CFG = {
+// ── MARKET_MAP ENGINE (D1 -> M1 Structure, Zone Strength, Tier & Candidate Plans) ──
+const { analyzeAll: mmAnalyzeAll, toAIPayload: mmToAIPayload, validateSignal: mmValidateSignal } = (() => {
+
+/**
+ * market_map.js — Preprocessing market structure untuk AI signal (D1 > M1)
+ *
+ * Kode menghitung fitur (swing, BOS/CHoCH, OB, FVG, breaker/IFVG, likuiditas,
+ * sweep, dealing range, strong/weak), memberi skor kekuatan zona, dan
+ * memperkirakan zona akan PANTUL atau DITEMBUS. AI hanya menafsirkan hasilnya.
+ *
+ * Format candle (urut lama -> baru):  { time, open, high, low, close }
+ * Candle TERAKHIR dianggap masih berjalan (forming) dan tidak dipakai untuk
+ * struktur (cfg.dropForming = true). Harga sekarang = close candle terakhir.
+ *
+ * Pemakaian:
+ *   const mm = require('./market_map');
+ *   const res = mm.analyzeAll({ D1, H4, H1, M15, M5, M1 }, { mode: 'intraday' });
+ *   const payload = mm.toAIPayload(res, { digits: 2 });   // kirim ke AI
+ *   const cek = mm.validateSignal(sinyalDariAI, payload); // validasi sebelum kirim
+ *
+ * CATATAN: bobot skor & probabilitas adalah heuristik awal, BELUM dikalibrasi.
+ * Backtest di data historis lalu setel WEIGHTS / angka di predictReaction().
+ */
+
+const CFG = {
   atrPeriod: 14,
   swingLeft: 3,
   swingRight: 3,
-  eqTolAtr: 0.1,
-  fvgMinAtr: 0.1,
-  dispBodyAtr: 1.2,
+  eqTolAtr: 0.1,      // toleransi equal high/low (x ATR)
+  fvgMinAtr: 0.1,     // ukuran minimum FVG (x ATR)
+  dispBodyAtr: 1.2,   // body >= ini x ATR dianggap displacement
   maxZonesPerTf: 12,
   lookback: 300,
   dropForming: true,
-  rangeFlips: 3,
+  rangeFlips: 3,      // >=3 pergantian arah dari 4 event terakhir = range
   digits: 2,
 };
-const MM_TF_ORDER = ['W1', 'D1', 'H4', 'H1', 'M30', 'M15', 'M5', 'M3', 'M1'];
-const MM_TF_WEIGHT = { W1: 3, D1: 3, H4: 2.5, H1: 2, M30: 1.5, M15: 1.5, M5: 1, M3: 0.8, M1: 0.5 };
-const MM_MODES = {
-  scalping: { bias: ['H1', 'M15'], area: ['M15', 'M5'], confirm: 'M5',  entry: 'M1' },
-  intraday: { bias: ['H4', 'H1'],  area: ['H1', 'M15'], confirm: 'M5',  entry: 'M5' },
-  swing:    { bias: ['D1', 'H4'],  area: ['H4', 'H1'],  confirm: 'M15', entry: 'M15' },
-};
-const MM_CAUSE_SCORE = { CHoCH: 20, BOS: 14, BREAKER: 16, IFVG: 10, FVG: 6 };
-const mmClamp = (v, a, b) => Math.max(a, Math.min(b, v));
-const mmSigmoid = (x) => 1 / (1 + Math.exp(-x));
 
-function mmAtrSeries(c, period) {
+const TF_ORDER = ['W1', 'D1', 'H4', 'H1', 'M30', 'M15', 'M5', 'M3', 'M1'];
+const TF_WEIGHT = { W1: 3, D1: 3, H4: 2.5, H1: 2, M30: 1.5, M15: 1.5, M5: 1, M3: 0.8, M1: 0.5 };
+
+const MODES = {
+  scalping: { bias: ['H1', 'M15'], area: ['M15', 'M5'], confirm: 'M5',  entry: 'M5' },
+  intraday: { bias: ['H4', 'H1'],  area: ['H1', 'M15'], confirm: 'M15', entry: 'M15' },
+  swing:    { bias: ['D1', 'H4'],  area: ['H4', 'H1'],  confirm: 'H1',  entry: 'H1' },
+};
+
+// Skor maksimum tiap komponen kekuatan zona (total 100)
+const CAUSE_SCORE = { CHoCH: 20, BOS: 14, BREAKER: 16, IFVG: 10, FVG: 6 };
+
+// ----------------------------------------------------------------- helpers
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const sigmoid = (x) => 1 / (1 + Math.exp(-x));
+
+function atrSeries(c, period) {
   const out = new Array(c.length).fill(null);
-  let prev = null, sum = 0;
+  let prev = null;
+  let sum = 0;
   for (let i = 0; i < c.length; i++) {
     const tr = i === 0
       ? c[i].high - c[i].low
@@ -7717,10 +7716,11 @@ function mmAtrSeries(c, period) {
   return out;
 }
 
-function mmRawSwings(c, left, right) {
+function rawSwings(c, left, right) {
   const s = [];
   for (let i = left; i < c.length - right; i++) {
-    let ph = true, pl = true;
+    let ph = true;
+    let pl = true;
     for (let k = 1; k <= left; k++) {
       if (c[i - k].high >= c[i].high) ph = false;
       if (c[i - k].low <= c[i].low) pl = false;
@@ -7735,7 +7735,8 @@ function mmRawSwings(c, left, right) {
   return s;
 }
 
-function mmAlternate(sw) {
+// swing harus selang-seling high/low; yang berurutan sejenis digabung (ambil paling ekstrem)
+function alternate(sw) {
   const out = [];
   for (const s of sw) {
     const last = out[out.length - 1];
@@ -7750,10 +7751,14 @@ function mmAlternate(sw) {
   return out;
 }
 
-function mmBuildStructure(c, swings) {
+// ------------------------------------------------- struktur: BOS / CHoCH
+function buildStructure(c, swings) {
   const events = [];
   const bySwing = swings.slice().sort((a, b) => a.confirm - b.confirm);
-  let trend = null, aHigh = null, aLow = null, si = 0;
+  let trend = null;
+  let aHigh = null;
+  let aLow = null;
+  let si = 0;
   for (let i = 0; i < c.length; i++) {
     while (si < bySwing.length && bySwing[si].confirm <= i) {
       const s = bySwing[si++];
@@ -7762,27 +7767,31 @@ function mmBuildStructure(c, swings) {
     }
     const cl = c[i].close;
     if (aHigh && cl > aHigh.price) {
-      let o = aHigh.idx, lo = Infinity;
+      let o = aHigh.idx;
+      let lo = Infinity;
       for (let k = aHigh.idx; k <= i; k++) if (c[k].low < lo) { lo = c[k].low; o = k; }
       events.push({
         type: trend === 'bear' ? 'CHoCH' : 'BOS', dir: 'bull', idx: i, time: c[i].time,
         level: aHigh.price, swingIdx: aHigh.idx, originIdx: o, originPrice: lo,
       });
-      trend = 'bull'; aHigh = null;
+      trend = 'bull';
+      aHigh = null;
     } else if (aLow && cl < aLow.price) {
-      let o = aLow.idx, hi = -Infinity;
+      let o = aLow.idx;
+      let hi = -Infinity;
       for (let k = aLow.idx; k <= i; k++) if (c[k].high > hi) { hi = c[k].high; o = k; }
       events.push({
         type: trend === 'bull' ? 'CHoCH' : 'BOS', dir: 'bear', idx: i, time: c[i].time,
         level: aLow.price, swingIdx: aLow.idx, originIdx: o, originPrice: hi,
       });
-      trend = 'bear'; aLow = null;
+      trend = 'bear';
+      aLow = null;
     }
   }
   return { events, trend };
 }
 
-function mmTrendState(st, cfg) {
+function trendState(st, cfg) {
   const ev = st.events.slice(-4);
   let flips = 0;
   for (let i = 1; i < ev.length; i++) if (ev[i].dir !== ev[i - 1].dir) flips++;
@@ -7790,7 +7799,8 @@ function mmTrendState(st, cfg) {
   return st.trend || 'range';
 }
 
-function mmFindEQ(rawSw, atr, tolAtr, c) {
+// ------------------------------------------------------------ likuiditas
+function findEQ(rawSw, atr, tolAtr, c) {
   const tol = atr * tolAtr;
   const res = [];
   for (const type of ['high', 'low']) {
@@ -7817,7 +7827,8 @@ function mmFindEQ(rawSw, atr, tolAtr, c) {
   return res;
 }
 
-function mmFindSweeps(c, rawSw, eqs) {
+// sweep = wick menembus level tapi close kembali di sisi semula
+function findSweeps(c, rawSw, eqs) {
   const levels = rawSw.map((s) => ({ level: s.price, side: s.type, from: s.confirm }));
   eqs.forEach((e) => levels.push({ level: e.level, side: e.type === 'EQH' ? 'high' : 'low', from: e.lastIdx }));
   const map = new Map();
@@ -7846,12 +7857,16 @@ function mmFindSweeps(c, rawSw, eqs) {
   return [...map.values()].sort((a, b) => a.idx - b.idx);
 }
 
-function mmFindFVG(c, atrAt, cfg, events) {
+// ------------------------------------------------------------ FVG & OB
+function findFVG(c, atrAt, cfg, events) {
   const out = [];
   for (let i = 2; i < c.length; i++) {
-    const a = c[i - 2], z = c[i];
+    const a = c[i - 2];
+    const z = c[i];
     const minGap = atrAt(i) * cfg.fvgMinAtr;
-    let dir = null, bottom, top;
+    let dir = null;
+    let bottom;
+    let top;
     if (z.low > a.high && z.low - a.high >= minGap) { dir = 'bull'; bottom = a.high; top = z.low; }
     else if (z.high < a.low && a.low - z.high >= minGap) { dir = 'bear'; bottom = z.high; top = a.low; }
     if (!dir) continue;
@@ -7859,15 +7874,16 @@ function mmFindFVG(c, atrAt, cfg, events) {
     const ev = events.find((e) => e.dir === dir && e.idx >= i - 1 && e.idx <= i + 2);
     out.push({
       kind: 'FVG', dir, top, bottom, core: [bottom, top], mid: (top + bottom) / 2,
-      idx: i, time: c[i].time, legAtr: span / (atrAt(i) || 1e-9), hasFvg: true,
+      idx: i, time: c[i].time, legAtr: span / atrAt(i), hasFvg: true,
       cause: ev ? ev.type : 'FVG', startEval: i + 1,
     });
   }
   return out;
 }
 
-function mmFindOB(c, events, fvgs, atrAt) {
-  const out = [], seen = new Set();
+function findOB(c, events, fvgs, atrAt) {
+  const out = [];
+  const seen = new Set();
   for (const ev of events) {
     const o = ev.originIdx;
     let ob = null;
@@ -7880,7 +7896,8 @@ function mmFindOB(c, events, fvgs, atrAt) {
     if (seen.has(key)) continue;
     seen.add(key);
     const k = c[ob];
-    const bTop = Math.max(k.open, k.close), bBot = Math.min(k.open, k.close);
+    const bTop = Math.max(k.open, k.close);
+    const bBot = Math.min(k.open, k.close);
     const end = Math.min(c.length - 1, ev.idx + 5);
     let leg = 0;
     if (ev.dir === 'bull') {
@@ -7895,15 +7912,20 @@ function mmFindOB(c, events, fvgs, atrAt) {
     const hasFvg = fvgs.some((f) => f.dir === ev.dir && f.idx > ob && f.idx <= ev.idx + 2);
     out.push({
       kind: 'OB', dir: ev.dir, top: k.high, bottom: k.low, core: [bBot, bTop], mid: (bTop + bBot) / 2,
-      idx: ob, time: k.time, legAtr: leg / (atrAt(ev.idx) || 1e-9), hasFvg, cause: ev.type, startEval: ev.idx + 1,
+      idx: ob, time: k.time, legAtr: leg / atrAt(ev.idx), hasFvg, cause: ev.type, startEval: ev.idx + 1,
     });
   }
   return out;
 }
 
-function mmEvalZone(c, z, start) {
-  let touches = 0, inside = false, extreme = z.dir === 'bull' ? Infinity : -Infinity;
-  let mitigated = false, broken = false, breakIdx = -1;
+// riwayat zona setelah terbentuk: sentuhan, mitigasi, tembus
+function evalZone(c, z, start) {
+  let touches = 0;
+  let inside = false;
+  let extreme = z.dir === 'bull' ? Infinity : -Infinity;
+  let mitigated = false;
+  let broken = false;
+  let breakIdx = -1;
   for (let j = start; j < c.length; j++) {
     const k = c[j];
     const enter = k.low <= z.top && k.high >= z.bottom;
@@ -7924,12 +7946,13 @@ function mmEvalZone(c, z, start) {
   if (Number.isFinite(extreme)) {
     fill = z.dir === 'bull' ? (z.top - extreme) / h : (extreme - z.bottom) / h;
   }
-  return { touches, fill: mmClamp(fill, 0, 1), mitigated, broken, breakIdx };
+  return { touches, fill: clamp(fill, 0, 1), mitigated, broken, breakIdx };
 }
 
-function mmLifecycle(c, base) {
+// zona yang ditembus close penuh berubah fungsi: OB -> BREAKER, FVG -> IFVG
+function lifecycle(c, base) {
   let z = { ...base };
-  const e = mmEvalZone(c, z, z.startEval);
+  const e = evalZone(c, z, z.startEval);
   z.touches = e.touches; z.fill = e.fill; z.mitigated = e.mitigated;
   if (e.broken) {
     z = {
@@ -7937,7 +7960,7 @@ function mmLifecycle(c, base) {
       dir: z.dir === 'bull' ? 'bear' : 'bull', brokenIdx: e.breakIdx,
       cause: z.kind === 'OB' ? 'BREAKER' : 'IFVG',
     };
-    const e2 = mmEvalZone(c, z, e.breakIdx + 1);
+    const e2 = evalZone(c, z, e.breakIdx + 1);
     if (e2.broken) return null;
     z.touches = e2.touches; z.fill = e2.fill; z.mitigated = e2.mitigated;
   }
@@ -7945,12 +7968,13 @@ function mmLifecycle(c, base) {
   return z;
 }
 
-function mmFindGaps(c, atrAt) {
+// ------------------------------------------------------ gap pembukaan
+function findGaps(c, atrAt) {
   const out = [];
   const start = Math.max(1, c.length - 100);
   for (let i = start; i < c.length; i++) {
     const gap = c[i].open - c[i - 1].close;
-    if (Math.abs(gap) < 0.3 * (atrAt(i) || 1e-9)) continue;
+    if (Math.abs(gap) < 0.3 * atrAt(i)) continue;
     const lvl = c[i - 1].close;
     let filled = false;
     for (let j = i; j < c.length; j++) {
@@ -7961,8 +7985,9 @@ function mmFindGaps(c, atrAt) {
   return out.slice(-3);
 }
 
-function mmAnalyzeStructure(candlesIn, userCfg = {}) {
-  const cfg = { ...MM_CFG, ...userCfg };
+// ----------------------------------------------------- analisa satu TF
+function analyzeStructure(candlesIn, userCfg = {}) {
+  const cfg = { ...CFG, ...userCfg };
   if (!Array.isArray(candlesIn) || candlesIn.length < 40) {
     return { ok: false, tf: cfg.tf, reason: 'butuh minimal 40 candle' };
   }
@@ -7971,18 +7996,19 @@ function mmAnalyzeStructure(candlesIn, userCfg = {}) {
   const c = cfg.dropForming ? all.slice(0, -1) : all;
   const n = c.length;
 
-  const atrArr = mmAtrSeries(c, cfg.atrPeriod);
+  const atrArr = atrSeries(c, cfg.atrPeriod);
   const firstAtr = atrArr.find((v) => v != null) ?? (c.reduce((s, k) => s + (k.high - k.low), 0) / n);
-  const atrAt = (i) => ((atrArr[i] ?? firstAtr) || 1e-9);
-  const atrV = atrAt(n - 1);
+  const atrAt = (i) => (atrArr[i] ?? firstAtr);
+  const atr = atrAt(n - 1);
 
-  const raw = mmRawSwings(c, cfg.swingLeft, cfg.swingRight);
-  const alt = mmAlternate(raw);
-  const st = mmBuildStructure(c, alt);
-  const stMinor = mmBuildStructure(c, mmAlternate(mmRawSwings(c, 1, 1)));
-  const trend = mmTrendState(st, cfg);
-  const internalTrend = mmTrendState(stMinor, cfg);
+  const raw = rawSwings(c, cfg.swingLeft, cfg.swingRight);
+  const alt = alternate(raw);
+  const st = buildStructure(c, alt);
+  const stMinor = buildStructure(c, alternate(rawSwings(c, 1, 1)));
+  const trend = trendState(st, cfg);
+  const internalTrend = trendState(stMinor, cfg);
 
+  // dealing range
   const lastHigh = [...alt].reverse().find((s) => s.type === 'high');
   const lastLow = [...alt].reverse().find((s) => s.type === 'low');
   let range = null;
@@ -7992,8 +8018,15 @@ function mmAnalyzeStructure(candlesIn, userCfg = {}) {
       high: lastHigh.price, low: lastLow.price, eq: (lastHigh.price + lastLow.price) / 2, pos,
       zone: Math.abs(pos - 0.5) < 0.05 ? 'equilibrium' : (pos < 0.5 ? 'discount' : 'premium'),
     };
+    const rh = range.high - range.low;
+    // OTE (retracement 0.618-0.786): buy di bawah dari high, sell di atas dari low
+    range.ote = {
+      buy: [range.high - 0.786 * rh, range.high - 0.618 * rh],
+      sell: [range.low + 0.618 * rh, range.low + 0.786 * rh],
+    };
   }
 
+  // strong / weak high-low
   let strongWeak = null;
   const lastBull = [...st.events].reverse().find((e) => e.dir === 'bull');
   const lastBear = [...st.events].reverse().find((e) => e.dir === 'bear');
@@ -8013,13 +8046,14 @@ function mmAnalyzeStructure(candlesIn, userCfg = {}) {
     };
   }
 
-  const eq = mmFindEQ(raw, atrV, cfg.eqTolAtr, c);
-  const sweeps = mmFindSweeps(c, raw, eq);
-  const gaps = mmFindGaps(c, atrAt);
+  const eq = findEQ(raw, atr, cfg.eqTolAtr, c);
+  const sweeps = findSweeps(c, raw, eq);
+  const gaps = findGaps(c, atrAt);
 
-  const fvgs = mmFindFVG(c, atrAt, cfg, st.events);
-  const obs = mmFindOB(c, st.events, fvgs, atrAt);
-  let zones = [...obs, ...fvgs].map((z) => mmLifecycle(c, z)).filter(Boolean);
+  // zona
+  const fvgs = findFVG(c, atrAt, cfg, st.events);
+  const obs = findOB(c, st.events, fvgs, atrAt);
+  let zones = [...obs, ...fvgs].map((z) => lifecycle(c, z)).filter(Boolean);
   zones = zones.filter((z) => !(z.kind === 'FVG' && z.fill >= 1 && z.touches >= 2));
   zones.forEach((z) => {
     z.tf = cfg.tf;
@@ -8029,13 +8063,13 @@ function mmAnalyzeStructure(candlesIn, userCfg = {}) {
     if (price >= z.bottom && price <= z.top) z.rel = 'inside';
     else if (z.dir === 'bull') z.rel = price > z.top ? 'support_di_bawah' : 'ditembus_berjalan';
     else z.rel = price < z.bottom ? 'resistance_di_atas' : 'ditembus_berjalan';
-    z.distAtr = z.rel === 'inside' ? 0 : Math.abs(price > z.top ? price - z.top : z.bottom - price) / atrV;
+    z.distAtr = z.rel === 'inside' ? 0 : Math.abs(price > z.top ? price - z.top : z.bottom - price) / atr;
   });
   zones.sort((a, b) => a.distAtr - b.distAtr);
   zones = zones.slice(0, cfg.maxZonesPerTf);
 
   const a = {
-    ok: true, tf: cfg.tf, price, atr: atrV, candles: n, trend, internalTrend,
+    ok: true, tf: cfg.tf, price, atr, candles: n, trend, internalTrend,
     events: st.events.slice(-6).map((e) => ({ type: e.type, dir: e.dir, level: e.level, idx: e.idx, time: e.time })),
     range, strongWeak, eq, sweeps: sweeps.slice(-6), gaps,
     ref: { prevHigh: c[n - 1].high, prevLow: c[n - 1].low },
@@ -8048,44 +8082,56 @@ function mmAnalyzeStructure(candlesIn, userCfg = {}) {
   return a;
 }
 
-const mmOverlaps = (a, b) => a.bottom <= b.top && b.bottom <= a.top;
+// ------------------------------------------------ kekuatan zona (strong/weak)
+function overlaps(a, b) { return a.bottom <= b.top && b.bottom <= a.top; }
 
-function mmScoreStrength(a, bias) {
+function scoreStrength(a, bias) {
   for (const z of a.zones) {
     const f = {};
-    f.displacement = mmClamp(z.legAtr / 4, 0, 1) * 20 + (z.hasFvg ? 5 : 0);
-    f.struktur = MM_CAUSE_SCORE[z.cause] ?? 6;
+    f.displacement = clamp(z.legAtr / 4, 0, 1) * 20 + (z.hasFvg ? 5 : 0);
+    f.struktur = CAUSE_SCORE[z.cause] ?? 6;
     let fresh = z.touches === 0 ? 20 : z.touches === 1 ? 12 : z.touches === 2 ? 5 : 0;
     if (z.mitigated) fresh *= 0.4;
     f.kesegaran = fresh;
     if (a.range) {
       const zp = (z.mid - a.range.low) / (a.range.high - a.range.low);
-      f.lokasi = z.dir === 'bull' ? mmClamp((0.5 - zp) / 0.5, 0, 1) * 15 : mmClamp((zp - 0.5) / 0.5, 0, 1) * 15;
+      f.lokasi = z.dir === 'bull' ? clamp((0.5 - zp) / 0.5, 0, 1) * 15 : clamp((zp - 0.5) / 0.5, 0, 1) * 15;
     } else f.lokasi = 7;
     f.htf = bias === z.dir ? 10 : (bias === 'neutral' || !bias ? 5 : 0);
     f.sweep = z.sweptBefore ? 5 : 0;
-    z.overlap = a.zones.some((o) => o !== z && o.dir === z.dir && mmOverlaps(o, z));
+    z.overlap = a.zones.some((o) => o !== z && o.dir === z.dir && overlaps(o, z));
     f.konfluens = z.overlap ? 5 : 0;
     f.ukuran = (z.top - z.bottom) / a.atr > 2.5 ? -10 : 0;
     z.factors = f;
-    z.strength = Math.round(mmClamp(Object.values(f).reduce((s, v) => s + v, 0), 0, 100));
+    z.strength = Math.round(clamp(Object.values(f).reduce((s, v) => s + v, 0), 0, 100));
   }
 }
 
-function mmLabelZones(a) {
+function labelZones(a) {
   for (const z of a.zones) {
-    z.label = z.strength >= 70 ? 'strong' : z.strength >= 50 ? 'medium' : 'weak';
+    // strong >= 60, weak < 60. Tier A >= 70 (dipakai aturan mode ketat makro)
+    z.label = z.strength >= 60 ? 'strong' : 'weak';
+    z.tier = z.strength >= 70 ? 'A' : z.strength >= 60 ? 'B' : 'C';
   }
 }
 
-function mmApproachMetrics(a, z) {
-  const c = a._c, n = c.length, seg = c.slice(Math.max(0, n - 6)), atrV = a.atr;
-  const down = z.dir === 'bull';
-  let impulsive = false, bodies = 0, cnt = 0;
+// ------------------------------------------- tembus atau pantul (reaksi)
+function approachMetrics(a, z) {
+  const c = a._c;
+  const n = c.length;
+  const seg = c.slice(Math.max(0, n - 6));
+  const atr = a.atr;
+  const down = z.dir === 'bull'; // menuju demand = bergerak turun
+  let impulsive = false;
+  let bodies = 0;
+  let cnt = 0;
   for (const k of seg) {
     const toward = down ? k.close < k.open : k.close > k.open;
     const b = Math.abs(k.close - k.open);
-    if (toward) { bodies += b; cnt++; if (b >= a._cfg.dispBodyAtr * atrV) impulsive = true; }
+    if (toward) {
+      bodies += b; cnt++;
+      if (b >= a._cfg.dispBodyAtr * atr) impulsive = true;
+    }
   }
   let consec = 0;
   for (let i = seg.length - 1; i >= 0; i--) {
@@ -8093,11 +8139,11 @@ function mmApproachMetrics(a, z) {
     if (toward) consec++; else break;
   }
   const net = down ? seg[0].open - seg[seg.length - 1].close : seg[seg.length - 1].close - seg[0].open;
-  return { impulsive, consec, netAtr: net / atrV, avgBodyAtr: cnt ? bodies / cnt / atrV : 0, corrective: !impulsive && consec <= 3 };
+  return { impulsive, consec, netAtr: net / atr, avgBodyAtr: cnt ? bodies / cnt / atr : 0, corrective: !impulsive && consec <= 3 };
 }
 
-function mmPredictReaction(a, z, bias) {
-  const ap = mmApproachMetrics(a, z);
+function predictReaction(a, z, bias) {
+  const ap = approachMetrics(a, z);
   const parts = [];
   let s = 0;
   const add = (v, msg) => { s += v; parts.push({ v, msg }); };
@@ -8131,8 +8177,11 @@ function mmPredictReaction(a, z, bias) {
     : e.type === 'EQH' && e.level > z.top && e.level - z.top <= 1.5 * a.atr));
   if (sweepRisk) add(-0.3, 'EQ liquidity belum terambil tepat di luar zona (magnet sweep)');
 
-  const bounce = mmSigmoid(s * 0.55);
-  const reasons = parts.sort((x, y) => Math.abs(y.v) - Math.abs(x.v)).map((p) => `${p.v >= 0 ? '+' : ''}${p.v.toFixed(1)} ${p.msg}`);
+  // skala 0.55 agar probabilitas tidak terlalu ekstrem (heuristik, belum dikalibrasi)
+  const bounce = sigmoid(s * 0.55);
+  const reasons = parts
+    .sort((x, y) => Math.abs(y.v) - Math.abs(x.v))
+    .map((p) => `${p.v >= 0 ? '+' : ''}${p.v.toFixed(1)} ${p.msg}`);
   let verdict = 'TIDAK_PASTI';
   if (sweepRisk && bounce > 0.4) verdict = 'SWEEP_LALU_PANTUL';
   else if (bounce >= 0.6) verdict = 'PANTUL';
@@ -8143,8 +8192,12 @@ function mmPredictReaction(a, z, bias) {
   };
 }
 
-function mmInducementPrice(a, z) {
-  const c = a._c, n = c.length, from = Math.max(2, n - 40);
+// ---------------------------------------------------- hal tersembunyi
+function inducementPrice(a, z) {
+  // swing minor di antara harga dan zona (pancingan entry dini)
+  const c = a._c;
+  const n = c.length;
+  const from = Math.max(2, n - 40);
   for (let i = n - 2; i >= from; i--) {
     if (z.dir === 'bull') {
       if (c[i].low < c[i - 1].low && c[i].low < c[i + 1].low && c[i].low > z.top && c[i].low < a.price) return c[i].low;
@@ -8153,15 +8206,16 @@ function mmInducementPrice(a, z) {
   return null;
 }
 
-function mmHiddenFlags(a) {
-  const out = [], near = (v) => Math.abs(v - a.price) / a.atr;
+function hiddenFlags(a) {
+  const out = [];
+  const near = (v) => Math.abs(v - a.price) / a.atr;
   a.zones.filter((z) => (z.kind === 'IFVG' || z.kind === 'BREAKER') && z.distAtr <= 2)
     .forEach((z) => out.push(`${z.kind} ${z.dir === 'bull' ? 'demand' : 'supply'} dekat harga (${z.bottom.toFixed(2)}-${z.top.toFixed(2)}), fungsi sudah berbalik`));
   a.eq.filter((e) => !e.taken && near(e.level) <= 3)
     .forEach((e) => out.push(`${e.type} belum terambil di ${e.level.toFixed(2)} (${e.count}x), kandidat sapuan`));
   const nz = a.zones.find((z) => z.rel !== 'ditembus_berjalan');
   if (nz) {
-    const ind = mmInducementPrice(a, nz);
+    const ind = inducementPrice(a, nz);
     if (ind != null) out.push(`inducement di ${ind.toFixed(2)} sebelum zona ${nz.id}; tunggu disapu`);
   }
   a.zones.filter((z) => z.kind === 'OB' && z.legAtr < 1.5 && !z.hasFvg && z.distAtr <= 3)
@@ -8172,20 +8226,52 @@ function mmHiddenFlags(a) {
   if (a.trend !== 'range' && a.internalTrend !== 'range' && a.internalTrend !== a.trend) {
     out.push(`struktur internal ${a.internalTrend} vs eksternal ${a.trend}: kemungkinan pullback atau awal pembalikan`);
   }
-  a.sweeps.filter((s) => s.idx >= a.candles - 8)
-    .forEach((s) => out.push(`sweep ${s.side === 'high' ? 'buy-side' : 'sell-side'} di ${s.level.toFixed(2)} (${a.candles - 1 - s.idx} candle lalu); cek CHoCH konfirmasi`));
+  const recent = a.sweeps.filter((s) => s.idx >= a.candles - 8);
+  recent.forEach((s) => out.push(`sweep ${s.side === 'high' ? 'buy-side' : 'sell-side'} di ${s.level.toFixed(2)} (${a.candles - 1 - s.idx} candle lalu); cek CHoCH konfirmasi`));
   return out;
 }
 
-function mmComputeBias(A, mode) {
-  let sum = 0, tot = 0;
-  const detail = {}, dirs = new Set();
+// ------------------------------------------------------ level sesi (UTC)
+const SESSIONS = { Asia: [0, 8], London: [7, 16], NewYork: [12, 21] };
+
+function toMs(t) {
+  if (typeof t === 'number') return t > 1e12 ? t : t * 1000;
+  return Date.parse(t);
+}
+
+function sessionLevels(candles) {
+  if (!candles || !candles.length) return null;
+  const last = toMs(candles[candles.length - 1].time);
+  if (!Number.isFinite(last)) return null;
+  const out = {};
+  for (const [name, [h0, h1]] of Object.entries(SESSIONS)) {
+    const d = new Date(last);
+    let start = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(), h0);
+    if (start > last) start -= 86400000;
+    const end = start + (h1 - h0) * 3600000;
+    let hi = -Infinity;
+    let lo = Infinity;
+    for (const k of candles) {
+      const t = toMs(k.time);
+      if (t >= start && t < end) { hi = Math.max(hi, k.high); lo = Math.min(lo, k.low); }
+    }
+    if (hi > -Infinity) out[name] = { high: hi, low: lo, selesai: last >= end };
+  }
+  return out;
+}
+
+// ----------------------------------------------------- semua timeframe
+function computeBias(A, mode) {
+  let sum = 0;
+  let tot = 0;
+  const detail = {};
+  const dirs = new Set();
   const tfs = [...mode.bias];
   if (A.D1 && A.D1.ok && !tfs.includes('D1')) tfs.push('D1');
   for (const tf of tfs) {
     const a = A[tf];
     if (!a || !a.ok) continue;
-    const w = (mode.bias.includes(tf) ? 1 : 0.4) * (MM_TF_WEIGHT[tf] || 1);
+    const w = (mode.bias.includes(tf) ? 1 : 0.4) * (TF_WEIGHT[tf] || 1);
     const v = a.trend === 'bull' ? 1 : a.trend === 'bear' ? -1 : 0;
     sum += v * w; tot += w;
     detail[tf] = a.trend;
@@ -8202,51 +8288,68 @@ function mmComputeBias(A, mode) {
   return { dir, score: +score.toFixed(2), conflict, detail, note };
 }
 
-function mmAnalyzeAll(data, opts = {}) {
-  const modeName = (opts.mode || 'intraday').toLowerCase();
-  const mode = MM_MODES[modeName] || MM_MODES.intraday;
-  const tfNames = Object.keys(data).filter((k) => MM_TF_ORDER.includes(k)).sort((x, y) => MM_TF_ORDER.indexOf(x) - MM_TF_ORDER.indexOf(y));
+function analyzeAll(data, opts = {}) {
+  const modeName = opts.mode || 'intraday';
+  const mode = MODES[modeName];
+  if (!mode) throw new Error('mode harus scalping | intraday | swing');
+  const tfNames = Object.keys(data).filter((k) => TF_ORDER.includes(k)).sort((x, y) => TF_ORDER.indexOf(x) - TF_ORDER.indexOf(y));
   const A = {};
-  for (const tf of tfNames) A[tf] = mmAnalyzeStructure(data[tf], { ...opts.cfg, tf });
-  const bias = mmComputeBias(A, mode);
+  for (const tf of tfNames) A[tf] = analyzeStructure(data[tf], { ...opts.cfg, tf });
+  const bias = computeBias(A, mode);
 
-  for (const tf of tfNames) if (A[tf].ok) mmScoreStrength(A[tf], bias.dir);
+  for (const tf of tfNames) if (A[tf].ok) scoreStrength(A[tf], bias.dir);
+
+  // konfluensi lintas TF: zona searah yang tumpang tindih dengan zona TF lebih tinggi
   tfNames.forEach((tf, i) => {
     if (!A[tf].ok) return;
     for (const z of A[tf].zones) {
       for (let h = 0; h < i; h++) {
         const H = A[tfNames[h]];
         if (!H.ok) continue;
-        const hit = H.zones.find((hz) => hz.dir === z.dir && mmOverlaps(hz, z));
+        const hit = H.zones.find((hz) => hz.dir === z.dir && overlaps(hz, z));
         if (hit) { z.htfOverlap = hit.id; z.strength = Math.min(100, z.strength + 5); break; }
       }
     }
-    mmLabelZones(A[tf]);
+    labelZones(A[tf]);
   });
+
   for (const tf of tfNames) {
     if (!A[tf].ok) continue;
-    A[tf].zones.forEach((z) => { z.reaksi = mmPredictReaction(A[tf], z, bias.dir); });
+    A[tf].zones.forEach((z) => {
+      z.reaksi = predictReaction(A[tf], z, bias.dir);
+      z.inducement = z.rel === 'ditembus_berjalan' ? null : inducementPrice(A[tf], z);
+      const o = A[tf].range && A[tf].range.ote;
+      z.diOTE = !!o && (z.dir === 'bull'
+        ? overlaps(z, { bottom: o.buy[0], top: o.buy[1] })
+        : overlaps(z, { bottom: o.sell[0], top: o.sell[1] }));
+    });
   }
   const hidden = [];
-  for (const tf of tfNames) if (A[tf].ok) mmHiddenFlags(A[tf]).slice(0, 6).forEach((h) => hidden.push(`[${tf}] ${h}`));
+  for (const tf of tfNames) if (A[tf].ok) hiddenFlags(A[tf]).slice(0, 6).forEach((h) => hidden.push(`[${tf}] ${h}`));
   const baseTf = A[mode.entry] && A[mode.entry].ok ? A[mode.entry] : Object.values(A).find((x) => x.ok);
-  return { mode: modeName, price: baseTf ? baseTf.price : null, bias, tf: A, hidden };
+  return {
+    mode: modeName, price: baseTf ? baseTf.price : null, bias, tf: A, hidden,
+    sesi: sessionLevels(data.M15 || data.H1 || data.M5 || null),
+    macro: opts.macro || null, // contoh: { bias: 'bull|bear|neutral|mixed', highImpact: false }
+    opts: { minRiskPrice: opts.minRiskPrice },
+  };
 }
 
-function mmToAIPayload(res, opts = {}) {
-  const d = opts.digits ?? MM_CFG.digits;
+// --------------------------------------------- ringkas untuk dikirim ke AI
+function toAIPayload(res, opts = {}) {
+  const d = opts.digits ?? CFG.digits;
   const R = (v) => (v == null || !Number.isFinite(v) ? null : Math.round(v * 10 ** d) / 10 ** d);
-  const mode = MM_MODES[res.mode] || MM_MODES.intraday;
+  const mode = MODES[res.mode];
   const want = new Set([...mode.bias, ...mode.area, mode.confirm, mode.entry]);
   if (res.tf.D1 && res.tf.D1.ok) want.add('D1');
-  const tfs = [...want].filter((t) => res.tf[t] && res.tf[t].ok).sort((x, y) => MM_TF_ORDER.indexOf(x) - MM_TF_ORDER.indexOf(y));
+  const tfs = [...want].filter((t) => res.tf[t] && res.tf[t].ok).sort((x, y) => TF_ORDER.indexOf(x) - TF_ORDER.indexOf(y));
 
   const compactZone = (z) => ({
     id: z.id, jenis: z.kind, peran: z.dir === 'bull' ? 'demand' : 'supply',
     atas: R(z.top), bawah: R(z.bottom), inti: [R(z.core[0]), R(z.core[1])], tengah: R(z.mid),
     posisi: z.rel, jarak_atr: +z.distAtr.toFixed(2),
     kekuatan: z.strength, label: z.label, status: z.status, sentuhan: z.touches,
-    overlap_htf: z.htfOverlap || null,
+    overlap_htf: z.htfOverlap || null, tier: z.tier, di_ote: !!z.diOTE, inducement: R(z.inducement),
     reaksi: {
       prediksi: z.reaksi.verdict, pantul: z.reaksi.bounceProb, tembus: z.reaksi.breakProb,
       keyakinan: z.reaksi.confidence, risiko_sweep: z.reaksi.sweepRisk,
@@ -8254,7 +8357,7 @@ function mmToAIPayload(res, opts = {}) {
     },
   });
 
-  const out = { mode: res.mode, harga: R(res.price), bias: res.bias, tf: {}, hal_tersembunyi: res.hidden };
+  const out = { mode: res.mode, harga: R(res.price), bias: res.bias, makro: res.macro, tf: {}, sesi: res.sesi, hal_tersembunyi: res.hidden };
   for (const tf of tfs) {
     const a = res.tf[tf];
     const valid = a.zones.filter((z) => z.rel !== 'ditembus_berjalan');
@@ -8263,7 +8366,10 @@ function mmToAIPayload(res, opts = {}) {
     const inside = valid.filter((z) => z.rel === 'inside');
     out.tf[tf] = {
       struktur: a.trend, struktur_internal: a.internalTrend, atr: R(a.atr),
-      dealing_range: a.range ? { high: R(a.range.high), low: R(a.range.low), eq: R(a.range.eq), posisi: a.range.zone } : null,
+      dealing_range: a.range ? {
+        high: R(a.range.high), low: R(a.range.low), eq: R(a.range.eq), posisi: a.range.zone, pos: +a.range.pos.toFixed(2),
+        ote: { buy: a.range.ote.buy.map(R), sell: a.range.ote.sell.map(R) },
+      } : null,
       strong_weak: a.strongWeak ? {
         strong: { jenis: a.strongWeak.strong.type, harga: R(a.strongWeak.strong.price) },
         weak: { jenis: a.strongWeak.weak.type, harga: R(a.strongWeak.weak.price) },
@@ -8275,8 +8381,354 @@ function mmToAIPayload(res, opts = {}) {
       zona: { di_dalam: inside.map(compactZone), di_bawah: below.map(compactZone), di_atas: above.map(compactZone) },
     };
   }
+  attachPlans(out, res, R);
   return out;
 }
+
+// ============================================================ RENCANA SINYAL
+// Aturan: SELALU BUY atau SELL, SELALU LIMIT (tanpa MARKET / WAIT / NO_TRADE).
+// Kepatuhan filter zona dijaga lewat TIER (1 = paling ketat ... 4 = paling longgar),
+// bukan dengan menolak sinyal. Tier rendah tetap dikeluarkan, tapi keyakinan turun.
+const TP_RR = [1, 1.5, 2];     // TP1 1:1, TP2 1:1.5, TP3 1:2
+const ENTRY_DEPTH = 0.4;       // limit 40% ke dalam zona dari tepi yang pertama disentuh harga
+const SL_BUFFER_ATR = 0.15;    // buffer SL di luar ujung jauh zona (x ATR TF zona)
+
+const PROFILE = {
+  scalping: {
+    label: 'Scalping', hold: 'menit sampai sekitar 1-2 jam', maxDist: 3, maxRisk: 2.5, killBonus: 3,
+    minRiskPrice: 2.5, // contoh 25 pip XAUUSD bila 1 pip = 0.10. Sesuaikan, atau null untuk mematikan
+    validity: { tf: 'M5', candles: 12, ket: 'batal jika belum terisi dalam 12 candle M5 (1 jam)' },
+  },
+  intraday: {
+    label: 'Intraday / Daytrade', hold: 'beberapa jam, hari yang sama', maxDist: 5, maxRisk: 3.5, killBonus: 2,
+    minRiskPrice: null,
+    validity: { tf: 'M15', candles: 32, ket: 'batal jika belum terisi dalam 8 jam atau saat ganti hari' },
+  },
+  swing: {
+    label: 'Swing', hold: 'beberapa hari sampai minggu', maxDist: 8, maxRisk: 5, killBonus: 0,
+    minRiskPrice: null,
+    validity: { tf: 'H1', candles: 720, ket: 'berlaku sampai zona tidak valid (maks sekitar 30 hari)' },
+  },
+};
+
+function inKillzone(t) {
+  const ms = toMs(t);
+  if (!Number.isFinite(ms)) return false;
+  const h = new Date(ms).getUTCHours();
+  return (h >= 7 && h < 10) || (h >= 12 && h < 15); // London dan New York (UTC), hanya bobot
+}
+
+// zona tepi range untuk pasar sideways: entry sebagai pantulan
+function rangeEdgeZones(a, price) {
+  const out = [];
+  if (!a.range) return out;
+  const h = a.range.high - a.range.low;
+  if (h < 1.5 * a.atr) return out;
+  const depth = Math.min(0.25 * h, a.atr);
+  for (const dir of ['bull', 'bear']) {
+    const edge = dir === 'bull' ? a.range.low : a.range.high;
+    const bottom = dir === 'bull' ? a.range.low : a.range.high - depth;
+    const top = dir === 'bull' ? a.range.low + depth : a.range.high;
+    const eqType = dir === 'bull' ? 'EQL' : 'EQH';
+    const liq = a.eq.some((e) => e.type === eqType && !e.taken && Math.abs(e.level - edge) <= 0.5 * a.atr);
+    const z = {
+      kind: 'RANGE_EDGE', dir, top, bottom, core: [bottom, top], mid: (top + bottom) / 2, tf: a.tf,
+      id: `${a.tf}-RANGE-${dir === 'bull' ? 'LOW' : 'HIGH'}`, strength: 60, label: 'range_edge', tier: 'B',
+      touches: 0, status: 'tepi_range', hasFvg: false, htfOverlap: null, inducement: null, diOTE: false,
+      reaksi: {
+        verdict: liq ? 'SWEEP_LALU_PANTUL' : 'PANTUL', bounceProb: 0.6, breakProb: 0.4, confidence: 0.2, sweepRisk: liq,
+        reasons: ['+0.0 tepi range sideways: entry sebagai pantulan, SL di luar sapuan'],
+      },
+    };
+    if (price >= bottom && price <= top) { z.rel = 'inside'; z.distAtr = 0; }
+    else if (dir === 'bull') {
+      if (price < bottom) continue;
+      z.rel = 'support_di_bawah'; z.distAtr = (price - top) / a.atr;
+    } else {
+      if (price > top) continue;
+      z.rel = 'resistance_di_atas'; z.distAtr = (bottom - price) / a.atr;
+    }
+    out.push(z);
+  }
+  return out;
+}
+
+// LIMIT harus di sisi yang benar dari harga live. null bila tidak ada ruang di dalam zona.
+function limitEntry(z, price, atr, buy) {
+  const h = z.top - z.bottom;
+  let e = buy ? z.top - ENTRY_DEPTH * h : z.bottom + ENTRY_DEPTH * h;
+  const gap = 0.1 * atr;
+  if (buy) {
+    if (e > price - gap) e = price - gap;
+    if (e < z.bottom + 0.05 * h) return null;
+  } else {
+    if (e < price + gap) e = price + gap;
+    if (e > z.top - 0.05 * h) return null;
+  }
+  return e;
+}
+
+function obstacles(res, buy, entry, tp3) {
+  const out = [];
+  for (const tf of Object.keys(res.tf)) {
+    const a = res.tf[tf];
+    if (!a.ok) continue;
+    for (const z of a.zones) {
+      if (z.strength < 60) continue;
+      if (buy && z.dir === 'bear' && z.bottom > entry && z.bottom < tp3) out.push({ id: z.id, harga: z.bottom, kekuatan: z.strength });
+      if (!buy && z.dir === 'bull' && z.top < entry && z.top > tp3) out.push({ id: z.id, harga: z.top, kekuatan: z.strength });
+    }
+  }
+  out.sort((x, y) => (buy ? x.harga - y.harga : y.harga - x.harga));
+  return out.slice(0, 2);
+}
+
+function isStrict(res, buy) {
+  const m = res.macro;
+  if (!m) return false;
+  if (m.highImpact) return true;
+  if (res.mode === 'scalping') return false; // scalping normal = teknikal murni
+  return (m.bias === 'bull' && !buy) || (m.bias === 'bear' && buy);
+}
+
+function tierOf(z, a, buy, strict) {
+  const v = z.reaksi.verdict;
+  const okV = v === 'PANTUL' || v === 'SWEEP_LALU_PANTUL';
+  const zp = a.range ? (z.mid - a.range.low) / (a.range.high - a.range.low) : null;
+  const extreme = z.diOTE || zp == null || (buy ? zp < 0.4 : zp > 0.6);
+  const half = zp == null || (buy ? zp < 0.5 : zp > 0.5);
+  let t;
+  if (z.kind === 'RANGE_EDGE') t = 2;
+  else if (z.strength >= 60 && z.touches === 0 && extreme && okV) t = 1;
+  else if (z.strength >= 60 && z.touches <= 1 && half && v !== 'TEMBUS') t = 2;
+  else if (z.strength >= 50 && z.touches <= 2 && half && v !== 'TEMBUS') t = 3;
+  else t = 4;
+  if (strict && z.kind !== 'RANGE_EDGE') {
+    const ok = z.strength >= 70 && z.hasFvg && z.htfOverlap && z.inducement != null && z.touches === 0 && extreme;
+    if (!ok) t = Math.min(4, t + 2);
+  }
+  return t;
+}
+
+function candScore(z, rank, prof, bias, killNow) {
+  let s = 0.5 * z.strength + 30 * z.reaksi.bounceProb;
+  if (bias.dir !== 'neutral') s += bias.dir === z.dir ? 10 : -10;
+  if (rank === 0) s += 4;
+  if (z.rel === 'inside') s += 3;
+  s -= (Math.min(z.distAtr, 10) / prof.maxDist) * 8;
+  if (z.reaksi.verdict === 'SWEEP_LALU_PANTUL') s += 3;
+  if (z.reaksi.verdict === 'TEMBUS') s -= 20;
+  else if (z.reaksi.verdict === 'TIDAK_PASTI') s -= 5;
+  if (z.diOTE) s += 4;
+  if (z.inducement != null) s += 3;
+  if (killNow) s += prof.killBonus;
+  return s;
+}
+
+function finishPlan(res, o) {
+  const prof = PROFILE[res.mode];
+  const mode = MODES[res.mode];
+  const { buy, entry, atr, z, tier, alasan, peringatan, setup } = o;
+  let { sl, skor } = o;
+  let risk = Math.abs(entry - sl);
+  const mrp = res.opts && res.opts.minRiskPrice !== undefined ? res.opts.minRiskPrice : prof.minRiskPrice;
+  const minRisk = Math.max(0.3 * atr, mrp || 0);
+  if (risk < minRisk) {
+    sl = buy ? entry - minRisk : entry + minRisk;
+    risk = minRisk;
+    peringatan.push('SL diperlebar ke batas risiko minimum');
+  }
+  const tps = TP_RR.map((r) => (buy ? entry + r * risk : entry - r * risk));
+  const riskAtr = risk / atr;
+  if (riskAtr > prof.maxRisk) { skor -= 12; peringatan.push(`risiko ${riskAtr.toFixed(1)}x ATR melebihi batas gaya ${prof.label}`); }
+  skor = Math.round(clamp(skor, 0, 100));
+  if (tier >= 3) peringatan.push('melanggar filter zona ketat (weak / sentuhan >=2 / dekat equilibrium): pakai ukuran risiko minimal');
+  const keyakinan = tier === 1 && skor >= 70 ? 'tinggi' : tier <= 2 && skor >= 55 ? 'sedang' : 'rendah';
+  const ukuran = { tinggi: 1, sedang: 0.75, rendah: 0.5 }[keyakinan];
+  const ob = obstacles(res, buy, entry, tps[2]).map((h) => ({
+    ...h, tp_terhalang: tps.findIndex((t) => (buy ? t >= h.harga : t <= h.harga)) + 1,
+  }));
+  return {
+    arah: buy ? 'BUY' : 'SELL', tipe_order: buy ? 'BUY_LIMIT' : 'SELL_LIMIT', setup, tier, skor, keyakinan,
+    saran_ukuran_risiko: ukuran,
+    zona: z ? {
+      id: z.id, tf: z.tf, jenis: z.kind, atas: z.top, bawah: z.bottom, kekuatan: z.strength, label: z.label,
+      tier_zona: z.tier, prediksi: z.reaksi.verdict, pantul: z.reaksi.bounceProb, di_ote: !!z.diOTE,
+    } : null,
+    entry, sl, tp1: tps[0], tp2: tps[1], tp3: tps[2], rr: { tp1: TP_RR[0], tp2: TP_RR[1], tp3: TP_RR[2] },
+    risiko_harga: risk, risiko_atr: +riskAtr.toFixed(2), halangan: ob,
+    berlaku: prof.validity,
+    batal_jika: [
+      z ? `close ${buy ? 'di bawah' : 'di atas'} ${(buy ? z.bottom : z.top).toFixed(2)} pada TF ${z.tf} sebelum terisi` : 'struktur berbalik melawan arah sinyal',
+      `CHoCH ${buy ? 'bearish' : 'bullish'} di ${mode.confirm} sebelum terisi: pindahkan limit ke breaker/FVG searah struktur baru (lihat alternatif)`,
+      prof.validity.ket,
+    ],
+    manajemen: 'TP1 kena: SL ke break even',
+    alasan, peringatan, profil: prof.label,
+  };
+}
+
+function planFromZone(res, z, rank, killNow) {
+  const a = res.tf[z.tf];
+  const prof = PROFILE[res.mode];
+  const buy = z.dir === 'bull';
+  const atr = a.atr;
+  const entry = limitEntry(z, res.price, atr, buy);
+  if (entry == null) return null;
+  const buf = (z.kind === 'RANGE_EDGE' ? Math.max(SL_BUFFER_ATR, 0.25) : SL_BUFFER_ATR) * atr;
+  let far = buy ? z.bottom : z.top;
+  // likuiditas belum terambil tepat di luar zona: SL harus di luar level itu
+  const eq = a.eq.filter((e) => !e.taken && (buy
+    ? e.type === 'EQL' && e.level < far && far - e.level <= 1.5 * atr
+    : e.type === 'EQH' && e.level > far && e.level - far <= 1.5 * atr));
+  if (eq.length) far = buy ? Math.min(far, ...eq.map((e) => e.level)) : Math.max(far, ...eq.map((e) => e.level));
+  const sl = buy ? far - buf : far + buf;
+  const strict = isStrict(res, buy);
+  const tier = tierOf(z, a, buy, strict);
+  const skor = candScore(z, rank, prof, res.bias, killNow);
+  const peringatan = [];
+  if (strict) peringatan.push('mode ketat makro/hot news: hanya zona kekuatan >=70 + FVG + overlap HTF + inducement; target konservatif (TP1-TP2)');
+  if (z.reaksi.verdict === 'TEMBUS') peringatan.push('prediksi zona TEMBUS: pantulan berisiko, utamakan zona lebih dalam bila ada');
+  if (eq.length) peringatan.push('ada EQ liquidity di luar zona: SL sudah ditaruh di luar level sapuan');
+  const alasan = [
+    `${z.kind} ${buy ? 'demand' : 'supply'} ${z.tf}, kekuatan ${z.strength} (${z.label}), ${z.status}, sentuhan ${z.touches}`,
+    `prediksi ${z.reaksi.verdict} (pantul ${z.reaksi.bounceProb}, tembus ${z.reaksi.breakProb})`,
+    ...z.reaksi.reasons.slice(0, 2),
+    `bias HTF ${res.bias.dir}: ${res.bias.note}`,
+  ];
+  if (z.kind === 'RANGE_EDGE') alasan.unshift('pasar sideways: LIMIT pantulan di tepi range');
+  if (z.diOTE) alasan.push('zona berada di OTE (0.618-0.786)');
+  if (z.inducement != null) alasan.push(`zona berada di balik inducement ${z.inducement.toFixed(2)}`);
+  return finishPlan(res, {
+    buy, entry, sl, atr, z, tier, skor, alasan, peringatan,
+    setup: z.kind === 'RANGE_EDGE' ? 'pantulan_tepi_range' : `${z.kind}_${buy ? 'demand' : 'supply'}`,
+  });
+}
+
+// cadangan terakhir bila tidak ada zona sama sekali: LIMIT pullback searah bias/struktur
+function fallbackPlan(res) {
+  const mode = MODES[res.mode];
+  const A = res.tf;
+  const ref = A[mode.entry] && A[mode.entry].ok ? A[mode.entry] : Object.values(A).find((x) => x.ok);
+  const atr = ref.atr;
+  const price = res.price;
+  let buy;
+  if (res.bias.dir !== 'neutral') buy = res.bias.dir === 'bull';
+  else if (ref.trend !== 'range') buy = ref.trend === 'bull';
+  else buy = ref.range ? ref.range.pos < 0.5 : true;
+  const entry = buy ? price - 0.5 * atr : price + 0.5 * atr;
+  let sl = buy ? entry - 1.5 * atr : entry + 1.5 * atr;
+  const sw = ref.strongWeak && ref.strongWeak.strong;
+  if (sw) {
+    const c = buy ? sw.price - SL_BUFFER_ATR * atr : sw.price + SL_BUFFER_ATR * atr;
+    const r = Math.abs(entry - c);
+    if ((buy ? c < entry : c > entry) && r >= 0.5 * atr && r <= 4 * atr) sl = c;
+  }
+  return finishPlan(res, {
+    buy, entry, sl, atr, z: null, tier: 4, skor: 40, setup: 'fallback_pullback',
+    alasan: ['tidak ada zona valid di TF area: LIMIT pullback 0.5x ATR searah bias/struktur', `bias HTF ${res.bias.dir}`],
+    peringatan: ['tanpa zona: keyakinan rendah, pakai ukuran risiko minimal'],
+  });
+}
+
+function buildCandidates(res) {
+  const mode = MODES[res.mode];
+  const prof = PROFILE[res.mode];
+  const A = res.tf;
+  let ztfs = mode.area.filter((t) => A[t] && A[t].ok);
+  if (!ztfs.length) ztfs = Object.keys(A).filter((t) => A[t].ok);
+  const refA = A[mode.entry] && A[mode.entry].ok ? A[mode.entry] : A[ztfs[0]];
+  const killNow = inKillzone(refA._c[refA._c.length - 1].time);
+  const plans = [];
+  ztfs.forEach((tf, rank) => {
+    const a = A[tf];
+    const zs = a.zones.filter((z) => z.rel !== 'ditembus_berjalan');
+    if (a.trend === 'range' || res.bias.dir === 'neutral') zs.push(...rangeEdgeZones(a, res.price));
+    zs.forEach((z) => {
+      const p = planFromZone(res, z, rank, killNow);
+      if (p) plans.push(p);
+    });
+  });
+  plans.sort((x, y) => x.tier - y.tier || y.skor - x.skor);
+  const out = [];
+  for (const p of plans) {
+    const atrRef = A[p.zona.tf].atr;
+    if (out.some((q) => q.arah === p.arah && Math.abs(q.entry - p.entry) < 0.25 * atrRef)) continue;
+    out.push(p);
+  }
+  if (!out.length) out.push(fallbackPlan(res));
+  const alt = out.find((p) => p.arah !== out[0].arah);
+  if (alt) {
+    out[0].alternatif = {
+      arah: alt.arah, tipe_order: alt.tipe_order, setup: alt.setup, zona_id: alt.zona ? alt.zona.id : null,
+      tier: alt.tier, skor: alt.skor, entry: alt.entry, sl: alt.sl, tp1: alt.tp1, tp2: alt.tp2, tp3: alt.tp3,
+      kapan: 'pakai jika struktur berbalik sebelum limit utama terisi',
+    };
+  }
+  return out;
+}
+
+function buildSignal(res) { return buildCandidates(res)[0]; }
+
+function roundPlan(p, R) {
+  const q = JSON.parse(JSON.stringify(p));
+  ['entry', 'sl', 'tp1', 'tp2', 'tp3', 'risiko_harga'].forEach((k) => { q[k] = R(q[k]); });
+  if (q.zona) { q.zona.atas = R(q.zona.atas); q.zona.bawah = R(q.zona.bawah); }
+  (q.halangan || []).forEach((h) => { h.harga = R(h.harga); });
+  if (q.alternatif) ['entry', 'sl', 'tp1', 'tp2', 'tp3'].forEach((k) => { q.alternatif[k] = R(q.alternatif[k]); });
+  return q;
+}
+
+function attachPlans(out, res, R) {
+  const plans = buildCandidates(res);
+  out.kandidat_signal = plans.slice(0, 4).map((p) => roundPlan(p, R));
+  out.profil_mode = PROFILE[res.mode];
+  out.aturan_keputusan = [
+    'Selalu BUY atau SELL dengan LIMIT. Tidak ada WAIT, NO_TRADE, atau MARKET.',
+    'BUY LIMIT harus di bawah harga live, SELL LIMIT di atas harga live.',
+    'Pilih dari kandidat_signal (urut tier lalu skor). Boleh memilih kandidat lain bila ada alasan struktur yang jelas.',
+    'Entry hanya boleh digeser di dalam zona. SL dan TP mengikuti rumus: TP1 1:1, TP2 1:1.5, TP3 1:2.',
+    'Tier 3-4 atau keyakinan rendah: tetap beri sinyal, tapi pakai saran_ukuran_risiko.',
+  ];
+}
+
+// ---------------------------------------- validasi sinyal dari AI (kode)
+function validateSignal(sig, payload) {
+  const issues = [];
+  const arah = String(sig.arah || '').toUpperCase();
+  const buy = arah === 'BUY';
+  if (arah !== 'BUY' && arah !== 'SELL') issues.push('arah harus BUY atau SELL (WAIT / NO_TRADE tidak diizinkan)');
+  const ot = String(sig.orderType || sig.tipe_order || 'LIMIT').toUpperCase();
+  if (!ot.includes('LIMIT')) issues.push('orderType harus LIMIT (MARKET tidak diizinkan)');
+  for (const k of ['entry', 'sl', 'tp1', 'tp2', 'tp3']) if (!Number.isFinite(sig[k])) issues.push(`${k} tidak valid`);
+  if (issues.length) return { ok: false, rr: null, issues };
+  if (Number.isFinite(payload.harga)) {
+    if (buy && sig.entry >= payload.harga) issues.push('BUY LIMIT harus di bawah harga live');
+    if (!buy && sig.entry <= payload.harga) issues.push('SELL LIMIT harus di atas harga live');
+  }
+  const ordered = buy
+    ? sig.sl < sig.entry && sig.entry < sig.tp1 && sig.tp1 < sig.tp2 && sig.tp2 < sig.tp3
+    : sig.sl > sig.entry && sig.entry > sig.tp1 && sig.tp1 > sig.tp2 && sig.tp2 > sig.tp3;
+  if (!ordered) issues.push(buy ? 'urutan BUY salah: sl < entry < tp1 < tp2 < tp3' : 'urutan SELL salah: sl > entry > tp1 > tp2 > tp3');
+  const risk = Math.abs(sig.entry - sig.sl);
+  const rr = [sig.tp1, sig.tp2, sig.tp3].map((t) => (risk > 0 ? Math.abs(t - sig.entry) / risk : 0));
+  rr.forEach((v, i) => {
+    if (Math.abs(v - TP_RR[i]) > 0.1 * TP_RR[i]) issues.push(`TP${i + 1} RR ${v.toFixed(2)} harus ${TP_RR[i]}`);
+  });
+  const atrs = Object.values(payload.tf).map((t) => t.atr).filter(Boolean);
+  if (atrs.length && risk < 0.3 * Math.min(...atrs)) issues.push('SL terlalu dekat (< 0.3x ATR terkecil)');
+  const plans = payload.kandidat_signal || [];
+  if (!plans.some((p) => p.setup === 'fallback_pullback')) {
+    const peran = buy ? 'demand' : 'supply';
+    const zs = [];
+    Object.values(payload.tf).forEach((t) => ['di_dalam', 'di_bawah', 'di_atas'].forEach((k) => t.zona[k].forEach((z) => zs.push(z))));
+    plans.forEach((p) => { if (p.zona) zs.push({ peran: p.arah === 'BUY' ? 'demand' : 'supply', atas: p.zona.atas, bawah: p.zona.bawah }); });
+    if (!zs.some((z) => z.peran === peran && sig.entry >= z.bawah && sig.entry <= z.atas)) issues.push(`entry tidak berada di zona ${peran} yang dikenal`);
+  }
+  return { ok: issues.length === 0, rr: rr.map((v) => +v.toFixed(2)), issues };
+}
+  return { CFG, MODES, PROFILE, TP_RR, analyzeStructure, analyzeAll, toAIPayload, buildCandidates, buildSignal, validateSignal, sessionLevels };
+})();
 
 
 // ═══ FUNDAMENTAL & LIKUIDITAS PER PAIR (SIGNAL Z & VISION Z) ═══
@@ -8591,13 +9043,22 @@ async function runManual(ctx, d, style, forceFresh = false) {
     M5: analyzeTfMap(d.m5, 'M5', ctx.price, f, tfLim.M5),
     M1: analyzeTfMap(d.m1, 'M1', ctx.price, f, tfLim.M1),
   };
+  const mmMacro = fundamentalCtx ? {
+    bias: /BULL/i.test(fundamentalCtx.bias) ? 'bull' : /BEAR/i.test(fundamentalCtx.bias) ? 'bear' : /MIX/i.test(fundamentalCtx.bias) ? 'mixed' : 'neutral',
+    highImpact: !!fundamentalCtx.highImpactWarning,
+  } : null;
   const mmConv = (arr) => Array.isArray(arr) ? arr.map(r => ({ time: tsMs(r.t), open: r.o, high: r.h, low: r.l, close: r.c })) : [];
   let marketMapPayload = null;
   try {
     const mmRes = mmAnalyzeAll({
       D1: mmConv(d.d1), H4: mmConv(d.h4), H1: mmConv(d.h1),
       M30: mmConv(d.m30), M15: mmConv(d.m15), M5: mmConv(d.m5), M1: mmConv(d.m1)
-    }, { mode: String(style || 'intraday').toLowerCase(), cfg: { digits: ctx.dec } });
+    }, {
+      mode: String(style || 'intraday').toLowerCase(),
+      cfg: { digits: ctx.dec },
+      macro: mmMacro,
+      minRiskPrice: (ctx.symbol === 'XAUUSD' && style === 'Scalping') ? 2.5 : null,
+    });
     marketMapPayload = mmToAIPayload(mmRes, { digits: ctx.dec });
   } catch (e) {}
 
@@ -8664,10 +9125,11 @@ ATURAN MUTLAK:
    - Prioritaskan BUY saat harga berada di area DISCOUNT (<50% range) atau masuk zona Fibonacci bullOTE (inBullOTE: true) di sekitar Demand OB / Bullish FVG; prioritaskan SELL saat harga di area PREMIUM (>50% range) atau masuk zona Fibonacci bearOTE (inBearOTE: true) di sekitar Supply OB / Bearish FVG.
 3. WAJIB LIMIT ORDER SAJA (TANPA MARKET / NOW):
    - WAJIB selalu memberikan sinyal "BUY" atau "SELL" dengan orderType: "LIMIT" (TIDAK ADA MARKET/NOW dan TIDAK ADA WAIT/NO TRADE).
-   - ATURAN TP & RISK PER GAYA:
-     * SCALPING (M5): TP1 = 1:1 (1.0x jarak SL), TP2 = 1:1.5 (1.5x jarak SL), TP3 = 1:2 (2.0x jarak SL).
-     * INTRADAY (M15 + Sesi): TP1 = 1:1 (1.0x jarak SL), sedangkan TP2 & TP3 WAJIB memakai level PSIKOLOGIS sesuai STRUKTUR (Weak High/Low M15/M30/H1, Swing High/Low, EQH/EQL, PDH/PDL, tepi zona lawan, atau angka bulat psikologis terdekat setelah TP1) — BUKAN rasio RR 1:1.5 / 1:2!
-     * SWING (H1/H4): Risk (SL) & TP wajib disesuaikan dengan Range H1 ("h1_range": lo–hi, span). Jaga SL proporsional terhadap Range H1 & invalidasi H1/H4; TP1 = 1:1, sedangkan TP2 & TP3 mengincar batas Range H1 / struktur likuiditas H1–H4.
+   - ATURAN KANDIDAT, TIER, SL & TP (PLAYBOOK FINAL + market_map.kandidat_signal):
+     * Prioritaskan memilih dari "market_map.kandidat_signal" (sudah diurutkan berdasarkan tier terkecil 1->4 lalu skor tertinggi). DILARANG memilih Tier 3-4 jika masih ada kandidat Tier 1-2 yang searah struktur (kecuali ada alasan struktur yang jelas di "reason").
+     * Entry boleh dirapikan hanya di dalam zona terpilih dan WAJIB di sisi yang benar dari live_price (BUY LIMIT < live_price, SELL LIMIT > live_price).
+     * SL ditaruh di ujung jauh zona (atau "strong_weak.strong") + buffer 0.15x ATR (atau di luar EQH/EQL jika "risiko_sweep" = true). Risiko minimum 0.3x ATR (dan 25 pip XAUUSD Scalping).
+     * TP SERAGAM UNTUK SEMUA GAYA (Scalping, Intraday, Swing): TP1 = 1:1 (1.0x jarak SL), TP2 = 1:1.5 (1.5x jarak SL), TP3 = 1:2 (2.0x jarak SL). Jika ada "halangan" sebelum TP3, catat di "reason" TP mana yang terhalang dan pindahkan SL ke BEP setelah TP1 kena.
    - ATURAN HARGA LIMIT WAJIB:
      * Untuk BUY LIMIT: harga "entry" WAJIB berada DI BAWAH live_price saat ini (pasang di tepi atas Demand OB / Bullish FVG / OTE / Support Range yang belum tersentuh atau pullback di bawah harga live).
      * Untuk SELL LIMIT: harga "entry" WAJIB berada DI ATAS live_price saat ini (pasang di tepi bawah Supply OB / Bearish FVG / OTE / Resistance Range yang belum tersentuh atau pullback di atas harga live).
