@@ -479,7 +479,7 @@
   window.addEventListener('load', mountHeaderVipBtn);
 })();
 
-/* ── User Activity Pro: SL Trail, Buffer Spread, Live PnL (pip), & Win/Lose/Winrate Summary ── */
+/* ── User Activity Pro: SL Trail, Buffer Spread, Live PnL (pip), & Win/Lose/Winrate (Global + Per User) ── */
 (function () {
   if (window.__aluUaProInit) return;
   window.__aluUaProInit = true;
@@ -581,12 +581,10 @@
     var changed = false;
 
     if (px && Number.isFinite(entry) && entry > 0 && !h.tp3 && !h.sl && !st.trailHit) {
-      // Cek TP dengan buffer spread agar sentuhan tipis tidak terlewat
       if (!h.tp1 && tp1 > 0 && (dir === 1 ? px >= tp1 - buf : px <= tp1 + buf)) { h.tp1 = true; changed = true; }
       if (!h.tp2 && tp2 > 0 && (dir === 1 ? px >= tp2 - buf : px <= tp2 + buf)) { h.tp2 = true; changed = true; }
       if (!h.tp3 && tp3 > 0 && (dir === 1 ? px >= tp3 - buf : px <= tp3 + buf)) { h.tp3 = true; changed = true; }
 
-      // Hitung SL Trail otomatis (BEP+ setelah TP1 atau >=75% ke TP1, geser ke TP1 setelah TP2)
       var trailSL = st.trailSL != null ? Number(st.trailSL) : null;
       if (h.tp2 && tp1 > 0) {
         var cand2 = Number(tp1.toFixed(dec));
@@ -616,7 +614,6 @@
       }
     }
 
-    // Jika server sudah menandai TP1/TP2, pastikan trailSL tetap terisi untuk tampilan
     if (st.trailSL == null) {
       if (h.tp2 && tp1 > 0) st.trailSL = Number(tp1.toFixed(dec));
       else if (h.tp1 && entry > 0) st.trailSL = Number((entry + dir * pip * 2).toFixed(dec));
@@ -624,7 +621,6 @@
 
     localState[it.id] = Object.assign({}, st, { hits: h });
 
-    // Hitung PnL (pip): live floating saat aktif, atau locked PnL saat sudah closed
     var refPx = px;
     if (h.tp3 && tp3 > 0) refPx = tp3;
     else if (st.trailHit && st.exitPrice != null) refPx = Number(st.exitPrice);
@@ -667,14 +663,17 @@
     var evaluated = uaItems.map(evaluateItem);
     var syncUpdates = [];
     var winCnt = 0, loseCnt = 0, runCnt = 0, netPip = 0;
+    var userStats = {};
 
     evaluated.forEach(function (ev) {
       var h = ev.hits;
       var isWin = !!(h.tp1 || h.tp2 || h.tp3 || ev.trailHit);
       var isLose = !isWin && !!(h.sl || ev.raw.status === 'SL HIT');
-      if (isWin) winCnt++;
-      else if (isLose) loseCnt++;
-      else runCnt++;
+      var uKey = String(ev.raw.email || 'user').trim().toLowerCase();
+      if (!userStats[uKey]) userStats[uKey] = { w: 0, l: 0, r: 0 };
+      if (isWin) { winCnt++; userStats[uKey].w++; }
+      else if (isLose) { loseCnt++; userStats[uKey].l++; }
+      else { runCnt++; userStats[uKey].r++; }
       netPip += Number(ev.pnlPip || 0);
       if (ev.changed) {
         var stLbl = h.tp3 ? 'TP3 HIT' : h.tp2 ? 'TP2 HIT' : h.tp1 ? 'TP1 HIT' : (h.sl ? 'SL HIT' : 'RUNNING');
@@ -743,6 +742,9 @@
         var isBuy = String(it.signal || '').toUpperCase() === 'BUY';
         var sigCls = isBuy ? 'bg-sky-500/20 text-sky-300 border-sky-500/40' : 'bg-red-500/20 text-red-300 border-red-500/40';
         var initial = String(it.email || 'U').trim().charAt(0).toUpperCase() || 'U';
+        var uSt = userStats[String(it.email || 'user').trim().toLowerCase()] || { w: 0, l: 0, r: 0 };
+        var uClosed = uSt.w + uSt.l;
+        var uWrTxt = uClosed > 0 ? (Math.round((uSt.w / uClosed) * 100) + '% WR') : '-- WR';
 
         var badgeText = 'RUNNING LIVE', badgeCls = 'bg-sky-500/15 text-sky-300 border border-sky-500/35', cardBorder = 'border-panelborder hover:border-sky-500/40';
         if (h.tp3 || it.status === 'TP3 HIT') {
@@ -782,7 +784,10 @@
           '<div class="flex items-center justify-between gap-2">' +
             '<div class="flex items-center gap-1.5 min-w-0">' +
               '<span class="w-5 h-5 rounded-full bg-gradient-to-br from-sky-500 to-indigo-600 text-white text-[9px] font-black flex items-center justify-center shrink-0">' + esc(initial) + '</span>' +
-              '<span class="text-[10px] font-bold text-gray-200 truncate">' + esc(it.email || 'user') + '</span>' +
+              '<div class="min-w-0">' +
+                '<p class="text-[10px] font-bold text-gray-200 truncate leading-tight">' + esc(it.email || 'user') + '</p>' +
+                '<p class="text-[8px] font-mono leading-tight mt-0.5"><span class="text-emerald-400 font-bold">' + uSt.w + 'W</span> <span class="text-gray-600">/</span> <span class="text-red-400 font-bold">' + uSt.l + 'L</span> <span class="text-gray-500">·</span> <span class="text-sky-300 font-bold">' + esc(uWrTxt) + '</span></p>' +
+              '</div>' +
             '</div>' +
             '<div class="flex items-center gap-1 shrink-0">' +
               '<span class="text-[9px] font-black text-amber-300 bg-amber-500/10 border border-amber-500/30 px-1.5 py-0.5 rounded">' + esc(it.symbol) + '</span>' +
