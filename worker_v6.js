@@ -7340,7 +7340,7 @@ function findOpposingSmcZone(smcMap, dir, px, atrVal) {
 
 function outerInvalidationEdge(smcMap, style, dir, entry, atrVal, maxDist) {
   if (!smcMap || !Number.isFinite(entry) || !(atrVal > 0)) return { edge: NaN, label: '' };
-  const tfs = style === 'Swing' ? ['H1', 'M30'] : style === 'Intraday' ? ['M15', 'M30'] : ['M5'];
+  const tfs = style === 'Swing' ? ['H4', 'H1', 'D1'] : style === 'Intraday' ? ['H1', 'M15', 'M30'] : ['M5', 'M15'];
   let outer = NaN;
   let label = '';
   const upd = (px, lbl) => {
@@ -7493,7 +7493,7 @@ function guardManualAI_v255(raw, ctx, style, smcMap, marketMapPayload = null, ex
   // WAJIB LIMIT ORDER SAJA (sesuai aturan Signal Z: tanpa MARKET/NOW agar entry selalu di harga pullback/zona)
   let orderType = 'LIMIT';
   const minPullback = Math.max(ctx.pip * 5, atrVal * 0.25);
-  const maxLimitDist = style === 'Swing' ? Math.min(atrVal * 4.0, ctx.pip * 220) : style === 'Intraday' ? Math.min(atrVal * 2.5, ctx.pip * 120) : Math.min(atrVal * 1.8, ctx.pip * 65);
+  const maxLimitDist = style === 'Swing' ? Math.max(atrVal * 5.0, ctx.pip * 350) : style === 'Intraday' ? Math.max(atrVal * 3.5, ctx.pip * 180) : Math.min(atrVal * 2.0, ctx.pip * 75);
 
   let entry = Number(raw.entry ?? raw.entryPrice ?? 0);
   const wrongSide = (e) => !Number.isFinite(e) || e <= 0 || (dir === 1 ? e >= price : e <= price);
@@ -7504,7 +7504,7 @@ function guardManualAI_v255(raw, ctx, style, smcMap, marketMapPayload = null, ex
   // Cek apakah entry AI jatuh di zona TEMBUS / lemah menurut market_map
   let entryInWeakZone = false;
   if (!wrongSide(entry) && marketMapPayload && marketMapPayload.tf) {
-    const chkTfs = style === 'Swing' ? ['H1', 'M30', 'H4'] : style === 'Intraday' ? ['M15', 'M30', 'H1'] : ['M5', 'M15'];
+    const chkTfs = style === 'Swing' ? ['H1', 'H4', 'D1'] : style === 'Intraday' ? ['M15', 'H1', 'M5'] : ['M5', 'M15'];
     const wantRole = dir === 1 ? 'demand' : 'supply';
     for (const tk of chkTfs) {
       const mt = marketMapPayload.tf[tk];
@@ -7539,7 +7539,7 @@ function guardManualAI_v255(raw, ctx, style, smcMap, marketMapPayload = null, ex
 
   // 2) Jika belum ada kandidat_signal cocok, prioritaskan zona strong (>= 60, fallback >= 45) & fresh/PANTUL dari market_map
   if (!entrySnapped && (wrongSide(entry) || Math.abs(entry - price) > maxLimitDist || entryInWeakZone) && marketMapPayload && marketMapPayload.tf) {
-    const mmTfs = style === 'Swing' ? ['H1', 'M30', 'H4'] : style === 'Intraday' ? ['M15', 'M30', 'H1'] : ['M5', 'M15'];
+    const mmTfs = style === 'Swing' ? ['H1', 'H4', 'D1'] : style === 'Intraday' ? ['M15', 'H1', 'M5'] : ['M5', 'M15'];
     const wantRole = dir === 1 ? 'demand' : 'supply';
     const maxZoneW = style === 'Swing' ? atrVal * 3.5 : style === 'Intraday' ? atrVal * 2.5 : atrVal * 1.8;
     const mmCands = [];
@@ -7575,7 +7575,7 @@ function guardManualAI_v255(raw, ctx, style, smcMap, marketMapPayload = null, ex
   }
 
   if (!entrySnapped && (wrongSide(entry) || Math.abs(entry - price) > maxLimitDist) && smcMap) {
-    const searchTfs = style === 'Swing' ? ['H1', 'M30', 'H4'] : style === 'Intraday' ? ['M15', 'M30', 'H1'] : ['M5', 'M15'];
+    const searchTfs = style === 'Swing' ? ['H1', 'H4', 'D1'] : style === 'Intraday' ? ['M15', 'H1', 'M5'] : ['M5', 'M15'];
     for (const tk of searchTfs) {
       const m = smcMap[tk];
       if (!m) continue;
@@ -7621,11 +7621,15 @@ function guardManualAI_v255(raw, ctx, style, smcMap, marketMapPayload = null, ex
   const swingDir = smcMap ? (biasOf(smcMap.H1) || biasOf(smcMap.H4)) : 0;
   const isScalpCounter = style === 'Scalping' && ((intraDir !== 0 && dir !== intraDir) || (swingDir !== 0 && dir !== swingDir));
   const isIntraCounter = style === 'Intraday' && (swingDir !== 0 && dir !== swingDir);
-  const swingMaxSL = h1Span > 0 ? Math.max(minSL * 1.35, Math.min(Math.max(atrVal * 4.0, h1Span * 0.35), h1Span * 0.45)) : atrVal * 4.0;
+  const swingFloorMax = ctx.symbol === 'XAUUSD' ? ctx.pip * 250 : (ctx.symbol === 'BTCUSD' ? ctx.pip * 1200 : ctx.pip * 120);
+  const swingMaxSL = Math.max(swingFloorMax, atrVal * 5.0, h1Span > 0 ? Math.max(minSL * 1.5, h1Span * 0.55) : 0);
+  const intraFloorMax = isIntraCounter
+    ? (ctx.symbol === 'XAUUSD' ? ctx.pip * 90 : (ctx.symbol === 'BTCUSD' ? ctx.pip * 450 : ctx.pip * 45))
+    : (ctx.symbol === 'XAUUSD' ? ctx.pip * 120 : (ctx.symbol === 'BTCUSD' ? ctx.pip * 600 : ctx.pip * 60));
   const maxReasonableSL = style === 'Swing'
     ? swingMaxSL
     : style === 'Intraday'
-      ? (isIntraCounter ? atrVal * 2.2 : atrVal * 3.0)
+      ? Math.max(intraFloorMax, isIntraCounter ? atrVal * 3.0 : atrVal * 4.0)
       : (isScalpCounter ? atrVal * 1.45 : atrVal * 2.2);
   const invInfo = outerInvalidationEdge(smcMap, style, dir, entry, atrVal, maxReasonableSL);
   const nearSwing = invInfo.edge;
@@ -9105,7 +9109,7 @@ async function runManual(ctx, d, style, forceFresh = false) {
     ? { D1: 18, H4: 18, H1: 20, M30: 8, M15: 6, M5: 6, M1: 4 }
     : style === 'Intraday'
       ? { D1: 6, H4: 6, H1: 18, M30: 8, M15: 24, M5: 16, M1: 4 }
-      : { D1: 6, H4: 6, H1: 6, M30: 6, M15: 18, M5: 24, M1: 4 };
+      : { D1: 6, H4: 6, H1: 6, M30: 6, M15: 18, M5: 24, M1: 18 };
 
   const smcMap = {
     D1: analyzeTfMap(d.d1, 'D1', ctx.price, f, tfLim.D1),
@@ -9169,10 +9173,10 @@ async function runManual(ctx, d, style, forceFresh = false) {
   const sessDesc = sess ? `${sess.key} (${sess.wib} WIB, mode ${sess.mode}, likuiditas ${sess.liq}x — ${sess.note})` : 'GLOBAL';
 
   const STYLE_GUIDE = style === 'Intraday'
-    ? 'SETUP INTRADAY / DAYTRADE (M15): Bias HTF H4 -> H1, AREA & KONFIRMASI ZONA ENTRY utama di M15/H1 (refine M5 bila perlu). Target hold 1-4 jam antar sesi. Awali field setup dengan "Intraday M15 · ".'
+    ? 'SETUP INTRADAY (M5+M15+H1 · Range M15 & H1): Analisa M5+M15+H1 dengan dealing_range utama M15 & H1. Zona & struktur utama di H1/M15, refine konfirmasi entry di M5/M15. SL wajib di luar struktur H1/M15 agar tidak tersapu wick. Awali field setup dengan "Intraday M15/H1 · ".'
     : style === 'Swing'
-      ? 'SETUP SWING (H1/H4): Bias HTF D1 -> H4, AREA & VALIDASI ZONA ENTRY utama di H4 / H1 (konfirmasi M15/H1, TANPA M5/M1). Target hold multi-sesi / beberapa hari. Awali field setup dengan "Swing H1/H4 · ".'
-      : 'SETUP SCALPING (M5): Bias H1 -> M15, AREA & EKSEKUSI UTAMA wajib di OB/FVG/Breaker M5 (atau M15 terdekat), fokus gerak cepat dalam 1 sesi. Awali field setup dengan "Scalping M5 · ".';
+      ? 'SETUP SWING (Range H1 & H4/Daily): Bias & dealing_range utama di D1, H4, dan H1. AREA, ZONA ENTRY & SL INVALIDASI wajib berbasis H1/H4/D1 (konfirmasi M15/H1, TANPA M5/M1). Beri ruang SL struktur H4/H1 yang memadai. Awali field setup dengan "Swing H1/H4/D1 · ".'
+      : 'SETUP SCALPING (M15+M5+M1 · Range M5): Analisa M5+M15 dengan dealing_range utama M5. Gunakan M1 HANYA untuk refine & konfirmasi pemicu entry (CHoCH/CISD/Sweep M1) di dalam zona M5/M15, sedangkan SL WAJIB tetap di luar zona/struktur M5 (min 25 pip XAUUSD). Awali field setup dengan "Scalping M5/M1 · ".';
 
   const SYS_PROMPT = `Anda adalah Analis Kuantitatif SMC/ICT Profesional untuk Alu Signal Z.
 ${STYLE_GUIDE}
@@ -9211,7 +9215,7 @@ ATURAN MUTLAK:
 4. PENEMPATAN SL INVALIDASI: JANGAN memaksakan angka pip baku (misal max 50 pip). Letakkan SL di garis akhir zona terpilih (bawah untuk Demand/BUY, atas untuk Supply/SELL) atau "strong_weak.strong" + buffer 15% (min 25 pip XAUUSD Scalping).
 5. ANTI-SALAH KEPUTUSAN & PEMETAAN SKENARIO WAJIB:
    - Tentukan dengan tegas AREA eksekusi (misal: "Refine M5 Supply OB 3754.17-3760.20 di bawah POI M15").
-   - ANALISA DINAMIS ZONA BUY & ZONA SELL (TANPA M1): Gunakan M5 (khusus Scalping), M15/M30 (WAJIB untuk Intraday — pakai range M15 yang disesuaikan sesi ${sess ? sess.key : 'GLOBAL'} [${sess ? sess.wib : ''}], JANGAN pakai zona/range M5), dan H1/H4 (untuk Swing) sebagai penentu zona & trigger. Boleh BUY di Zona Demand OB/Bullish FVG atau SELL di Zona Supply OB/Bearish FVG terdekat yang jelas dan terkonfirmasi BOS/CHoCH/CISD/Sweep M5/M15.
+   - ANALISA DINAMIS ZONA BUY & ZONA SELL: Gunakan M5+M15 (dengan M1 khusus refine/konfirmasi entry Scalping, SL tetap di luar struktur M5), M15/H1 (WAJIB untuk Intraday — pakai range M15 & H1 yang disesuaikan sesi ${sess ? sess.key : 'GLOBAL'} [${sess ? sess.wib : ''}]), dan H1/H4/D1 (untuk Swing) sebagai penentu zona & trigger. Boleh BUY di Zona Demand OB/Bullish FVG atau SELL di Zona Supply OB/Bearish FVG terdekat yang jelas dan terkonfirmasi BOS/CHoCH/CISD/Sweep M5/M15.
    - CEK STRUKTUR KIRI & KANAN: DILARANG SELL MARKET di dalam Demand OB / Bullish FVG (M15/M5) dan DILARANG BUY MARKET di dalam Supply OB / Bearish FVG (M15/M5). Jika memasang LIMIT, pastikan harga LIMIT benar-benar menunggu pullback di zona yang belum terlewat oleh live_price.
    - DILARANG MARKET SELL di area DISCOUNT (<35%) atau MARKET BUY di area PREMIUM (>65%) kecuali baru saja terjadi Sweep/Grab + CISD/CHoCH terkonfirmasi di M5/M15. Aturan IDM hanya berlaku jika OB di balik IDM masih dekat (<= 2.5x ATR).
    - Field "reason" berisi cerita singkat & lugas: apa yang sedang terjadi di candle sekarang, kenapa zona ini dipilih, serta titik entry, SL invalidasi, dan target TP—JANGAN menulis daftar data kaku.
@@ -9229,7 +9233,7 @@ ATURAN MUTLAK:
          - "H1: ..." (transisi momentum & likuiditas yang diambil/diincar)
          - "M30: ..." (jembatan struktur pullback)
          - "M15: ..." (area POI utama & konfluensi Pivot S1-S3/P/R1-R3 serta PDH/PDL)
-         - "M5: ..." (pemicu eksekusi dari candle terbaru: rejection, sweep, atau perubahan arah; tanpa M1)
+         - "M5/M1: ..." (pemicu eksekusi dari candle terbaru: rejection, sweep, atau perubahan arah; M1 dipakai khusus refine Scalping)
       4. "4. Re-Analis Korelasi & /red-team (${style} vs HTF & Makro | Harga Running ${f(ctx.price)}): ..." (cek keselarasan 3 gaya & Makro/DXY, lalu lakukan uji /red-team: kritik potensi gagal/SL setup ini—pastikan tidak melawan tangga BOS kuat, tidak entry di pucuk dekat zona lawan, dan SL aman di balik struktur invalidasi)
       5. "5. Hasil & Kesimpulan: ..." (klasifikasikan kondisi akhir: [Super Bullish / Bullish / Bearish / Super Bearish / Konsolidasi / Transisi], fokus strategi sesuai klasifikasi, keputusan final BUY LIMIT atau SELL LIMIT @ entry, SL invalidasi, TP1-TP3, syarat valid/invalid, serta risiko maks 1-2%)
 7. VALIDASI ZONA ENTRY SCALPING / INTRADAY / SWING: Pastikan zona entry masih valid pada TF eksekusi (M5 Scalping, M15 Intraday, H1/H4 Swing) dan belum terisi penuh (status !== "terisi_penuh").
