@@ -1001,6 +1001,28 @@ function setAdminTab(t) {
     </div>
   </section>
 
+  <!-- TELEGRAM VIP CHANNEL INVITE (TAB HOME) -->
+  <section id="homeTgVipWrap" class="max-w-[1700px] mx-auto w-full px-2 lg:px-4 mt-2.5 mb-3">
+    <div class="bg-gradient-to-br from-[#0c111d] via-[#0a0f18] to-[#0b1322] border border-sky-500/30 rounded-2xl p-3 shadow-xl flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+      <div class="flex items-center gap-3 min-w-0">
+        <div class="w-10 h-10 rounded-xl bg-sky-500/15 border border-sky-500/35 text-sky-400 flex items-center justify-center shrink-0">
+          <i class="fa-brands fa-telegram text-xl" aria-hidden="true"></i>
+        </div>
+        <div class="min-w-0">
+          <div class="flex items-center gap-2 flex-wrap">
+            <span class="text-xs font-black text-white tracking-wide" data-sz-id="Channel VIP Telegram (Auto Signal)" data-sz-en="VIP Telegram Channel (Auto Signal)">Channel VIP Telegram (Auto Signal)</span>
+            <span class="text-[9px] font-mono font-bold px-2 py-0.5 rounded-full bg-sky-500/15 text-sky-300 border border-sky-500/30">Asia · London · NY</span>
+          </div>
+          <p id="tgVipStatusMsg" class="text-[10px] text-gray-400 mt-0.5 leading-snug" data-sz-id="Dapatkan hingga 10 sinyal otomatis/hari (Asia, London, NY) + update hit TP/SL langsung di Telegram Anda." data-sz-en="Receive up to 10 automatic signals/day (Asia, London, NY) + TP/SL hit updates directly on Telegram.">Dapatkan hingga 10 sinyal otomatis/hari (Asia, London, NY) + update hit TP/SL langsung di Telegram Anda.</p>
+        </div>
+      </div>
+      <button type="button" id="btnJoinTgVip" onclick="window.__aluJoinTelegramVip()" class="inline-flex items-center justify-center gap-2 bg-sky-500 hover:bg-sky-400 active:scale-[0.99] text-slate-950 font-black text-[11px] px-4 py-2.5 rounded-xl shadow-lg shadow-sky-500/20 transition shrink-0">
+        <i class="fa-brands fa-telegram" aria-hidden="true"></i>
+        <span data-sz-id="Join Channel VIP" data-sz-en="Join VIP Channel">Join Channel VIP</span>
+      </button>
+    </div>
+  </section>
+
   <!-- HISTORY SIGNAL VISION (BADGE MODEL USER ACTIVITY) -->
   <section id="visionHistoryWrap" class="hidden max-w-[1700px] mx-auto w-full px-2 lg:px-4 mt-3 mb-2">
     <div class="bg-gradient-to-br from-[#0c111d] via-[#0a0f18] to-[#0b1322] border border-purple-500/30 rounded-2xl p-3 shadow-xl space-y-2.5">
@@ -7716,10 +7738,11 @@ mountAluSignalZLogo('#aluHeaderLogo', { showText: false, width: 42 });
   function syncUaVisibility() {
     const wrap = document.getElementById('userActivityWrap');
     const apkWrap = document.getElementById('homeApkDownloadWrap');
+    const tgWrap = document.getElementById('homeTgVipWrap');
     const mainApp = document.getElementById('mainApp');
     if (!wrap || !mainApp) return;
     const appVisible = !mainApp.classList.contains('hidden');
-    if (!appVisible) { wrap.classList.add('hidden'); if (apkWrap) apkWrap.classList.add('hidden'); return; }
+    if (!appVisible) { wrap.classList.add('hidden'); if (apkWrap) apkWrap.classList.add('hidden'); if (tgWrap) tgWrap.classList.add('hidden'); return; }
     const sigBtn = document.getElementById('signalBtn');
     const visPanel = document.getElementById('visionPanel');
     const szHist = document.getElementById('szBottomHistoryWrap');
@@ -7744,7 +7767,41 @@ mountAluSignalZLogo('#aluHeaderLogo', { showText: false, width: 42 });
       || (typeof isChatBotView === 'function' && isChatBotView());
     wrap.classList.toggle('hidden', !!hide);
     if (apkWrap) apkWrap.classList.toggle('hidden', !!hide);
+    if (tgWrap) tgWrap.classList.toggle('hidden', !!hide);
   }
+
+  window.__aluJoinTelegramVip = async function() {
+    const btn = document.getElementById('btnJoinTgVip');
+    const msgEl = document.getElementById('tgVipStatusMsg');
+    const cred = (localStorage.getItem(K.type) === 'admin_reg' ? localStorage.getItem(K.admin) : localStorage.getItem(K.email)) || localStorage.getItem(K.email) || localStorage.getItem(K.admin) || '';
+    if (!cred) {
+      if (msgEl) { msgEl.textContent = 'Silakan login terlebih dahulu.'; msgEl.className = 'text-[10px] text-amber-400 mt-0.5 leading-snug'; }
+      return;
+    }
+    if (btn) btn.disabled = true;
+    if (msgEl) { msgEl.textContent = 'Membuat link undangan VIP 1x pakai...'; msgEl.className = 'text-[10px] text-sky-300 mt-0.5 leading-snug'; }
+    try {
+      const r = await fetch('/api/telegram/invite', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ value: cred }),
+      });
+      const j = await r.json();
+      if (j && j.ok && j.inviteUrl) {
+        if (msgEl) {
+          msgEl.innerHTML = 'Link VIP siap (berlaku 15 menit, 1x pakai): <a href="' + j.inviteUrl + '" target="_blank" rel="noopener noreferrer" class="underline text-sky-300 font-bold">Buka Telegram VIP</a>';
+          msgEl.className = 'text-[10px] text-emerald-300 mt-0.5 leading-snug';
+        }
+        window.open(j.inviteUrl, '_blank', 'noopener,noreferrer');
+      } else {
+        if (msgEl) { msgEl.textContent = (j && j.msg) ? j.msg : 'Gagal membuat link VIP Telegram.'; msgEl.className = 'text-[10px] text-rose-400 mt-0.5 leading-snug'; }
+      }
+    } catch (e) {
+      if (msgEl) { msgEl.textContent = 'Koneksi gagal, coba lagi.'; msgEl.className = 'text-[10px] text-rose-400 mt-0.5 leading-snug'; }
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  };
 
   setTimeout(() => { syncUaVisibility(); fetchUa(true); }, 900);
   setInterval(() => { if (!document.hidden) { syncUaVisibility(); checkLiveHitsAndSync(); } }, 4000);
