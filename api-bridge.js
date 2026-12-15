@@ -179,7 +179,7 @@
         if (bq.mode === undefined && bq.symbol && !bq.allowAnySymbol) { bq.allowAnySymbol = true; o = Object.assign({}, o, { body: JSON.stringify(bq) }); }
       } catch (e) {}
     }
-    if (isApi && window.__aluApiRateLimitedUntil && Date.now() < window.__aluApiRateLimitedUntil && u.indexOf('/api/generate') !== 0 && u.indexOf('/api/user-info') !== 0) {
+    if (isApi && window.__aluApiRateLimitedUntil && Date.now() < window.__aluApiRateLimitedUntil && u.indexOf('/api/generate') !== 0 && u.indexOf('/api/user-info') !== 0 && u.indexOf('/api/telegram/') !== 0) {
       return Promise.resolve(jsonResp({ ok: false, error: 'Worker rate limit cooldown (1027)' }, 429));
     }
     var p = isApi ? fetchWithFailover(u, o) : _fetch.call(this, u, o);
@@ -374,8 +374,26 @@
   addOpts();
 })();
 
-/* ── Tombol Header: Connect Telegram VIP (logo Telegram + teks) ── */
+/* ── Tombol Header: Connect Telegram VIP (anti popup-blocker HP) ── */
 (function () {
+  function showTgModal(title, bodyHtml, linkUrl) {
+    var old = document.getElementById('aluTgVipModal');
+    if (old) old.remove();
+    var wrap = document.createElement('div');
+    wrap.id = 'aluTgVipModal';
+    wrap.className = 'fixed inset-0 z-[9999] bg-black/75 flex items-center justify-center p-4';
+    wrap.innerHTML =
+      '<div class="bg-[#0d121d] border border-sky-500/40 rounded-2xl p-4 max-w-xs w-full space-y-3 shadow-2xl text-center">' +
+        '<div class="w-11 h-11 mx-auto rounded-full bg-sky-500/15 border border-sky-500/40 text-sky-400 flex items-center justify-center text-xl"><i class="fa-brands fa-telegram"></i></div>' +
+        '<h3 class="text-sm font-black text-white">' + title + '</h3>' +
+        '<p class="text-[11px] text-gray-300 leading-relaxed">' + bodyHtml + '</p>' +
+        (linkUrl ? '<a href="' + linkUrl + '" target="_blank" rel="noopener noreferrer" onclick="setTimeout(function(){var m=document.getElementById(\'aluTgVipModal\');if(m)m.remove();},400)" class="block w-full bg-sky-500 hover:bg-sky-400 text-slate-950 font-black text-xs py-2.5 rounded-xl shadow-lg">Buka Grup VIP Telegram</a>' : '') +
+        '<button type="button" onclick="var m=document.getElementById(\'aluTgVipModal\');if(m)m.remove();" class="w-full py-2 rounded-xl border border-gray-700 text-gray-300 text-[11px] font-bold">Tutup</button>' +
+      '</div>';
+    wrap.addEventListener('click', function (e) { if (e.target === wrap) wrap.remove(); });
+    document.body.appendChild(wrap);
+  }
+
   function mountHeaderVipBtn() {
     var oldCard = document.getElementById('homeTgVipWrap');
     if (oldCard) oldCard.style.display = 'none';
@@ -386,13 +404,13 @@
     btn.id = 'hdrVipSignalBtn';
     btn.type = 'button';
     btn.title = 'Connect Telegram VIP';
-    btn.className = 'text-[9px] font-mono font-bold px-2 py-0.5 rounded bg-sky-500/15 text-sky-300 border border-sky-500/35 hover:bg-sky-500/25 flex items-center gap-1 transition whitespace-nowrap';
+    btn.className = 'text-[9px] font-mono font-bold px-2 py-0.5 rounded bg-sky-500/15 text-sky-300 border border-sky-500/35 hover:bg-sky-500/25 flex items-center gap-1 transition whitespace-nowrap cursor-pointer';
     btn.innerHTML = '<i class="fa-brands fa-telegram"></i><span>Connect Telegram VIP</span>';
-    btn.onclick = function () {
-      if (typeof window.__aluJoinTelegramVip === 'function') {
-        window.__aluJoinTelegramVip();
-      }
-    };
+    btn.addEventListener('click', function (e) {
+      e.preventDefault();
+      e.stopPropagation();
+      if (typeof window.__aluJoinTelegramVip === 'function') window.__aluJoinTelegramVip();
+    });
     trBtn.parentNode.insertBefore(btn, trBtn.nextSibling);
   }
 
@@ -400,30 +418,51 @@
     var btn = document.getElementById('hdrVipSignalBtn');
     var cred = '';
     try {
-      var tp = localStorage.getItem('alu_user_type');
-      cred = (tp === 'admin_reg' ? localStorage.getItem('alu_admin_code') : localStorage.getItem('alu_user_email'))
-        || localStorage.getItem('alu_user_email')
-        || localStorage.getItem('alu_admin_code')
+      var kEmail = (typeof K !== 'undefined' && K.email) ? K.email : 'alu_user_email';
+      var kAdmin = (typeof K !== 'undefined' && K.admin) ? K.admin : 'alu_admin_code';
+      var kType = (typeof K !== 'undefined' && K.type) ? K.type : 'alu_user_type';
+      var tp = localStorage.getItem(kType);
+      cred = (tp === 'admin_reg' ? localStorage.getItem(kAdmin) : localStorage.getItem(kEmail))
+        || localStorage.getItem(kEmail)
+        || localStorage.getItem(kAdmin)
         || '';
     } catch (e) {}
-    if (!cred) { alert('Silakan login terlebih dahulu.'); return; }
-    if (btn) btn.disabled = true;
+    if (!cred) {
+      showTgModal('Connect Telegram VIP', 'Silakan login terlebih dahulu untuk mengambil link grup VIP.', '');
+      return;
+    }
+    if (btn) {
+      btn.disabled = true;
+      btn.innerHTML = '<i class="fa-brands fa-telegram"></i><span>Memuat...</span>';
+    }
     try {
       var r = await fetch('/api/telegram/invite', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ value: cred })
       });
-      var j = await r.json();
+      var j = await r.json().catch(function () { return {}; });
       if (j && j.ok && j.inviteUrl) {
-        window.open(j.inviteUrl, '_blank', 'noopener,noreferrer');
+        showTgModal(
+          'Link VIP Telegram Siap',
+          'Link berlaku 15 menit (1× pakai). Klik tombol di bawah untuk bergabung ke grup <b>A-SIGNAL Z VIP</b>.',
+          j.inviteUrl
+        );
+        try { window.open(j.inviteUrl, '_blank', 'noopener,noreferrer'); } catch (_) {}
       } else {
-        alert((j && j.msg) ? j.msg : 'Gagal membuat link VIP Telegram.');
+        showTgModal(
+          'Connect Telegram VIP',
+          (j && (j.msg || j.error)) ? String(j.msg || j.error) : 'Gagal membuat link VIP Telegram (pastikan worker_v6.js terbaru sudah di-deploy).',
+          ''
+        );
       }
     } catch (e) {
-      alert('Koneksi gagal, coba lagi.');
+      showTgModal('Connect Telegram VIP', 'Koneksi ke server gagal, silakan coba lagi.', '');
     } finally {
-      if (btn) btn.disabled = false;
+      if (btn) {
+        btn.disabled = false;
+        btn.innerHTML = '<i class="fa-brands fa-telegram"></i><span>Connect Telegram VIP</span>';
+      }
     }
   };
 
