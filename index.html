@@ -67,7 +67,7 @@ if (window.tailwind) tailwind.config = { darkMode: 'class', theme: { extend: { c
 .ai-thinking-inline-av{width:24px;height:24px;border-radius:9999px;background:linear-gradient(135deg,#00b4d8,#0077b6);display:flex;align-items:center;justify-content:center;font-size:12px;flex-shrink:0}
 .ai-thinking-inline-body{color:#cbd5e1;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:10px;line-height:1.6;max-height:190px;overflow-y:auto;white-space:pre-wrap;word-break:break-word}
 .ai-cursor{display:inline-block;width:6px;height:11px;background:#00b4d8;margin-left:2px;vertical-align:middle;animation:blink 1s step-end infinite}
-html,body{overflow-x:hidden;max-width:100vw;-webkit-tap-highlight-color:transparent;overscroll-behavior-y:contain;}
+html,body{overflow-x:clip;overflow-y:auto;max-width:100%;height:auto;-webkit-tap-highlight-color:transparent;-webkit-overflow-scrolling:touch;}
 button,a,[role="button"],select{touch-action:manipulation;}
 #homeUnifiedTickerWrap,#userActivityWrap,#visionHistoryWrap,#aluMacroDashboard{contain:layout style;}
 .no-scrollbar::-webkit-scrollbar{display:none;}
