@@ -157,17 +157,15 @@ async function __xTelegramInviteHandler(req, res) {
 
     const token = (process.env.TELEGRAM_BOT_TOKEN || '').trim();
     const chatId = (process.env.TELEGRAM_CHAT_ID || '').trim();
+    const staticFallback = (process.env.TELEGRAM_INVITE_URL || '').trim();
+
     if (!token || !chatId) {
+      if (staticFallback) return res.status(200).json({ ok: true, inviteUrl: staticFallback, mode: 'static' });
       return res.status(200).json({ ok: false, msg: 'Channel VIP Telegram belum dikonfigurasi oleh admin.' });
     }
 
-    const cacheKey = 'tg_inv:' + userKey;
-    const cached = await __tgKvGet(cacheKey);
-    if (cached && cached.inviteUrl && cached.exp > Date.now() + 60000) {
-      return res.status(200).json({ ok: true, inviteUrl: cached.inviteUrl, expiresInSec: Math.round((cached.exp - Date.now()) / 1000), cached: true });
-    }
-
-    const expireSec = Math.floor(Date.now() / 1000) + 900; // 15 menit
+    // Buat link baru mode Join Request (tanpa member_limit agar tidak hangus oleh preview browser), berlaku 1 jam
+    const expireSec = Math.floor(Date.now() / 1000) + 3600;
     const tg = await __tgApi(token, 'createChatInviteLink', {
       chat_id: chatId,
       name: ('VIP:' + userKey).slice(0, 32),
@@ -175,13 +173,13 @@ async function __xTelegramInviteHandler(req, res) {
       expire_date: expireSec,
     });
     if (!tg || !tg.ok || !tg.result || !tg.result.invite_link) {
+      if (staticFallback) return res.status(200).json({ ok: true, inviteUrl: staticFallback, mode: 'fallback' });
       return res.status(200).json({ ok: false, msg: 'Gagal membuat link VIP Telegram: ' + (tg?.description || 'cek izin Admin Bot') });
     }
 
     const inviteUrl = tg.result.invite_link;
-    await __tgKvSet('tg_inv_map:' + inviteUrl, { email: userKey, status: userStatus, expires_at: userExpiresAt }, 1800);
-    await __tgKvSet(cacheKey, { inviteUrl, exp: expireSec * 1000 }, 600);
-    return res.status(200).json({ ok: true, inviteUrl, expiresInSec: 900 });
+    await __tgKvSet('tg_inv_map:' + inviteUrl, { email: userKey, status: userStatus, expires_at: userExpiresAt }, 3600);
+    return res.status(200).json({ ok: true, inviteUrl, expiresInSec: 3600 });
   } catch (e) {
     return res.status(200).json({ ok: false, msg: 'Error Telegram invite: ' + (e?.message || 'unknown') });
   }
@@ -283,7 +281,6 @@ async function __tgRunScheduled(env) {
       for (const m of members) {
         if (!m || !m.tgUserId) continue;
         if (m.tgExp && Date.now() > Number(m.tgExp)) {
-          // Cek apakah sudah upgrade di database sebelum kick
           let upgraded = false;
           if (m.email && m.email !== 'admin') {
             try {
@@ -405,15 +402,13 @@ async function __tgRunScheduled(env) {
   const intraKey = `tg_quota_intraday:${info.wibDate}`;
 
   if (info.isWeekend) {
-    // Weekend: BTCUSD Intraday saja (Sabtu 3x Asia/London/NY_AM, Minggu 2x)
     dailyMax = info.utcDay === 6 ? __TG_WEEKEND_CAPS.SAT : __TG_WEEKEND_CAPS.SUN;
     if (dayCount >= dailyMax) return;
     if (info.utcDay === 6 && info.session === 'NY_PM') return;
     sentSess = Number(await __tgKvGet(qKey)) || 0;
-    if (info.utcDay === 6 && sentSess >= 1) return; // Sabtu: 1x per sesi Asia/London/NY
+    if (info.utcDay === 6 && sentSess >= 1) return;
     targetStyle = 'Intraday';
   } else {
-    // Weekday: XAUUSD (Asia 3, London 3, NY_AM 3, NY_PM 3 Scalping + 1 Intraday Auto)
     if (dayCount >= __TG_MAX_PER_DAY) return;
     sessCap = __TG_SESSION_SCALP_CAPS[info.session] || 3;
     sentSess = Number(await __tgKvGet(qKey)) || 0;
@@ -480,7 +475,6 @@ async function __tgRunScheduled(env) {
   const sg = genOut && genOut.signal;
   if (!genOut || !genOut.ok || !sg || (sg.signal !== 'BUY' && sg.signal !== 'SELL') || sg.entry == null || sg.sl == null) return;
 
-  // Untuk Intraday Auto weekday di luar 15m pra-news, wajib setup kuat (skor >= 70)
   const scoreVal = Number(sg.conviction ?? sg.skor ?? 70);
   if (!info.isWeekend && targetStyle === 'Intraday' && !isNews15m && scoreVal < 70) return;
 
