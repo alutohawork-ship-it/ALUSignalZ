@@ -320,7 +320,7 @@
   document.addEventListener('change', function (e) {
     if (!e.target || !e.target.matches || !e.target.matches('select[data-k="lang"]')) return;
     var l = e.target.value;
-    if (typeof window.toggleLang === 'function' && typeof window.lang !== 'undefined' && window.lang !== l) window.toggleLang();
+    if (typeof window.applyLang === 'function' && typeof window.lang !== 'undefined' && window.lang !== l) { window.langMode = l; window.lang = l; window.applyLang(); }
   });
   window.addEventListener('load', function () { setTimeout(function () { syncFromHeader(headerLang()); }, 400); });
 })();
