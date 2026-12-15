@@ -9043,6 +9043,7 @@ async function runManual(ctx, d, style, forceFresh = false) {
     M5: analyzeTfMap(d.m5, 'M5', ctx.price, f, tfLim.M5),
     M1: analyzeTfMap(d.m1, 'M1', ctx.price, f, tfLim.M1),
   };
+  const fundamentalCtx = await getWorkerFundamentalContext({ symbol: ctx.symbol, style }).catch(() => null);
   const mmMacro = fundamentalCtx ? {
     bias: /BULL/i.test(fundamentalCtx.bias) ? 'bull' : /BEAR/i.test(fundamentalCtx.bias) ? 'bear' : /MIX/i.test(fundamentalCtx.bias) ? 'mixed' : 'neutral',
     highImpact: !!fundamentalCtx.highImpactWarning,
@@ -9258,7 +9259,6 @@ FORMAT OUTPUT (HANYA JSON valid):
     H1: packOhlc(d.h1, 6),
   };
 
-  const fundamentalCtx = await getWorkerFundamentalContext({ symbol: ctx.symbol, style }).catch(() => null);
   const payloadAI = {
     symbol: ctx.symbol,
     style,
