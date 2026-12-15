@@ -7481,6 +7481,47 @@ function pickIntradayPsychTargets(entry, sl, dir, ctx, smcMap, marketMapPayload,
   return { tp1, tp2, tp3, tp2Label, tp3Label };
 }
 
+function pickRangeTargets(entry, sl, dir, ctx, smcMap, marketMapPayload, tf2 = 'M15', tf3 = 'H1') {
+  const f = ctx.f;
+  const dist = Math.abs(entry - sl);
+  const tp1 = f(entry + dir * dist * 1.0);
+  const minGap = Math.max(dist * 0.25, ctx.pip * 5);
+
+  const getRangeEdge = (tk) => {
+    const dr = marketMapPayload && marketMapPayload.tf && marketMapPayload.tf[tk] && marketMapPayload.tf[tk].dealing_range;
+    if (dr) {
+      const edge = dir === 1 ? Number(dr.high) : Number(dr.low);
+      if (Number.isFinite(edge) && edge > 0) return edge;
+    }
+    const sm = smcMap && smcMap[tk];
+    if (sm && Array.isArray(sm.strongWeakRange) && sm.strongWeakRange.length === 2) {
+      const edge = dir === 1 ? Number(sm.strongWeakRange[1]) : Number(sm.strongWeakRange[0]);
+      if (Number.isFinite(edge) && edge > 0) return edge;
+    }
+    if (tk === 'H1' && ctx.h1Range) {
+      const edge = dir === 1 ? Number(ctx.h1Range.hi) : Number(ctx.h1Range.lo);
+      if (Number.isFinite(edge) && edge > 0) return edge;
+    }
+    return NaN;
+  };
+
+  const edge2 = getRangeEdge(tf2);
+  let tp2 = f(entry + dir * dist * 1.5);
+  if (Number.isFinite(edge2) && dir * (edge2 - tp1) >= minGap && dir * (edge2 - entry) <= dist * 3.5) {
+    tp2 = f(edge2);
+  }
+
+  const edge3 = getRangeEdge(tf3);
+  let tp3 = f(dir * (tp2 - entry) >= dist * 1.8 ? (tp2 + dir * dist * 0.5) : (entry + dir * dist * 2.0));
+  if (Number.isFinite(edge3) && dir * (edge3 - tp2) >= minGap && dir * (edge3 - entry) <= dist * 5.0) {
+    tp3 = f(edge3);
+  } else if (dir * (tp3 - tp2) < minGap) {
+    tp3 = f(tp2 + dir * Math.max(dist * 0.5, minGap));
+  }
+
+  return { tp1, tp2, tp3, tp2Label: `Range ${tf2}`, tp3Label: `Range ${tf3}` };
+}
+
 function guardManualAI_v255(raw, ctx, style, smcMap, marketMapPayload = null, extraLevels = null) {
   if (!raw || typeof raw !== 'object') return null;
   const sig = String(raw.signal || raw.direction || '').toUpperCase().trim();
@@ -7694,10 +7735,18 @@ function guardManualAI_v255(raw, ctx, style, smcMap, marketMapPayload = null, ex
     ? ` Invalidasi ${invLabel} @ ${f(invPoint)} + buffer 15% (${f(appliedBufPx)} / ${appliedBufPip} pip) → SL ${sl}.`
     : '';
 
-  // TP seragam untuk semua gaya sesuai Playbook Final & market_map.js: TP1 = 1:1 | TP2 = 1:1.5 | TP3 = 1:2
-  const tp1 = f(entry + dir * dist * 1.0);
-  const tp2 = f(entry + dir * dist * 1.5);
-  const tp3 = f(entry + dir * dist * 2.0);
+  // Intraday: TP1 = 1:1 | TP2 = Range M15 | TP3 = Range H1; Swing: TP1 = 1:1 | TP2 = Range H1 | TP3 = Range H4; Scalping: 1:1 / 1:1.5 / 1:2
+  let tp1 = f(entry + dir * dist * 1.0);
+  let tp2 = f(entry + dir * dist * 1.5);
+  let tp3 = f(entry + dir * dist * 2.0);
+  if (style === 'Intraday' || style === 'Swing') {
+    const rTps = style === 'Swing'
+      ? pickRangeTargets(entry, sl, dir, ctx, smcMap, marketMapPayload, 'H1', 'H4')
+      : pickRangeTargets(entry, sl, dir, ctx, smcMap, marketMapPayload, 'M15', 'H1');
+    tp1 = rTps.tp1;
+    tp2 = rTps.tp2;
+    tp3 = rTps.tp3;
+  }
 
   // Pertahankan keputusan MARKET/LIMIT dari AI agar sinkron dengan reason & thinking_steps
   const finalDir = dir;
@@ -9239,7 +9288,7 @@ ATURAN MUTLAK:
      * Prioritaskan memilih dari "market_map.kandidat_signal" (sudah diurutkan berdasarkan tier terkecil 1->4 lalu skor tertinggi). DILARANG memilih Tier 3-4 jika masih ada kandidat Tier 1-2 yang searah struktur (kecuali ada alasan struktur yang jelas di "reason").
      * Entry boleh dirapikan hanya di dalam zona terpilih dan WAJIB di sisi yang benar dari live_price (BUY LIMIT < live_price, SELL LIMIT > live_price).
      * SL ditaruh di ujung jauh zona (atau "strong_weak.strong") + buffer 0.15x ATR (atau di luar EQH/EQL jika "risiko_sweep" = true). Risiko minimum 0.3x ATR (dan 25 pip XAUUSD Scalping).
-     * TP SERAGAM UNTUK SEMUA GAYA (Scalping, Intraday, Swing): TP1 = 1:1 (1.0x jarak SL), TP2 = 1:1.5 (1.5x jarak SL), TP3 = 1:2 (2.0x jarak SL). Jika ada "halangan" sebelum TP3, catat di "reason" TP mana yang terhalang dan pindahkan SL ke BEP setelah TP1 kena.
+     * ATURAN TP: Scalping pakai TP1 = 1:1, TP2 = 1:1.5, TP3 = 1:2; INTRADAY pakai TP1 = 1:1, TP2 = Range M15, TP3 = Range H1; SWING pakai TP1 = 1:1, TP2 = Range H1, TP3 = Range H4. Jika ada "halangan" sebelum TP3, catat di "reason" TP mana yang terhalang dan pindahkan SL ke BEP setelah TP1 kena.
    - ATURAN HARGA LIMIT WAJIB:
      * Untuk BUY LIMIT: harga "entry" WAJIB berada DI BAWAH live_price saat ini (pasang di tepi atas Demand OB / Bullish FVG / OTE / Support Range yang belum tersentuh atau pullback di bawah harga live).
      * Untuk SELL LIMIT: harga "entry" WAJIB berada DI ATAS live_price saat ini (pasang di tepi bawah Supply OB / Bearish FVG / OTE / Resistance Range yang belum tersentuh atau pullback di atas harga live).
@@ -9675,22 +9724,13 @@ FORMAT OUTPUT (HANYA JSON valid):
       : (dir === 1 ? `Close ${pickedTf} tembus di bawah ${sl}` : `Close ${pickedTf} tembus di atas ${sl}`);
     const tp1Px = f(entry + dir * r * 1.0);
     let tp2Px, tp3Px, tpDesc = `TP1 (1:1) ${tp1Px}`;
-    if (style === 'Intraday') {
-      const iTps = pickIntradayPsychTargets(entry, sl, dir, mCtx, smcMap, marketMapPayload, { pdh, pdl, pivot_levels, poolsSummary });
-      tp2Px = iTps.tp2;
-      tp3Px = iTps.tp3;
-      tpDesc = `TP1 (1:1) ${tp1Px} | TP2 (${iTps.tp2Label}) ${tp2Px} | TP3 (${iTps.tp3Label}) ${tp3Px}`;
-    } else if (style === 'Swing') {
-      const h1Sp2 = (mCtx.h1Range && mCtx.h1Range.span > 0) ? mCtx.h1Range.span : r * 2.5;
-      const h1Edge = (mCtx.h1Range && Number.isFinite(dir === 1 ? mCtx.h1Range.hi : mCtx.h1Range.lo))
-        ? (dir === 1 ? mCtx.h1Range.hi : mCtx.h1Range.lo)
-        : NaN;
-      const maxSw = Math.max(r * 4.5, h1Sp2 * 1.3);
-      tp2Px = f(entry + dir * Math.max(r * 1.5, Math.min(r * 2.4, h1Sp2 * 0.55)));
-      tp3Px = (Number.isFinite(h1Edge) && dir * (h1Edge - tp2Px) >= r * 0.35 && dir * (h1Edge - entry) <= maxSw)
-        ? f(h1Edge)
-        : f(entry + dir * Math.max(r * 2.0, Math.min(maxSw, h1Sp2 * 0.9)));
-      tpDesc = `TP1 (1:1) ${tp1Px} | TP2 (Range H1) ${tp2Px} | TP3 (Range H1) ${tp3Px}`;
+    if (style === 'Intraday' || style === 'Swing') {
+      const rTps = style === 'Swing'
+        ? pickRangeTargets(entry, sl, dir, mCtx, smcMap, marketMapPayload, 'H1', 'H4')
+        : pickRangeTargets(entry, sl, dir, mCtx, smcMap, marketMapPayload, 'M15', 'H1');
+      tp2Px = rTps.tp2;
+      tp3Px = rTps.tp3;
+      tpDesc = `TP1 (1:1) ${tp1Px} | TP2 (${rTps.tp2Label}) ${tp2Px} | TP3 (${rTps.tp3Label}) ${tp3Px}`;
     } else {
       tp2Px = f(entry + dir * r * 1.5);
       tp3Px = f(entry + dir * r * 2.0);
@@ -10443,12 +10483,15 @@ __exp.default = async function handler(req, res) {
     const rawSym = String(body.symbol || body.pair || '').toUpperCase().trim();
     const hasImages = Array.isArray(body.images) && body.images.some(s => typeof s === 'string' && s.startsWith('data:image/'));
     const isVis = hasImages || rawSym === 'VISION' || body.mode === 'vision';
-    const acc = await checkAccess(email, isBot);
-    if (!acc.ok) return res.status(200).json({ ok: false, reason: 'Akses: ' + acc.key });
-    {
-      const qCl = await getClient(email);
-      const qk = await quotaCheck(qCl, email, body.lang === 'en' ? 'en' : 'id');
-      if (!qk.ok) return res.status(200).json({ ok: false, reason: qk.reason, quota: { used: qk.used, limit: qk.limit } });
+    const __isInternalCron = body.__internalCron === true;
+    if (!__isInternalCron) {
+      const acc = await checkAccess(email, isBot);
+      if (!acc.ok) return res.status(200).json({ ok: false, reason: 'Akses: ' + acc.key });
+      {
+        const qCl = await getClient(email);
+        const qk = await quotaCheck(qCl, email, body.lang === 'en' ? 'en' : 'id');
+        if (!qk.ok) return res.status(200).json({ ok: false, reason: qk.reason, quota: { used: qk.used, limit: qk.limit } });
+      }
     }
     const __rawJson = res.json.bind(res);
     res.json = async (payload) => {
@@ -10460,7 +10503,7 @@ __exp.default = async function handler(req, res) {
           && (sg.signal === 'BUY' || sg.signal === 'SELL')
           && sg.entry != null);
       } catch (e) {}
-      if (!consume) return __rawJson(payload);
+      if (!consume || __isInternalCron) return __rawJson(payload);
       try {
         await quotaConsume(email);
         if (!isBot) { await recordUserActivity(email, payload.signal, isVis ? 'Vision Z' : 'Signal Z'); }
@@ -11585,6 +11628,331 @@ async function __xTraderChatHandler(req, res) {
 
 
 
+
+// ── TELEGRAM VIP CHANNEL / GROUP AUTO-SIGNAL & INVITE WORKFLOW ──
+const __TG_MAX_PER_DAY = 10;
+const __TG_SESSION_CAPS = { ASIA: 3, LONDON: 3, NY: 4 };
+const __TG_MIN_GAP_MS = 45 * 60 * 1000;
+const __TG_ACTIVE_KEY = 'tg_active_signals_v1';
+
+async function __tgKvGet(key) {
+  try {
+    const kvUrl = (process.env.KV_REST_API_URL || process.env.UPSTASH_REDIS_REST_URL || '').replace(/\/+$/, '');
+    const kvTok = process.env.KV_REST_API_TOKEN || process.env.UPSTASH_REDIS_REST_TOKEN || '';
+    if (!kvUrl || !kvTok) return null;
+    const r = await fetch(kvUrl, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer ' + kvTok, 'Content-Type': 'application/json' },
+      body: JSON.stringify(['GET', key]),
+      signal: AbortSignal.timeout(4000),
+    });
+    const j = await r.json();
+    if (j && j.result !== undefined && j.result !== null) {
+      try { return JSON.parse(j.result); } catch { return j.result; }
+    }
+  } catch {}
+  return null;
+}
+
+async function __tgKvSet(key, val, ttlSec = 172800) {
+  try {
+    const kvUrl = (process.env.KV_REST_API_URL || process.env.UPSTASH_REDIS_REST_URL || '').replace(/\/+$/, '');
+    const kvTok = process.env.KV_REST_API_TOKEN || process.env.UPSTASH_REDIS_REST_TOKEN || '';
+    if (!kvUrl || !kvTok) return false;
+    const payload = typeof val === 'string' ? val : JSON.stringify(val);
+    const r = await fetch(kvUrl, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer ' + kvTok, 'Content-Type': 'application/json' },
+      body: JSON.stringify(['SET', key, payload, 'EX', String(ttlSec)]),
+      signal: AbortSignal.timeout(4000),
+    });
+    return r.ok;
+  } catch { return false; }
+}
+
+async function __tgApi(token, method, body) {
+  const r = await fetch(`https://api.telegram.org/bot${token}/${method}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body || {}),
+    signal: AbortSignal.timeout(8000),
+  });
+  return await r.json();
+}
+
+function __tgSessionInfo(nowMs = Date.now()) {
+  const d = new Date(nowMs);
+  const utcDay = d.getUTCDay(); // 0=Sun, 6=Sat
+  const utcHour = d.getUTCHours();
+  const wibDate = new Date(nowMs + 7 * 3600000).toISOString().slice(0, 10);
+  if (utcDay === 0 || utcDay === 6) return { session: null, wibDate, reason: 'weekend' };
+  if (utcHour >= 0 && utcHour < 7) return { session: 'ASIA', wibDate, style: 'Scalping' };
+  if (utcHour >= 7 && utcHour < 12) return { session: 'LONDON', wibDate, style: 'Intraday' };
+  if (utcHour >= 12 && utcHour < 17) return { session: 'NY', wibDate, style: 'Intraday' };
+  return { session: null, wibDate, reason: 'off_session' };
+}
+
+function __tgFmtPrice(v, sym) {
+  const n = Number(v);
+  if (!Number.isFinite(n)) return String(v || '-');
+  const s = String(sym || '').toUpperCase();
+  if (/EURUSD|GBPUSD|AUDUSD|NZDUSD|USDCAD|USDCHF/.test(s)) return n.toFixed(5);
+  if (/JPY|XAG/.test(s)) return n.toFixed(3);
+  return n.toFixed(2);
+}
+
+async function __tgFetchLivePrice(symbol) {
+  try {
+    const { fetchFallbackLiveSnapshot } = __m['api/candles.js'];
+    const snap = await fetchFallbackLiveSnapshot(symbol);
+    const px = Number(snap && (snap.price ?? snap.close ?? snap.last));
+    if (Number.isFinite(px) && px > 0) return px;
+  } catch {}
+  return null;
+}
+
+async function __xTelegramInviteHandler(req, res) {
+  if (req.method !== 'POST') return res.status(405).json({ ok: false, msg: 'Method not allowed' });
+  try {
+    const body = typeof req.body === 'string' ? JSON.parse(req.body) : (req.body || {});
+    const input = String(body.value || body.email || '').trim();
+    if (!input) return res.status(200).json({ ok: false, msg: 'Silakan login terlebih dahulu.' });
+
+    const adminCode = (process.env.ADMIN_CODE || '').trim();
+    const isAdmin = !!(adminCode && input === adminCode);
+    let userKey = 'admin';
+
+    if (!isAdmin) {
+      const { getClient } = __m['lib/access.js'];
+      const c = await getClient(input.toLowerCase());
+      if (!c) return res.status(200).json({ ok: false, msg: 'Email tidak terdaftar.' });
+      if (c.expires_at && new Date(c.expires_at).getTime() <= Date.now()) {
+        return res.status(200).json({ ok: false, msg: 'Masa aktif akun sudah berakhir. Silakan perpanjang akses.' });
+      }
+      userKey = c.email;
+    }
+
+    const token = (process.env.TELEGRAM_BOT_TOKEN || '').trim();
+    const chatId = (process.env.TELEGRAM_CHAT_ID || '').trim();
+    const staticFallback = (process.env.TELEGRAM_INVITE_URL || '').trim();
+
+    if (!token || !chatId) {
+      if (staticFallback) return res.status(200).json({ ok: true, inviteUrl: staticFallback, mode: 'static' });
+      return res.status(200).json({ ok: false, msg: 'Channel VIP Telegram belum dikonfigurasi oleh admin (TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID).' });
+    }
+
+    const cacheKey = 'tg_inv:' + userKey;
+    const cached = await __tgKvGet(cacheKey);
+    if (cached && cached.inviteUrl && cached.exp > Date.now() + 60000) {
+      return res.status(200).json({ ok: true, inviteUrl: cached.inviteUrl, expiresInSec: Math.round((cached.exp - Date.now()) / 1000), cached: true });
+    }
+
+    const expireSec = Math.floor(Date.now() / 1000) + 900; // 15 menit
+    const tg = await __tgApi(token, 'createChatInviteLink', {
+      chat_id: chatId,
+      name: ('VIP ' + userKey).slice(0, 32),
+      member_limit: 1,
+      expire_date: expireSec,
+    });
+    if (!tg || !tg.ok || !tg.result || !tg.result.invite_link) {
+      if (staticFallback) return res.status(200).json({ ok: true, inviteUrl: staticFallback, mode: 'fallback' });
+      return res.status(200).json({ ok: false, msg: 'Gagal membuat link VIP Telegram: ' + (tg?.description || 'cek izin Admin Bot di Channel/Grup') });
+    }
+
+    const inviteUrl = tg.result.invite_link;
+    await __tgKvSet(cacheKey, { inviteUrl, exp: expireSec * 1000 }, 600);
+    return res.status(200).json({ ok: true, inviteUrl, expiresInSec: 900 });
+  } catch (e) {
+    return res.status(200).json({ ok: false, msg: 'Error Telegram invite: ' + (e?.message || 'unknown') });
+  }
+}
+
+async function __xTelegramStatusHandler(req, res) {
+  const token = !!(process.env.TELEGRAM_BOT_TOKEN || '').trim();
+  const chatId = !!(process.env.TELEGRAM_CHAT_ID || '').trim();
+  const info = __tgSessionInfo();
+  const qDay = Number(await __tgKvGet(`tg_quota_day:${info.wibDate}`)) || 0;
+  const qAsia = Number(await __tgKvGet(`tg_quota:${info.wibDate}:ASIA`)) || 0;
+  const qLon = Number(await __tgKvGet(`tg_quota:${info.wibDate}:LONDON`)) || 0;
+  const qNy = Number(await __tgKvGet(`tg_quota:${info.wibDate}:NY`)) || 0;
+  const active = (await __tgKvGet(__TG_ACTIVE_KEY)) || [];
+  return res.status(200).json({
+    ok: true,
+    configured: token && chatId,
+    session: info.session,
+    wibDate: info.wibDate,
+    quota: { DAILY: qDay, maxPerDay: __TG_MAX_PER_DAY, ASIA: qAsia, LONDON: qLon, NY: qNy, sessionCaps: __TG_SESSION_CAPS },
+    activeSignals: Array.isArray(active) ? active.length : 0,
+  });
+}
+
+async function __tgRunScheduled(env) {
+  if (env && typeof env === 'object') {
+    for (const k of ['TELEGRAM_BOT_TOKEN', 'TELEGRAM_CHAT_ID', 'KV_REST_API_URL', 'KV_REST_API_TOKEN', 'UPSTASH_REDIS_REST_URL', 'UPSTASH_REDIS_REST_TOKEN']) {
+      if (env[k] && !process.env[k]) process.env[k] = String(env[k]);
+    }
+  }
+  const token = (process.env.TELEGRAM_BOT_TOKEN || '').trim();
+  const chatId = (process.env.TELEGRAM_CHAT_ID || '').trim();
+  if (!token || !chatId) return;
+
+  // 1. Cek TP/SL Hit untuk sinyal Telegram yang masih aktif
+  let activeList = await __tgKvGet(__TG_ACTIVE_KEY);
+  if (!Array.isArray(activeList)) activeList = [];
+  let changed = false;
+  const priceCache = {};
+
+  for (const sig of activeList) {
+    if (!sig || (sig.status !== 'RUNNING' && sig.status !== 'PENDING')) continue;
+    if (!priceCache[sig.symbol]) priceCache[sig.symbol] = await __tgFetchLivePrice(sig.symbol);
+    const px = priceCache[sig.symbol];
+    if (!px) continue;
+
+    const isBuy = sig.signal === 'BUY';
+    if (sig.status === 'PENDING') {
+      const tol = Math.abs(sig.entry - sig.sl) * 0.15;
+      const triggered = isBuy ? (px <= sig.entry + tol && px > sig.sl) : (px >= sig.entry - tol && px < sig.sl);
+      if (triggered) {
+        sig.status = 'RUNNING';
+        changed = true;
+        await __tgApi(token, 'sendMessage', {
+          chat_id: chatId,
+          reply_to_message_id: sig.message_id,
+          parse_mode: 'HTML',
+          text: `✅ <b>ENTRY TRIGGERED</b> · <b>${sig.symbol}</b> (${sig.signal}) di <code>${__tgFmtPrice(px, sig.symbol)}</code>`,
+        });
+      }
+    }
+
+    if (sig.status === 'RUNNING') {
+      const hitSL = isBuy ? px <= sig.sl : px >= sig.sl;
+      const hitTP3 = isBuy ? px >= sig.tp3 : px <= sig.tp3;
+      const hitTP2 = isBuy ? px >= sig.tp2 : px <= sig.tp2;
+      const hitTP1 = isBuy ? px >= sig.tp1 : px <= sig.tp1;
+
+      if (hitSL) {
+        sig.status = 'CLOSED_SL';
+        changed = true;
+        await __tgApi(token, 'sendMessage', {
+          chat_id: chatId,
+          reply_to_message_id: sig.message_id,
+          parse_mode: 'HTML',
+          text: `🛑 <b>HIT SL</b> · <b>${sig.symbol}</b> (${sig.signal}) di <code>${__tgFmtPrice(px, sig.symbol)}</code>`,
+        });
+      } else if (hitTP3) {
+        sig.status = 'CLOSED_TP3';
+        changed = true;
+        await __tgApi(token, 'sendMessage', {
+          chat_id: chatId,
+          reply_to_message_id: sig.message_id,
+          parse_mode: 'HTML',
+          text: `🏆 <b>HIT TP3 MAX!</b> · <b>${sig.symbol}</b> (${sig.signal}) di <code>${__tgFmtPrice(px, sig.symbol)}</code>`,
+        });
+      } else if (hitTP2 && !sig.tp2Notified) {
+        sig.tp2Notified = true;
+        changed = true;
+        await __tgApi(token, 'sendMessage', {
+          chat_id: chatId,
+          reply_to_message_id: sig.message_id,
+          parse_mode: 'HTML',
+          text: `🎯 <b>HIT TP2</b> · <b>${sig.symbol}</b> (${sig.signal}) di <code>${__tgFmtPrice(px, sig.symbol)}</code> · Geser SL ke BEP.`,
+        });
+      } else if (hitTP1 && !sig.tp1Notified) {
+        sig.tp1Notified = true;
+        changed = true;
+        await __tgApi(token, 'sendMessage', {
+          chat_id: chatId,
+          reply_to_message_id: sig.message_id,
+          parse_mode: 'HTML',
+          text: `✅ <b>HIT TP1 (1:1)</b> · <b>${sig.symbol}</b> (${sig.signal}) di <code>${__tgFmtPrice(px, sig.symbol)}</code> · Amankan sebagian profit.`,
+        });
+      }
+    }
+  }
+  if (changed) {
+    await __tgKvSet(__TG_ACTIVE_KEY, activeList.slice(-20), 604800);
+  }
+
+  // 2. Cek Sesi & Kuota Harian (Maks 10 Sinyal / Hari: Asia 3, London 3, NY 4)
+  const info = __tgSessionInfo();
+  if (!info.session) return;
+  const dayKey = `tg_quota_day:${info.wibDate}`;
+  const dayCount = Number(await __tgKvGet(dayKey)) || 0;
+  if (dayCount >= __TG_MAX_PER_DAY) return;
+  const sessCap = __TG_SESSION_CAPS[info.session] || 3;
+  const qKey = `tg_quota:${info.wibDate}:${info.session}`;
+  const sentCount = Number(await __tgKvGet(qKey)) || 0;
+  if (sentCount >= sessCap) return;
+
+  const lastKey = `tg_last_sent:${info.session}`;
+  const lastTs = Number(await __tgKvGet(lastKey)) || 0;
+  if (Date.now() - lastTs < __TG_MIN_GAP_MS) return;
+
+  const pairs = info.session === 'ASIA' ? ['XAUUSD', 'USDJPY', 'EURUSD'] : ['XAUUSD', 'EURUSD', 'GBPUSD'];
+  const symbol = pairs[sentCount % pairs.length];
+  const hasOpenSame = activeList.some(s => s && s.symbol === symbol && (s.status === 'RUNNING' || s.status === 'PENDING'));
+  if (hasOpenSame) return;
+
+  // 3. Jalankan analisa internal Playbook
+  const generateHandler = __m['api/generate.js'].default;
+  let genOut = null;
+  const fakeReq = {
+    method: 'POST',
+    headers: {},
+    query: {},
+    body: { __internalCron: true, symbol, style: info.style, lang: 'id', mode: 'telegram_auto' },
+  };
+  const fakeRes = {
+    status() { return fakeRes; },
+    setHeader() { return fakeRes; },
+    json(o) { genOut = o; return fakeRes; },
+    send(o) { genOut = typeof o === 'string' ? JSON.parse(o) : o; return fakeRes; },
+    end() { return fakeRes; },
+  };
+  await generateHandler(fakeReq, fakeRes);
+
+  const sg = genOut && genOut.signal;
+  if (!genOut || !genOut.ok || !sg || (sg.signal !== 'BUY' && sg.signal !== 'SELL') || sg.entry == null || sg.sl == null) return;
+
+  const dirEmoji = sg.signal === 'BUY' ? '🟢' : '🔴';
+  const orderLabel = sg.orderType ? `${sg.signal} ${sg.orderType}` : sg.signal;
+  const reasonText = String(sg.reason || sg.setup || '').replace(/[<>&]/g, '').slice(0, 260);
+  const text = [
+    `⚡ <b>ALU SIGNAL Z — VIP AUTO SIGNAL</b>`,
+    `${dirEmoji} <b>${symbol}</b> · <b>${orderLabel}</b> (${info.style} · Sesi ${info.session})`,
+    ``,
+    `🎯 Entry : <code>${__tgFmtPrice(sg.entry, symbol)}</code>`,
+    `🛑 SL    : <code>${__tgFmtPrice(sg.sl, symbol)}</code>`,
+    `✅ TP 1  : <code>${__tgFmtPrice(sg.tp1, symbol)}</code>`,
+    `✅ TP 2  : <code>${__tgFmtPrice(sg.tp2, symbol)}</code>`,
+    `✅ TP 3  : <code>${__tgFmtPrice(sg.tp3, symbol)}</code>`,
+    reasonText ? `\n📝 <i>${reasonText}</i>` : '',
+    `\n📊 Sesi ${info.session}: ${sentCount + 1}/${sessCap} · Harian: ${dayCount + 1}/${__TG_MAX_PER_DAY} · <i>Wajib jaga Money Management</i>`,
+  ].filter(Boolean).join('\n');
+
+  const sent = await __tgApi(token, 'sendMessage', { chat_id: chatId, parse_mode: 'HTML', text });
+  if (sent && sent.ok && sent.result && sent.result.message_id) {
+    await __tgKvSet(dayKey, dayCount + 1, 172800);
+    await __tgKvSet(qKey, sentCount + 1, 172800);
+    await __tgKvSet(lastKey, Date.now(), 43200);
+    activeList.push({
+      id: `${symbol}_${Date.now()}`,
+      symbol,
+      signal: sg.signal,
+      orderType: sg.orderType || 'LIMIT',
+      entry: Number(sg.entry),
+      sl: Number(sg.sl),
+      tp1: Number(sg.tp1),
+      tp2: Number(sg.tp2),
+      tp3: Number(sg.tp3),
+      message_id: sent.result.message_id,
+      status: sg.orderType === 'NOW' ? 'RUNNING' : 'PENDING',
+      ts: Date.now(),
+    });
+    await __tgKvSet(__TG_ACTIVE_KEY, activeList.slice(-20), 604800);
+  }
+}
+
 __m['src/index.js'] = (() => {
 const __exp = {};
 // Adapter Cloudflare Worker: handler gaya Vercel (req, res) -> Response.
@@ -11613,6 +11981,8 @@ const ROUTES = {
   '/api/macro': macroDashboardHandler,
   '/api/push-key': __xPushDisabled,
   '/api/push-subscribe': __xPushDisabled,
+  '/api/telegram/invite': __xTelegramInviteHandler,
+  '/api/telegram/status': __xTelegramStatusHandler,
 };
 const CORS = {
   'access-control-allow-origin': '*',
@@ -11625,6 +11995,7 @@ async function toReq(request, url) {
   if (request.method === 'POST' || request.method === 'PUT') {
     const text = await request.text();
     try { body = text ? JSON.parse(text) : {}; } catch { body = {}; }
+    if (body && typeof body === 'object') delete body.__internalCron;
   }
   return { method: request.method, headers: Object.fromEntries(request.headers), query: Object.fromEntries(url.searchParams), body };
 }
@@ -11648,6 +12019,11 @@ __exp.default = {
     try { await handler(await toReq(request, url), makeRes(out)); }
     catch (e) { out.status = 500; out.payload = JSON.stringify({ ok: false, error: String((e && e.message) || e).slice(0, 200) }); out.headers['content-type'] = 'application/json; charset=utf-8'; }
     return new Response(out.payload, { status: out.status, headers: out.headers });
+  },
+  async scheduled(event, env, ctx) {
+    const job = __tgRunScheduled(env).catch(e => console.error('[tg-cron]', e?.message));
+    if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(job);
+    else await job;
   },
 };
 
