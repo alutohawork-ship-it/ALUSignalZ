@@ -1,0 +1,23 @@
+name: Deploy Telegram VIP Worker
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - 'telegram-vip-worker.js'
+      - 'wrangler-telegram.toml'
+      - '.github/workflows/deploy-telegram-worker.yml'
+  workflow_dispatch:
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    name: Deploy Telegram VIP Worker
+    steps:
+      - uses: actions/checkout@v4
+      - name: Deploy to Cloudflare Workers
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN_3 }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID_3 }}
+          command: deploy -c wrangler-telegram.toml
