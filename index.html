@@ -32,7 +32,7 @@ if (window.tailwind) tailwind.config = { darkMode: 'class', theme: { extend: { c
 .hit-badge{position:absolute;top:-6px;right:-6px;width:16px;height:16px;border-radius:9999px;display:none;align-items:center;justify-content:center;font-size:9px;color:#0b0e14;z-index:5}
 .hit-badge.show{display:flex;animation:pop .45s ease-out}
 @keyframes pop{0%{transform:scale(0)}60%{transform:scale(1.4)}100%{transform:scale(1)}}
-.validation-overlay{position:absolute;inset:0;background:rgba(11,14,20,.88);backdrop-filter:blur(4px);display:flex;align-items:center;justify-content:center;z-index:100;border-radius:.75rem;opacity:0;transition:opacity .3s ease;pointer-events:none}
+.validation-overlay{position:absolute;inset:0;background:rgba(11,14,20,.95);display:flex;align-items:center;justify-content:center;z-index:100;border-radius:.75rem;opacity:0;transition:opacity .3s ease;pointer-events:none}
 .validation-overlay.active{opacity:1;pointer-events:auto}
 .validation-overlay.hidden{display:none}
 .validation-box{display:flex;flex-direction:column;align-items:center;padding:20px 16px;text-align:center;width:100%;max-width:300px}
@@ -67,7 +67,9 @@ if (window.tailwind) tailwind.config = { darkMode: 'class', theme: { extend: { c
 .ai-thinking-inline-av{width:24px;height:24px;border-radius:9999px;background:linear-gradient(135deg,#00b4d8,#0077b6);display:flex;align-items:center;justify-content:center;font-size:12px;flex-shrink:0}
 .ai-thinking-inline-body{color:#cbd5e1;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:10px;line-height:1.6;max-height:190px;overflow-y:auto;white-space:pre-wrap;word-break:break-word}
 .ai-cursor{display:inline-block;width:6px;height:11px;background:#00b4d8;margin-left:2px;vertical-align:middle;animation:blink 1s step-end infinite}
-html,body{overflow-x:hidden;max-width:100vw;-webkit-tap-highlight-color:transparent;}
+html,body{overflow-x:hidden;max-width:100vw;-webkit-tap-highlight-color:transparent;overscroll-behavior-y:contain;}
+button,a,[role="button"],select{touch-action:manipulation;}
+#homeUnifiedTickerWrap,#userActivityWrap,#visionHistoryWrap,#aluMacroDashboard{contain:layout style;}
 .no-scrollbar::-webkit-scrollbar{display:none;}
 .no-scrollbar{-ms-overflow-style:none;scrollbar-width:none;}
 @media (max-width: 1023px){
@@ -1493,7 +1495,21 @@ function reasonFor(t) {
   return cleanReason(window.__aluTranslateText(any, lang));
 }
 
-let lang = 'id', market = 'XAUUSD', ws = null, connId = 0, reconT = null, pingT = null, authFailed = false, streamStarted = false;
+function detectDeviceLang() {
+  try {
+    const list = (navigator.languages && navigator.languages.length) ? navigator.languages : [navigator.language || navigator.userLanguage || 'id'];
+    const primary = String(list[0] || 'id').toLowerCase();
+    return (primary.startsWith('id') || primary.startsWith('ms')) ? 'id' : 'en';
+  } catch (_) { return 'id'; }
+}
+let langMode = (() => {
+  try {
+    const m = localStorage.getItem('alu_lang_mode');
+    if (m === 'auto' || m === 'id' || m === 'en') return m;
+    return 'auto';
+  } catch (_) { return 'auto'; }
+})();
+let lang = langMode === 'auto' ? detectDeviceLang() : langMode, market = 'XAUUSD', ws = null, connId = 0, reconT = null, pingT = null, authFailed = false, streamStarted = false;
 let trades = [], activeId = null, tvOn = false, showSMC = true;
 let visionTrade = null;
 let standbyNote = null; // alasan STANDBY saat sinyal aktif tetap berjalan
@@ -1946,28 +1962,81 @@ async function loadNotices() {
   renderBell();
   renderAdminNotices();
 }
-function noticeBubble(n) {
-  const text = '🔔 ' + n.title + ' — ' + n.body;
+async function translateNoticeAsync(text, targetLang) {
+  if (!text || targetLang === 'id') return text;
+  const ck = 'alu_tr_' + targetLang + '_' + text.slice(0, 80);
   try {
-    if ('Notification' in window && Notification.permission === 'granted') new Notification(n.title, { body: n.body, tag: 'notice-' + n.id });
-  } catch (e) {}
+    const hit = localStorage.getItem(ck);
+    if (hit) return hit;
+  } catch (_) {}
+  try {
+    const u = 'https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=' + encodeURIComponent(targetLang) + '&dt=t&q=' + encodeURIComponent(text);
+    const r = await fetch(u);
+    if (r.ok) {
+      const d = await r.json();
+      const out = Array.isArray(d && d[0]) ? d[0].map(x => x && x[0] ? x[0] : '').join('') : '';
+      if (out) {
+        try { localStorage.setItem(ck, out); } catch (_) {}
+        return out;
+      }
+    }
+  } catch (_) {}
+  return typeof window.__aluTranslateText === 'function' ? window.__aluTranslateText(text, targetLang) : text;
+}
+function quickNoticeText(text) {
+  if (!text || lang === 'id') return text;
+  const ck = 'alu_tr_' + lang + '_' + text.slice(0, 80);
+  try { const hit = localStorage.getItem(ck); if (hit) return hit; } catch (_) {}
+  return typeof window.__aluTranslateText === 'function' ? window.__aluTranslateText(text, lang) : text;
+}
+function noticeBubble(n) {
+  const t0 = quickNoticeText(n.title);
+  const b0 = quickNoticeText(n.body);
   const b = document.createElement('div');
-  b.textContent = text;
+  b.textContent = '🔔 ' + t0 + ' — ' + b0;
   b.style.cssText = 'position:fixed;top:12px;left:12px;right:12px;z-index:9999;background:#1e293b;color:#fde68a;border:1px solid #f59e0b;border-radius:10px;padding:8px 12px;font:11px monospace;box-shadow:0 4px 14px rgba(0,0,0,.4)';
   document.body.appendChild(b);
   setTimeout(() => b.remove(), 8000);
+  if (lang !== 'id') {
+    Promise.all([translateNoticeAsync(n.title, lang), translateNoticeAsync(n.body, lang)]).then(([tt, bb]) => {
+      if (b.isConnected) b.textContent = '🔔 ' + tt + ' — ' + bb;
+      try {
+        if ('Notification' in window && Notification.permission === 'granted') new Notification(tt, { body: bb, tag: 'notice-' + n.id });
+      } catch (_) {}
+    });
+  } else {
+    try {
+      if ('Notification' in window && Notification.permission === 'granted') new Notification(t0, { body: b0, tag: 'notice-' + n.id });
+    } catch (_) {}
+  }
 }
 function renderBell() {
   const box = $('bellPanel');
   if (!box) return;
-  if (!noticeList.length) { box.innerHTML = '<p class="text-[10px] text-gray-500 text-center py-3">Belum ada notifikasi.</p>'; return; }
+  if (!noticeList.length) { box.innerHTML = `<p class="text-[10px] text-gray-500 text-center py-3">${lang === 'en' ? 'No notifications yet.' : 'Belum ada notifikasi.'}</p>`; return; }
+  const loc = lang === 'en' ? 'en-US' : 'id-ID';
+  const tzLbl = typeof window.localTzLabel === 'function' ? (' ' + window.localTzLabel()) : '';
   box.innerHTML = noticeList.map(n => {
-    const d = new Date(n.created_at).toLocaleString('id-ID', { dateStyle: 'short', timeStyle: 'short' });
-    return `<div class="bg-darkbg border border-panelborder rounded-lg p-2 mb-1.5">
-      <p class="text-[10px] font-bold text-yellow-300">${esc(n.title)}</p>
-      <p class="text-[9px] text-gray-300 whitespace-pre-line leading-relaxed">${esc(n.body)}</p>
+    const d = new Date(n.created_at).toLocaleString(loc, { dateStyle: 'short', timeStyle: 'short' }) + tzLbl;
+    const tTxt = quickNoticeText(n.title);
+    const bTxt = quickNoticeText(n.body);
+    return `<div class="bg-darkbg border border-panelborder rounded-lg p-2 mb-1.5" data-notice-id="${Number(n.id)}">
+      <p class="text-[10px] font-bold text-yellow-300" data-n-title>${esc(tTxt)}</p>
+      <p class="text-[9px] text-gray-300 whitespace-pre-line leading-relaxed" data-n-body>${esc(bTxt)}</p>
       <p class="text-[8px] text-gray-500 font-mono mt-1">${esc(d)}</p></div>`;
   }).join('');
+  if (lang !== 'id') {
+    noticeList.slice(0, 6).forEach(n => {
+      Promise.all([translateNoticeAsync(n.title, lang), translateNoticeAsync(n.body, lang)]).then(([tt, bb]) => {
+        const card = box.querySelector('[data-notice-id="' + Number(n.id) + '"]');
+        if (!card) return;
+        const te = card.querySelector('[data-n-title]');
+        const be = card.querySelector('[data-n-body]');
+        if (te) te.textContent = tt;
+        if (be) be.textContent = bb;
+      });
+    });
+  }
 }
 function toggleBell() {
   const box = $('bellPanel');
@@ -2172,8 +2241,13 @@ async function enablePush(quiet) {
 }
 setTimeout(() => enablePush(true), 4000);
 
-function toggleLang() { lang = lang === 'id' ? 'en' : 'id'; applyLang(); }
+function toggleLang() {
+  langMode = langMode === 'auto' ? 'id' : (langMode === 'id' ? 'en' : 'auto');
+  lang = langMode === 'auto' ? detectDeviceLang() : langMode;
+  applyLang();
+}
 function applyLang() {
+  lang = langMode === 'auto' ? detectDeviceLang() : langMode;
   document.querySelectorAll('[data-i18n]').forEach(el => {
     const v = I18N[lang][el.dataset.i18n];
     if (typeof v === 'string') el.textContent = v;
@@ -2183,8 +2257,12 @@ function applyLang() {
     if (typeof v === 'string' && v.length) el.textContent = v;
   });
   document.documentElement.lang = lang;
-  try { localStorage.setItem('alu_lang', lang); } catch (_) {}
-  setTxt('langBtn', lang.toUpperCase() + ' 🌐');
+  try {
+    localStorage.setItem('alu_lang_mode', langMode);
+    localStorage.setItem('alu_lang', lang);
+  } catch (_) {}
+  setTxt('langBtn', (langMode === 'auto' ? 'AUTO (' + lang.toUpperCase() + ')' : lang.toUpperCase()) + ' 🌐');
+  try { renderBell(); } catch (_) {}
   setTxt('btnText', market === 'VISION' ? T('btnGenVision') : T('btnGen'));
   if (typeof window.__aluTickStatusTimer === 'function') window.__aluTickStatusTimer();
   updateDynamicTicker(window.__lastTimerText || '');
@@ -7324,7 +7402,6 @@ mountAluSignalZLogo('#aluHeaderLogo', { showText: false, width: 42 });
     if (document.hidden) return;
     const app = document.getElementById('mainApp');
     if (!app || app.classList.contains('hidden')) return;
-    hideBottomMarqueeTicker();
     ensureVisionZVisible();
     syncSzBottomVis();
   }, 4000);
@@ -7856,7 +7933,7 @@ mountAluSignalZLogo('#aluHeaderLogo', { showText: false, width: 42 });
       }
     }
     const uGrid = document.getElementById('homeUnifiedGrid');
-    if (!uGrid) return;
+    if (!uGrid || uGrid.offsetParent === null) return;
     const ALL_LIST = ['XAUUSD', 'BTCUSD', 'ETHUSD', 'GBPJPY', 'USDJPY', 'EURUSD', 'XAGUSD', 'GBPUSD', 'USTEC', 'USTEC_X100', 'US30', 'US500', 'DE30', 'JP225'];
     const makeSparkSvg = (cArr, up) => {
       const pts = (cArr && cArr.length >= 2) ? cArr.slice(-18).map(b => Number(b.close ?? b.c)).filter(Number.isFinite) : [];
@@ -9478,16 +9555,28 @@ mountAluSignalZLogo('#aluHeaderLogo', { showText: false, width: 42 });
     if (sub === 'macro') loadMacroData(false);
   }
 
+  let navRenamedDone = false;
   function mountNewsMacro() {
-    renameNewsNavTabs();
+    if (!navRenamedDone) {
+      renameNewsNavTabs();
+      if (document.querySelector('[data-alu-macro-renamed="1"]')) navRenamedDone = true;
+    }
     const onNews = isNewsTabActive();
     if (!onNews) {
       hideStrayVisionPanels(false);
       return;
     }
+    const existingBar = document.getElementById('aluNewsMacroBar');
+    if (existingBar && existingBar.offsetParent !== null) {
+      if (existingBar.dataset.appliedSub !== activeSubTab && existingBar.parentElement) {
+        existingBar.dataset.appliedSub = activeSubTab;
+        applySubTab(existingBar.parentElement, activeSubTab);
+      }
+      return;
+    }
     const container = findNewsContainer();
     if (!container) return;
-    if (!document.getElementById('aluNewsMacroBar')) {
+    if (!existingBar) {
       const bar = document.createElement('div');
       bar.id = 'aluNewsMacroBar';
       bar.className = 'flex items-center gap-1.5 bg-darkbg/90 border border-panelborder rounded-xl p-1 mb-3';
@@ -9500,20 +9589,23 @@ mountAluSignalZLogo('#aluHeaderLogo', { showText: false, width: 42 });
       bar.after(dash);
 
       bar.querySelectorAll('button[data-sub]').forEach(b => {
-        b.addEventListener('click', () => applySubTab(container, b.dataset.sub));
+        b.addEventListener('click', () => {
+          bar.dataset.appliedSub = b.dataset.sub;
+          applySubTab(container, b.dataset.sub);
+        });
       });
+      bar.dataset.appliedSub = activeSubTab;
     }
     applySubTab(container, activeSubTab);
   }
 
-  let rafPending = false;
+  let obsTimer = null;
   const obs = new MutationObserver(() => {
-    if (rafPending) return;
-    rafPending = true;
-    requestAnimationFrame(() => {
-      rafPending = false;
+    if (obsTimer) return;
+    obsTimer = setTimeout(() => {
+      obsTimer = null;
       mountNewsMacro();
-    });
+    }, 250);
   });
   obs.observe(document.body, { childList: true, subtree: true });
   document.addEventListener('click', (e) => {
