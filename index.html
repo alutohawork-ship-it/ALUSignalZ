@@ -23,7 +23,7 @@ window.addEventListener('unhandledrejection',function(e){showErr('PROMISE ERROR:
 <script>
 if (window.tailwind) tailwind.config = { darkMode: 'class', theme: { extend: { colors: { darkbg: '#0b0e14', cardbg: '#151924', panelborder: '#232936', accentblue: '#2962ff' } } } };
 </script>
-<script src="https://s3.tradingview.com/tv.js"></script>
+<script src="https://s3.tradingview.com/tv.js" defer></script>
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
 <style>
 .lvl-box{position:relative;transition:all .25s ease}
@@ -51,7 +51,7 @@ if (window.tailwind) tailwind.config = { darkMode: 'class', theme: { extend: { c
 .validation-progress-fill{height:100%;width:0%;background:linear-gradient(90deg,#f59e0b,#fbbf24);transition:width .3s ease}
 .smc-tf-btn { transition: all 0.2s; }
 .smc-tf-btn.active { background-color: #2962ff; color: white; border-color: #2962ff; }
-#smcCanvas, #botCanvas { touch-action: none; cursor: grab; }
+#smcCanvas, #botCanvas { touch-action: pan-y; cursor: grab; }
 #smcCanvas:active, #botCanvas:active { cursor: grabbing; }
     @media (min-width: 1024px) {
       body.bot-desktop-mode main > div > div:nth-child(2) { grid-column: span 7 / span 7 !important; }
