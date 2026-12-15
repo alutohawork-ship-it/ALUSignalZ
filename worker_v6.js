@@ -7492,7 +7492,7 @@ function guardManualAI_v255(raw, ctx, style, smcMap, marketMapPayload = null, ex
 
   // WAJIB LIMIT ORDER SAJA (sesuai aturan Signal Z: tanpa MARKET/NOW agar entry selalu di harga pullback/zona)
   let orderType = 'LIMIT';
-  const minPullback = Math.max(ctx.pip * 5, atrVal * 0.25);
+  const minPullback = ctx.preNewsActive ? Math.max(ctx.pip * (ctx.symbol === 'XAUUSD' ? 35 : 15), atrVal * 0.75) : Math.max(ctx.pip * 5, atrVal * 0.25);
   const maxLimitDist = style === 'Swing' ? Math.max(atrVal * 5.0, ctx.pip * 350) : style === 'Intraday' ? Math.max(atrVal * 3.5, ctx.pip * 180) : Math.min(atrVal * 2.0, ctx.pip * 75);
 
   let entry = Number(raw.entry ?? raw.entryPrice ?? 0);
@@ -7519,7 +7519,8 @@ function guardManualAI_v255(raw, ctx, style, smcMap, marketMapPayload = null, ex
   }
 
   // 1) Jika perlu snap, utamakan kandidat_signal Tier 1-2 dari market_map (sesuai Playbook)
-  if ((wrongSide(entry) || Math.abs(entry - price) > maxLimitDist || entryInWeakZone) && marketMapPayload && Array.isArray(marketMapPayload.kandidat_signal)) {
+  const tooCloseForPreNews = !!(ctx.preNewsActive && style !== 'Scalping' && Math.abs(entry - price) < minPullback);
+  if ((wrongSide(entry) || Math.abs(entry - price) > maxLimitDist || entryInWeakZone || tooCloseForPreNews) && marketMapPayload && Array.isArray(marketMapPayload.kandidat_signal)) {
     const wantArah = dir === 1 ? 'BUY' : 'SELL';
     const kand = marketMapPayload.kandidat_signal.find(k =>
       k && String(k.arah || '').toUpperCase() === wantArah &&
@@ -7538,7 +7539,7 @@ function guardManualAI_v255(raw, ctx, style, smcMap, marketMapPayload = null, ex
   }
 
   // 2) Jika belum ada kandidat_signal cocok, prioritaskan zona strong (>= 60, fallback >= 45) & fresh/PANTUL dari market_map
-  if (!entrySnapped && (wrongSide(entry) || Math.abs(entry - price) > maxLimitDist || entryInWeakZone) && marketMapPayload && marketMapPayload.tf) {
+  if (!entrySnapped && (wrongSide(entry) || Math.abs(entry - price) > maxLimitDist || entryInWeakZone || tooCloseForPreNews) && marketMapPayload && marketMapPayload.tf) {
     const mmTfs = style === 'Swing' ? ['H1', 'H4', 'D1'] : style === 'Intraday' ? ['M15', 'H1', 'M5'] : ['M5', 'M15'];
     const wantRole = dir === 1 ? 'demand' : 'supply';
     const maxZoneW = style === 'Swing' ? atrVal * 3.5 : style === 'Intraday' ? atrVal * 2.5 : atrVal * 1.8;
@@ -7616,6 +7617,7 @@ function guardManualAI_v255(raw, ctx, style, smcMap, marketMapPayload = null, ex
     : style === 'Intraday'
       ? Math.max(atrVal * 1.15, (ctx.symbol === 'XAUUSD' ? ctx.pip * 45 : (ctx.symbol === 'BTCUSD' ? ctx.pip * 220 : ctx.pip * 16)) * (ctx.sessMult || 1.0))
       : Math.max(ps ? ps.slMin : atrVal * 1.2, atrVal * 1.0, h1Span > 0 ? h1Span * 0.12 : 0, ctx.pip * 12);
+  const effMinSL = (ctx.preNewsActive && style !== 'Scalping') ? (minSL * 1.2) : minSL;
   const biasOf = (m) => !m ? 0 : (m.swingTrend === 'BULLISH' ? 1 : m.swingTrend === 'BEARISH' ? -1 : 0);
   const intraDir = smcMap ? (biasOf(smcMap.M15) || biasOf(smcMap.H1)) : 0;
   const swingDir = smcMap ? (biasOf(smcMap.H1) || biasOf(smcMap.H4)) : 0;
@@ -7648,28 +7650,28 @@ function guardManualAI_v255(raw, ctx, style, smcMap, marketMapPayload = null, ex
       invPoint = zEdge;
       const bufPx = calcPctBuf(zEdge);
       const zSl = dir === 1 ? (zEdge - bufPx) : (zEdge + bufPx);
-      const zDist = Math.max(minSL, Math.min(maxReasonableSL * 1.25, Math.abs(entry - zSl)));
+      const zDist = Math.max(effMinSL, Math.min(maxReasonableSL * 1.25, Math.abs(entry - zSl)));
       sl = f(entry - dir * zDist);
     } else if (Number.isFinite(nearSwing)) {
       invPoint = nearSwing;
       const bufPx = calcPctBuf(nearSwing);
-      const zDist = Math.max(minSL, Math.min(maxReasonableSL * 1.25, Math.abs(entry - nearSwing) + bufPx));
+      const zDist = Math.max(effMinSL, Math.min(maxReasonableSL * 1.25, Math.abs(entry - nearSwing) + bufPx));
       sl = f(entry - dir * zDist);
     } else {
-      sl = f(entry - dir * Math.max(minSL, atrVal * 1.4));
+      sl = f(entry - dir * Math.max(effMinSL, atrVal * 1.4));
       invPoint = sl;
     }
   }
   const validSide = Number.isFinite(sl) && (dir === 1 ? sl < entry : sl > entry);
   let dist = validSide ? Math.abs(entry - sl) : 0;
-  if (!validSide || dist < minSL || dist > maxReasonableSL * 1.6) {
+  if (!validSide || dist < effMinSL || dist > maxReasonableSL * 1.6) {
     if (Number.isFinite(nearSwing)) {
       invPoint = nearSwing;
       const bufPx = calcPctBuf(nearSwing);
-      const defDist = Math.max(minSL, Math.min(maxReasonableSL * 1.25, Math.abs(entry - nearSwing) + bufPx));
+      const defDist = Math.max(effMinSL, Math.min(maxReasonableSL * 1.25, Math.abs(entry - nearSwing) + bufPx));
       sl = f(entry - dir * defDist);
     } else {
-      const defDist = Math.max(minSL, Math.min(maxReasonableSL, atrVal * 1.4));
+      const defDist = Math.max(effMinSL, Math.min(maxReasonableSL, atrVal * 1.4));
       sl = f(entry - dir * defDist);
       invPoint = sl;
     }
@@ -8973,7 +8975,19 @@ async function getWorkerFundamentalContext({ symbol, style = 'intraday' }) {
     if (!Number.isFinite(c.t)) return false;
     const diffMin = (c.t - nowMs) / 60000;
     return diffMin >= -30 && diffMin <= 120;
-  }).slice(0, 2);
+  }).map(c => ({ ...c, diffMin: Math.round((c.t - nowMs) / 60000) })).slice(0, 2);
+  const activeNewsEv = imminentHigh.find(c => c.diffMin >= -30 && c.diffMin <= 30) || null;
+  const detectNewsEv = activeNewsEv || imminentHigh.find(c => c.diffMin > 30 && c.diffMin <= 120) || null;
+  const preNews = detectNewsEv ? {
+    active: normSt !== 'scalping' && !!activeNewsEv,
+    detected: true,
+    currency: String(detectNewsEv.country || detectNewsEv.currency || 'USD').toUpperCase(),
+    title: String(detectNewsEv.title || detectNewsEv.name || 'High-Impact News'),
+    wib: String(detectNewsEv.wib || ''),
+    minutesToNews: detectNewsEv.diffMin,
+    forecast: detectNewsEv.forecast ?? detectNewsEv.fc ?? '-',
+    previous: detectNewsEv.previous ?? detectNewsEv.prev ?? '-'
+  } : null;
   const highWarn = imminentHigh.length ? `WASPADA NEWS HIGH-IMPACT (${imminentHigh.map(e => `${e.country || e.currency || ''} ${e.title || e.name || 'Event'} ${e.wib || ''}`).join('; ')})` : 'Tidak ada High-Impact terdekat.';
 
   const scoredNews = (Array.isArray(rawNews) ? rawNews : []).map((n, i) => {
@@ -9045,12 +9059,29 @@ async function getWorkerFundamentalContext({ symbol, style = 'intraday' }) {
   const us500Txt = yv.us500 ? `${yv.us500.last}(${yv.us500.dir} ${yv.us500.pct}%)` : 'N/A';
   const newsTxt = pairNews.map((n, idx) => `${idx + 1}) [${n.source || n.provider || 'Feed'}] ${n.title || n.headline || ''}`).join(' | ') || 'Tidak ada headline spesifik.';
   const calTxt = pairCal.slice(0, 3).map(c => `[${c.source || 'ForexFactory/Biquote'}|${c.country || c.currency || 'USD'}|${c.impact}] ${c.title || c.name || ''} (${c.wib || ''})`).join('; ') || 'Tenang';
+  const preNewsTimeTxt = preNews
+    ? (preNews.minutesToNews >= 0 ? `${preNews.minutesToNews} menit lagi` : `${Math.abs(preNews.minutesToNews)} menit setelah rilis`)
+    : '';
+  const preNewsBannerId = preNews
+    ? (preNews.active
+      ? ` | NEWS STRATEGY AKTIF (-30/+30m): ${preNewsTimeTxt} ${preNews.currency} ${preNews.title} (${preNews.wib || 'jadwal segera'}) [Forecast: ${preNews.forecast} vs Prev: ${preNews.previous}] -> WAJIB entry LIMIT di zona Extremum/balik likuiditas + SL tahan wick news!`
+      : ` | DETEKSI NEWS (<=120m): ${preNewsTimeTxt} rilis ${preNews.currency} ${preNews.title} (${preNews.wib || 'jadwal segera'}) [Forecast: ${preNews.forecast} vs Prev: ${preNews.previous}] -> Waspadai target/BEP sebelum 30 menit menjelang rilis.`)
+    : '';
+  const preNewsTimeTxtEn = preNews
+    ? (preNews.minutesToNews >= 0 ? `${preNews.minutesToNews}m until` : `${Math.abs(preNews.minutesToNews)}m after`)
+    : '';
+  const preNewsBannerEn = preNews
+    ? (preNews.active
+      ? ` | NEWS STRATEGY ACTIVE (-30/+30m): ${preNewsTimeTxtEn} ${preNews.currency} ${preNews.title} (${preNews.wib || 'upcoming'}) [Forecast: ${preNews.forecast} vs Prev: ${preNews.previous}] -> Place LIMIT at Extremum/beyond liquidity + news-wick SL cushion!`
+      : ` | NEWS DETECTED (<=120m): ${preNewsTimeTxtEn} ${preNews.currency} ${preNews.title} (${preNews.wib || 'upcoming'}) [Forecast: ${preNews.forecast} vs Prev: ${preNews.previous}] -> Manage BEP before T-30m.`)
+    : '';
   return {
     symbol: sym, style: normSt, session: sess, bias: macroBias, regime, highImpactWarning: imminentHigh.length > 0 || geoAlerts.length > 0,
+    preNews,
     geoExplainId, geoExplainEn,
     dominantFactors: domFactors,
-    promptText: `[PETA FUNDAMENTAL ${sym} (${drv.alias}) · ${normSt.toUpperCase()} · Sesi ${sess}] ${srcList} | Regime=${regime} | Faktor Dominan=${domFactors.join(', ') || 'Netral'} | DXY${dxy.last ? ' ' + dxy.last : ''} H1 [Biquote]=${dxy.macroDir}(${dxy.macroPct}%${dxy.dayPct != null ? ', harian ' + dxy.dayPct + '%' : ''}) | US500 H1 [Biquote]=${us500Txt} | Oil USOIL [Biquote]=${oilTxt} | US10Y [Yahoo ^TNX]=${us10yTxt} | DE10Y [FRED]=${de10yTxt} (Spread US-DE=${spUsDe}) | JGB10Y [FRED]=${jp10yTxt} (Spread US-JP=${spUsJp}) | VIX [Yahoo ^VIX]=${yv.vix ? yv.vix.last + '(' + yv.vix.dir + ')' : 'N/A'} | Bias Makro=${macroBias}. ${geoExplainId ? geoExplainId + ' ' : ''}Alert: ${highWarn}. News Pair: ${newsTxt}. Kalender: ${calTxt}.`,
-    promptTextEn: `[FUNDAMENTAL MAP ${sym} (${drv.alias}) · ${normSt.toUpperCase()} · ${sess} Session] Sources: DXY/US500/USOIL [Biquote], US10Y/VIX [Yahoo Finance], JGB10Y/DE10Y [FRED], Calendar [Forex Factory/Biquote], News [FXStreet/ForexLive/BBC World] | Regime=${regime} | DXY H1=${dxy.macroDir}(${dxy.macroPct}%) | US500 H1=${us500Txt} | Oil WTI=${oilTxt} | US10Y=${us10yTxt} | DE10Y=${de10yTxt} (Spread US-DE=${spUsDe}) | JGB10Y=${jp10yTxt} (Spread US-JP=${spUsJp}) | VIX=${yv.vix ? yv.vix.last + '(' + yv.vix.dir + ')' : 'N/A'} | Macro Bias=${macroBias}. ${geoExplainEn ? geoExplainEn + ' ' : ''}News: ${newsTxt}. Calendar: ${calTxt}.`
+    promptText: `[PETA FUNDAMENTAL ${sym} (${drv.alias}) · ${normSt.toUpperCase()} · Sesi ${sess}] ${srcList} | Regime=${regime} | Faktor Dominan=${domFactors.join(', ') || 'Netral'} | DXY${dxy.last ? ' ' + dxy.last : ''} H1 [Biquote]=${dxy.macroDir}(${dxy.macroPct}%${dxy.dayPct != null ? ', harian ' + dxy.dayPct + '%' : ''}) | US500 H1 [Biquote]=${us500Txt} | Oil USOIL [Biquote]=${oilTxt} | US10Y [Yahoo ^TNX]=${us10yTxt} | DE10Y [FRED]=${de10yTxt} (Spread US-DE=${spUsDe}) | JGB10Y [FRED]=${jp10yTxt} (Spread US-JP=${spUsJp}) | VIX [Yahoo ^VIX]=${yv.vix ? yv.vix.last + '(' + yv.vix.dir + ')' : 'N/A'} | Bias Makro=${macroBias}. ${geoExplainId ? geoExplainId + ' ' : ''}Alert: ${highWarn}. News Pair: ${newsTxt}. Kalender: ${calTxt}.${preNewsBannerId}`,
+    promptTextEn: `[FUNDAMENTAL MAP ${sym} (${drv.alias}) · ${normSt.toUpperCase()} · ${sess} Session] Sources: DXY/US500/USOIL [Biquote], US10Y/VIX [Yahoo Finance], JGB10Y/DE10Y [FRED], Calendar [Forex Factory/Biquote], News [FXStreet/ForexLive/BBC World] | Regime=${regime} | DXY H1=${dxy.macroDir}(${dxy.macroPct}%) | US500 H1=${us500Txt} | Oil WTI=${oilTxt} | US10Y=${us10yTxt} | DE10Y=${de10yTxt} (Spread US-DE=${spUsDe}) | JGB10Y=${jp10yTxt} (Spread US-JP=${spUsJp}) | VIX=${yv.vix ? yv.vix.last + '(' + yv.vix.dir + ')' : 'N/A'} | Macro Bias=${macroBias}. ${geoExplainEn ? geoExplainEn + ' ' : ''}News: ${newsTxt}. Calendar: ${calTxt}.${preNewsBannerEn}`
   };
 }
 
@@ -9103,7 +9134,7 @@ async function runManual(ctx, d, style, forceFresh = false) {
   const h1LoRaw = h1Seg.length ? Math.min(...h1Seg.map(r => r.l)) : NaN;
   const h1SpanRaw = (Number.isFinite(h1HiRaw) && Number.isFinite(h1LoRaw) && h1HiRaw > h1LoRaw) ? (h1HiRaw - h1LoRaw) : 0;
   const h1RangeInit = h1SpanRaw > 0 ? { lo: f(h1LoRaw), hi: f(h1HiRaw), eq: f((h1HiRaw + h1LoRaw) / 2), span: f(h1SpanRaw) } : null;
-  const mCtx = { ...ctx, atr: atrRef, sess, sessMult, h1Range: h1RangeInit };
+  const mCtx = { ...ctx, atr: atrRef, sess, sessMult, h1Range: h1RangeInit, preNewsActive: false };
 
   const tfLim = style === 'Swing'
     ? { D1: 18, H4: 18, H1: 20, M30: 8, M15: 6, M5: 6, M1: 4 }
@@ -9121,6 +9152,7 @@ async function runManual(ctx, d, style, forceFresh = false) {
     M1: analyzeTfMap(d.m1, 'M1', ctx.price, f, tfLim.M1),
   };
   const fundamentalCtx = await getWorkerFundamentalContext({ symbol: ctx.symbol, style }).catch(() => null);
+  if (fundamentalCtx && fundamentalCtx.preNews && fundamentalCtx.preNews.active) mCtx.preNewsActive = true;
   const mmMacro = fundamentalCtx ? {
     bias: /BULL/i.test(fundamentalCtx.bias) ? 'bull' : /BEAR/i.test(fundamentalCtx.bias) ? 'bear' : /MIX/i.test(fundamentalCtx.bias) ? 'mixed' : 'neutral',
     highImpact: !!fundamentalCtx.highImpactWarning,
@@ -9244,7 +9276,11 @@ ATURAN MUTLAK:
    - SCALPING (M5 — DOMINAN TEKNIKAL MURNI + FILTER HOT NEWS):
      * Di kondisi normal (tidak ada Hot News / High-Impact terdekat), jalankan 100% TEKNIKAL MURNI M15/M5 (fokus struktur BOS/CHoCH, zona OB/FVG fresh berkekuatan >= 60 + displacement, bebas inducement; jangan biarkan bias makro jangka panjang D1/H4 membatalkan setup M5 yang bersih).
      * HANYA saat ada Hot News / High-Impact terdekat, isu geopolitik mendadak, atau lonjakan DXY M15: aktifkan pengaman volatilitas—wajib geser entry ke zona Extremum M5/M15 yang lebih dalam (di balik sweep/inducement) agar SL tidak tersapu wick berita, atau ikuti arah dorongan impulsif bila sejalan berita.
-   - INTRADAY (M15) & SWING (H1/H4 — FULL PLAYBOOK MAKRO):
+   - STRATEGI KHUSUS NEWS INTRADAY & SWING (DETEKSI <= 120 MENIT, STRATEGI UTAMA -30 MENIT S/D +30 MENIT RILIS):
+      * Jika "DETEKSI NEWS (<=120m)" muncul, cukup beri peringatan jadwal news; jika "NEWS STRATEGY AKTIF (-30/+30m)" aktif (30 menit sebelum s/d 30 menit setelah rilis), JANGAN pasang entry dekat harga running!
+      * WAJIB tempatkan LIMIT ORDER lebih dalam di Zona Extremum (Discount <35% untuk BUY / Premium >65% untuk SELL) atau di balik likuiditas EQH/EQL/PDH/PDL agar tidak tersapu spike awal rilis news.
+      * Beri ruang SL tahan wick news di luar struktur H1/H4 + buffer aman, dan jelaskan di "reason" nama news, jam WIB rilis, Forecast vs Previous, serta rencana amankan BEP setelah TP1 kena.
+    - INTRADAY (M15) & SWING (H1/H4 — FULL PLAYBOOK MAKRO):
      * Evaluasi 5 lapis di "fundamental_map": (a) Regime Global (Risk-On/Risk-Off/Tightening), (b) Divergensi Bank Sentral & kalender mata uang pair, (c) Arah DXY & US10Y Yield, (d) Sentimen Risiko VIX & berita khusus pair, (e) Filter News High-Impact terdekat (bobot terkuat di sesi LONDON & NEW YORK).
      * JIKA SEARAH MAKRO (Macro Aligned -> searah "fundamental_map.bias"): Boleh ambil zona fresh kekuatan >= 60 di area Discount (<50% / bullOTE) untuk BUY atau Premium (>50% / bearOTE) untuk SELL, tingkatkan conviction dan incar TP2–TP3 di likuiditas eksternal.
      * JIKA MELAWAN MAKRO (Counter-Macro atau high_impact_warning aktif): DILARANG masuk di zona medium atau tengah range (Equilibrium)! WAJIB mundur ke zona Extremum terdalam yang masih fresh (kekuatan >= 70, punya FVG + overlap_htf, dan di balik inducement EQH/EQL), serta batasi target konservatif di TP1–TP2 dengan catatan risiko di "reason".
