@@ -912,3 +912,16 @@
     });
   };
 })();
+
+/* ── Thinking Speed Boost v2: jalankan typeChar via requestAnimationFrame (60fps) agar tidak tersendat 1,5 detik/baris ── */
+(function () {
+  if (window.__aluTypeRafBoost) return;
+  window.__aluTypeRafBoost = true;
+  var origSetTimeout = window.setTimeout;
+  window.setTimeout = function (fn, delay) {
+    if (typeof fn === 'function' && (fn.name === 'typeChar' || fn.name === 'tick') && Number(delay) <= 20 && typeof requestAnimationFrame === 'function') {
+      return requestAnimationFrame(function () { fn(); });
+    }
+    return origSetTimeout.apply(window, arguments);
+  };
+})();
