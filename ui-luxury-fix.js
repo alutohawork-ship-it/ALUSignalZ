@@ -58,9 +58,8 @@
         font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", sans-serif;
       }
       #mainApp header {
-        background: rgba(11, 14, 20, 0.9);
-        backdrop-filter: blur(12px);
-        -webkit-backdrop-filter: blur(12px);
+        background: rgba(11, 14, 20, 0.98);
+        
         position: sticky;
         top: 0;
         z-index: 35;
@@ -99,9 +98,8 @@
         left: 0;
         right: 0;
         z-index: 45;
-        background: rgba(10, 13, 19, 0.96);
-        backdrop-filter: blur(16px);
-        -webkit-backdrop-filter: blur(16px);
+        background: rgba(10, 13, 19, 0.99);
+        
         border-top: 1px solid rgba(255, 255, 255, 0.08);
         padding: 5px 4px calc(5px + env(safe-area-inset-bottom));
       }
@@ -277,7 +275,7 @@
 
         /* NEWS & BOT: Lebar nyaman di tengah layar besar */
         #pane-news.active,
-        #pane-bot.active {
+        #pane-bot.active { display: block !important; overflow: visible !important;
           max-width: 1180px;
           margin: 0 auto;
         }
@@ -364,7 +362,7 @@
     patchHeaderAndLoginBranding();
     if (!document.body.dataset.aluBrandObs) {
       document.body.dataset.aluBrandObs = '1';
-      const obs = new MutationObserver(() => patchHeaderAndLoginBranding());
+      let _bT = null; const obs = new MutationObserver(() => { if (_bT) return; _bT = setTimeout(() => { _bT = null; patchHeaderAndLoginBranding(); }, 300); });
       obs.observe(document.body, { childList: true, subtree: true, characterData: true });
     }
   }
@@ -769,7 +767,13 @@
         marketSel.value = 'AUTOBOT';
         if (typeof syncMarket === 'function') syncMarket();
       }
-      if (botPanel) botPanel.classList.remove('hidden');
+      if (botPanel) {
+        botPanel.classList.remove('hidden');
+        botPanel.style.display = '';
+      }
+      requestAnimationFrame(() => {
+        if (typeof drawBotChart === 'function') { try { drawBotChart(); } catch (_) {} }
+      });
     } else if (tab === 'history') {
       if (typeof renderCalendar === 'function') renderCalendar();
       if (typeof renderRecap === 'function') renderRecap();
@@ -779,7 +783,7 @@
       updateHomeSparklines();
     }
 
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+    window.scrollTo(0, 0);
   }
 
   window.luxSwitchTab = switchTab;
@@ -1326,11 +1330,17 @@
     startBrandingObserver();
     buildLuxuryLayout();
     switchTab('home');
+    let _luxTick = 0;
     setInterval(() => {
+      if (document.hidden) return;
+      _luxTick++;
       updateCountdownsAndRecap();
-      updateHomeSparklines();
       hookLiveTickUpdates();
-    }, 500);
+      if (_luxTick % 3 === 0) {
+        const homePane = document.getElementById('pane-home');
+        if (homePane && homePane.classList.contains('active')) updateHomeSparklines();
+      }
+    }, 1000);
   }
 
   if (document.readyState === 'loading') {
