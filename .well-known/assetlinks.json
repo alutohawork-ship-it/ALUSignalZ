@@ -1,0 +1,8 @@
+[{
+      "relation": ["delegate_permission/common.handle_all_urls"],
+      "target": {
+        "namespace": "android_app",
+        "package_name": "id.web.alusignalz.twa",
+        "sha256_cert_fingerprints": ["5A:BE:D5:AD:55:BC:73:F5:67:5B:32:59:10:2A:2E:5D:EA:46:18:DB:1F:98:56:33:22:07:58:C6:D6:82:88:13"]
+      }
+    }]
