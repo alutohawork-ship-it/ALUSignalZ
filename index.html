@@ -7,6 +7,13 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover, interactive-widget=resizes-content">
 <title>Alu Signal Z</title>
+<meta name="theme-color" content="#0b0e14">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="manifest" href="./manifest.json">
+<link rel="icon" type="image/png" href="./icon-192.png">
+<link rel="apple-touch-icon" href="./icon-192.png">
 <script>
 function showErr(t){var b=document.getElementById('errBox');if(!b){b=document.createElement('div');b.id='errBox';b.style.cssText='position:fixed;top:0;left:0;right:0;z-index:99999;background:#7f1d1d;color:#fff;font:11px monospace;padding:8px;white-space:pre-wrap;word-break:break-all;max-height:40vh;overflow:auto';(document.body||document.documentElement).appendChild(b);}b.textContent+=(b.textContent?'\n':'')+t;}
 window.addEventListener('error',function(e){if(e&&e.message&&/ResizeObserver loop/i.test(e.message))return;showErr('JS ERROR: '+e.message+(e.lineno?' (baris '+e.lineno+')':''));});
@@ -9534,6 +9541,13 @@ mountAluSignalZLogo('#aluHeaderLogo', { showText: false, width: 42 });
     setTimeout(() => { loadMacroData(false); }, 900);
   });
 })();
+</script>
+<script>
+if ('serviceWorker' in navigator) {
+  window.addEventListener('load', function () {
+    navigator.serviceWorker.register('./sw.js').catch(function () {});
+  });
+}
 </script>
 </body>
 </html>
