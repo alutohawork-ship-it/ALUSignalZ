@@ -6457,7 +6457,7 @@ async function aiJson(sys, obj, ms) {
         const r = await httpJson(AI_BASE + '/chat/completions', {
           method: 'POST',
           headers: { Authorization: 'Bearer ' + k, 'Content-Type': 'application/json' },
-          body: JSON.stringify({ model: m, max_tokens: 2500, temperature: 0.1, messages: [{ role: 'system', content: sys }, { role: 'user', content: JSON.stringify(obj) }] }),
+          body: JSON.stringify({ model: m, max_tokens: 2500, temperature: 0, messages: [{ role: 'system', content: sys }, { role: 'user', content: JSON.stringify(obj) }] }),
         }, Math.min(25000, left));
         if (!r.ok) continue;
         let txt = String(r.data?.choices?.[0]?.message?.content || '');
@@ -7501,7 +7501,80 @@ function guardManualAI_v255(raw, ctx, style, smcMap, marketMapPayload = null, ex
   let entrySnapped = false;
   let snappedZone = null;
 
-  if ((wrongSide(entry) || Math.abs(entry - price) > maxLimitDist) && smcMap) {
+  // Cek apakah entry AI jatuh di zona TEMBUS / lemah menurut market_map
+  let entryInWeakZone = false;
+  if (!wrongSide(entry) && marketMapPayload && marketMapPayload.tf) {
+    const chkTfs = style === 'Swing' ? ['H1', 'M30', 'H4'] : style === 'Intraday' ? ['M15', 'M30', 'H1'] : ['M5', 'M15'];
+    const wantRole = dir === 1 ? 'demand' : 'supply';
+    for (const tk of chkTfs) {
+      const mt = marketMapPayload.tf[tk];
+      if (!mt || !mt.zona) continue;
+      const allZ = [...(mt.zona.di_dalam || []), ...(mt.zona.di_bawah || []), ...(mt.zona.di_atas || [])];
+      const hitZ = allZ.find(z => z && z.peran === wantRole && entry >= z.bawah - ctx.pip * 2 && entry <= z.atas + ctx.pip * 2);
+      if (hitZ && ((hitZ.reaksi && hitZ.reaksi.prediksi === 'TEMBUS') || (hitZ.kekuatan || 0) < 35)) {
+        entryInWeakZone = true;
+        break;
+      }
+    }
+  }
+
+  // 1) Jika perlu snap, utamakan kandidat_signal Tier 1-2 dari market_map (sesuai Playbook)
+  if ((wrongSide(entry) || Math.abs(entry - price) > maxLimitDist || entryInWeakZone) && marketMapPayload && Array.isArray(marketMapPayload.kandidat_signal)) {
+    const wantArah = dir === 1 ? 'BUY' : 'SELL';
+    const kand = marketMapPayload.kandidat_signal.find(k =>
+      k && String(k.arah || '').toUpperCase() === wantArah &&
+      Number.isFinite(Number(k.entry)) &&
+      (dir === 1 ? Number(k.entry) < price : Number(k.entry) > price) &&
+      Math.abs(Number(k.entry) - price) >= ctx.pip * 2 &&
+      Math.abs(Number(k.entry) - price) <= maxLimitDist
+    );
+    if (kand) {
+      entry = Number(kand.entry);
+      if (kand.zona && Number.isFinite(Number(kand.zona.bawah)) && Number.isFinite(Number(kand.zona.atas))) {
+        snappedZone = { lo: Number(kand.zona.bawah), hi: Number(kand.zona.atas) };
+      }
+      entrySnapped = true;
+    }
+  }
+
+  // 2) Jika belum ada kandidat_signal cocok, prioritaskan zona strong (>= 60, fallback >= 45) & fresh/PANTUL dari market_map
+  if (!entrySnapped && (wrongSide(entry) || Math.abs(entry - price) > maxLimitDist || entryInWeakZone) && marketMapPayload && marketMapPayload.tf) {
+    const mmTfs = style === 'Swing' ? ['H1', 'M30', 'H4'] : style === 'Intraday' ? ['M15', 'M30', 'H1'] : ['M5', 'M15'];
+    const wantRole = dir === 1 ? 'demand' : 'supply';
+    const maxZoneW = style === 'Swing' ? atrVal * 3.5 : style === 'Intraday' ? atrVal * 2.5 : atrVal * 1.8;
+    const mmCands = [];
+    for (const tk of mmTfs) {
+      const mt = marketMapPayload.tf[tk];
+      if (!mt || !mt.zona) continue;
+      const allZ = [...(mt.zona.di_dalam || []), ...(mt.zona.di_bawah || []), ...(mt.zona.di_atas || [])];
+      for (const z of allZ) {
+        if (!z || z.peran !== wantRole) continue;
+        let loZ = z.bawah, hiZ = z.atas;
+        if ((hiZ - loZ) > maxZoneW && Array.isArray(z.inti) && z.inti.length === 2 && (z.inti[1] - z.inti[0]) > 0 && (z.inti[1] - z.inti[0]) <= maxZoneW) {
+          loZ = z.inti[0]; hiZ = z.inti[1];
+        }
+        if ((hiZ - loZ) > maxZoneW) continue;
+        const edge = dir === 1 ? hiZ : loZ;
+        const dist = Math.abs(edge - price);
+        if ((dir === 1 ? edge >= price : edge <= price) || dist < ctx.pip * 2 || dist > maxLimitDist) continue;
+        if (z.reaksi && z.reaksi.prediksi === 'TEMBUS') continue;
+        const qScore = (z.kekuatan || 0)
+          + (z.status === 'fresh' ? 18 : z.status === 'tersentuh' ? 4 : -10)
+          + (z.reaksi && z.reaksi.prediksi === 'PANTUL' ? 12 : z.reaksi && z.reaksi.prediksi === 'SWEEP_LALU_PANTUL' ? 8 : 0)
+          + (z.overlap_htf ? 8 : 0)
+          - (dist / (atrVal || 1)) * 6;
+        if ((z.kekuatan || 0) >= 45) mmCands.push({ z: { lo: loZ, hi: hiZ }, edge, qScore: qScore + ((z.kekuatan || 0) >= 60 ? 25 : 0) });
+      }
+    }
+    if (mmCands.length) {
+      mmCands.sort((a, b) => b.qScore - a.qScore);
+      snappedZone = mmCands[0].z;
+      entry = mmCands[0].edge;
+      entrySnapped = true;
+    }
+  }
+
+  if (!entrySnapped && (wrongSide(entry) || Math.abs(entry - price) > maxLimitDist) && smcMap) {
     const searchTfs = style === 'Swing' ? ['H1', 'M30', 'H4'] : style === 'Intraday' ? ['M15', 'M30', 'H1'] : ['M5', 'M15'];
     for (const tk of searchTfs) {
       const m = smcMap[tk];
@@ -9602,10 +9675,27 @@ FORMAT OUTPUT (HANYA JSON valid):
     };
   };
 
-  const aiRaw = await aiJson(SYS_PROMPT, payloadAI, 26000);
-  let aiRes = guardManualAI_v255(aiRaw, mCtx, style, smcMap, marketMapPayload, { pdh, pdl, pivot_levels, poolsSummary });
+  const _sharedTtlSec = style === 'Swing' ? 1800 : style === 'Intraday' ? 900 : 300;
+  const _sharedBucket = Math.floor(Date.now() / (_sharedTtlSec * 1000));
+  const _sharedKey = `sig_shared_v1:${ctx.symbol}:${style}:${_sharedBucket}`;
+  let aiRes = null;
+  try {
+    const _cachedSig = await kvGet(_sharedKey);
+    const _cAi = _cachedSig && _cachedSig.aiRes ? _cachedSig.aiRes : null;
+    if (_cAi && Number.isFinite(_cAi.entry) && Number.isFinite(_cAi.sl) && Number.isFinite(_cAi.tp1)) {
+      const _px = Number(ctx.price);
+      const _slHit = _cAi.signal === 'BUY' ? (_px <= _cAi.sl) : (_px >= _cAi.sl);
+      const _tpHit = _cAi.signal === 'BUY' ? (_px >= _cAi.tp1) : (_px <= _cAi.tp1);
+      if (!_slHit && !_tpHit) aiRes = _cAi;
+    }
+  } catch {}
   if (!aiRes) {
-    aiRes = buildDeterministicTvSmc();
+    const aiRaw = await aiJson(SYS_PROMPT, payloadAI, 26000);
+    aiRes = guardManualAI_v255(aiRaw, mCtx, style, smcMap, marketMapPayload, { pdh, pdl, pivot_levels, poolsSummary });
+    if (!aiRes) {
+      aiRes = buildDeterministicTvSmc();
+    }
+    try { await kvSet(_sharedKey, { aiRes, ts: Date.now() }, _sharedTtlSec); } catch {}
   }
 
   const buildFallbackSteps = () => {
@@ -9927,7 +10017,7 @@ async function handleVision(body, lang, res) {
       return await httpJson(VIS_BASE + '/chat/completions', {
         method: 'POST',
         headers: { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ model, max_tokens: maxTok, temperature: 0.1, messages: [{ role: 'system', content: sysPrompt }, { role: 'user', content }] }),
+        body: JSON.stringify({ model, max_tokens: maxTok, temperature: 0, messages: [{ role: 'system', content: sysPrompt }, { role: 'user', content }] }),
       }, timeoutMs);
     };
     const parseVisResp = (r, model) => {
