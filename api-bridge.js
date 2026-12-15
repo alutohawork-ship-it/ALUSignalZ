@@ -478,3 +478,373 @@
   }
   window.addEventListener('load', mountHeaderVipBtn);
 })();
+
+/* ── User Activity Pro: SL Trail, Buffer Spread, Live PnL (pip), & Win/Lose/Winrate Summary ── */
+(function () {
+  if (window.__aluUaProInit) return;
+  window.__aluUaProInit = true;
+
+  var UA_CACHE_KEY = 'alu_ua_pro_state_v1';
+  var uaItems = [];
+  var uaFilter = 'all';
+  var rendering = false;
+  var localState = {};
+  try { localState = JSON.parse(localStorage.getItem(UA_CACHE_KEY) || '{}') || {}; } catch (_) { localState = {}; }
+
+  function saveLocalState() {
+    try {
+      var keys = Object.keys(localState);
+      if (keys.length > 80) {
+        keys.slice(0, keys.length - 80).forEach(function (k) { delete localState[k]; });
+      }
+      localStorage.setItem(UA_CACHE_KEY, JSON.stringify(localState));
+    } catch (_) {}
+  }
+
+  function pipOf(sym) {
+    var s = String(sym || '').toUpperCase();
+    if (s === 'XAUUSD' || s === 'ETHUSD') return 0.1;
+    if (s === 'BTCUSD' || s === 'USTEC' || s === 'USTEC_X100' || s === 'US30' || s === 'US500' || s === 'DE30' || s === 'UK100' || s === 'JP225') return 1;
+    if (s === 'XAGUSD') return 0.01;
+    if (s.indexOf('JPY') !== -1) return 0.01;
+    return 0.0001;
+  }
+
+  function decOf(it) {
+    if (Number.isInteger(it && it.dec)) return it.dec;
+    var s = String((it && it.symbol) || '').toUpperCase();
+    if (s === 'XAUUSD' || s === 'BTCUSD' || s === 'ETHUSD' || s === 'USTEC' || s === 'US30' || s === 'US500' || s === 'DE30' || s === 'UK100' || s === 'JP225') return 2;
+    if (s.indexOf('JPY') !== -1 || s === 'XAGUSD') return 3;
+    return 5;
+  }
+
+  function spreadBufOf(sym) {
+    var s = String(sym || '').toUpperCase();
+    if (s === 'XAUUSD') return 0.30;
+    if (s === 'BTCUSD') return 15;
+    if (s === 'ETHUSD') return 1.5;
+    if (s === 'USTEC' || s === 'USTEC_X100' || s === 'US30' || s === 'US500' || s === 'DE30' || s === 'UK100' || s === 'JP225') return 2;
+    if (s === 'XAGUSD') return 0.03;
+    if (s.indexOf('JPY') !== -1) return 0.03;
+    return 0.0002;
+  }
+
+  function fmtPx(v, dec) {
+    var n = Number(v);
+    if (!Number.isFinite(n) || n <= 0) return '--';
+    return n.toFixed(Number.isInteger(dec) ? dec : 2);
+  }
+
+  function fmtPips(p) {
+    var n = Number(p);
+    if (!Number.isFinite(n)) return '0.0 pip';
+    return (n > 0 ? '+' : n < 0 ? '-' : '') + Math.abs(n).toFixed(1) + ' pip';
+  }
+
+  function relTime(ts) {
+    var d = Math.max(0, Math.floor((Date.now() - Number(ts || Date.now())) / 1000));
+    if (d < 60) return d + 'd lalu';
+    if (d < 3600) return Math.floor(d / 60) + 'm lalu';
+    if (d < 86400) return Math.floor(d / 3600) + 'j lalu';
+    return Math.floor(d / 86400) + 'h lalu';
+  }
+
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+      return ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c];
+    });
+  }
+
+  function livePriceOf(sym) {
+    try {
+      if (typeof prices !== 'undefined' && prices && prices[sym] && Number.isFinite(Number(prices[sym].price))) {
+        return Number(prices[sym].price);
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  function evaluateItem(it) {
+    if (!it || !it.id) return it;
+    var st = localState[it.id] || {};
+    var dir = String(it.signal || '').toUpperCase() === 'BUY' ? 1 : -1;
+    var entry = Number(it.entry);
+    var sl = Number(it.sl);
+    var tp1 = Number(it.tp1 || 0);
+    var tp2 = Number(it.tp2 || 0);
+    var tp3 = Number(it.tp3 || 0);
+    var pip = pipOf(it.symbol);
+    var dec = decOf(it);
+    var buf = spreadBufOf(it.symbol);
+    var h = Object.assign({ tp1: false, tp2: false, tp3: false, sl: false }, it.hits || {}, st.hits || {});
+    var px = livePriceOf(it.symbol);
+    var changed = false;
+
+    if (px && Number.isFinite(entry) && entry > 0 && !h.tp3 && !h.sl && !st.trailHit) {
+      // Cek TP dengan buffer spread agar sentuhan tipis tidak terlewat
+      if (!h.tp1 && tp1 > 0 && (dir === 1 ? px >= tp1 - buf : px <= tp1 + buf)) { h.tp1 = true; changed = true; }
+      if (!h.tp2 && tp2 > 0 && (dir === 1 ? px >= tp2 - buf : px <= tp2 + buf)) { h.tp2 = true; changed = true; }
+      if (!h.tp3 && tp3 > 0 && (dir === 1 ? px >= tp3 - buf : px <= tp3 + buf)) { h.tp3 = true; changed = true; }
+
+      // Hitung SL Trail otomatis (BEP+ setelah TP1 atau >=75% ke TP1, geser ke TP1 setelah TP2)
+      var trailSL = st.trailSL != null ? Number(st.trailSL) : null;
+      if (h.tp2 && tp1 > 0) {
+        var cand2 = Number(tp1.toFixed(dec));
+        if (trailSL == null || (dir === 1 ? cand2 > trailSL : cand2 < trailSL)) trailSL = cand2;
+      } else if (h.tp1) {
+        var bep1 = Number((entry + dir * pip * 2).toFixed(dec));
+        if (trailSL == null || (dir === 1 ? bep1 > trailSL : bep1 < trailSL)) trailSL = bep1;
+      } else if (tp1 > 0) {
+        var fav = (px - entry) * dir;
+        var tp1Dist = Math.abs(tp1 - entry);
+        if (tp1Dist > 0 && fav >= tp1Dist * 0.75) {
+          var bep0 = Number((entry + dir * pip).toFixed(dec));
+          if (trailSL == null || (dir === 1 ? bep0 > trailSL : bep0 < trailSL)) trailSL = bep0;
+        }
+      }
+
+      if (trailSL != null) {
+        st.trailSL = trailSL;
+        if (dir === 1 ? px <= trailSL : px >= trailSL) {
+          st.trailHit = true;
+          st.exitPrice = trailSL;
+        }
+      } else if (!h.tp1 && Number.isFinite(sl) && sl > 0 && (dir === 1 ? px <= sl : px >= sl)) {
+        h.sl = true;
+        st.exitPrice = sl;
+        changed = true;
+      }
+    }
+
+    // Jika server sudah menandai TP1/TP2, pastikan trailSL tetap terisi untuk tampilan
+    if (st.trailSL == null) {
+      if (h.tp2 && tp1 > 0) st.trailSL = Number(tp1.toFixed(dec));
+      else if (h.tp1 && entry > 0) st.trailSL = Number((entry + dir * pip * 2).toFixed(dec));
+    }
+
+    localState[it.id] = Object.assign({}, st, { hits: h });
+
+    // Hitung PnL (pip): live floating saat aktif, atau locked PnL saat sudah closed
+    var refPx = px;
+    if (h.tp3 && tp3 > 0) refPx = tp3;
+    else if (st.trailHit && st.exitPrice != null) refPx = Number(st.exitPrice);
+    else if (h.sl && sl > 0) refPx = sl;
+    else if (!refPx || !(refPx > 0)) {
+      refPx = h.tp2 && tp2 > 0 ? tp2 : (h.tp1 && tp1 > 0 ? tp1 : entry);
+    }
+    var pnlPip = (Number.isFinite(entry) && entry > 0 && Number.isFinite(refPx)) ? ((refPx - entry) * dir / pip) : 0;
+
+    return {
+      raw: it,
+      hits: h,
+      trailSL: st.trailSL != null ? Number(st.trailSL) : null,
+      trailHit: !!st.trailHit,
+      pnlPip: pnlPip,
+      hasLivePx: !!(px && px > 0),
+      changed: changed
+    };
+  }
+
+  function ensureSummaryBar() {
+    var wrap = document.getElementById('userActivityWrap');
+    var strip = document.getElementById('userActivityStrip');
+    if (!wrap || !strip) return null;
+    var bar = document.getElementById('uaWinrateBar');
+    if (!bar) {
+      bar = document.createElement('div');
+      bar.id = 'uaWinrateBar';
+      bar.className = 'flex flex-wrap items-center justify-between gap-1.5 bg-[#0a0f1c]/90 border border-gray-800/90 rounded-xl px-2.5 py-1.5 text-[9px] font-mono';
+      strip.parentNode.insertBefore(bar, strip);
+    }
+    return bar;
+  }
+
+  function renderProUa() {
+    var strip = document.getElementById('userActivityStrip');
+    var cnt = document.getElementById('uaCountBadge');
+    if (!strip || !uaItems.length) return;
+
+    var evaluated = uaItems.map(evaluateItem);
+    var syncUpdates = [];
+    var winCnt = 0, loseCnt = 0, runCnt = 0, netPip = 0;
+
+    evaluated.forEach(function (ev) {
+      var h = ev.hits;
+      var isWin = !!(h.tp1 || h.tp2 || h.tp3 || ev.trailHit);
+      var isLose = !isWin && !!(h.sl || ev.raw.status === 'SL HIT');
+      if (isWin) winCnt++;
+      else if (isLose) loseCnt++;
+      else runCnt++;
+      netPip += Number(ev.pnlPip || 0);
+      if (ev.changed) {
+        var stLbl = h.tp3 ? 'TP3 HIT' : h.tp2 ? 'TP2 HIT' : h.tp1 ? 'TP1 HIT' : (h.sl ? 'SL HIT' : 'RUNNING');
+        syncUpdates.push({ id: ev.raw.id, hits: h, status: stLbl });
+      }
+    });
+    saveLocalState();
+
+    if (syncUpdates.length) {
+      try {
+        fetch('/api/activity/hit', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ updates: syncUpdates })
+        }).catch(function () {});
+      } catch (_) {}
+    }
+
+    var closedTotal = winCnt + loseCnt;
+    var winRate = closedTotal > 0 ? Math.round((winCnt / closedTotal) * 100) : 0;
+
+    if (cnt) {
+      cnt.textContent = uaItems.length + ' Log · ' + winCnt + ' TP Hit';
+    }
+
+    var bar = ensureSummaryBar();
+    if (bar) {
+      var netCls = netPip >= 0 ? 'text-emerald-400' : 'text-red-400';
+      var wrCls = winRate >= 60 ? 'text-emerald-300' : (winRate >= 40 ? 'text-amber-300' : 'text-red-300');
+      bar.innerHTML =
+        '<div class="flex flex-wrap items-center gap-2">' +
+          '<span class="text-emerald-400 font-bold">WIN: ' + winCnt + '</span>' +
+          '<span class="text-gray-600">•</span>' +
+          '<span class="text-red-400 font-bold">LOSE: ' + loseCnt + '</span>' +
+          '<span class="text-gray-600">•</span>' +
+          '<span class="text-sky-300 font-bold">RUN: ' + runCnt + '</span>' +
+          '<span class="text-gray-600">•</span>' +
+          '<span class="' + wrCls + ' font-black">WR: ' + winRate + '%</span>' +
+        '</div>' +
+        '<div class="flex items-center gap-2">' +
+          '<span class="text-[8px] text-gray-400">Spread Buf + Trail Aktif</span>' +
+          '<span class="px-1.5 py-0.5 rounded bg-darkbg border border-panelborder font-black ' + netCls + '">PnL: ' + fmtPips(netPip) + '</span>' +
+        '</div>';
+    }
+
+    var filtered = evaluated.filter(function (ev) {
+      var h = ev.hits;
+      var hasTp = !!(h.tp1 || h.tp2 || h.tp3 || ev.trailHit || /TP[123] HIT/.test(String(ev.raw.status || '')));
+      var isSl = !hasTp && !!(h.sl || ev.raw.status === 'SL HIT');
+      if (uaFilter === 'tp') return hasTp;
+      if (uaFilter === 'run') return !hasTp && !isSl;
+      return true;
+    });
+
+    rendering = true;
+    try {
+      if (!filtered.length) {
+        strip.innerHTML = '<div class="text-[10px] font-mono text-gray-500 py-3 px-2">Belum ada aktivitas user pada filter ini.</div>';
+        return;
+      }
+
+      strip.innerHTML = filtered.map(function (ev) {
+        var it = ev.raw;
+        var h = ev.hits;
+        var dec = decOf(it);
+        var isBuy = String(it.signal || '').toUpperCase() === 'BUY';
+        var sigCls = isBuy ? 'bg-sky-500/20 text-sky-300 border-sky-500/40' : 'bg-red-500/20 text-red-300 border-red-500/40';
+        var initial = String(it.email || 'U').trim().charAt(0).toUpperCase() || 'U';
+
+        var badgeText = 'RUNNING LIVE', badgeCls = 'bg-sky-500/15 text-sky-300 border border-sky-500/35', cardBorder = 'border-panelborder hover:border-sky-500/40';
+        if (h.tp3 || it.status === 'TP3 HIT') {
+          badgeText = 'TP3 HIT · MAX'; badgeCls = 'bg-gradient-to-r from-amber-500 to-emerald-500 text-darkbg shadow-[0_0_12px_rgba(16,185,129,0.55)]'; cardBorder = 'border-emerald-400/60';
+        } else if (ev.trailHit) {
+          badgeText = (h.tp2 ? 'TP2' : 'TP1') + ' · TRAIL LOCKED'; badgeCls = 'bg-emerald-500/25 text-emerald-300 border border-emerald-400/50'; cardBorder = 'border-emerald-500/45';
+        } else if (h.tp2 || it.status === 'TP2 HIT') {
+          badgeText = 'TP2 HIT · TRAIL'; badgeCls = 'bg-emerald-500 text-darkbg'; cardBorder = 'border-emerald-500/50';
+        } else if (h.tp1 || it.status === 'TP1 HIT') {
+          badgeText = 'TP1 HIT · BEP'; badgeCls = 'bg-emerald-500/90 text-darkbg'; cardBorder = 'border-emerald-500/45';
+        } else if (h.sl || it.status === 'SL HIT') {
+          badgeText = 'SL HIT'; badgeCls = 'bg-red-500/20 text-red-400 border border-red-500/40'; cardBorder = 'border-red-500/30 opacity-85';
+        }
+
+        var pnlCls = ev.pnlPip > 0 ? 'text-emerald-400 bg-emerald-500/10 border-emerald-500/30'
+          : (ev.pnlPip < 0 ? 'text-red-400 bg-red-500/10 border-red-500/30' : 'text-gray-300 bg-darkbg border-panelborder');
+        var pnlLabel = (h.tp3 || h.sl || ev.trailHit) ? fmtPips(ev.pnlPip) : ((ev.hasLivePx ? 'Live ' : '') + fmtPips(ev.pnlPip));
+
+        var trailHtml = ev.trailSL != null
+          ? '<span class="text-amber-300 font-bold">TRAIL: ' + esc(fmtPx(ev.trailSL, dec)) + '</span>'
+          : '<span class="text-red-400 font-bold">SL: ' + esc(fmtPx(it.sl, dec)) + '</span>';
+
+        var tpPill = function (lbl, val, hit) {
+          var pCls = hit ? 'bg-emerald-500/25 border-emerald-400 text-emerald-300 shadow-[0_0_8px_rgba(16,185,129,0.3)]' : 'bg-darkbg/80 border-panelborder text-gray-400';
+          return '<div class="rounded-lg border px-1.5 py-1 text-center font-mono ' + pCls + '">' +
+            '<p class="text-[7px] font-bold leading-none">' + (hit ? '✓ ' : '') + lbl + '</p>' +
+            '<p class="text-[9px] font-extrabold mt-0.5">' + esc(fmtPx(val, dec)) + '</p>' +
+            '</div>';
+        };
+
+        return '<div class="min-w-[280px] sm:min-w-[304px] max-w-[318px] shrink-0 snap-start rounded-xl bg-[#0e1422]/90 border p-2.5 space-y-2 transition-all ' + cardBorder + '">' +
+          '<div class="flex items-center justify-between gap-1.5">' +
+            '<span class="px-2 py-0.5 rounded-full text-[8px] font-black tracking-wider uppercase ' + badgeCls + '">' + esc(badgeText) + '</span>' +
+            '<span class="px-1.5 py-0.5 rounded border text-[8px] font-mono font-black ' + pnlCls + '">' + esc(pnlLabel) + '</span>' +
+            '<span class="text-[8px] font-mono text-gray-500">' + esc(relTime(it.createdAt)) + '</span>' +
+          '</div>' +
+          '<div class="flex items-center justify-between gap-2">' +
+            '<div class="flex items-center gap-1.5 min-w-0">' +
+              '<span class="w-5 h-5 rounded-full bg-gradient-to-br from-sky-500 to-indigo-600 text-white text-[9px] font-black flex items-center justify-center shrink-0">' + esc(initial) + '</span>' +
+              '<span class="text-[10px] font-bold text-gray-200 truncate">' + esc(it.email || 'user') + '</span>' +
+            '</div>' +
+            '<div class="flex items-center gap-1 shrink-0">' +
+              '<span class="text-[9px] font-black text-amber-300 bg-amber-500/10 border border-amber-500/30 px-1.5 py-0.5 rounded">' + esc(it.symbol) + '</span>' +
+              '<span class="text-[8px] font-mono text-gray-300 bg-darkbg border border-panelborder px-1.5 py-0.5 rounded">' + esc(it.style) + '</span>' +
+            '</div>' +
+          '</div>' +
+          '<div class="flex items-center justify-between gap-1.5 bg-darkbg/70 border border-panelborder/80 rounded-lg px-2 py-1 text-[9px] font-mono">' +
+            '<span class="px-1.5 py-0.5 rounded border font-black ' + sigCls + '">' + esc(it.signal) + ' ' + esc(it.orderType || 'LIMIT') + '</span>' +
+            '<span class="text-white font-bold">E: ' + esc(fmtPx(it.entry, dec)) + '</span>' +
+            trailHtml +
+          '</div>' +
+          '<div class="grid grid-cols-3 gap-1.5">' +
+            tpPill('TP1', it.tp1, !!h.tp1) +
+            tpPill('TP2', it.tp2, !!h.tp2) +
+            tpPill('TP3', it.tp3, !!h.tp3) +
+          '</div>' +
+        '</div>';
+      }).join('');
+    } finally {
+      rendering = false;
+    }
+  }
+
+  // Tangkap hasil fetch('/api/activity') secara otomatis
+  var prevFetch = window.fetch;
+  window.fetch = function (u, o) {
+    var p = prevFetch.apply(this, arguments);
+    if (typeof u === 'string' && u.indexOf('/api/activity') === 0 && u.indexOf('/hit') === -1) {
+      p.then(function (r) { return r.clone().json(); }).then(function (j) {
+        if (j && j.ok && Array.isArray(j.items)) {
+          uaItems = j.items;
+          setTimeout(renderProUa, 40);
+        }
+      }).catch(function () {});
+    }
+    return p;
+  };
+
+  function bindUaPro() {
+    var strip = document.getElementById('userActivityStrip');
+    if (strip && !strip.__aluProObs) {
+      strip.__aluProObs = true;
+      var obs = new MutationObserver(function () {
+        if (!rendering && uaItems.length) setTimeout(renderProUa, 20);
+      });
+      obs.observe(strip, { childList: true });
+    }
+    var origFilter = window.__aluSetUaFilter;
+    if (typeof origFilter === 'function' && !origFilter.__aluProWrapped) {
+      window.__aluSetUaFilter = function (f) {
+        uaFilter = f || 'all';
+        origFilter(f);
+        setTimeout(renderProUa, 20);
+      };
+      window.__aluSetUaFilter.__aluProWrapped = true;
+    }
+  }
+
+  setInterval(function () {
+    if (document.hidden) return;
+    bindUaPro();
+    if (uaItems.length) renderProUa();
+  }, 4000);
+  window.addEventListener('load', function () { setTimeout(bindUaPro, 600); });
+})();
