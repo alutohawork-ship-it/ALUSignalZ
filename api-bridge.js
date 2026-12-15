@@ -5,9 +5,9 @@
    - /api/stream-token dijawab langsung di browser (XBTFX sudah tidak dipakai), tidak ada request ke Netlify.
    - WebSocket xbtfx / alamat tidak valid dimatikan (koneksi palsu, tidak ada reconnect).
    - Harga live: poll /api/candles mode live, masuk ke onQuote() halaman.
-   - Badge WS: teks XBTFX diganti jadi status API. */
+   - Badge WS: teks XBTFX diganti status API. */
 (function () {
-  window.SIG_PAIRS = ['XAUUSD', 'BTCUSD', 'USDJPY', 'GBPUSD', 'EURUSD', 'ETHUSD', 'GBPJPY', 'XAGUSD'];
+  window.SIG_PAIRS = ['XAUUSD', 'BTCUSD', 'USDJPY', 'GBPUSD', 'EURUSD', 'ETHUSD', 'GBPJPY', 'XAGUSD', 'USTEC', 'US30', 'US500', 'DE30', 'UK100', 'JP225'];
   // Daftar Worker: Utama + Cadangan (isi URL Worker cadangan dari akun Cloudflare ke-2 / host lain, tanpa / di akhir)
   var API_BASES = [
     'https://alusignalz.alutoha-work.workers.dev',
@@ -70,7 +70,7 @@
   function realLive(u, o, body) {
     var now = Date.now();
     if (now < rateLimitUntil) return Promise.resolve({ passthrough: jsonResp({ ok: false, error: 'Rate limit cooldown' }, 429) });
-    var want = Object.keys(liveSeen).filter(function (s) { return now - liveSeen[s] < 60000; }).slice(0, 12);
+    var want = Object.keys(liveSeen).filter(function (s) { return now - liveSeen[s] < 60000; }).slice(0, 16);
     var b = Object.assign({}, body, { symbols: want });
     return fetchWithFailover(u, Object.assign({}, o, { body: JSON.stringify(b) })).then(function (r) {
       if (r.status === 429) {
@@ -335,7 +335,8 @@
   }
   function ensureMarket(k) {
     if (typeof MARKETS === 'undefined' || MARKETS[k]) return;
-    MARKETS[k] = { aliases: [k], min: 0, max: 1e12, pip: k.indexOf('JPY') > -1 ? 0.001 : (k === 'XAGUSD' ? 0.01 : 0.0001), tv: '', h24: true };
+    var isIdx = ['USTEC', 'US30', 'US500', 'DE30', 'UK100', 'JP225'].indexOf(k) >= 0;
+    MARKETS[k] = { aliases: [k], min: 0, max: 1e12, pip: isIdx ? 1 : (k.indexOf('JPY') > -1 ? 0.001 : (k === 'XAGUSD' ? 0.01 : 0.0001)), tv: '', h24: true };
     if (typeof ALIAS_MAP !== 'undefined') ALIAS_MAP.set(k.replace(/[^A-Z0-9]/g, ''), k);
   }
   setInterval(function () {
@@ -352,12 +353,14 @@
   }, 1500);
 })();
 
-/* ── Pair Signal Z: 8 pair tetap (XAGUSD ditambahkan), candle & harga live sama seperti Chart-Z ── */
+/* ── Pair Signal Z: 8 pair utama + 6 pair Index (USTEC, US30, US500, DE30, UK100, JP225) ── */
 (function () {
   var pairs = window.SIG_PAIRS || [];
+  var idxPairs = ['USTEC', 'US30', 'US500', 'DE30', 'UK100', 'JP225'];
   pairs.forEach(function (k) {
     if (typeof MARKETS === 'undefined' || MARKETS[k]) return;
-    MARKETS[k] = { aliases: [k], min: 0, max: 1e12, pip: k.indexOf('JPY') > -1 ? 0.001 : (k === 'ETHUSD' ? 0.1 : (k === 'XAGUSD' ? 0.01 : 0.0001)), tv: '', h24: true };
+    var pipVal = idxPairs.indexOf(k) >= 0 ? 1 : (k.indexOf('JPY') > -1 ? 0.001 : (k === 'ETHUSD' ? 0.1 : (k === 'XAGUSD' ? 0.01 : 0.0001)));
+    MARKETS[k] = { aliases: [k], min: 0, max: 1e12, pip: pipVal, tv: '', h24: true };
     if (typeof ALIAS_MAP !== 'undefined') ALIAS_MAP.set(k.replace(/[^A-Z0-9]/g, ''), k);
     if (typeof KEYS !== 'undefined' && KEYS.indexOf(k) < 0) KEYS.push(k);
   });
@@ -369,4 +372,65 @@
   }
   window.addEventListener('load', addOpts);
   addOpts();
+})();
+
+/* ── Tombol Header: Connect Telegram VIP (logo Telegram + teks) ── */
+(function () {
+  function mountHeaderVipBtn() {
+    var oldCard = document.getElementById('homeTgVipWrap');
+    if (oldCard) oldCard.style.display = 'none';
+    if (document.getElementById('hdrVipSignalBtn')) return;
+    var trBtn = document.getElementById('hdrTraderRoomBtn');
+    if (!trBtn || !trBtn.parentNode) return;
+    var btn = document.createElement('button');
+    btn.id = 'hdrVipSignalBtn';
+    btn.type = 'button';
+    btn.title = 'Connect Telegram VIP';
+    btn.className = 'text-[9px] font-mono font-bold px-2 py-0.5 rounded bg-sky-500/15 text-sky-300 border border-sky-500/35 hover:bg-sky-500/25 flex items-center gap-1 transition whitespace-nowrap';
+    btn.innerHTML = '<i class="fa-brands fa-telegram"></i><span>Connect Telegram VIP</span>';
+    btn.onclick = function () {
+      if (typeof window.__aluJoinTelegramVip === 'function') {
+        window.__aluJoinTelegramVip();
+      }
+    };
+    trBtn.parentNode.insertBefore(btn, trBtn.nextSibling);
+  }
+
+  window.__aluJoinTelegramVip = async function () {
+    var btn = document.getElementById('hdrVipSignalBtn');
+    var cred = '';
+    try {
+      var tp = localStorage.getItem('alu_user_type');
+      cred = (tp === 'admin_reg' ? localStorage.getItem('alu_admin_code') : localStorage.getItem('alu_user_email'))
+        || localStorage.getItem('alu_user_email')
+        || localStorage.getItem('alu_admin_code')
+        || '';
+    } catch (e) {}
+    if (!cred) { alert('Silakan login terlebih dahulu.'); return; }
+    if (btn) btn.disabled = true;
+    try {
+      var r = await fetch('/api/telegram/invite', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ value: cred })
+      });
+      var j = await r.json();
+      if (j && j.ok && j.inviteUrl) {
+        window.open(j.inviteUrl, '_blank', 'noopener,noreferrer');
+      } else {
+        alert((j && j.msg) ? j.msg : 'Gagal membuat link VIP Telegram.');
+      }
+    } catch (e) {
+      alert('Koneksi gagal, coba lagi.');
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  };
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', mountHeaderVipBtn);
+  } else {
+    mountHeaderVipBtn();
+  }
+  window.addEventListener('load', mountHeaderVipBtn);
 })();
