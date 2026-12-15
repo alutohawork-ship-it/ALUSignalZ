@@ -2,12 +2,14 @@
    digabung jadi SATU request ke server per ~2,5 dtk lewat cache di browser; tab tersembunyi memakai cache 30 dtk.
    (v3): jembatan frontend (GitHub Pages) ke API Netlify.
    - /api/* diarahkan ke API_BASE.
+   - /api/telegram/* diarahkan ke TELEGRAM_WORKER_URL.
    - /api/stream-token dijawab langsung di browser (XBTFX sudah tidak dipakai), tidak ada request ke Netlify.
    - WebSocket xbtfx / alamat tidak valid dimatikan (koneksi palsu, tidak ada reconnect).
    - Harga live: poll /api/candles mode live, masuk ke onQuote() halaman.
    - Badge WS: teks XBTFX diganti status API. */
 (function () {
   window.SIG_PAIRS = ['XAUUSD', 'BTCUSD', 'USDJPY', 'GBPUSD', 'EURUSD', 'ETHUSD', 'GBPJPY', 'XAGUSD', 'USTEC', 'US30', 'US500', 'DE30', 'UK100', 'JP225'];
+  var TELEGRAM_WORKER_URL = 'https://alusignalz-telegram.aliyudintoha1.workers.dev';
   // Daftar Worker: Utama + Cadangan (isi URL Worker cadangan dari akun Cloudflare ke-2 / host lain, tanpa / di akhir)
   var API_BASES = [
     'https://alusignalz.alutoha-work.workers.dev',
@@ -28,7 +30,7 @@
     return API_BASES.slice();
   };
   window.__aluApiStatus = function () {
-    return { active: API_BASES[activeBaseIdx] || API_BASE, activeIndex: activeBaseIdx, bases: API_BASES.slice(), cooldowns: Object.assign({}, workerCooldownUntil) };
+    return { active: API_BASES[activeBaseIdx] || API_BASE, activeIndex: activeBaseIdx, bases: API_BASES.slice(), telegram: TELEGRAM_WORKER_URL, cooldowns: Object.assign({}, workerCooldownUntil) };
   };
   var LASTSRC = {};
   var apiOk = null; // null = belum tahu, true = poll berhasil, false = gagal
@@ -164,6 +166,9 @@
   }
   window.fetch = function (u, o) {
     var isApi = typeof u === 'string' && u.indexOf('/api/') === 0;
+    if (isApi && u.indexOf('/api/telegram/') === 0) {
+      return _fetch.call(window, TELEGRAM_WORKER_URL + u, o);
+    }
     if (isApi && u.indexOf('/api/stream-token') === 0) {
       return Promise.resolve(new Response(JSON.stringify({ ok: false, msg: 'Stream XBTFX dinonaktifkan' }),
         { status: 404, headers: { 'content-type': 'application/json' } }));
@@ -445,14 +450,14 @@
       if (j && j.ok && j.inviteUrl) {
         showTgModal(
           'Link VIP Telegram Siap',
-          'Link berlaku 15 menit (1× pakai). Klik tombol di bawah untuk bergabung ke grup <b>A-SIGNAL Z VIP</b>.',
+          'Link berlaku 1 jam. Klik tombol di bawah untuk bergabung ke grup <b>A-SIGNAL Z VIP</b>.',
           j.inviteUrl
         );
         try { window.open(j.inviteUrl, '_blank', 'noopener,noreferrer'); } catch (_) {}
       } else {
         showTgModal(
           'Connect Telegram VIP',
-          (j && (j.msg || j.error)) ? String(j.msg || j.error) : 'Gagal membuat link VIP Telegram (pastikan worker_v6.js terbaru sudah di-deploy).',
+          (j && (j.msg || j.error)) ? String(j.msg || j.error) : 'Gagal membuat link VIP Telegram.',
           ''
         );
       }
