@@ -853,3 +853,62 @@
   }, 4000);
   window.addEventListener('load', function () { setTimeout(bindUaPro, 600); });
 })();
+
+/* ── Thinking Speed Bridge: ringkas thinking_steps panjang agar animasi ketik di HP selesai <2 detik tanpa ubah index.html ── */
+(function () {
+  if (window.__aluThinkBridgeInit) return;
+  window.__aluThinkBridgeInit = true;
+
+  function compactStep(line) {
+    var s = String(line == null ? '' : line).replace(/\s+/g, ' ').trim();
+    if (s.length <= 240) return s;
+    // Ambil bagian inti + kesimpulan bila ada agar tetap informatif & cepat diketik
+    var conclIdx = s.search(/Kesimpulan\s*Makro|Macro\s*Conclusion/i);
+    if (conclIdx > 120) {
+      var head = s.slice(0, 125).trim();
+      var tail = s.slice(conclIdx, conclIdx + 120).trim();
+      return head + ' ... ' + tail + (s.length > conclIdx + 120 ? '...' : '');
+    }
+    return s.slice(0, 235).trim() + '...';
+  }
+
+  function compactStepsList(arr) {
+    if (!Array.isArray(arr) || !arr.length) return arr;
+    return arr.map(compactStep);
+  }
+
+  var prevFetch = window.fetch;
+  window.fetch = function (u, o) {
+    var p = prevFetch.apply(this, arguments);
+    var url = typeof u === 'string' ? u : (u && u.url) || '';
+    if (url.indexOf('/api/generate') === -1) return p;
+
+    return p.then(function (r) {
+      if (!r || !r.ok) return r;
+      return r.clone().json().then(function (j) {
+        if (!j || typeof j !== 'object') return r;
+        var changed = false;
+        if (j.signal && Array.isArray(j.signal.thinking_steps)) {
+          j.signal.thinking_steps = compactStepsList(j.signal.thinking_steps);
+          changed = true;
+        }
+        if (j.signal && j.signal.thinking_steps_i18n && typeof j.signal.thinking_steps_i18n === 'object') {
+          if (Array.isArray(j.signal.thinking_steps_i18n.id)) j.signal.thinking_steps_i18n.id = compactStepsList(j.signal.thinking_steps_i18n.id);
+          if (Array.isArray(j.signal.thinking_steps_i18n.en)) j.signal.thinking_steps_i18n.en = compactStepsList(j.signal.thinking_steps_i18n.en);
+          changed = true;
+        }
+        if (j.facts && Array.isArray(j.facts.thinking_steps)) {
+          j.facts.thinking_steps = compactStepsList(j.facts.thinking_steps);
+          changed = true;
+        }
+        if (j.facts && j.facts.thinking_steps_i18n && typeof j.facts.thinking_steps_i18n === 'object') {
+          if (Array.isArray(j.facts.thinking_steps_i18n.id)) j.facts.thinking_steps_i18n.id = compactStepsList(j.facts.thinking_steps_i18n.id);
+          if (Array.isArray(j.facts.thinking_steps_i18n.en)) j.facts.thinking_steps_i18n.en = compactStepsList(j.facts.thinking_steps_i18n.en);
+          changed = true;
+        }
+        if (!changed) return r;
+        return new Response(JSON.stringify(j), { status: r.status, statusText: r.statusText, headers: r.headers });
+      }).catch(function () { return r; });
+    });
+  };
+})();
