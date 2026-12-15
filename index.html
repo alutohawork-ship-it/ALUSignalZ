@@ -141,6 +141,13 @@ button,a,[role="button"],select{touch-action:manipulation;}
       </p>
     </div>
 
+    <a href="./AluSignalZ.apk" download="AluSignalZ.apk" class="absolute bottom-3 left-3 flex flex-col items-center gap-0.5 text-[8px] text-gray-400 hover:text-sky-400">
+      <span class="w-8 h-8 rounded-full bg-sky-600 text-white flex items-center justify-center shadow-lg shadow-sky-600/30">
+        <i class="fa-brands fa-android text-sm" aria-hidden="true"></i>
+      </span>
+      <span data-sz-id="Download APK" data-sz-en="Download APK">Download APK</span>
+    </a>
+
     <a href="https://wa.me/6282317895931?text=Hallo%20admin%2C%20saya%20butuh%20bantuan%20Signal%20Z" target="_blank" rel="noopener noreferrer" class="absolute bottom-3 right-3 flex flex-col items-center gap-0.5 text-[8px] text-gray-400 hover:text-emerald-400">
       <span class="w-8 h-8 rounded-full bg-emerald-600 text-white flex items-center justify-center shadow-lg shadow-emerald-600/30">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 14v-2a9 9 0 0 1 18 0v2"/><rect x="3" y="14" width="4" height="6" rx="1.5"/><rect x="17" y="14" width="4" height="6" rx="1.5"/><path d="M21 19c0 1.5-2 2-5 2h-3"/></svg>
@@ -969,6 +976,28 @@ function setAdminTab(t) {
       <div id="userActivityStrip" class="flex gap-2.5 overflow-x-auto pb-1.5 snap-x snap-mandatory scroll-smooth">
         <div class="text-[10px] font-mono text-gray-500 py-3 px-2">Memuat aktivitas user terdaftar...</div>
       </div>
+    </div>
+  </section>
+
+  <!-- DOWNLOAD APK ANDROID (TAB HOME BAWAH USER ACTIVITY) -->
+  <section id="homeApkDownloadWrap" class="max-w-[1700px] mx-auto w-full px-2 lg:px-4 mt-2.5 mb-3">
+    <div class="bg-gradient-to-br from-[#0c111d] via-[#0a0f18] to-[#0b1322] border border-emerald-500/25 rounded-2xl p-3 shadow-xl flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+      <div class="flex items-center gap-3 min-w-0">
+        <div class="w-10 h-10 rounded-xl bg-emerald-500/15 border border-emerald-500/35 text-emerald-400 flex items-center justify-center shrink-0">
+          <i class="fa-brands fa-android text-xl" aria-hidden="true"></i>
+        </div>
+        <div class="min-w-0">
+          <div class="flex items-center gap-2 flex-wrap">
+            <span class="text-xs font-black text-white tracking-wide" data-sz-id="Aplikasi Android Alu Signal Z" data-sz-en="Alu Signal Z Android App">Aplikasi Android Alu Signal Z</span>
+            <span class="text-[9px] font-mono font-bold px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">APK</span>
+          </div>
+          <p class="text-[10px] text-gray-400 mt-0.5 leading-snug" data-sz-id="Download & instal langsung di HP Android Anda. Pengguna iPhone: buka lewat Safari → Share → Add to Home Screen." data-sz-en="Download & install directly on your Android phone. iPhone users: open in Safari → Share → Add to Home Screen.">Download &amp; instal langsung di HP Android Anda. Pengguna iPhone: buka lewat Safari &rarr; Share &rarr; Add to Home Screen.</p>
+        </div>
+      </div>
+      <a href="./AluSignalZ.apk" download="AluSignalZ.apk" class="inline-flex items-center justify-center gap-2 bg-emerald-500 hover:bg-emerald-400 active:scale-[0.99] text-slate-950 font-black text-[11px] px-4 py-2.5 rounded-xl shadow-lg shadow-emerald-500/20 transition shrink-0">
+        <i class="fa-solid fa-download" aria-hidden="true"></i>
+        <span data-sz-id="Download APK" data-sz-en="Download APK">Download APK</span>
+      </a>
     </div>
   </section>
 
@@ -7686,10 +7715,11 @@ mountAluSignalZLogo('#aluHeaderLogo', { showText: false, width: 42 });
 
   function syncUaVisibility() {
     const wrap = document.getElementById('userActivityWrap');
+    const apkWrap = document.getElementById('homeApkDownloadWrap');
     const mainApp = document.getElementById('mainApp');
     if (!wrap || !mainApp) return;
     const appVisible = !mainApp.classList.contains('hidden');
-    if (!appVisible) { wrap.classList.add('hidden'); return; }
+    if (!appVisible) { wrap.classList.add('hidden'); if (apkWrap) apkWrap.classList.add('hidden'); return; }
     const sigBtn = document.getElementById('signalBtn');
     const visPanel = document.getElementById('visionPanel');
     const szHist = document.getElementById('szBottomHistoryWrap');
@@ -7713,6 +7743,7 @@ mountAluSignalZLogo('#aluHeaderLogo', { showText: false, width: 42 });
       || (typeof isBotView === 'function' && isBotView())
       || (typeof isChatBotView === 'function' && isChatBotView());
     wrap.classList.toggle('hidden', !!hide);
+    if (apkWrap) apkWrap.classList.toggle('hidden', !!hide);
   }
 
   setTimeout(() => { syncUaVisibility(); fetchUa(true); }, 900);
