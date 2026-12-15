@@ -10,7 +10,7 @@
     }
   });
 
-  const EXTRA_PAIRS = ['ETHUSD', 'GBPJPY', 'USDJPY', 'EURUSD', 'XAGUSD', 'GBPUSD'];
+  const EXTRA_PAIRS = ['ETHUSD', 'GBPJPY', 'USDJPY', 'EURUSD', 'XAGUSD', 'GBPUSD', 'USTEC', 'US30', 'US500', 'DE30', 'UK100', 'JP225'];
 
   const PAIRS_LIST = [
     { val: 'XAUUSD', label: 'XAUUSD / Gold (Spot)' },
@@ -20,7 +20,13 @@
     { val: 'USDJPY', label: 'USDJPY / Dollar Yen' },
     { val: 'EURUSD', label: 'EURUSD / Euro Dollar' },
     { val: 'XAGUSD', label: 'XAGUSD / Silver (Spot)' },
-    { val: 'GBPUSD', label: 'GBPUSD / Pound Dollar' }
+    { val: 'GBPUSD', label: 'GBPUSD / Pound Dollar' },
+    { val: 'USTEC', label: 'USTEC / NASDAQ 100' },
+    { val: 'US30', label: 'US30 / Dow Jones' },
+    { val: 'US500', label: 'US500 / S&P 500' },
+    { val: 'DE30', label: 'DE30 / DAX 40' },
+    { val: 'UK100', label: 'UK100 / FTSE 100' },
+    { val: 'JP225', label: 'JP225 / Nikkei 225' }
   ];
 
   const ALL_TRACKED_PAIRS = PAIRS_LIST.map(p => p.val);
@@ -544,7 +550,7 @@
       searchWrap.innerHTML = `
         <div class="relative flex items-center">
           <i class="fa-solid fa-magnifying-glass text-gray-400 text-[10px] absolute left-2.5"></i>
-          <input id="pairSearchInput" type="text" autocomplete="off" placeholder="Ketik pair (XAUUSD, BTCUSD, ETHUSD, GBPJPY, USDJPY, EURUSD, XAGUSD, GBPUSD)..."
+          <input id="pairSearchInput" type="text" autocomplete="off" placeholder="Ketik pair (XAUUSD, BTCUSD, USTEC, US30, US500, DE30, UK100, JP225)..."
             class="w-full bg-darkbg border border-panelborder rounded-lg pl-7 pr-7 py-2 text-xs font-mono font-bold text-white focus:outline-none focus:border-sky-500">
           <button type="button" id="clearPairSearch" class="hidden absolute right-2 text-gray-400 hover:text-white text-xs"><i class="fa-solid fa-xmark"></i></button>
         </div>
@@ -971,7 +977,7 @@
     }
 
     if (!items.length) {
-      ['XAUUSD', 'BTCUSD', 'GBPJPY', 'EURUSD', 'XAGUSD'].forEach(sym => {
+      ['XAUUSD', 'BTCUSD', 'GBPJPY', 'EURUSD', 'XAGUSD', 'USTEC', 'US30'].forEach(sym => {
         const pObj = (typeof prices !== 'undefined' && prices && prices[sym]) ? prices[sym] : null;
         const px = pObj && Number.isFinite(Number(pObj.price)) ? formatPairPrice(sym, pObj.price) : 'SCANNING...';
         items.push({
