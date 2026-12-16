@@ -1,4 +1,4 @@
-// chart-tab-fix.js — Chart-Z Pro v8.1 (Race-Condition Guard + Zero Candle Delay + Clean Buy/Sell Right Labels)
+// chart-tab-fix.js — Chart-Z Pro v8.2 (60fps Smooth Candle Tick + 1s Live Poll + Race-Condition Guard)
 (function () {
   const STATE_KEY = 'alu_chart_z_state_v5';
   const FAV_TOOLS_KEY = 'alu_chart_z_fav_tools_v1';
@@ -356,6 +356,10 @@
     indDrawerOpen: false,
     candles: [],
     bid: 0,
+    targetBid: 0,
+    animFromBid: 0,
+    animStartAt: 0,
+    animDur: 280,
     ask: 0,
     wsStatus: 'CONNECTING',
     syncStatus: 'SYNCED',
@@ -477,8 +481,8 @@
       return `${p.method || 'EMA'}(${p.period || 20}, ${srcTxt})`;
     }
     if (ind.type === 'bb') return `BB(${p.period || 20},${p.mult || 2})`;
-    if (ind.type === 'vwap') return 'VWAP';
     if (ind.type === 'vol') return 'VOL';
+    if (ind.type === 'vwap') return 'VWAP';
     if (ind.type === 'rsi') return `RSI(${p.period || 14}) ${p.ob || 70}/${p.os || 30}`;
     if (ind.type === 'stoch') return `STOCH(${p.kPeriod || 14},${p.smoothK || 3},${p.dPeriod || 3})`;
     if (ind.type === 'macd') return `MACD(${p.fast || 12},${p.slow || 26},${p.sig || 9})`;
@@ -614,14 +618,41 @@
     return st.drawingsBySymbol[st.symbol];
   }
 
-  // ---- FXOpen WebSocket + Fallback Polling ----
+  // ---- FXOpen WebSocket + Smooth 60fps Tick Interpolation & 1s Fallback Polling ----
   let ws = null;
   let wsSubSym = '';
   let fallbackTimer = null;
+  let smoothRaf = 0;
+
+  function stopSmoothLoop() {
+    if (smoothRaf) {
+      cancelAnimationFrame(smoothRaf);
+      smoothRaf = 0;
+    }
+  }
+
+  function startSmoothLoop() {
+    if (smoothRaf) return;
+    const step = (now) => {
+      smoothRaf = 0;
+      if (!isChartTabActive() || !(st.targetBid > 0)) return;
+      const dur = st.animDur || 280;
+      const elapsed = Math.max(0, now - (st.animStartAt || now));
+      const t = Math.min(1, elapsed / dur);
+      const ease = 1 - Math.pow(1 - t, 3);
+      st.bid = st.animFromBid + (st.targetBid - st.animFromBid) * ease;
+      renderCanvas();
+      if (t < 1) {
+        smoothRaf = requestAnimationFrame(step);
+      } else {
+        st.bid = st.targetBid;
+      }
+    };
+    smoothRaf = requestAnimationFrame(step);
+  }
 
   function applyLiveTick(bid, ask, ts) {
     if (!(bid > 0)) return;
-    st.bid = bid;
     if (ask > 0) st.ask = ask;
     const tfMs = TF_MS[st.tf] || 900e3;
     const tNow = ts || Date.now();
@@ -640,7 +671,17 @@
       }
     }
     updatePriceHeader();
-    if (isChartTabActive()) renderCanvas();
+    if (st.bid > 0 && Math.abs(bid - st.bid) > 0 && isChartTabActive()) {
+      st.animFromBid = st.bid;
+      st.targetBid = bid;
+      st.animStartAt = (typeof performance !== 'undefined' ? performance.now() : Date.now());
+      startSmoothLoop();
+    } else {
+      st.bid = bid;
+      st.targetBid = bid;
+      st.animFromBid = bid;
+      if (isChartTabActive()) renderCanvas();
+    }
   }
 
   // v-fix: guard candleReqSeq agar XAUUSD & XAGUSD tidak tercampur + kurangi delay candle
@@ -671,7 +712,11 @@
       rows.forEach(c => { if (c && c.t > 0 && c.c > 0) byT.set(c.t, c); });
       st.candles = Array.from(byT.values()).sort((a, b) => a.t - b.t).slice(-500);
       const last = st.candles[st.candles.length - 1];
-      if (last) st.bid = last.c;
+      if (last) {
+        st.bid = last.c;
+        st.targetBid = last.c;
+        st.animFromBid = last.c;
+      }
       updatePriceHeader();
       if (isChartTabActive()) renderCanvas();
     } catch (e) {}
@@ -679,10 +724,12 @@
 
   function startFallbackPoll() {
     clearInterval(fallbackTimer);
+    let pollBusy = false;
     fallbackTimer = setInterval(async () => {
-      if (!isChartTabActive()) return;
+      if (!isChartTabActive() || pollBusy) return;
       const email = getEmail();
       if (!email || typeof post !== 'function') return;
+      pollBusy = true;
       const reqSeq = candleReqSeq;
       const sym = st.symbol;
       try {
@@ -706,8 +753,10 @@
         if (reqSeq !== candleReqSeq || sym !== st.symbol) return;
         liveMiss++;
         if (liveMiss >= 2) { st.wsStatus = 'LIVE OFF'; refreshTailCandles(); }
+      } finally {
+        pollBusy = false;
       }
-    }, 2500);
+    }, 1000);
   }
 
   function subscribeWsSymbol(sym) {
@@ -810,7 +859,10 @@
       if (r && r.ok && r.data && Array.isArray(r.data.candles)) {
         st.candles = r.data.candles;
         if (st.candles.length) {
-          st.bid = st.candles[st.candles.length - 1].c;
+          const lastC = st.candles[st.candles.length - 1].c;
+          st.bid = lastC;
+          st.targetBid = lastC;
+          st.animFromBid = lastC;
         }
         st.rightOffset = 7;
         st.pricePanOffset = 0;
@@ -822,6 +874,7 @@
 
   async function selectSymbol(sym) {
     candleReqSeq++;
+    stopSmoothLoop();
     liveMiss = 0;
     lastTailSync = 0;
     st.symbol = sym;
@@ -829,6 +882,8 @@
     st.selectedId = null;
     st.draft = null;
     st.bid = 0;
+    st.targetBid = 0;
+    st.animFromBid = 0;
     st.ask = 0;
     st.pricePanOffset = 0;
     st.priceScaleZoom = 1;
@@ -842,6 +897,7 @@
 
   async function selectTf(tf) {
     candleReqSeq++;
+    stopSmoothLoop();
     liveMiss = 0;
     lastTailSync = 0;
     st.tf = tf;
@@ -1929,8 +1985,9 @@
       for (let i = vr.startIdx; i <= vr.endIdx; i++) {
         const c = dispBars[i];
         if (!c) continue;
+        const dispC = (i === dispBars.length - 1 && st.bid > 0) ? st.bid : c.c;
         const x = indexToX(i, vr);
-        const y = priceToY(c.c, vr);
+        const y = priceToY(dispC, vr);
         if (firstX === null) { firstX = x; ctx.moveTo(x, y); }
         else ctx.lineTo(x, y);
         lastX = x;
@@ -1953,14 +2010,18 @@
       for (let i = vr.startIdx; i <= vr.endIdx; i++) {
         const c = dispBars[i];
         if (!c) continue;
+        const isLiveLast = (i === dispBars.length - 1 && st.chartType !== 'heikin' && st.bid > 0);
+        const dispC = isLiveLast ? st.bid : c.c;
+        const dispH = isLiveLast ? Math.max(c.h, dispC) : c.h;
+        const dispL = isLiveLast ? Math.min(c.l, dispC) : c.l;
         const x = indexToX(i, vr);
         const prevC = i > 0 ? dispBars[i - 1].c : c.o;
-        const bull = st.chartType === 'hollow' ? c.c >= prevC : c.c >= c.o;
+        const bull = st.chartType === 'hollow' ? dispC >= prevC : dispC >= c.o;
         const col = bull ? '#10b981' : '#ef4444';
-        const yH = priceToY(c.h, vr);
-        const yL = priceToY(c.l, vr);
+        const yH = priceToY(dispH, vr);
+        const yL = priceToY(dispL, vr);
         const yO = priceToY(c.o, vr);
-        const yC = priceToY(c.c, vr);
+        const yC = priceToY(dispC, vr);
 
         ctx.strokeStyle = col;
         ctx.fillStyle = col;
@@ -1980,7 +2041,7 @@
 
           const top = Math.min(yO, yC);
           const bh = Math.max(1.5, Math.abs(yC - yO));
-          if (st.chartType === 'hollow' && c.c >= c.o) {
+          if (st.chartType === 'hollow' && dispC >= c.o) {
             ctx.strokeRect(x - bodyW / 2, top, bodyW, bh);
           } else {
             ctx.fillRect(x - bodyW / 2, top, bodyW, bh);
@@ -2114,7 +2175,6 @@
       }
     }
   }
-
   function drawLineSeries(arr, vr, color, lineWidth = 1.5, dash = []) {
     ctx.save();
     ctx.strokeStyle = color;
@@ -3785,7 +3845,7 @@
     });
   }
 
-    function renderIndicatorLegend() {
+  function renderIndicatorLegend() {
     const box = document.getElementById('alu-ct-indlegend');
     if (!box) return;
     const customList = getCustomActiveList();
@@ -3945,7 +4005,7 @@
     }
   }
 
-    function closeAllPopovers() {
+  function closeAllPopovers() {
     ['alu-ct-ind-pop', 'alu-ct-type-pop', 'alu-ct-style-pop'].forEach(id => {
       const el = document.getElementById(id);
       if (el) el.remove();
