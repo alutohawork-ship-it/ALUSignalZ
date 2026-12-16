@@ -1,6 +1,8 @@
-/* api-bridge.js (v5.4, M1 Entry Trigger Only + M5 SL Range Zone Scalping + Pure Price Action + Pivot R1-R3/S1-S3 Map + 1s Smooth Live + Double-Check):
-   semua polling harga live (api-bridge, biquote-feed, ws-auth-sync, Chart-Z)
+/* api-bridge.js (v5.6, Full Biquote Feed — FXOpen Dinonaktifkan + M1 Entry Trigger + M5 SL Range Zone Scalping + Pure Price Action + Pivot R1-R3/S1-S3 + 1s Smooth Live):
+   semua polling harga live (api-bridge, biquote-feed, Chart-Z)
    digabung jadi SATU request ke server per ~0.8-1 dtk lewat cache di browser; tab tersembunyi memakai cache 60 dtk.
+   (v5.6):
+   - Menonaktifkan FXOpen sepenuhnya (termasuk blokir ws-auth FXOpen) dan mengarahkan semua request live & candle ke Biquote (`provider: 'biquote'`, `disableFxOpen: true`).
    (v5.4):
    - Menambahkan M1 (250 bar, nocache: true) khusus sebagai PEMICU ENTRY (BOS/CHoCH/rejection/momentum M1) di /api/generate & Double-Check.
    - Penentuan SL Range Zone untuk Scalping TETAP menggunakan M5 (avgRange14 M5), Intraday tetap M15, Swing tetap H1.
@@ -12,7 +14,7 @@
    (v5.1):
    - LIVE_TTL 800ms + poll() 1000ms (dengan in-flight guard) agar speed candle & harga live mulus tiap 1 detik seperti MT5. */
 (function () {
-  window.SIG_PAIRS = ['XAUUSD', 'BTCUSD', 'USDJPY', 'GBPUSD', 'EURUSD', 'ETHUSD', 'GBPJPY', 'XAGUSD', 'USTEC', 'US30', 'US500', 'DE30', 'JP225'];
+  window.SIG_PAIRS = ['XAUUSD', 'BTCUSD', 'USDJPY', 'GBPUSD', 'EURUSD', 'ETHUSD', 'GBPJPY', 'XAGUSD', 'USTEC', 'US30', 'US500', 'DE30', 'UK100', 'JP225'];
   var TELEGRAM_WORKER_URL = 'https://alusignalz-telegram.aliyudintoha1.workers.dev';
   // Daftar Worker: Utama + Cadangan (isi URL Worker cadangan dari akun Cloudflare ke-2 / host lain, tanpa / di akhir)
   var API_BASES = [
@@ -39,7 +41,8 @@
   var LASTSRC = {};
   var apiOk = null; // null = belum tahu, true = poll berhasil, false = gagal
   var LABEL_OF = {
-    'biquote-fallback': 'Biquote', 'tickerlayer-fallback': 'TickerLayer',
+    'biquote': 'Biquote', 'biquote-ws': 'Biquote WS', 'biquote-rest': 'Biquote', 'biquote-fallback': 'Biquote',
+    'tickerlayer-fallback': 'TickerLayer',
     'binance-fallback': 'Binance', 'yahoo-fallback': 'Yahoo',
     'cache': 'server (cache)', 'stale-cache': 'server (cache)',
     'fallback-partial': 'server (parsial)', 'empty': 'server (kosong)'
@@ -51,12 +54,12 @@
   function localDrawings(em) { try { return (JSON.parse(localStorage.getItem(DKEY) || '{}')[em]) || null; } catch (e) { return null; } }
   function saveLocalDrawings(em, by) { try { var all = JSON.parse(localStorage.getItem(DKEY) || '{}'); all[em] = by || {}; localStorage.setItem(DKEY, JSON.stringify(all)); } catch (e) {} }
 
-  // ── Penggabung request harga live: banyak poller -> satu request ──
+  // ── Penggabung request harga live: banyak poller -> satu request (Full Biquote, FXOpen dinonaktifkan) ──
   var LIVE_TTL = 800;           // umur cache saat tab terlihat (0.8 dtk agar pergerakan candle smooth tiap ~1 dtk)
   var LIVE_TTL_HIDDEN = 60000;  // umur cache saat tab tersembunyi
   var rateLimitUntil = 0;
   var liveCache = {};           // SYM -> { q, at, stale }
-  var liveTried = {};           // SYM -> waktu terakhir diminta ke server (juga untuk simbol yang tidak dijawab)
+  var liveTried = {};           // SYM -> waktu terakhir diminta ke server
   var liveSeen = {};            // SYM -> waktu terakhir diminta oleh poller mana pun
   var liveInflight = null;
   function nsym(x) { return String(x || '').toUpperCase().replace(/[^A-Z0-9]/g, ''); }
@@ -90,13 +93,22 @@
       quotes.push(h.q);
       if (h.stale || now - h.at > 6000) stale = true;
     });
-    return jsonResp({ ok: true, quotes: quotes, source: 'bridge-cache', at: now, stale: stale });
+    return jsonResp({ ok: true, quotes: quotes, source: 'biquote-bridge-cache', at: now, stale: stale });
+  }
+  function forceBiquotePayload(obj) {
+    var b = Object.assign({}, obj || {});
+    delete b.preferFxOpen;
+    b.provider = 'biquote';
+    b.source = 'biquote';
+    b.preferBiquote = true;
+    b.disableFxOpen = true;
+    return b;
   }
   function realLive(u, o, body) {
     var now = Date.now();
     if (now < rateLimitUntil) return Promise.resolve({ passthrough: jsonResp({ ok: false, error: 'Rate limit cooldown' }, 429) });
-    var want = Object.keys(liveSeen).filter(function (s) { return now - liveSeen[s] < 60000; }).slice(0, 16);
-    var b = Object.assign({}, body, { symbols: want });
+    var want = Object.keys(liveSeen).filter(function (s) { return now - liveSeen[s] < 60000; }).slice(0, 24);
+    var b = forceBiquotePayload(Object.assign({}, body, { symbols: want }));
     return fetchWithFailover(u, Object.assign({}, o, { body: JSON.stringify(b) })).then(function (r) {
       if (r.status === 429) {
         rateLimitUntil = Date.now() + 30000;
@@ -737,17 +749,19 @@
     if (isApi && o && typeof o.body === 'string') {
       try { parsedBody = JSON.parse(o.body); } catch (e) {}
     }
+    if (isApi && u.indexOf('/api/candles') === 0 && parsedBody && parsedBody.mode === 'ws-auth') {
+      return Promise.resolve(jsonResp({ ok: false, disabled: true, provider: 'biquote', msg: 'FXOpen WebSocket dinonaktifkan — full Biquote' }, 200));
+    }
     if (isApi && u.indexOf('/api/candles') === 0 && parsedBody && parsedBody.mode === 'live') {
       return liveRequest(u, o, parsedBody);
     }
     if (isApi && u.indexOf('/api/candles') === 0 && parsedBody) {
-      var changed = false;
-      if (parsedBody.mode === undefined && parsedBody.symbol && !parsedBody.allowAnySymbol) { parsedBody.allowAnySymbol = true; changed = true; }
+      parsedBody = forceBiquotePayload(parsedBody);
+      if (parsedBody.mode === undefined && parsedBody.symbol && !parsedBody.allowAnySymbol) { parsedBody.allowAnySymbol = true; }
       if (parsedBody.mode === 'candles' && Number(parsedBody.limit) > 0 && Number(parsedBody.limit) <= 40 && parsedBody.nocache === undefined) {
         parsedBody.nocache = true;
-        changed = true;
       }
-      if (changed) o = Object.assign({}, o, { body: JSON.stringify(parsedBody) });
+      o = Object.assign({}, o, { body: JSON.stringify(parsedBody) });
     }
     if (isApi && window.__aluApiRateLimitedUntil && Date.now() < window.__aluApiRateLimitedUntil && u.indexOf('/api/generate') !== 0 && u.indexOf('/api/user-info') !== 0 && u.indexOf('/api/telegram/') !== 0) {
       return Promise.resolve(jsonResp({ ok: false, error: 'Worker rate limit cooldown (1027)' }, 429));
