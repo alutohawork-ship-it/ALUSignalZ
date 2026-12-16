@@ -1,4 +1,4 @@
-const CACHE_NAME = 'alu-signal-z-v3';
+const CACHE_NAME = 'alu-signal-z-v5';
 const CORE_ASSETS = ['/', '/index.html', '/api-bridge.js', '/chart-tab-fix.js'];
 
 self.addEventListener('install', (event) => {
