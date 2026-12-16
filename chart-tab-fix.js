@@ -1,4 +1,4 @@
-// chart-tab-fix.js — Chart-Z Pro v8 (Clean Buy/Sell Right Labels, No Entry Line, Exact Geometric Tool Hit-Test, Clean Header, Auto-Hide Disclaimer)
+// chart-tab-fix.js — Chart-Z Pro v8.1 (Race-Condition Guard + Zero Candle Delay + Clean Buy/Sell Right Labels)
 (function () {
   const STATE_KEY = 'alu_chart_z_state_v5';
   const FAV_TOOLS_KEY = 'alu_chart_z_fav_tools_v1';
@@ -643,26 +643,28 @@
     if (isChartTabActive()) renderCanvas();
   }
 
-  // v-fix: poll harga Chart-Z yang tidak diam saat server tidak mengembalikan kutipan.
-  // - ambil kutipan yang SIMBOLNYA cocok (bukan quotes[0] sembarang)
-  // - jika 3x berturut-turut tidak ada kutipan, tarik ulang candle terakhir lewat mode 'candles'
-  //   dan gabungkan ke chart tanpa mereset scroll/zoom
+  // v-fix: guard candleReqSeq agar XAUUSD & XAGUSD tidak tercampur + kurangi delay candle
   let liveMiss = 0;
   let lastTailSync = 0;
+  let candleReqSeq = 0;
 
   function normSym(x) { return String(x || '').toUpperCase().replace(/[^A-Z0-9]/g, ''); }
 
   async function refreshTailCandles() {
     const now = Date.now();
-    if (now - lastTailSync < 8000) return;
+    if (now - lastTailSync < 4000) return;
     lastTailSync = now;
     const email = getEmail();
     if (!email || typeof post !== 'function') return;
+    const reqSeq = candleReqSeq;
+    const reqSym = st.symbol;
+    const reqTf = st.tf;
     try {
       const r = await post('/api/candles', {
         value: email, email, mode: 'candles', allowAnySymbol: true,
-        symbol: st.symbol, tf: st.tf, limit: 30,
+        symbol: reqSym, tf: reqTf, limit: 30, nocache: true,
       });
+      if (reqSeq !== candleReqSeq || reqSym !== st.symbol || reqTf !== st.tf) return;
       const rows = r && r.ok && r.data && Array.isArray(r.data.candles) ? r.data.candles : [];
       if (!rows.length) return;
       const byT = new Map(st.candles.map(c => [c.t, c]));
@@ -681,26 +683,29 @@
       if (!isChartTabActive()) return;
       const email = getEmail();
       if (!email || typeof post !== 'function') return;
+      const reqSeq = candleReqSeq;
+      const sym = st.symbol;
       try {
-        const sym = st.symbol;
         const r = await post('/api/candles', { value: email, email, mode: 'live', symbols: [sym] });
+        if (reqSeq !== candleReqSeq || sym !== st.symbol) return;
         const quotes = r && r.ok && r.data && Array.isArray(r.data.quotes) ? r.data.quotes : [];
         const q = quotes.find(x => normSym(x.symbol) === normSym(sym));
-        if (q && Number(q.bid) > 0 && sym === st.symbol && !(r.data && r.data.stale)) {
+        if (q && Number(q.bid) > 0 && !(r.data && r.data.stale)) {
           liveMiss = 0;
           applyLiveTick(Number(q.bid), Number(q.ask), Date.now());
           if (st.wsStatus !== 'WS LIVE') st.wsStatus = 'REST LIVE';
         } else {
           liveMiss++;
-          if (liveMiss === 3) console.warn('[Chart-Z] harga live kosong untuk', sym, '- status HTTP:', r && r.status, r && r.data);
-          if (liveMiss >= 3) {
+          if (liveMiss === 2) console.warn('[Chart-Z] harga live kosong untuk', sym, '- status HTTP:', r && r.status, r && r.data);
+          if (liveMiss >= 2) {
             st.wsStatus = 'LIVE OFF';
             await refreshTailCandles();
           }
         }
       } catch (e) {
+        if (reqSeq !== candleReqSeq || sym !== st.symbol) return;
         liveMiss++;
-        if (liveMiss >= 3) { st.wsStatus = 'LIVE OFF'; refreshTailCandles(); }
+        if (liveMiss >= 2) { st.wsStatus = 'LIVE OFF'; refreshTailCandles(); }
       }
     }, 2500);
   }
@@ -787,16 +792,21 @@
   async function loadCandles() {
     const email = getEmail();
     if (!email || typeof post !== 'function') return;
+    const reqSeq = ++candleReqSeq;
+    const reqSym = st.symbol;
+    const reqTf = st.tf;
     try {
       const r = await post('/api/candles', {
         value: email,
         email,
         mode: 'candles',
         allowAnySymbol: true,
-        symbol: st.symbol,
-        tf: st.tf,
+        symbol: reqSym,
+        tf: reqTf,
         limit: 320,
+        nocache: true,
       });
+      if (reqSeq !== candleReqSeq || reqSym !== st.symbol || reqTf !== st.tf) return;
       if (r && r.ok && r.data && Array.isArray(r.data.candles)) {
         st.candles = r.data.candles;
         if (st.candles.length) {
@@ -811,7 +821,11 @@
   }
 
   async function selectSymbol(sym) {
+    candleReqSeq++;
+    liveMiss = 0;
+    lastTailSync = 0;
     st.symbol = sym;
+    st.candles = [];
     st.selectedId = null;
     st.draft = null;
     st.bid = 0;
@@ -821,14 +835,20 @@
     saveLocalState();
     updatePriceHeader();
     updateSelectionToolbar();
+    renderCanvas();
     await loadCandles();
     subscribeWsSymbol(sym);
   }
 
   async function selectTf(tf) {
+    candleReqSeq++;
+    liveMiss = 0;
+    lastTailSync = 0;
     st.tf = tf;
+    st.candles = [];
     saveLocalState();
     updateTfButtons();
+    renderCanvas();
     await loadCandles();
   }
 
