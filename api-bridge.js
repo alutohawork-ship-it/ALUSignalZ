@@ -1,1862 +1,819 @@
-/* api-bridge.js (v6.0, Style-Scoped TFs + Crypto BTC/ETH Calibration + Optimized Zero-Duplicate Double-Check + Optimized Zero-Duplicate Double-Check + Synced Thinking Steps + Hard Anti-Counter-Trend Playbook Guard + Anti-SL-Sempit + Anti-Delay/Anti-Stack + Full Biquote + M1 Entry Trigger + M5 SL Range Zone + Pivot R1-R3/S1-S3):
-   semua polling harga live (api-bridge, biquote-feed, Chart-Z)
-   digabung jadi SATU request ke server per ~0.8-1 dtk lewat cache di browser; tab tersembunyi memakai cache 60 dtk.
-   (v5.6):
-   - Menonaktifkan FXOpen sepenuhnya (termasuk blokir ws-auth FXOpen) dan mengarahkan semua request live & candle ke Biquote (`provider: 'biquote'`, `disableFxOpen: true`).
-   (v5.4):
-   - Menambahkan M1 (250 bar, nocache: true) khusus sebagai PEMICU ENTRY (BOS/CHoCH/rejection/momentum M1) di /api/generate & Double-Check.
-   - Penentuan SL Range Zone untuk Scalping TETAP menggunakan M5 (avgRange14 M5), Intraday tetap M15, Swing tetap H1.
-   (v5.3):
-   - Tegas tanpa indikator (hapus EMA/RSI dari map AI); analisa AI murni menggunakan Struktur Candle (HH/HL/LH/LL, BOS/CHoCH, OB, FVG, Liquidity EQH/EQL, Anatomi Candle) & Map Pivot Lengkap (Pivot PP, Resisten R1/R2/R3, Support S1/S2/S3, PDH/PDL, Sesi Asia/London/NY).
-   (v5.2):
-   - Unrestricted Full MTF Candle Structure untuk AI (/api/generate): tanpa pemotongan candle (hingga 250 bar per TF: D1, H4, H1, M15, M5, M1).
-   - Double-Check diperkuat dengan 120 candle & validasi rasio SL terhadap rata-rata range candle murni.
-   (v5.1):
-   - LIVE_TTL 800ms + poll() 1000ms (dengan in-flight guard) agar speed candle & harga live mulus tiap 1 detik seperti MT5. */
+/**
+ * api-bridge.js v6.0 — ALUSignalZ Unified Feed & Playbook Engine
+ * - Direct Biquote-first live & OHLC feed (no API key required) + Worker failover
+ * - Anti-stuck watchdog & single-source WS status badge
+ * - M1 Entry Trigger only + M5 SL Range Zone for Scalping
+ * - Style-specific MTF filtering (Scalping: H1/M15/M5/M1, Intraday: H4/H1/M15/M5, Swing: D1/H4/H1)
+ * - Pro-Trend Playbook Guard & Crypto (BTCUSD/ETHUSD) SL calibration
+ */
 (function () {
-  window.SIG_PAIRS = ['XAUUSD', 'BTCUSD', 'USDJPY', 'GBPUSD', 'EURUSD', 'ETHUSD', 'GBPJPY', 'XAGUSD', 'USTEC', 'US30', 'US500', 'DE30', 'UK100', 'JP225'];
-  var TELEGRAM_WORKER_URL = 'https://alusignalz-telegram.aliyudintoha1.workers.dev';
-  // Daftar Worker: Utama + Cadangan (isi URL Worker cadangan dari akun Cloudflare ke-2 / host lain, tanpa / di akhir)
-  var API_BASES = [
+  'use strict';
+
+  if (window.__ALU_BRIDGE_V6__) return;
+  window.__ALU_BRIDGE_V6__ = true;
+
+  const API_BASES = [
     'https://alusignalz.alutoha-work.workers.dev',
-    'https://alusignalz-cadangan.aliyudintoha1.workers.dev'
+    'https://alusignalz-cadangan.alutoha-work.workers.dev'
   ];
-  try {
-    var savedBackup = localStorage.getItem('alu_api_backup_url');
-    if (savedBackup && /^https?:\/\//i.test(savedBackup.trim())) API_BASES.push(savedBackup.trim().replace(/\/+$/, ''));
-  } catch (e) {}
-  API_BASES = API_BASES.map(function (s) { return String(s || '').trim().replace(/\/+$/, ''); }).filter(function (s, i, a) { return s && a.indexOf(s) === i; });
-  var activeBaseIdx = 0;
-  var workerCooldownUntil = {};
-  var API_BASE = API_BASES[0];
-  window.setAluBackupWorker = function (url) {
-    var clean = String(url || '').trim().replace(/\/+$/, '');
-    try { if (clean) localStorage.setItem('alu_api_backup_url', clean); else localStorage.removeItem('alu_api_backup_url'); } catch (e) {}
-    if (clean && API_BASES.indexOf(clean) === -1) API_BASES.push(clean);
-    return API_BASES.slice();
-  };
-  window.__aluApiStatus = function () {
-    return { active: API_BASES[activeBaseIdx] || API_BASE, activeIndex: activeBaseIdx, bases: API_BASES.slice(), telegram: TELEGRAM_WORKER_URL, cooldowns: Object.assign({}, workerCooldownUntil) };
-  };
-  var LASTSRC = {};
-  var apiOk = null; // null = belum tahu, true = poll berhasil, false = gagal
-  var liveSourceMode = null; // 'biquote' | 'worker' | 'backup'
-  var bqDirectCooldownUntil = 0;
-  var BQ_BASE_DIRECT = 'https://biquote.io/api';
-  var BQ_IV_DIRECT = { m1: '1m', m5: '5m', m15: '15m', m30: '30m', h1: '1h', h4: '4h', d1: '1d', '1m': '1m', '5m': '5m', '15m': '15m', '30m': '30m', '1h': '1h', '4h': '4h', '1d': '1d' };
-  var lastQuoteTs = {};
-  var LABEL_OF = {
-    'biquote': 'Biquote', 'biquote-ws': 'Biquote WS', 'biquote-rest': 'Biquote', 'biquote-fallback': 'Biquote',
-    'tickerlayer-fallback': 'TickerLayer',
-    'binance-fallback': 'Binance', 'yahoo-fallback': 'Yahoo',
-    'cache': 'server (cache)', 'stale-cache': 'server (cache)',
-    'fallback-partial': 'server (parsial)', 'empty': 'server (kosong)'
+
+  const BIQUOTE_BASE = 'https://biquote.io/api';
+  const SIG_PAIRS = [
+    'XAUUSD', 'BTCUSD', 'ETHUSD', 'USDJPY', 'GBPUSD', 'EURUSD', 'GBPJPY',
+    'XAGUSD', 'USTEC', 'US30', 'US500', 'DE30', 'UK100', 'JP225'
+  ];
+
+  const BIQUOTE_SYM_MAP = {
+    XAUUSD: 'XAUUSD',
+    BTCUSD: 'BTCUSD',
+    ETHUSD: 'ETHUSD',
+    USDJPY: 'USDJPY',
+    GBPUSD: 'GBPUSD',
+    EURUSD: 'EURUSD',
+    GBPJPY: 'GBPJPY',
+    XAGUSD: 'XAGUSD',
+    USTEC: 'USTEC',
+    NAS100: 'USTEC',
+    US30: 'US30',
+    USA30: 'US30',
+    US500: 'US500',
+    SPX500: 'US500',
+    DE30: 'DE30',
+    GER40: 'DE30',
+    UK100: 'UK100',
+    FTSE100: 'UK100',
+    JP225: 'JP225',
+    JPN225: 'JP225'
   };
 
-  // ── Salinan lokal drawing Chart-Z (garis, fib, dll) per email di browser ──
-  var DKEY = 'alu_chart_z_drawings_v1';
-  function hasKeys(o) { return !!o && typeof o === 'object' && Object.keys(o).some(function (k) { return Array.isArray(o[k]) && o[k].length; }); }
-  function localDrawings(em) { try { return (JSON.parse(localStorage.getItem(DKEY) || '{}')[em]) || null; } catch (e) { return null; } }
-  function saveLocalDrawings(em, by) { try { var all = JSON.parse(localStorage.getItem(DKEY) || '{}'); all[em] = by || {}; localStorage.setItem(DKEY, JSON.stringify(all)); } catch (e) {} }
-
-  // ── Penggabung request harga live: banyak poller -> satu request (Full Biquote, FXOpen dinonaktifkan) ──
-  var LIVE_TTL = 550;           // umur cache saat tab terlihat (0.55 dtk agar poller 1 dtk tidak pernah ter-skip setelah round-trip)
-  var LIVE_TTL_HIDDEN = 60000;  // umur cache saat tab tersembunyi
-  var rateLimitUntil = 0;
-  var liveCache = {};           // SYM -> { q, at, stale }
-  var liveTried = {};           // SYM -> waktu terakhir diminta ke server
-  var liveSeen = {};            // SYM -> waktu terakhir diminta oleh poller mana pun
-  var liveInflight = null;
-  function nsym(x) { return String(x || '').toUpperCase().replace(/[^A-Z0-9]/g, ''); }
-  function jsonResp(obj, status) {
-    return new Response(JSON.stringify(obj), { status: status || 200, headers: { 'content-type': 'application/json' } });
-  }
-  function tfToMs(tf) {
-    var k = String(tf || 'm15').toLowerCase();
-    return ({ m1: 60e3, m5: 300e3, m15: 900e3, m30: 1800e3, h1: 3600e3, h4: 14400e3, d1: 86400e3 })[k] || 900e3;
-  }
-  function decOfSym(sym) {
-    var s = nsym(sym);
-    if (s.indexOf('JPY') !== -1 || s === 'XAGUSD') return 3;
-    if (s === 'EURUSD' || s === 'GBPUSD' || s === 'AUDUSD' || s === 'NZDUSD' || s === 'USDCAD' || s === 'USDCHF') return 5;
-    return 2;
-  }
-  function isWeekendMarketClosed(nowMs) {
-    var d = new Date(nowMs || Date.now());
-    var day = d.getUTCDay();
-    var hr = d.getUTCHours();
-    if (day === 6) return true;
-    if (day === 5 && hr >= 22) return true;
-    if (day === 0 && hr < 22) return true;
-    return false;
-  }
-  function liveResponse(syms) {
-    var now = Date.now(), quotes = [], freshCount = 0;
-    syms.forEach(function (s) {
-      var h = liveCache[s];
-      if (!h) return;
-      quotes.push(h.q);
-      if (!h.stale && now - h.at <= 15000) freshCount++;
-    });
-    var stale = quotes.length > 0 && freshCount === 0;
-    return jsonResp({ ok: true, quotes: quotes, source: 'biquote-bridge-cache', at: now, stale: stale });
-  }
-  function forceBiquotePayload(obj) {
-    var b = Object.assign({}, obj || {});
-    delete b.preferFxOpen;
-    b.provider = 'biquote';
-    b.source = 'biquote';
-    b.preferBiquote = true;
-    b.disableFxOpen = true;
-    return b;
-  }
-  function fetchDirectBiquoteLive(want) {
-    var now = Date.now();
-    if (!want.length || now < bqDirectCooldownUntil) return Promise.resolve({ map: {}, ok: false });
-    var reqSyms = [];
-    want.forEach(function (x) {
-      reqSyms.push(x);
-      if (/_X\d+$/i.test(x)) reqSyms.push(x.replace(/_X(\d+)$/i, '_x$1'));
-    });
-    var qs = reqSyms.filter(function (x, i, a) { return a.indexOf(x) === i; }).map(function (x) { return 'symbols=' + encodeURIComponent(x); }).join('&');
-    return fetchWithTimeout(BQ_BASE_DIRECT + '/latest?' + qs, { method: 'GET', cache: 'no-store' }, 5000)
-      .then(function (r) {
-        if (!r || !r.ok) throw new Error('bq_' + (r ? r.status : 0));
-        return r.json();
-      })
-      .then(function (d) {
-        var entries = Array.isArray(d) ? d : (d && d.symbol ? [d] : Object.values(d || {}));
-        var map = {};
-        entries.forEach(function (e) {
-          if (!e || !e.symbol) return;
-          var bid = Number(e.bid), ask = Number(e.ask);
-          if (!(bid > 0)) return;
-          if (e.stale === true) return;
-          var k = nsym(e.symbol);
-          var ts = Date.parse(e.timestamp || e.lastQuoteAt) || Date.now();
-          map[k] = { symbol: k, bid: bid, ask: ask > 0 ? ask : bid, price: bid, t: ts, source: 'biquote-direct' };
-        });
-        return { map: map, ok: Object.keys(map).length > 0 };
-      })
-      .catch(function () {
-        bqDirectCooldownUntil = Date.now() + 4000;
-        return { map: {}, ok: false };
-      });
-  }
-  function fetchDirectBiquoteCandles(sym, tfKey, lim) {
-    var bqIv = BQ_IV_DIRECT[String(tfKey || 'm15').toLowerCase()];
-    if (!bqIv || !sym || Date.now() < bqDirectCooldownUntil) return Promise.resolve(null);
-    var s = String(sym).trim().toUpperCase();
-    var reqLim = Math.min(Math.max(parseInt(lim, 10) || 200, 10) + 5, 1000);
-    return fetchWithTimeout(BQ_BASE_DIRECT + '/' + encodeURIComponent(s) + '/ohlc?interval=' + bqIv + '&limit=' + reqLim, { method: 'GET', cache: 'no-store' }, 3200)
-      .then(function (r) {
-        if (!r || !r.ok) throw new Error('bq_ohlc_' + (r ? r.status : 0));
-        return r.json();
-      })
-      .then(function (d) {
-        var bars = d && Array.isArray(d.bars) ? d.bars : [];
-        var rows = [];
-        var seenT = {};
-        for (var i = 0; i < bars.length; i++) {
-          var b = bars[i];
-          var t = Date.parse(b && b.openTime);
-          var o = Number(b && b.open), h = Number(b && b.high), l = Number(b && b.low), c = Number(b && b.close);
-          if (!Number.isFinite(t) || !(o > 0) || !(h > 0) || !(l > 0) || !(c > 0)) continue;
-          if (seenT[t]) continue;
-          seenT[t] = 1;
-          rows.push({ t: t, o: o, h: h, l: l, c: c });
-        }
-        rows.sort(function (a, b) { return a.t - b.t; });
-        if (rows.length < 10) return null;
-        return rows.slice(-Math.min(Math.max(parseInt(lim, 10) || 200, 10), 1000));
-      })
-      .catch(function () { return null; });
-  }
-  function realLive(u, o, body) {
-    var now = Date.now();
-    var want = Object.keys(liveSeen).filter(function (s) { return now - liveSeen[s] < 60000; }).sort(function (a, b) { return (liveSeen[b] || 0) - (liveSeen[a] || 0); }).slice(0, 24);
-    return fetchDirectBiquoteLive(want).then(function (bqRes) {
-      var tOk = Date.now();
-      var missing = [];
-      want.forEach(function (s) {
-        var q = bqRes.map[s];
-        if (q) {
-          liveTried[s] = tOk;
-          liveCache[s] = { q: q, at: tOk, stale: false };
-        } else {
-          missing.push(s);
-        }
-      });
-      if (bqRes.ok && missing.length === 0) {
-        liveSourceMode = 'biquote';
-        return {};
-      }
-      if (Date.now() < rateLimitUntil) {
-        if (bqRes.ok) { liveSourceMode = 'biquote'; return {}; }
-        return { passthrough: jsonResp({ ok: false, error: 'Rate limit cooldown' }, 429) };
-      }
-      var b = forceBiquotePayload(Object.assign({}, body, { symbols: missing.length ? missing : want, nocache: true, _t: tOk }));
-      return fetchWithFailover(u, Object.assign({}, o, { body: JSON.stringify(b) })).then(function (r) {
-        if (r.status === 429) {
-          rateLimitUntil = Date.now() + 30000;
-          window.__aluApiRateLimitedUntil = rateLimitUntil;
-          if (bqRes.ok) { liveSourceMode = 'biquote'; return {}; }
-          return { passthrough: r };
-        }
-        return r.clone().json().then(function (j) {
-          if (!r.ok || !j || !j.ok || !Array.isArray(j.quotes)) {
-            if (bqRes.ok) { liveSourceMode = 'biquote'; return {}; }
-            return { passthrough: r };
-          }
-          var tWk = Date.now();
-          (missing.length ? missing : want).forEach(function (s) { liveTried[s] = tWk; });
-          j.quotes.forEach(function (q) {
-            var k = nsym(q && q.symbol);
-            if (k && !bqRes.map[k]) liveCache[k] = { q: q, at: tWk, stale: !!j.stale };
-          });
-          liveSourceMode = bqRes.ok ? 'biquote' : (activeBaseIdx > 0 ? 'backup' : 'worker');
-          return {};
-        }, function () { return bqRes.ok ? {} : { passthrough: r }; });
-      }).catch(function (err) {
-        if (bqRes.ok) { liveSourceMode = 'biquote'; return {}; }
-        throw err;
-      });
-    });
-  }
-  function liveRequest(u, o, body, depth) {
-    var syms = (Array.isArray(body.symbols) ? body.symbols : []).map(nsym).filter(Boolean);
-    if (!syms.length) return fetchWithFailover(u, o);
-    var t0 = Date.now();
-    syms.forEach(function (s) { liveSeen[s] = t0; });
-    var ttl = document.hidden ? LIVE_TTL_HIDDEN : LIVE_TTL;
-    var fresh = syms.every(function (s) { return liveTried[s] && t0 - liveTried[s] < ttl; });
-    if (fresh) return Promise.resolve(liveResponse(syms));
-    if (!liveInflight) {
-      // tunggu 30 ms supaya poller lain yang bersamaan ikut terkumpul dalam satu request
-      liveInflight = new Promise(function (ok) { setTimeout(ok, 30); })
-        .then(function () { return realLive(u, o, body); })
-        .then(
-          function (res) { liveInflight = null; return res; },
-          function (e) { liveInflight = null; throw e; }
-        );
-    }
-    return liveInflight.then(function (res) {
-      if (res && res.passthrough) return res.passthrough.clone();
-      var missed = syms.some(function (s) { return !liveTried[s] || liveTried[s] < t0; });
-      if (missed && !depth) return liveRequest(u, o, body, 1);
-      return liveResponse(syms);
-    });
-  }
-
-  // ── Pure Price Action & Pivot Map Engine (Tanpa Batas & Tanpa Indikator untuk AI + M1 Pemicu) ──
-  function calcAvgCandleRange(bars, period) {
-    if (!bars || !bars.length) return 0;
-    var n = Math.min(period || 14, bars.length);
-    var sum = 0;
-    for (var i = bars.length - n; i < bars.length; i++) {
-      sum += Math.max(0, Number(bars[i].h) - Number(bars[i].l));
-    }
-    return n > 0 ? sum / n : 0;
-  }
-  function detectSwings(bars, lr) {
-    var highs = [], lows = [];
-    var w = lr || 3;
-    for (var i = w; i < bars.length - w; i++) {
-      var h = Number(bars[i].h), l = Number(bars[i].l);
-      var isH = true, isL = true;
-      for (var k = 1; k <= w; k++) {
-        if (Number(bars[i - k].h) >= h || Number(bars[i + k].h) > h) isH = false;
-        if (Number(bars[i - k].l) <= l || Number(bars[i + k].l) < l) isL = false;
-      }
-      if (isH) highs.push({ idx: i, t: Number(bars[i].t), price: h });
-      if (isL) lows.push({ idx: i, t: Number(bars[i].t), price: l });
-    }
-    return { highs: highs, lows: lows };
-  }
-  function detectCandlePattern(b, prev) {
-    var o = Number(b.o), h = Number(b.h), l = Number(b.l), c = Number(b.c);
-    var rng = Math.max(1e-9, h - l);
-    var body = Math.abs(c - o);
-    var uw = h - Math.max(o, c);
-    var lw = Math.min(o, c) - l;
-    var tags = [];
-    if (body / rng < 0.15) tags.push('DOJI');
-    else if (body / rng > 0.72) tags.push(c >= o ? 'BULL_MARUBOZU' : 'BEAR_MARUBOZU');
-    if (lw > body * 2 && uw < body * 0.8) tags.push('PIN_BULL');
-    if (uw > body * 2 && lw < body * 0.8) tags.push('PIN_BEAR');
-    if (prev) {
-      var po = Number(prev.o), pc = Number(prev.c), ph = Number(prev.h), pl = Number(prev.l);
-      if (c > o && pc < po && c >= po && o <= pc) tags.push('BULL_ENGULF');
-      if (c < o && pc > po && c <= po && o >= pc) tags.push('BEAR_ENGULF');
-      if (h <= ph && l >= pl) tags.push('INSIDE_BAR');
-    }
-    return {
-      dir: c >= o ? 'BULL' : 'BEAR',
-      bodyPct: Math.round((body / rng) * 100),
-      upperWickPct: Math.round((uw / rng) * 100),
-      lowerWickPct: Math.round((lw / rng) * 100),
-      tags: tags
-    };
-  }
-  function analyzeTfStructure(bars, tf, dec) {
-    if (!Array.isArray(bars) || bars.length < 5) return null;
-    var clean = bars.map(function (b) {
-      return { t: Number(b.t), o: Number(b.o), h: Number(b.h), l: Number(b.l), c: Number(b.c), v: Number(b.v || 0) };
-    }).filter(function (b) { return Number.isFinite(b.o) && Number.isFinite(b.c) && b.h >= b.l; });
-    if (clean.length < 5) return null;
-
-    var last = clean[clean.length - 1];
-    var avgRange14 = calcAvgCandleRange(clean, 14);
-    var swings = detectSwings(clean, tf === 'd1' ? 2 : 3);
-
-    // Struktur Murni Price Action (HH/HL/LH/LL + BOS / CHoCH tanpa indikator)
-    var sh = swings.highs, sl = swings.lows;
-    var lastSH = sh.length ? sh[sh.length - 1] : null;
-    var prevSH = sh.length > 1 ? sh[sh.length - 2] : null;
-    var lastSL = sl.length ? sl[sl.length - 1] : null;
-    var prevSL = sl.length > 1 ? sl[sl.length - 2] : null;
-    var seqTags = [];
-    if (lastSH && prevSH) seqTags.push(lastSH.price > prevSH.price ? 'HH' : 'LH');
-    if (lastSL && prevSL) seqTags.push(lastSL.price > prevSL.price ? 'HL' : 'LL');
-
-    var bias = 'SIDEWAYS';
-    if (seqTags.indexOf('HH') !== -1 && seqTags.indexOf('HL') !== -1) bias = 'BULLISH';
-    else if (seqTags.indexOf('LH') !== -1 && seqTags.indexOf('LL') !== -1) bias = 'BEARISH';
-    else if (lastSH && lastSL) {
-      var midSwing = (lastSH.price + lastSL.price) / 2;
-      bias = last.c > midSwing ? 'BULLISH_CONSOLIDATION' : 'BEARISH_CONSOLIDATION';
-    }
-
-    var structureEvent = 'NONE';
-    if (lastSH && last.c > lastSH.price) structureEvent = (bias.indexOf('BEAR') === 0 ? 'CHoCH_BULL' : 'BOS_BULL') + ' > ' + lastSH.price.toFixed(dec);
-    else if (lastSL && last.c < lastSL.price) structureEvent = (bias.indexOf('BULL') === 0 ? 'CHoCH_BEAR' : 'BOS_BEAR') + ' < ' + lastSL.price.toFixed(dec);
-
-    // Unfilled Fair Value Gaps (FVG)
-    var fvgs = [];
-    for (var i = 2; i < clean.length; i++) {
-      var b0 = clean[i - 2], b2 = clean[i];
-      if (b2.l > b0.h) {
-        var filledBull = false;
-        for (var m = i + 1; m < clean.length; m++) { if (clean[m].l <= b0.h) { filledBull = true; break; } }
-        if (!filledBull) fvgs.push({ type: 'BULL_FVG', low: Number(b0.h.toFixed(dec)), high: Number(b2.l.toFixed(dec)), mid: Number(((b0.h + b2.l) / 2).toFixed(dec)), t: b2.t });
-      } else if (b2.h < b0.l) {
-        var filledBear = false;
-        for (var n = i + 1; n < clean.length; n++) { if (clean[n].h >= b0.l) { filledBear = true; break; } }
-        if (!filledBear) fvgs.push({ type: 'BEAR_FVG', low: Number(b2.h.toFixed(dec)), high: Number(b0.l.toFixed(dec)), mid: Number(((b2.h + b0.l) / 2).toFixed(dec)), t: b2.t });
-      }
-    }
-
-    // Order Blocks (last opposing candle before strong displacement > 1.15 * avgRange14)
-    var obs = [];
-    for (var j = 1; j < clean.length - 1; j++) {
-      var cur = clean[j], nxt = clean[j + 1];
-      var disp = Math.abs(nxt.c - nxt.o);
-      if (avgRange14 > 0 && disp >= avgRange14 * 1.15) {
-        if (cur.c < cur.o && nxt.c > nxt.o && nxt.c > cur.h) {
-          obs.push({ type: 'BULL_OB', low: Number(cur.l.toFixed(dec)), high: Number(cur.h.toFixed(dec)), mid: Number(((cur.l + cur.h) / 2).toFixed(dec)), t: cur.t });
-        } else if (cur.c > cur.o && nxt.c < nxt.o && nxt.c < cur.l) {
-          obs.push({ type: 'BEAR_OB', low: Number(cur.l.toFixed(dec)), high: Number(cur.h.toFixed(dec)), mid: Number(((cur.l + cur.h) / 2).toFixed(dec)), t: cur.t });
-        }
-      }
-    }
-
-    // Equal Highs / Equal Lows (Liquidity Pools)
-    var tol = avgRange14 > 0 ? avgRange14 * 0.22 : (last.c * 0.0008);
-    var eqh = [], eql = [];
-    for (var a = Math.max(0, sh.length - 6); a < sh.length - 1; a++) {
-      for (var b = a + 1; b < sh.length; b++) {
-        if (Math.abs(sh[a].price - sh[b].price) <= tol) eqh.push(Number(((sh[a].price + sh[b].price) / 2).toFixed(dec)));
-      }
-    }
-    for (var c = Math.max(0, sl.length - 6); c < sl.length - 1; c++) {
-      for (var d = c + 1; d < sl.length; d++) {
-        if (Math.abs(sl[c].price - sl[d].price) <= tol) eql.push(Number(((sl[c].price + sl[d].price) / 2).toFixed(dec)));
-      }
-    }
-
-    // Detail 12 candle terakhir + anatomi
-    var recentStart = Math.max(0, clean.length - 12);
-    var recentCandles = [];
-    for (var r = recentStart; r < clean.length; r++) {
-      var cb = clean[r];
-      var pat = detectCandlePattern(cb, r > 0 ? clean[r - 1] : null);
-      recentCandles.push({
-        t: cb.t,
-        o: Number(cb.o.toFixed(dec)),
-        h: Number(cb.h.toFixed(dec)),
-        l: Number(cb.l.toFixed(dec)),
-        c: Number(cb.c.toFixed(dec)),
-        dir: pat.dir,
-        bodyPct: pat.bodyPct,
-        uwPct: pat.upperWickPct,
-        lwPct: pat.lowerWickPct,
-        patterns: pat.tags
-      });
-    }
-
-    var lastRange = last.h - last.l;
-    var rangeRatio = avgRange14 > 0 ? Number((lastRange / avgRange14).toFixed(2)) : 1;
-    var tfKey = String(tf || '').toLowerCase();
-
-    return {
-      tf: tf.toUpperCase(),
-      role: tfKey === 'm1' ? 'ENTRY_TRIGGER_ONLY' : 'STRUCTURE_AND_SL_ZONE',
-      totalBars: clean.length,
-      lastClose: Number(last.c.toFixed(dec)),
-      avgRange14: Number(avgRange14.toFixed(dec)),
-      rangeRatio: rangeRatio,
-      bias: bias,
-      structureSequence: seqTags.join('+') || 'RANGE',
-      structureEvent: structureEvent,
-      swingHighs: sh.slice(-4).map(function (x) { return Number(x.price.toFixed(dec)); }),
-      swingLows: sl.slice(-4).map(function (x) { return Number(x.price.toFixed(dec)); }),
-      unfilledFVG: fvgs.slice(-4),
-      orderBlocks: obs.slice(-4),
-      liquidityEQH: eqh.slice(-3),
-      liquidityEQL: eql.slice(-3),
-      recentCandles12: recentCandles
-    };
-  }
-  function buildPivotAndSessions(d1Bars, m15Bars, dec) {
-    var out = {};
-    if (Array.isArray(d1Bars) && d1Bars.length >= 2) {
-      var prevD = d1Bars[d1Bars.length - 2];
-      var pdh = Number(prevD.h), pdl = Number(prevD.l), pdc = Number(prevD.c);
-      var pp = (pdh + pdl + pdc) / 3;
-      out.pdh = Number(pdh.toFixed(dec));
-      out.pdl = Number(pdl.toFixed(dec));
-      out.pivot = {
-        pp: Number(pp.toFixed(dec)),
-        r1: Number((2 * pp - pdl).toFixed(dec)),
-        r2: Number((pp + (pdh - pdl)).toFixed(dec)),
-        r3: Number((pdh + 2 * (pp - pdl)).toFixed(dec)),
-        s1: Number((2 * pp - pdh).toFixed(dec)),
-        s2: Number((pp - (pdh - pdl)).toFixed(dec)),
-        s3: Number((pdl - 2 * (pdh - pp)).toFixed(dec))
-      };
-    }
-    if (Array.isArray(m15Bars) && m15Bars.length) {
-      var now = new Date();
-      var dayStart = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(), 0, 0, 0);
-      var asia = { h: -Infinity, l: Infinity }, lon = { h: -Infinity, l: Infinity }, ny = { h: -Infinity, l: Infinity };
-      m15Bars.forEach(function (b) {
-        var t = Number(b.t);
-        if (t < dayStart) return;
-        var hr = new Date(t).getUTCHours();
-        var bh = Number(b.h), bl = Number(b.l);
-        if (hr >= 0 && hr < 7) { asia.h = Math.max(asia.h, bh); asia.l = Math.min(asia.l, bl); }
-        else if (hr >= 7 && hr < 13) { lon.h = Math.max(lon.h, bh); lon.l = Math.min(lon.l, bl); }
-        else if (hr >= 13 && hr < 21) { ny.h = Math.max(ny.h, bh); ny.l = Math.min(ny.l, bl); }
-      });
-      out.sessions = {};
-      if (Number.isFinite(asia.h)) out.sessions.asia = { h: Number(asia.h.toFixed(dec)), l: Number(asia.l.toFixed(dec)) };
-      if (Number.isFinite(lon.h)) out.sessions.london = { h: Number(lon.h.toFixed(dec)), l: Number(lon.l.toFixed(dec)) };
-      if (Number.isFinite(ny.h)) out.sessions.ny = { h: Number(ny.h.toFixed(dec)), l: Number(ny.l.toFixed(dec)) };
-    }
-    return out;
-  }
-  function computeProTrendConsensus(structs, candlesByTf, style) {
-    var byTf = {};
-    (structs || []).forEach(function (s) { if (s && s.tf) byTf[s.tf] = s; });
-    var stUp = String(style || 'INTRADAY').toUpperCase();
-    var weights = stUp === 'SCALPING'
-      ? { H1: 1.5, M15: 2.5, M5: 2.0 }
-      : stUp === 'SWING'
-        ? { D1: 3.0, H4: 2.5, H1: 2.0 }
-        : { H4: 1.5, H1: 2.5, M15: 2.0, M5: 1.0 };
-    var score = 0;
-    Object.keys(weights).forEach(function (tf) {
-      var st = byTf[tf];
-      if (!st) return;
-      var w = weights[tf];
-      if (st.bias === 'BULLISH') score += 2 * w;
-      else if (st.bias === 'BULLISH_CONSOLIDATION') score += 1 * w;
-      else if (st.bias === 'BEARISH') score -= 2 * w;
-      else if (st.bias === 'BEARISH_CONSOLIDATION') score -= 1 * w;
-      if (String(st.structureEvent || '').indexOf('BOS_BULL') === 0 || String(st.structureEvent || '').indexOf('CHoCH_BULL') === 0) score += 0.8 * w;
-      if (String(st.structureEvent || '').indexOf('BOS_BEAR') === 0 || String(st.structureEvent || '').indexOf('CHoCH_BEAR') === 0) score -= 0.8 * w;
-    });
-    var execTf = stUp === 'SCALPING' ? 'm5' : (stUp === 'SWING' ? 'h1' : 'm15');
-    var execBars = (candlesByTf && candlesByTf[execTf]) || [];
-    var momScore = 0;
-    if (execBars.length >= 5) {
-      var last5 = execBars.slice(-5);
-      var bull5 = 0, bear5 = 0;
-      last5.forEach(function (b) { if (Number(b.c) > Number(b.o)) bull5++; else if (Number(b.c) < Number(b.o)) bear5++; });
-      var net5 = Number(last5[last5.length - 1].c) - Number(last5[0].o);
-      if (bull5 >= 4 && net5 > 0) momScore = 2;
-      else if (bear5 >= 4 && net5 < 0) momScore = -2;
-      else if (bull5 >= 3 && net5 > 0) momScore = 1;
-      else if (bear5 >= 3 && net5 < 0) momScore = -1;
-    }
-    var execSt = byTf[execTf.toUpperCase()];
-    var execEv = execSt ? String(execSt.structureEvent || '') : '';
-    var hasChochBull = execEv.indexOf('CHoCH_BULL') === 0;
-    var hasChochBear = execEv.indexOf('CHoCH_BEAR') === 0;
-    var dir = score >= 1.5 ? 'BUY' : (score <= -1.5 ? 'SELL' : (momScore > 0 ? 'BUY' : momScore < 0 ? 'SELL' : 'NEUTRAL'));
-    return {
-      dir: dir,
-      score: Number(score.toFixed(2)),
-      momDir: momScore > 0 ? 'BUY' : (momScore < 0 ? 'SELL' : 'MIXED'),
-      execTf: execTf.toUpperCase(),
-      hasChochBull: hasChochBull,
-      hasChochBear: hasChochBear
-    };
-  }
-  function formatStructureSummaryText(sym, livePx, pivots, structs, consensus) {
-    var consLine = consensus && consensus.dir && consensus.dir !== 'NEUTRAL'
-      ? 'ARAH ARUS UTAMA (PRO-TREND): ' + consensus.dir + ' (Skor HTF ' + consensus.score + ', Momentum ' + consensus.execTf + ' ' + consensus.momDir + '). DILARANG counter-trend melawan ' + consensus.dir + ' tanpa CHoCH + displacement terkonfirmasi di zona Extremum.'
-      : 'ARAH ARUS UTAMA: NETRAL/SIDEWAYS — cari LIMIT pantulan hanya di batas Extremum (Discount/Demand atau Premium/Supply).';
-    var lines = [
-      '[PURE PRICE ACTION & PIVOT MAP - TANPA INDIKATOR | ' + sym + (livePx ? ' | LIVE ' + livePx : '') + ']',
-      consLine,
-      'ATURAN MAP AI: Gunakan MURNI struktur candle (BOS/CHoCH/OB/FVG/Liquidity/Swing/Anatomi Candle) & level Pivot di bawah. JANGAN gunakan indikator (EMA/MA/RSI/MACD/Stoch). R1/R2/R3 = Pivot Resisten 1/2/3; S1/S2/S3 = Pivot Support 1/2/3. M1 HANYA sebagai pemicu/konfirmasi entry (trigger); penentuan SL Range Zone untuk SCALPING TETAP menggunakan M5.'
-    ];
-    if (pivots && pivots.pivot) {
-      var pv = pivots.pivot;
-      lines.push(
-        'Pivot Map (D1): PDH=' + pivots.pdh + ' | PDL=' + pivots.pdl + ' | Pivot(PP)=' + pv.pp +
-        ' | Resisten: R1=' + pv.r1 + ', R2=' + pv.r2 + ', R3=' + pv.r3 +
-        ' | Support: S1=' + pv.s1 + ', S2=' + pv.s2 + ', S3=' + pv.s3
-      );
-    }
-    if (pivots && pivots.sessions) {
-      var sParts = [];
-      if (pivots.sessions.asia) sParts.push('Asia(' + pivots.sessions.asia.l + '-' + pivots.sessions.asia.h + ')');
-      if (pivots.sessions.london) sParts.push('London(' + pivots.sessions.london.l + '-' + pivots.sessions.london.h + ')');
-      if (pivots.sessions.ny) sParts.push('NY(' + pivots.sessions.ny.l + '-' + pivots.sessions.ny.h + ')');
-      if (sParts.length) lines.push('Sessions: ' + sParts.join(' | '));
-    }
-    structs.forEach(function (st) {
-      if (!st) return;
-      var fvgTxt = st.unfilledFVG.map(function (f) { return f.type + '[' + f.low + '-' + f.high + ']'; }).join(', ') || 'none';
-      var obTxt = st.orderBlocks.map(function (o) { return o.type + '[' + o.low + '-' + o.high + ']'; }).join(', ') || 'none';
-      var liqTxt = (st.liquidityEQH.length ? 'EQH:' + st.liquidityEQH.join(',') + ' ' : '') + (st.liquidityEQL.length ? 'EQL:' + st.liquidityEQL.join(',') : '');
-      var roleTag = st.tf === 'M1' ? ' [PEMICU ENTRY ONLY]' : '';
-      lines.push(
-        st.tf + roleTag + '(' + st.totalBars + 'bars): Bias=' + st.bias + '(' + st.structureSequence + ') Ev=' + st.structureEvent +
-        ' AvgRange14=' + st.avgRange14 + ' (Ratio ' + st.rangeRatio + 'x)' +
-        ' SH=[' + st.swingHighs.join(',') + '] SL=[' + st.swingLows.join(',') + ']' +
-        ' OB={' + obTxt + '} FVG={' + fvgTxt + '}' + (liqTxt ? ' LIQ={' + liqTxt.trim() + '}' : '')
-      );
-      var cStr = st.recentCandles12.slice(-6).map(function (c) {
-        return c.dir + '(' + c.o + '/' + c.h + '/' + c.l + '/' + c.c + ',B' + c.bodyPct + '%' + (c.patterns.length ? ',' + c.patterns.join('+') : '') + ')';
-      }).join(' -> ');
-      lines.push('  ' + st.tf + ' Last6: ' + cStr);
-    });
-    return lines.join('\n');
-  }
-  function enrichGenerateRequest(reqBody) {
-    if (!reqBody || typeof reqBody !== 'object') return Promise.resolve(reqBody);
-    var sym = nsym(reqBody.symbol || reqBody.market || 'XAUUSD');
-    var email = reqBody.email || reqBody.value || '';
-    try { if (!email) email = localStorage.getItem('alu_user_email') || ''; } catch (e) {}
-    if (!sym || !email) return Promise.resolve(reqBody);
-
-    var dec = decOfSym(sym);
-    var stUp = String(reqBody.style || 'INTRADAY').toUpperCase();
-    // Scope TF sesuai gaya agar ringan & fokus:
-    // Scalping: H1, M15, M5, M1 (+ D1 5 bar hanya untuk Pivot R1-R3/S1-S3)
-    // Intraday: H4, H1, M15, M5 (+ D1 5 bar hanya untuk Pivot R1-R3/S1-S3)
-    // Swing   : D1, H4, H1
-    var tfs = stUp === 'SCALPING'
-      ? ['h1', 'm15', 'm5', 'm1']
-      : (stUp === 'SWING' ? ['d1', 'h4', 'h1'] : ['h4', 'h1', 'm15', 'm5']);
-    var fetchTf = function (tf, fresh, lim) {
-      return fetchWithFailover('/api/candles', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          mode: 'candles',
-          email: email,
-          value: email,
-          allowAnySymbol: true,
-          symbol: sym,
-          tf: tf,
-          limit: lim || 250,
-          nocache: !!fresh
-        })
-      }).then(function (r) { return r.json(); }).catch(function () { return null; });
-    };
-    var fetchLive = liveRequest('/api/candles', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ mode: 'live', email: email, value: email, symbols: [sym] })
-    }, { mode: 'live', symbols: [sym] }).then(function (r) { return r.json(); }).catch(function () { return null; });
-
-    var reqs = tfs.map(function (tf) { return fetchTf(tf, tf !== 'd1' && tf !== 'h4', 250); });
-    if (stUp !== 'SWING') reqs.push(fetchTf('d1', false, 5));
-    reqs.push(fetchLive);
-
-    var allWork = Promise.all(reqs).then(function (res) {
-      var candlesByTf = {};
-      var structs = [];
-      tfs.forEach(function (tf, i) {
-        var rows = res[i] && Array.isArray(res[i].candles) ? res[i].candles : [];
-        if (rows.length) {
-          candlesByTf[tf] = rows;
-          var s = analyzeTfStructure(rows, tf, dec);
-          if (s) structs.push(s);
-        }
-      });
-      if (stUp !== 'SWING') {
-        var d1Only = res[tfs.length];
-        if (d1Only && Array.isArray(d1Only.candles) && d1Only.candles.length) candlesByTf.d1 = d1Only.candles;
-      }
-      var liveRes = res[res.length - 1];
-      var quotes = liveRes && Array.isArray(liveRes.quotes) ? liveRes.quotes : [];
-      var q = quotes.find(function (x) { return nsym(x && x.symbol) === sym; }) || quotes[0] || null;
-      var livePx = q && Number(q.bid) > 0
-        ? (Number(q.ask) > 0 ? Number(((Number(q.bid) + Number(q.ask)) / 2).toFixed(dec)) : Number(q.bid))
-        : (q && Number(q.price) > 0 ? Number(q.price) : null);
-
-      var pivots = buildPivotAndSessions(candlesByTf.d1 || [], candlesByTf.m15 || [], dec);
-      var consensus = computeProTrendConsensus(structs, candlesByTf, reqBody.style);
-      var summaryText = formatStructureSummaryText(sym, livePx, pivots, structs, consensus);
-      window.__aluLastEnrichBySym = window.__aluLastEnrichBySym || {};
-      window.__aluLastEnrichBySym[sym] = {
-        at: Date.now(),
-        dec: dec,
-        livePx: livePx,
-        pivots: pivots,
-        structs: structs,
-        candlesByTf: candlesByTf,
-        consensus: consensus
-      };
-
-      var out = Object.assign({}, reqBody, {
-        nocache: true,
-        bypassCache: true,
-        noCandleLimit: true,
-        detailedStructure: true,
-        purePriceAction: true,
-        noIndicators: true,
-        m1TriggerOnly: true,
-        scalpingSlTf: 'm5',
-        proTrendConsensus: consensus,
-        candleLimit: Math.max(Number(reqBody.candleLimit || 0), 250),
-        limit: Math.max(Number(reqBody.limit || 0), 250),
-        mtfCandles: candlesByTf,
-        detailedStructureData: {
-          symbol: sym,
-          livePrice: livePx,
-          purePriceAction: true,
-          noIndicators: true,
-          m1TriggerOnly: true,
-          scalpingSlTf: 'm5',
-          pivotsAndSessions: pivots,
-          timeframes: structs
-        },
-        candleStructureText: summaryText
-      });
-      if (typeof out.extraContext === 'string') {
-        out.extraContext = out.extraContext + '\n\n' + summaryText;
-      } else {
-        out.extraContext = summaryText;
-      }
-      return out;
-    });
-
-    var timeoutFallback = new Promise(function (resolve) {
-      setTimeout(function () {
-        resolve(Object.assign({}, reqBody, {
-          noCandleLimit: true,
-          detailedStructure: true,
-          purePriceAction: true,
-          noIndicators: true,
-          m1TriggerOnly: true,
-          scalpingSlTf: 'm5'
-        }));
-      }, 6500);
-    });
-    return Promise.race([allWork, timeoutFallback]);
-  }
-
-  // ── Signal Z Double-Check (Anti-Miss: M1 Pemicu Entry + M5 SL Range Zone untuk Scalping) ──
-  function runSignalDoubleCheck(j, reqBody) {
-    if (!j || !j.ok || !j.signal) return Promise.resolve(j);
-    var sg = j.signal;
-    var dir = String(sg.signal || '').toUpperCase();
-    if ((dir !== 'BUY' && dir !== 'SELL') || sg.status === 'STANDBY' || sg.finished) return Promise.resolve(j);
-    var entry = Number(sg.entry), sl = Number(sg.sl), tp1 = Number(sg.tp1);
-    if (!(entry > 0 && sl > 0 && tp1 > 0)) return Promise.resolve(j);
-
-    var sym = nsym(sg.symbol || (reqBody && reqBody.symbol) || 'XAUUSD');
-    var style = String(sg.style || (reqBody && reqBody.style) || 'INTRADAY').toUpperCase();
-    // SL Range Zone Scalping TETAP menggunakan M5 (Intraday M15, Swing H1), sedangkan M1 hanya pemicu entry
-    var checkTf = style === 'SCALPING' ? 'm5' : (style === 'SWING' ? 'h1' : 'm15');
-    var email = (reqBody && (reqBody.email || reqBody.value)) || localStorage.getItem('alu_user_email') || '';
-    var lang = (reqBody && reqBody.lang === 'en') ? 'en' : 'id';
-    var dec = Number.isInteger(sg.dec) ? sg.dec : decOfSym(sym);
-
-    var pLive = email
-      ? liveRequest('/api/candles', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ mode: 'live', email: email, value: email, symbols: [sym] }) }, { mode: 'live', symbols: [sym] })
-          .then(function (r) { return r.json(); }).catch(function () { return null; })
-      : Promise.resolve(null);
-
-    var freshSnap = (window.__aluLastEnrichBySym && window.__aluLastEnrichBySym[sym] && (Date.now() - window.__aluLastEnrichBySym[sym].at < 15000)) ? window.__aluLastEnrichBySym[sym] : null;
-    var cachedCheckBars = freshSnap && freshSnap.candlesByTf && Array.isArray(freshSnap.candlesByTf[checkTf]) && freshSnap.candlesByTf[checkTf].length >= 20 ? freshSnap.candlesByTf[checkTf] : null;
-    var cachedM1Bars = freshSnap && freshSnap.candlesByTf && Array.isArray(freshSnap.candlesByTf.m1) && freshSnap.candlesByTf.m1.length >= 20 ? freshSnap.candlesByTf.m1 : null;
-
-    var pBars = cachedCheckBars
-      ? Promise.resolve({ ok: true, candles: cachedCheckBars })
-      : (email
-        ? fetchWithFailover('/api/candles', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ mode: 'candles', email: email, value: email, allowAnySymbol: true, symbol: sym, tf: checkTf, limit: 120, nocache: true }) })
-            .then(function (r) { return r.json(); }).catch(function () { return null; })
-        : Promise.resolve(null));
-
-    var pM1 = cachedM1Bars
-      ? Promise.resolve({ ok: true, candles: cachedM1Bars })
-      : (email
-        ? fetchWithFailover('/api/candles', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ mode: 'candles', email: email, value: email, allowAnySymbol: true, symbol: sym, tf: 'm1', limit: 60, nocache: true }) })
-            .then(function (r) { return r.json(); }).catch(function () { return null; })
-        : Promise.resolve(null));
-
-    return Promise.all([pLive, pBars, pM1]).then(function (res) {
-      var liveRes = res[0], barsRes = res[1], m1Res = res[2];
-      var quotes = liveRes && Array.isArray(liveRes.quotes) ? liveRes.quotes : [];
-      var q = quotes.find(function (x) { return nsym(x && x.symbol) === sym; }) || quotes[0] || null;
-      var bars = barsRes && Array.isArray(barsRes.candles) ? barsRes.candles : [];
-      var m1Bars = m1Res && Array.isArray(m1Res.candles) ? m1Res.candles : [];
-      var lastBar = bars.length ? bars[bars.length - 1] : null;
-      var lastM1 = m1Bars.length ? m1Bars[m1Bars.length - 1] : null;
-      var livePx = q && Number(q.bid) > 0
-        ? (Number(q.ask) > 0 ? (Number(q.bid) + Number(q.ask)) / 2 : Number(q.bid))
-        : (q && Number(q.price) > 0 ? Number(q.price) : (lastBar && Number(lastBar.c) > 0 ? Number(lastBar.c) : Number(j.price || 0)));
-
-      var warnsId = [], warnsEn = [], notesId = [], notesEn = [];
-      var isBuy = dir === 'BUY';
-      var orderType = String(sg.orderType || 'LIMIT').toUpperCase();
-
-      // 1. Cek Geometri SL/Entry/TP
-      var geoOk = isBuy ? (sl < entry && entry < tp1) : (sl > entry && entry > tp1);
-      if (!geoOk) {
-        warnsId.push('Urutan SL/Entry/TP tidak simetris');
-        warnsEn.push('Asymmetric SL/Entry/TP order');
-      }
-
-      // 2. Cek RR ke TP1 & Jarak SL terhadap rata-rata range candle murni (14 bar TF SL: M5 untuk Scalping)
-      var risk = Math.abs(entry - sl);
-      var rew1 = Math.abs(tp1 - entry);
-      var rr1 = risk > 0 ? rew1 / risk : 0;
-      if (rr1 < 1.0) {
-        warnsId.push('RR ke TP1 di bawah 1:1 (' + rr1.toFixed(2) + ')');
-        warnsEn.push('RR to TP1 below 1:1 (' + rr1.toFixed(2) + ')');
-      } else {
-        notesId.push('RR TP1 1:' + rr1.toFixed(2));
-        notesEn.push('TP1 RR 1:' + rr1.toFixed(2));
-      }
-      var avgRng14 = calcAvgCandleRange(bars, 14);
-      if (avgRng14 > 0 && risk > 0 && risk < avgRng14 * 0.55) {
-        warnsId.push('Jarak SL terlalu sempit (' + risk.toFixed(dec) + ' < 0.55x Range14 ' + checkTf.toUpperCase() + ' ' + avgRng14.toFixed(dec) + '), rawan tersapu noise');
-        warnsEn.push('SL distance too tight (' + risk.toFixed(dec) + ' < 0.55x ' + checkTf.toUpperCase() + ' Range14 ' + avgRng14.toFixed(dec) + '), high sweep risk');
-      }
-
-      // 3. Cek Harga Live terhadap SL / TP1 / Entry LIMIT
-      if (livePx > 0) {
-        if (isBuy ? livePx <= sl : livePx >= sl) {
-          warnsId.push('Harga live (' + livePx.toFixed(dec) + ') sudah menyentuh/melewati SL');
-          warnsEn.push('Live price (' + livePx.toFixed(dec) + ') already breached SL');
-        } else if (isBuy ? livePx >= tp1 : livePx <= tp1) {
-          warnsId.push('Harga live (' + livePx.toFixed(dec) + ') sudah melewati TP1');
-          warnsEn.push('Live price (' + livePx.toFixed(dec) + ') already reached TP1');
-        } else if (orderType === 'LIMIT') {
-          if (isBuy ? livePx < entry : livePx > entry) {
-            warnsId.push('Harga live sudah melewati Entry menuju zona SL — tunggu konfirmasi rejection M1/' + checkTf.toUpperCase());
-            warnsEn.push('Live price already past Entry toward SL — wait for M1/' + checkTf.toUpperCase() + ' rejection');
-          } else {
-            notesId.push('Harga live ' + livePx.toFixed(dec) + ' selaras posisi LIMIT');
-            notesEn.push('Live price ' + livePx.toFixed(dec) + ' aligned with LIMIT');
-          }
-        } else {
-          notesId.push('Harga live ' + livePx.toFixed(dec) + ' aktif dalam rentang aman');
-          notesEn.push('Live price ' + livePx.toFixed(dec) + ' active in safe range');
-        }
-      }
-
-      // 4. Cek Struktur Penuh & Momentum Candle Terakhir pada TF SL (M5 untuk Scalping)
-      var stFull = analyzeTfStructure(bars, checkTf, dec);
-      if (bars.length >= 3 && lastBar) {
-        var ageMin = Math.max(0, Math.round((Date.now() - Number(lastBar.t || Date.now())) / 60000));
-        if (!isWeekendMarketClosed(Date.now()) && ageMin > (tfToMs(checkTf) / 60000) * 3) {
-          warnsId.push('Data candle ' + checkTf.toUpperCase() + ' tertinggal ~' + ageMin + 'm');
-          warnsEn.push(checkTf.toUpperCase() + ' candle data lagging ~' + ageMin + 'm');
-        }
-        var bPrev = bars[bars.length - 2];
-        var bPrev2 = bars[bars.length - 3];
-        var oppCount = 0;
-        [bPrev2, bPrev, lastBar].forEach(function (b) {
-          if (!b) return;
-          if (isBuy && Number(b.c) < Number(b.o)) oppCount++;
-          if (!isBuy && Number(b.c) > Number(b.o)) oppCount++;
-        });
-        if (oppCount === 3) {
-          warnsId.push('3 candle ' + checkTf.toUpperCase() + ' terakhir masih menekan berlawanan arah — disarankan tunggu candle konfirmasi');
-          warnsEn.push('Last 3 ' + checkTf.toUpperCase() + ' candles still pushing against direction — wait for confirmation');
-        } else {
-          notesId.push('Struktur & SL Zone ' + checkTf.toUpperCase() + (stFull ? ' (' + stFull.bias + ', ' + bars.length + ' bar)' : '') + ' terverifikasi');
-          notesEn.push(checkTf.toUpperCase() + ' structure & SL Zone' + (stFull ? ' (' + stFull.bias + ', ' + bars.length + ' bars)' : '') + ' verified');
-        }
-      }
-
-      // 5. Cek M1 Khusus Pemicu Entry (bukan untuk SL range zone)
-      var m1Struct = analyzeTfStructure(m1Bars, 'm1', dec);
-      if (m1Bars.length >= 3 && lastM1) {
-        var m1AgeMin = Math.max(0, Math.round((Date.now() - Number(lastM1.t || Date.now())) / 60000));
-        if (!isWeekendMarketClosed(Date.now()) && m1AgeMin > 3) {
-          warnsId.push('Data pemicu M1 tertinggal ~' + m1AgeMin + 'm');
-          warnsEn.push('M1 trigger data lagging ~' + m1AgeMin + 'm');
-        }
-        var m1Prev = m1Bars[m1Bars.length - 2];
-        var m1Prev2 = m1Bars[m1Bars.length - 3];
-        var oppM1 = 0;
-        [m1Prev2, m1Prev, lastM1].forEach(function (b) {
-          if (!b) return;
-          if (isBuy && Number(b.c) < Number(b.o)) oppM1++;
-          if (!isBuy && Number(b.c) > Number(b.o)) oppM1++;
-        });
-        var lastM1Pat = detectCandlePattern(lastM1, m1Prev);
-        var hasM1TriggerPat = isBuy
-          ? (lastM1Pat.tags.indexOf('PIN_BULL') !== -1 || lastM1Pat.tags.indexOf('BULL_ENGULF') !== -1 || (m1Struct && (m1Struct.structureEvent.indexOf('CHoCH_BULL') === 0 || m1Struct.structureEvent.indexOf('BOS_BULL') === 0)))
-          : (lastM1Pat.tags.indexOf('PIN_BEAR') !== -1 || lastM1Pat.tags.indexOf('BEAR_ENGULF') !== -1 || (m1Struct && (m1Struct.structureEvent.indexOf('CHoCH_BEAR') === 0 || m1Struct.structureEvent.indexOf('BOS_BEAR') === 0)));
-        if (oppM1 === 3 && !hasM1TriggerPat) {
-          warnsId.push('Pemicu M1 belum konfirmasi (3 candle M1 terakhir masih berlawanan arah)');
-          warnsEn.push('M1 entry trigger not yet confirmed (last 3 M1 candles still opposing)');
-        } else {
-          var m1EvTxt = m1Struct && m1Struct.structureEvent !== 'NONE' ? ', ' + m1Struct.structureEvent : '';
-          notesId.push('Pemicu M1 (' + (m1Struct ? m1Struct.bias + m1EvTxt : 'aktif') + ') selaras');
-          notesEn.push('M1 trigger (' + (m1Struct ? m1Struct.bias + m1EvTxt : 'active') + ') aligned');
-        }
-      }
-
-      // 6. Hard Anti-Counter-Trend & Anti-SL-Sempit Playbook Guard (Bridge Enforcement)
-      var snap = (window.__aluLastEnrichBySym && window.__aluLastEnrichBySym[sym]) || null;
-      var cons = (snap && snap.consensus) ? snap.consensus : computeProTrendConsensus(stFull ? [stFull] : [], (function () { var o = {}; o[checkTf] = bars; return o; })(), style);
-      var pipVal = (typeof pipOf === 'function') ? pipOf(sym) : (sym === 'XAUUSD' || sym === 'ETHUSD' ? 0.1 : (sym === 'BTCUSD' ? 1 : (sym.indexOf('JPY') !== -1 || sym === 'XAGUSD' ? 0.01 : 0.0001)));
-      var minPipFloor = style === 'SCALPING'
-        ? (sym === 'XAUUSD' ? 25 * pipVal : (sym === 'BTCUSD' ? 150 * pipVal : (sym === 'ETHUSD' ? 80 * pipVal : (isForexSym(sym) ? 10 * pipVal : 15 * pipVal))))
-        : style === 'INTRADAY'
-          ? (sym === 'XAUUSD' ? 45 * pipVal : (sym === 'BTCUSD' ? 280 * pipVal : (sym === 'ETHUSD' ? 150 * pipVal : (isForexSym(sym) ? 16 * pipVal : 25 * pipVal))))
-          : (sym === 'XAUUSD' ? 80 * pipVal : (sym === 'BTCUSD' ? 500 * pipVal : (sym === 'ETHUSD' ? 300 * pipVal : 30 * pipVal)));
-      var minBreathingSl = Math.max(minPipFloor, avgRng14 > 0 ? avgRng14 * (style === 'SCALPING' ? 0.70 : 1.05) : 0);
-
-      function isForexSym(s) {
-        return /^(EUR|GBP|AUD|NZD|USD|CAD|CHF|JPY){2}$/.test(String(s || ''));
-      }
-      function pickProTrendZone(targetDir, pxNow) {
-        var wantOb = targetDir === 'BUY' ? 'BULL_OB' : 'BEAR_OB';
-        var wantFvg = targetDir === 'BUY' ? 'BULL_FVG' : 'BEAR_FVG';
-        var tfList = style === 'SCALPING' ? ['M5', 'M15'] : (style === 'SWING' ? ['H1', 'H4'] : ['M15', 'H1']);
-        var structsPool = (snap && Array.isArray(snap.structs) && snap.structs.length) ? snap.structs : (stFull ? [stFull] : []);
-        for (var ti = 0; ti < tfList.length; ti++) {
-          var tfSt = structsPool.find(function (x) { return x && x.tf === tfList[ti]; });
-          if (!tfSt) continue;
-          var cands = (tfSt.orderBlocks || []).filter(function (o) { return o && o.type === wantOb; })
-            .concat((tfSt.unfilledFVG || []).filter(function (f) { return f && f.type === wantFvg; }));
-          var valid = cands.filter(function (z) {
-            var edge = targetDir === 'BUY' ? z.high : z.low;
-            return targetDir === 'BUY' ? edge < pxNow - pipVal * 2 : edge > pxNow + pipVal * 2;
-          }).sort(function (a, b) {
-            var ea = targetDir === 'BUY' ? a.high : a.low;
-            var eb = targetDir === 'BUY' ? b.high : b.low;
-            return Math.abs(ea - pxNow) - Math.abs(eb - pxNow);
-          });
-          if (valid.length) return { zone: valid[0], tf: tfSt.tf, avgR: tfSt.avgRange14 || avgRng14 };
-        }
-        return null;
-      }
-
-      var hasValidChoch = isBuy ? (cons.hasChochBull || (m1Struct && String(m1Struct.structureEvent || '').indexOf('CHoCH_BULL') === 0))
-                                : (cons.hasChochBear || (m1Struct && String(m1Struct.structureEvent || '').indexOf('CHoCH_BEAR') === 0));
-      var isInvalidCounter = cons && (cons.dir === 'BUY' || cons.dir === 'SELL') && dir !== cons.dir && !hasValidChoch && (cons.momDir === cons.dir || Math.abs(cons.score) >= 2.5);
-
-      if (isInvalidCounter && livePx > 0) {
-        var newDir = cons.dir;
-        var isNewBuy = newDir === 'BUY';
-        var zPick = pickProTrendZone(newDir, livePx);
-        var refAvg = (zPick && zPick.avgR > 0) ? zPick.avgR : (avgRng14 > 0 ? avgRng14 : minPipFloor);
-        var newEntry = zPick
-          ? (isNewBuy ? zPick.zone.high : zPick.zone.low)
-          : (isNewBuy ? livePx - Math.max(pipVal * 5, refAvg * 0.45) : livePx + Math.max(pipVal * 5, refAvg * 0.45));
-        var rawInv = zPick ? (isNewBuy ? zPick.zone.low : zPick.zone.high) : (isNewBuy ? newEntry - minBreathingSl : newEntry + minBreathingSl);
-        var buf15 = Math.max(Math.abs(newEntry - rawInv) * 0.15, pipVal * 3);
-        var slDistNew = Math.max(minBreathingSl, Math.abs(newEntry - rawInv) + buf15);
-        var newSl = isNewBuy ? (newEntry - slDistNew) : (newEntry + slDistNew);
-        var newTp1 = isNewBuy ? (newEntry + slDistNew * 1.0) : (newEntry - slDistNew * 1.0);
-        var newTp2 = isNewBuy ? (newEntry + slDistNew * 1.5) : (newEntry - slDistNew * 1.5);
-        var newTp3 = isNewBuy ? (newEntry + slDistNew * 2.0) : (newEntry - slDistNew * 2.0);
-
-        var fmt = function (v) { return Number(Number(v).toFixed(dec)); };
-        entry = fmt(newEntry); sl = fmt(newSl); tp1 = fmt(newTp1);
-        sg.signal = newDir;
-        sg.orderType = 'LIMIT';
-        sg.fill = 'LIMIT';
-        sg.status = 'PENDING';
-        sg.state = 'LIMIT_PLACED';
-        sg.entryMode = 'PULLBACK';
-        sg.entry = entry;
-        sg.entryPrice = entry;
-        sg.sl = sl;
-        sg.tp1 = tp1;
-        sg.tp2 = fmt(newTp2);
-        sg.tp3 = fmt(newTp3);
-        sg.riskPips = Math.max(1, Math.round(slDistNew / pipVal));
-        if (sg.chart && typeof sg.chart === 'object') {
-          sg.chart.entry = entry; sg.chart.sl = sl; sg.chart.tp1 = sg.tp1; sg.chart.tp2 = sg.tp2; sg.chart.tp3 = sg.tp3;
-        }
-        var zDesc = zPick ? (zPick.zone.type + ' ' + zPick.tf + ' (' + zPick.zone.low + '-' + zPick.zone.high + ')') : ('Pullback Pro-Trend ' + checkTf.toUpperCase());
-        sg.setup = (style === 'SCALPING' ? 'Scalping M5/M1' : style) + ' · Anti-Lawan Arus Pro-Trend · ' + zDesc;
-        var fixNoteId = '[PLAYBOOK GUARD] Sinyal awal (' + dir + ') terdeteksi MELAWAN ARUS ' + cons.dir + ' (Skor ' + cons.score + ') tanpa CHoCH valid — otomatis dikoreksi ke ' + newDir + ' LIMIT @ ' + entry + ' (' + zDesc + '), SL struktural ' + sl + '.';
-        var fixNoteEn = '[PLAYBOOK GUARD] Initial ' + dir + ' was COUNTER-TREND against ' + cons.dir + ' flow without valid CHoCH — auto-aligned to ' + newDir + ' LIMIT @ ' + entry + ', structural SL ' + sl + '.';
-        sg.reason = fixNoteId + '\n\n' + (sg.reason || '');
-        sg.reasonEn = fixNoteEn + '\n\n' + (sg.reasonEn || '');
-        if (sg.reasons && typeof sg.reasons === 'object') {
-          sg.reasons.id = sg.reason;
-          sg.reasons.en = sg.reasonEn;
-        }
-        var syncStep4Id = '4. Re-Analis Korelasi & Playbook Guard (' + style + ' | Live ' + livePx.toFixed(dec) + '): Arah awal (' + dir + ') terdeteksi melawan arus ' + cons.dir + ' — dikoreksi ke ' + newDir + ' LIMIT @ ' + entry + ' (' + zDesc + ') agar selaras arus utama.';
-        var syncStep5Id = '5. Hasil & Kesimpulan: Keputusan final ' + newDir + ' LIMIT @ ' + entry + ' | SL ' + sl + ' | TP1 ' + sg.tp1 + ' | TP2 ' + sg.tp2 + ' | TP3 ' + sg.tp3 + ' (Pro-Trend).';
-        var syncStep4En = '4. Correlation & Playbook Guard (' + style + ' | Live ' + livePx.toFixed(dec) + '): Initial ' + dir + ' was counter-trend against ' + cons.dir + ' — aligned to ' + newDir + ' LIMIT @ ' + entry + '.';
-        var syncStep5En = '5. Result & Conclusion: Final ' + newDir + ' LIMIT @ ' + entry + ' | SL ' + sl + ' | TP1 ' + sg.tp1 + ' | TP2 ' + sg.tp2 + ' | TP3 ' + sg.tp3 + ' (Pro-Trend).';
-        if (Array.isArray(sg.thinking_steps) && sg.thinking_steps.length >= 2) {
-          sg.thinking_steps[sg.thinking_steps.length - 2] = syncStep4Id;
-          sg.thinking_steps[sg.thinking_steps.length - 1] = syncStep5Id;
-        }
-        if (sg.thinking_steps_i18n && Array.isArray(sg.thinking_steps_i18n.id) && sg.thinking_steps_i18n.id.length >= 2) {
-          sg.thinking_steps_i18n.id[sg.thinking_steps_i18n.id.length - 2] = syncStep4Id;
-          sg.thinking_steps_i18n.id[sg.thinking_steps_i18n.id.length - 1] = syncStep5Id;
-        }
-        if (sg.thinking_steps_i18n && Array.isArray(sg.thinking_steps_i18n.en) && sg.thinking_steps_i18n.en.length >= 2) {
-          sg.thinking_steps_i18n.en[sg.thinking_steps_i18n.en.length - 2] = syncStep4En;
-          sg.thinking_steps_i18n.en[sg.thinking_steps_i18n.en.length - 1] = syncStep5En;
-        }
-        warnsId = [fixNoteId];
-        warnsEn = [fixNoteEn];
-        dir = newDir; isBuy = isNewBuy; risk = slDistNew; rr1 = 1.0;
-      } else if (minBreathingSl > 0 && risk > 0 && risk < minBreathingSl) {
-        // Anti-SL-Sempit: pastikan SL tidak dicekik di bawah range M5 (Scalping) / M15 (Intraday) / H1 (Swing)
-        var widenedSl = Number((isBuy ? (entry - minBreathingSl) : (entry + minBreathingSl)).toFixed(dec));
-        sl = widenedSl;
-        sg.sl = widenedSl;
-        sg.tp1 = Number((isBuy ? (entry + minBreathingSl * 1.0) : (entry - minBreathingSl * 1.0)).toFixed(dec));
-        sg.tp2 = Number((isBuy ? (entry + minBreathingSl * 1.5) : (entry - minBreathingSl * 1.5)).toFixed(dec));
-        sg.tp3 = Number((isBuy ? (entry + minBreathingSl * 2.0) : (entry - minBreathingSl * 2.0)).toFixed(dec));
-        sg.riskPips = Math.max(1, Math.round(minBreathingSl / pipVal));
-        if (sg.chart && typeof sg.chart === 'object') {
-          sg.chart.sl = sg.sl; sg.chart.tp1 = sg.tp1; sg.chart.tp2 = sg.tp2; sg.chart.tp3 = sg.tp3;
-        }
-        notesId.push('SL diperlebar ke batas aman ' + checkTf.toUpperCase() + ' (' + sg.riskPips + ' pip)');
-        notesEn.push('SL widened to safe ' + checkTf.toUpperCase() + ' range (' + sg.riskPips + ' pips)');
-      }
-
-      var statusId = warnsId.length ? 'KOREKSI PLAYBOOK (' + warnsId.length + ')' : 'LOLOS DOUBLE CHECK ✓';
-      var statusEn = warnsEn.length ? 'PLAYBOOK ADJUSTED (' + warnsEn.length + ')' : 'DOUBLE CHECK PASSED ✓';
-      var detailId = (warnsId.length ? warnsId : notesId).join(' · ');
-      var detailEn = (warnsEn.length ? warnsEn : notesEn).join(' · ');
-      var stepId = '[DOUBLE CHECK LIVE] ' + statusId + ' — ' + detailId;
-      var stepEn = '[LIVE DOUBLE CHECK] ' + statusEn + ' — ' + detailEn;
-
-      if (Array.isArray(sg.thinking_steps)) {
-        sg.thinking_steps = sg.thinking_steps.concat([lang === 'en' ? stepEn : stepId]);
-      }
-      if (sg.thinking_steps_i18n && typeof sg.thinking_steps_i18n === 'object') {
-        if (Array.isArray(sg.thinking_steps_i18n.id)) sg.thinking_steps_i18n.id = sg.thinking_steps_i18n.id.concat([stepId]);
-        if (Array.isArray(sg.thinking_steps_i18n.en)) sg.thinking_steps_i18n.en = sg.thinking_steps_i18n.en.concat([stepEn]);
-      }
-      if (typeof sg.reason === 'string' && sg.reason.indexOf('[DOUBLE CHECK') === -1) {
-        sg.reason = sg.reason + '\n\n' + (lang === 'en' ? stepEn : stepId);
-      }
-      if (sg.reasons && typeof sg.reasons === 'object') {
-        if (typeof sg.reasons.id === 'string' && sg.reasons.id.indexOf('[DOUBLE CHECK') === -1) sg.reasons.id += '\n\n' + stepId;
-        if (typeof sg.reasons.en === 'string' && sg.reasons.en.indexOf('[LIVE DOUBLE CHECK') === -1) sg.reasons.en += '\n\n' + stepEn;
-      }
-      sg.doubleCheck = {
-        ok: warnsId.length === 0,
-        warnings: lang === 'en' ? warnsEn : warnsId,
-        livePx: livePx || null,
-        checkTf: checkTf,
-        slRangeTf: checkTf,
-        triggerTf: 'm1',
-        avgRange14: avgRng14 > 0 ? Number(avgRng14.toFixed(dec)) : null,
-        barsChecked: bars.length,
-        m1BarsChecked: m1Bars.length,
-        rr1: Number(rr1.toFixed(2)),
-        checkedAt: Date.now()
-      };
-      return j;
-    }).catch(function () { return j; });
-  }
-  // Failover otomatis antar-Worker (jika Worker utama kena 429/1027 atau 5xx/offline, pindah ke Worker cadangan)
-  var _fetch = window.fetch;
-  function pickHealthyBaseIdx(startIdx) {
-    var now = Date.now(), n = API_BASES.length;
-    for (var step = 0; step < n; step++) {
-      var idx = (startIdx + step) % n;
-      var base = API_BASES[idx];
-      if (!workerCooldownUntil[base] || now >= workerCooldownUntil[base]) return idx;
-    }
-    return -1;
-  }
-  function fetchWithTimeout(fullUrl, opts, timeoutMs) {
-    if (typeof AbortController === 'undefined' || (opts && opts.signal)) {
-      return _fetch.call(window, fullUrl, opts);
-    }
-    var ac = new AbortController();
-    var ms = timeoutMs || 4500;
-    var timer = setTimeout(function () { try { ac.abort(); } catch (e) {} }, ms);
-    var nextOpts = Object.assign({}, opts || {}, { signal: ac.signal });
-    return _fetch.call(window, fullUrl, nextOpts).finally(function () { clearTimeout(timer); });
-  }
-  function fetchWithFailover(u, o, triedCount, startIdx) {
-    var n = API_BASES.length;
-    var attempt = triedCount || 0;
-    var idx = pickHealthyBaseIdx(startIdx != null ? startIdx : activeBaseIdx);
-    if (idx === -1) idx = activeBaseIdx;
-    activeBaseIdx = idx;
-    API_BASE = API_BASES[idx];
-    var isLiveOrCandle = typeof u === 'string' && u.indexOf('/api/candles') === 0;
-    var timeoutMs = isLiveOrCandle ? 4500 : 25000;
-    return fetchWithTimeout(API_BASE + u, o, timeoutMs).then(function (r) {
-      var failStatus = r && (r.status === 429 || r.status === 502 || r.status === 503 || r.status === 504);
-      if (failStatus && n > 1 && attempt + 1 < n) {
-        workerCooldownUntil[API_BASE] = Date.now() + 300000; // 5 menit cooldown untuk Worker yg limit/down
-        var nextIdx = pickHealthyBaseIdx((idx + 1) % n);
-        if (nextIdx !== -1 && nextIdx !== idx) {
-          activeBaseIdx = nextIdx;
-          API_BASE = API_BASES[nextIdx];
-          return fetchWithFailover(u, o, attempt + 1, nextIdx);
-        }
-      }
-      if (r && r.status === 429) {
-        rateLimitUntil = Date.now() + 30000;
-        window.__aluApiRateLimitedUntil = rateLimitUntil;
-      }
-      return r;
-    }, function (err) {
-      if (n > 1 && attempt + 1 < n) {
-        workerCooldownUntil[API_BASE] = Date.now() + 120000;
-        var nextIdx = pickHealthyBaseIdx((idx + 1) % n);
-        if (nextIdx !== -1 && nextIdx !== idx) {
-          activeBaseIdx = nextIdx;
-          API_BASE = API_BASES[nextIdx];
-          return fetchWithFailover(u, o, attempt + 1, nextIdx);
-        }
-      }
-      throw err;
-    });
-  }
-  window.fetch = function (u, o) {
-    var isApi = typeof u === 'string' && u.indexOf('/api/') === 0;
-    if (isApi && u.indexOf('/api/telegram/') === 0) {
-      return _fetch.call(window, TELEGRAM_WORKER_URL + u, o);
-    }
-    if (isApi && u.indexOf('/api/stream-token') === 0) {
-      return Promise.resolve(new Response(JSON.stringify({ ok: false, msg: 'Stream XBTFX dinonaktifkan' }),
-        { status: 404, headers: { 'content-type': 'application/json' } }));
-    }
-    var parsedBody = null;
-    if (isApi && o && typeof o.body === 'string') {
-      try { parsedBody = JSON.parse(o.body); } catch (e) {}
-    }
-    if (isApi && u.indexOf('/api/candles') === 0 && parsedBody && parsedBody.mode === 'ws-auth') {
-      return Promise.resolve(jsonResp({ ok: false, disabled: true, provider: 'biquote', msg: 'FXOpen WebSocket dinonaktifkan — full Biquote' }, 200));
-    }
-    if (isApi && u.indexOf('/api/candles') === 0 && parsedBody && parsedBody.mode === 'live') {
-      return liveRequest(u, o, parsedBody);
-    }
-    if (isApi && u.indexOf('/api/candles') === 0 && parsedBody && (parsedBody.mode === 'candles' || parsedBody.mode === undefined) && parsedBody.symbol) {
-      var directSym = nsym(parsedBody.symbol);
-      var directTf = parsedBody.tf || parsedBody.interval || 'm15';
-      var directLim = parsedBody.limit || parsedBody.count || 200;
-      if (directSym && BQ_IV_DIRECT[String(directTf).toLowerCase()]) {
-        return fetchDirectBiquoteCandles(directSym, directTf, directLim).then(function (rows) {
-          if (rows && rows.length >= 10) {
-            LASTSRC[parsedBody.symbol + '|' + directTf] = 'biquote';
-            return jsonResp({ ok: true, candles: rows, source: 'biquote', stale: false });
-          }
-          var fbBody = forceBiquotePayload(parsedBody);
-          if (fbBody.mode === undefined && fbBody.symbol && !fbBody.allowAnySymbol) fbBody.allowAnySymbol = true;
-          return fetchWithFailover(u, Object.assign({}, o, { body: JSON.stringify(fbBody) }));
-        });
-      }
-    }
-    if (isApi && u.indexOf('/api/candles') === 0 && parsedBody) {
-      parsedBody = forceBiquotePayload(parsedBody);
-      if (parsedBody.mode === undefined && parsedBody.symbol && !parsedBody.allowAnySymbol) { parsedBody.allowAnySymbol = true; }
-      if (parsedBody.mode === 'candles' && Number(parsedBody.limit) > 0 && Number(parsedBody.limit) <= 40 && parsedBody.nocache === undefined) {
-        parsedBody.nocache = true;
-      }
-      o = Object.assign({}, o, { body: JSON.stringify(parsedBody) });
-    }
-    if (isApi && window.__aluApiRateLimitedUntil && Date.now() < window.__aluApiRateLimitedUntil && u.indexOf('/api/generate') !== 0 && u.indexOf('/api/user-info') !== 0 && u.indexOf('/api/telegram/') !== 0) {
-      return Promise.resolve(jsonResp({ ok: false, error: 'Worker rate limit cooldown (1027)' }, 429));
-    }
-    var p;
-    if (isApi && u.indexOf('/api/generate') === 0 && parsedBody && !parsedBody.probe) {
-      p = enrichGenerateRequest(parsedBody).then(function (enrichedBody) {
-        return fetchWithFailover(u, Object.assign({}, o, { body: JSON.stringify(enrichedBody) }));
-      }).catch(function () {
-        return fetchWithFailover(u, o);
-      });
-    } else {
-      p = isApi ? fetchWithFailover(u, o) : _fetch.call(this, u, o);
-    }
-    if (isApi) {
-      p.then(function (r) {
-        if (r && r.status === 429) window.__aluApiRateLimitedUntil = Date.now() + 30000;
-      }).catch(function () {});
-    }
-    // Worker Cache-Age Bypass untuk /api/candles (jika cache basi > 2x TF saat market buka, otomatis tarik ulang dengan nocache: true)
-    if (isApi && u.indexOf('/api/candles') === 0 && parsedBody && (parsedBody.mode === 'candles' || parsedBody.mode === undefined) && parsedBody.symbol && !parsedBody.nocache) {
-      var reqTf = parsedBody.tf || parsedBody.interval || 'm15';
-      var key = parsedBody.symbol + '|' + reqTf;
-      p = p.then(function (r) {
-        if (!r || !r.ok) return r;
-        return r.clone().json().then(function (j) {
-          if (j && j.source) LASTSRC[key] = j.source;
-          var rows = j && Array.isArray(j.candles) ? j.candles : [];
-          var lastBar = rows.length ? rows[rows.length - 1] : null;
-          var isCached = j && (j.source === 'cache' || j.source === 'stale-cache');
-          var isStaleBar = lastBar && Number(lastBar.t) > 0 && !isWeekendMarketClosed(Date.now()) && (Date.now() - Number(lastBar.t) > tfToMs(reqTf) * 2);
-          if (isCached && isStaleBar) {
-            var freshBody = Object.assign({}, parsedBody, { nocache: true });
-            return fetchWithFailover(u, Object.assign({}, o, { body: JSON.stringify(freshBody) })).then(function (fr) {
-              if (fr && fr.ok) {
-                fr.clone().json().then(function (fj) { if (fj && fj.source) LASTSRC[key] = fj.source; }).catch(function () {});
-                return fr;
-              }
-              return r;
-            }).catch(function () { return r; });
-          }
-          return r;
-        }, function () { return r; });
-      });
-    }
-    // Signal Z Double-Check sebelum hasil /api/generate dikembalikan ke UI
-    if (isApi && u.indexOf('/api/generate') === 0 && parsedBody && !parsedBody.probe) {
-      p = p.then(function (r) {
-        if (!r || !r.ok) return r;
-        return r.clone().json().then(function (j) {
-          if (!j || !j.ok || !j.signal || (j.signal.signal !== 'BUY' && j.signal.signal !== 'SELL') || j.signal.status === 'STANDBY') {
-            return r;
-          }
-          return runSignalDoubleCheck(j, parsedBody).then(function (checked) {
-            return new Response(JSON.stringify(checked), { status: r.status, headers: { 'content-type': 'application/json' } });
-          });
-        }, function () { return r; });
-      });
-    }
-    if (isApi && u.indexOf('/api/candles') === 0 && parsedBody) {
-      var em = parsedBody.email || parsedBody.value;
-      if (parsedBody.mode === 'drawings-save' && em) saveLocalDrawings(em, parsedBody.bySymbol);
-      if (parsedBody.mode === 'drawings-get' && em) {
-        p = p.then(function (r) {
-          return r.clone().json().then(function (j) {
-            if (j && j.ok && hasKeys(j.bySymbol)) { saveLocalDrawings(em, j.bySymbol); return r; }
-            var loc = localDrawings(em);
-            if (hasKeys(loc)) { j = j || { ok: true }; j.bySymbol = loc; j.source = 'local'; }
-            return new Response(JSON.stringify(j), { status: r.status, headers: { 'content-type': 'application/json' } });
-          }).catch(function () { return r; });
-        });
-      }
-    }
-    return p;
+  const TF_MAP_BIQUOTE = {
+    '1': '1m', M1: '1m', m1: '1m', '1m': '1m',
+    '5': '5m', M5: '5m', m5: '5m', '5m': '5m',
+    '15': '15m', M15: '15m', m15: '15m', '15m': '15m',
+    '30': '30m', M30: '30m', m30: '30m', '30m': '30m',
+    '60': '1h', H1: '1h', h1: '1h', '1h': '1h',
+    '240': '4h', H4: '4h', h4: '4h', '4h': '4h',
+    D: '1d', D1: '1d', d1: '1d', '1d': '1d'
   };
 
-  // WebSocket: hanya izinkan URL ws/wss yang valid dan bukan XBTFX
-  var _WS = window.WebSocket;
-  function dead() { this.readyState = 0; this.close = function () {}; this.send = function () {}; return this; }
-  window.WebSocket = function (url, proto) {
-    var s = String(url || '');
-    if (s.indexOf('xbtfx') !== -1 || !/^wss?:\/\//.test(s)) return dead.call(this);
-    return new _WS(url, proto);
-  };
-  window.WebSocket.OPEN = 1; window.WebSocket.CONNECTING = 0;
-  window.WebSocket.CLOSING = 2; window.WebSocket.CLOSED = 3;
-
-  // Harga live dari server
-  function liveSyms() {
-    var m = (typeof window.market === 'string' && window.market && window.market !== 'VISION') ? window.market : null;
-    return ['XAUUSD', 'BTCUSD'].concat(window.SIG_PAIRS || [], [m]).filter(function (x, i, a) { return x && a.indexOf(x) === i; });
-  }
-  function getPollCred() {
-    try {
-      var kEmail = (typeof K !== 'undefined' && K.email) ? K.email : 'alu_user_email';
-      var kAdmin = (typeof K !== 'undefined' && K.admin) ? K.admin : 'alu_admin_code';
-      var kType = (typeof K !== 'undefined' && K.type) ? K.type : 'alu_user_type';
-      var tp = localStorage.getItem(kType);
-      return (tp === 'admin_reg' ? localStorage.getItem(kAdmin) : localStorage.getItem(kEmail))
-        || localStorage.getItem('alu_user_email')
-        || localStorage.getItem('alu_admin_code')
-        || '';
-    } catch (e) { return ''; }
-  }
-  var pollBusy = false;
-  var pollStartedAt = 0;
-  var lastQuoteSig = '';
-  var sameQuoteCount = 0;
-  function poll() {
-    var now = Date.now();
-    if (pollBusy) {
-      // Watchdog anti-stack: jika request menggantung > 6 dtk, lepaskan lock agar tidak macet
-      if (now - pollStartedAt > 6000) {
-        pollBusy = false;
-        liveInflight = null;
-      } else {
-        return;
-      }
-    }
-    var email = getPollCred();
-    if (!email || typeof window.onQuote !== 'function') return;
-    if (document.hidden) return;
-    pollBusy = true;
-    pollStartedAt = now;
-    window.fetch('/api/candles', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ mode: 'live', email: email, value: email, symbols: liveSyms(), nocache: true, _t: now })
-    })
-      .then(function (r) {
-        if (r.status === 429) { apiOk = 'limit'; setBadge(); throw new Error('limit'); }
-        return r.json();
-      })
-      .then(function (j) {
-        if (!j || !j.ok || !Array.isArray(j.quotes) || j.quotes.length === 0) throw new Error('bad');
-        var sigParts = [];
-        j.quotes.forEach(function (q) {
-          if (!q || !q.symbol) return;
-          var bid = Number(q.bid) > 0 ? Number(q.bid) : Number(q.price);
-          var ask = Number(q.ask) > 0 ? Number(q.ask) : bid;
-          var price = Number(q.price) > 0 ? Number(q.price) : bid;
-          if (bid > 0) {
-            var qTs = Number(q.t) || 0;
-            if (qTs > 0 && lastQuoteTs[q.symbol] && qTs < lastQuoteTs[q.symbol]) return;
-            if (qTs > 0) lastQuoteTs[q.symbol] = qTs;
-            sigParts.push(q.symbol + ':' + bid);
-            window.onQuote({ channel: 'quote', symbol: q.symbol, bid: bid, ask: ask, price: price });
-          }
-        });
-        var sig = sigParts.join('|');
-        if (sig && sig === lastQuoteSig) sameQuoteCount++;
-        else { lastQuoteSig = sig; sameQuoteCount = 0; }
-        apiOk = j.stale ? 'stale' : true;
-        setBadge();
-      })
-      .catch(function () { if (apiOk !== 'limit') apiOk = false; setBadge(); })
-      .finally(function () { pollBusy = false; });
-  }
-  function setBadge() {
-    if (typeof window.wsBadge !== 'function') return;
-    if (apiOk === 'limit') return window.wsBadge('API LIMIT', 'red');
-    if (apiOk === 'stale') return window.wsBadge('API STALE', 'yellow');
-    var okLabel = liveSourceMode === 'biquote' ? 'BIQUOTE LIVE' : (activeBaseIdx > 0 ? 'API CADANGAN' : 'API LIVE');
-    window.wsBadge(apiOk === null ? 'API MENCARI...' : apiOk === true ? okLabel : 'API OFF', apiOk === true ? 'green' : apiOk === false ? 'red' : 'yellow');
-  }
-
-  // Gambar ulang ringan: 1000 ms, dan berhenti saat jari menyentuh SMC atau halaman tidak terlihat
-  var touching = false;
-  ['pointerdown', 'touchstart'].forEach(function (ev) {
-    document.addEventListener(ev, function (e) { if (e.target && e.target.id === 'smcCanvas') touching = true; }, true);
-  });
-  ['pointerup', 'pointercancel', 'touchend', 'touchcancel'].forEach(function (ev) {
-    document.addEventListener(ev, function () { touching = false; }, true);
-  });
-  setInterval(function () {
-    if (document.hidden || touching) return;
-    if (typeof window.market === 'string' && window.market === 'VISION') return;
-    var smcEl = document.getElementById('smcCanvas');
-    if (!smcEl || smcEl.offsetParent === null) return;
-    if (typeof window.drawChart === 'function') window.drawChart();
-    if (typeof window.drawSMC === 'function') window.drawSMC();
-  }, 1000);
-
-  var liveStarted = false;
-  function startLiveEngine() {
-    if (liveStarted) return;
-    liveStarted = true;
-    // Badge: teks XBTFX dari halaman diganti status API
-    if (typeof window.wsBadge === 'function') {
-      var origBadge = window.wsBadge;
-      window.wsBadge = function (text, color) {
-        if (/XBTFX|CLOSED|SESI/i.test(String(text))) return setBadge();
-        return origBadge(text, color);
-      };
-    }
-    setBadge();
-    poll();
-    setInterval(poll, 1000);
-
-    // Label sumber candle
-    if (typeof window.srcOf === 'function') {
-      window.srcOf = function (k, iv) {
-        if (k === 'VISION') return 'Vision AI';
-        var sym = (typeof CSYM !== 'undefined' && CSYM[k]) || (typeof workingSym !== 'undefined' && workingSym[k]) || k;
-        var s = LASTSRC[sym + '|' + iv];
-        if (!s) return 'memuat';
-        return LABEL_OF[s] || 'server';
-      };
-    }
-  }
-  if (document.readyState === 'complete') startLiveEngine();
-  else window.addEventListener('load', startLiveEngine);
-  // ── Sinkron bahasa: header (ID/EN) <-> kalender & berita (AluI18n) ──
-  function syncFromHeader(l) {
-    if (l !== 'id' && l !== 'en') return;
-    if (window.AluI18n) window.AluI18n.setLang(l);
-    var sel = document.querySelector('select[data-k="lang"]');
-    if (sel && sel.value !== l) { sel.value = l; sel.dispatchEvent(new Event('change', { bubbles: true })); }
-    else if (window.__aluNews && typeof window.__aluNews.rerender === 'function') window.__aluNews.rerender();
-  }
-  function headerLang() { return document.documentElement.lang === 'en' ? 'en' : 'id'; }
-  // Tombol ID/EN di header: halaman mengganti bahasanya dulu, lalu kita ikuti
-  document.addEventListener('click', function (e) {
-    if (e.target.closest && e.target.closest('#langBtn')) setTimeout(function () { syncFromHeader(headerLang()); }, 0);
-  });
-  // Pilihan bahasa di kalender: ubah juga bahasa header
-  document.addEventListener('change', function (e) {
-    if (!e.target || !e.target.matches || !e.target.matches('select[data-k="lang"]')) return;
-    var l = e.target.value;
-    if (typeof window.applyLang === 'function' && typeof window.lang !== 'undefined' && window.lang !== l) { window.langMode = l; window.lang = l; window.applyLang(); }
-  });
-  window.addEventListener('load', function () { setTimeout(function () { syncFromHeader(headerLang()); }, 400); });
-})();
-
-
-/* ── Signal Z mengikuti simbol Chart-Z ── */
-(function () {
-  var LAST = null;
-  function chartZSym() {
-    try { var st = JSON.parse(localStorage.getItem('alu_chart_z_state_v5') || '{}'); return st.symbol ? String(st.symbol).toUpperCase() : null; }
-    catch (e) { return null; }
-  }
-  function ensureMarket(k) {
-    if (typeof MARKETS === 'undefined' || MARKETS[k]) return;
-    var isIdx = ['USTEC', 'US30', 'US500', 'DE30', 'UK100', 'JP225'].indexOf(k) >= 0;
-    MARKETS[k] = { aliases: [k], min: 0, max: 1e12, pip: isIdx ? 1 : (k.indexOf('JPY') > -1 ? 0.001 : (k === 'XAGUSD' ? 0.01 : 0.0001)), tv: '', h24: true };
-    if (typeof ALIAS_MAP !== 'undefined') ALIAS_MAP.set(k.replace(/[^A-Z0-9]/g, ''), k);
-  }
-  setInterval(function () {
-    var sel = document.getElementById('marketSelect');
-    if (!sel) return;
-    var s = chartZSym();
-    if (!s || s === LAST || window.SIG_PAIRS.indexOf(s) < 0) return;  // hanya pair Signal Z
-    LAST = s;
-    if (sel.value === 'AUTOBOT' || sel.value === 'CHATBOT' || sel.value === 'VISION') return;
-    ensureMarket(s);
-    if (!Array.from(sel.options).some(function (o) { return o.value === s; })) sel.add(new Option(s, s));
-    sel.value = s;
-    if (typeof syncMarket === 'function') syncMarket();
-  }, 1500);
-})();
-
-/* ── Pair Signal Z: 8 pair utama + 6 pair Index (USTEC, US30, US500, DE30, UK100, JP225) ── */
-(function () {
-  var pairs = window.SIG_PAIRS || [];
-  var idxPairs = ['USTEC', 'US30', 'US500', 'DE30', 'UK100', 'JP225'];
-  pairs.forEach(function (k) {
-    if (typeof MARKETS === 'undefined' || MARKETS[k]) return;
-    var pipVal = idxPairs.indexOf(k) >= 0 ? 1 : (k.indexOf('JPY') > -1 ? 0.001 : (k === 'ETHUSD' ? 0.1 : (k === 'XAGUSD' ? 0.01 : 0.0001)));
-    MARKETS[k] = { aliases: [k], min: 0, max: 1e12, pip: pipVal, tv: '', h24: true };
-    if (typeof ALIAS_MAP !== 'undefined') ALIAS_MAP.set(k.replace(/[^A-Z0-9]/g, ''), k);
-    if (typeof KEYS !== 'undefined' && KEYS.indexOf(k) < 0) KEYS.push(k);
-  });
-  function addOpts() {
-    var sel = document.getElementById('marketSelect');
-    if (!sel) return;
-    var have = new Set(Array.from(sel.options).map(function (o) { return o.value; }));
-    pairs.forEach(function (k) { if (!have.has(k)) sel.add(new Option(k, k)); });
-  }
-  window.addEventListener('load', addOpts);
-  addOpts();
-})();
-
-/* ── Tombol Header: Connect Telegram VIP (anti popup-blocker HP) ── */
-(function () {
-  function showTgModal(title, bodyHtml, linkUrl) {
-    var old = document.getElementById('aluTgVipModal');
-    if (old) old.remove();
-    var wrap = document.createElement('div');
-    wrap.id = 'aluTgVipModal';
-    wrap.className = 'fixed inset-0 z-[9999] bg-black/75 flex items-center justify-center p-4';
-    wrap.innerHTML =
-      '<div class="bg-[#0d121d] border border-sky-500/40 rounded-2xl p-4 max-w-xs w-full space-y-3 shadow-2xl text-center">' +
-        '<div class="w-11 h-11 mx-auto rounded-full bg-sky-500/15 border border-sky-500/40 text-sky-400 flex items-center justify-center text-xl"><i class="fa-brands fa-telegram"></i></div>' +
-        '<h3 class="text-sm font-black text-white">' + title + '</h3>' +
-        '<p class="text-[11px] text-gray-300 leading-relaxed">' + bodyHtml + '</p>' +
-        (linkUrl ? '<a href="' + linkUrl + '" target="_blank" rel="noopener noreferrer" onclick="setTimeout(function(){var m=document.getElementById(\'aluTgVipModal\');if(m)m.remove();},400)" class="block w-full bg-sky-500 hover:bg-sky-400 text-slate-950 font-black text-xs py-2.5 rounded-xl shadow-lg">Buka Grup VIP Telegram</a>' : '') +
-        '<button type="button" onclick="var m=document.getElementById(\'aluTgVipModal\');if(m)m.remove();" class="w-full py-2 rounded-xl border border-gray-700 text-gray-300 text-[11px] font-bold">Tutup</button>' +
-      '</div>';
-    wrap.addEventListener('click', function (e) { if (e.target === wrap) wrap.remove(); });
-    document.body.appendChild(wrap);
-  }
-
-  function mountHeaderVipBtn() {
-    var oldCard = document.getElementById('homeTgVipWrap');
-    if (oldCard) oldCard.style.display = 'none';
-    if (document.getElementById('hdrVipSignalBtn')) return;
-    var trBtn = document.getElementById('hdrTraderRoomBtn');
-    if (!trBtn || !trBtn.parentNode) return;
-    var btn = document.createElement('button');
-    btn.id = 'hdrVipSignalBtn';
-    btn.type = 'button';
-    btn.title = 'Connect Telegram VIP';
-    btn.className = 'text-[9px] font-mono font-bold px-2 py-0.5 rounded bg-sky-500/15 text-sky-300 border border-sky-500/35 hover:bg-sky-500/25 flex items-center gap-1 transition whitespace-nowrap cursor-pointer';
-    btn.innerHTML = '<i class="fa-brands fa-telegram"></i><span>Connect Telegram VIP</span>';
-    btn.addEventListener('click', function (e) {
-      e.preventDefault();
-      e.stopPropagation();
-      if (typeof window.__aluJoinTelegramVip === 'function') window.__aluJoinTelegramVip();
-    });
-    trBtn.parentNode.insertBefore(btn, trBtn.nextSibling);
-  }
-
-  window.__aluJoinTelegramVip = async function () {
-    var btn = document.getElementById('hdrVipSignalBtn');
-    var cred = '';
-    try {
-      var kEmail = (typeof K !== 'undefined' && K.email) ? K.email : 'alu_user_email';
-      var kAdmin = (typeof K !== 'undefined' && K.admin) ? K.admin : 'alu_admin_code';
-      var kType = (typeof K !== 'undefined' && K.type) ? K.type : 'alu_user_type';
-      var tp = localStorage.getItem(kType);
-      cred = (tp === 'admin_reg' ? localStorage.getItem(kAdmin) : localStorage.getItem(kEmail))
-        || localStorage.getItem(kEmail)
-        || localStorage.getItem(kAdmin)
-        || '';
-    } catch (e) {}
-    if (!cred) {
-      showTgModal('Connect Telegram VIP', 'Silakan login terlebih dahulu untuk mengambil link grup VIP.', '');
-      return;
-    }
-    if (btn) {
-      btn.disabled = true;
-      btn.innerHTML = '<i class="fa-brands fa-telegram"></i><span>Memuat...</span>';
-    }
-    try {
-      var r = await fetch('/api/telegram/invite', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ value: cred })
-      });
-      var j = await r.json().catch(function () { return {}; });
-      if (j && j.ok && j.inviteUrl) {
-        showTgModal(
-          'Link VIP Telegram Siap',
-          'Link berlaku 1 jam. Klik tombol di bawah untuk bergabung ke grup <b>A-SIGNAL Z VIP</b>.',
-          j.inviteUrl
-        );
-        try { window.open(j.inviteUrl, '_blank', 'noopener,noreferrer'); } catch (_) {}
-      } else {
-        showTgModal(
-          'Connect Telegram VIP',
-          (j && (j.msg || j.error)) ? String(j.msg || j.error) : 'Gagal membuat link VIP Telegram.',
-          ''
-        );
-      }
-    } catch (e) {
-      showTgModal('Connect Telegram VIP', 'Koneksi ke server gagal, silakan coba lagi.', '');
-    } finally {
-      if (btn) {
-        btn.disabled = false;
-        btn.innerHTML = '<i class="fa-brands fa-telegram"></i><span>Connect Telegram VIP</span>';
-      }
-    }
+  const PIP_SIZE = {
+    XAUUSD: 0.1,
+    XAGUSD: 0.01,
+    BTCUSD: 1.0,
+    ETHUSD: 0.1,
+    USDJPY: 0.01,
+    GBPJPY: 0.01,
+    GBPUSD: 0.0001,
+    EURUSD: 0.0001,
+    USTEC: 1.0,
+    US30: 1.0,
+    US500: 0.1,
+    DE30: 1.0,
+    UK100: 1.0,
+    JP225: 1.0
   };
 
-  if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', mountHeaderVipBtn);
-  } else {
-    mountHeaderVipBtn();
+  const DECIMALS = {
+    XAUUSD: 2,
+    XAGUSD: 3,
+    BTCUSD: 2,
+    ETHUSD: 2,
+    USDJPY: 3,
+    GBPJPY: 3,
+    GBPUSD: 5,
+    EURUSD: 5,
+    USTEC: 2,
+    US30: 2,
+    US500: 2,
+    DE30: 2,
+    UK100: 2,
+    JP225: 0
+  };
+
+  const state = {
+    activeBaseIdx: 0,
+    quotes: {},
+    lastQuoteTs: {},
+    liveSeen: {},
+    liveInflight: null,
+    liveInflightStartedAt: 0,
+    lastLiveFetchAt: 0,
+    directCooldownUntil: 0,
+    wsStatus: 'CONNECTING',
+    pollBusy: false,
+    pollStartedAt: 0,
+    candleCache: {},
+    recentMtfSnapshot: {}
+  };
+
+  function normSym(s) {
+    const clean = String(s || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+    return BIQUOTE_SYM_MAP[clean] || clean;
   }
-  window.addEventListener('load', mountHeaderVipBtn);
-})();
 
-/* ── User Activity Pro: SL Trail, Buffer Spread, Live PnL (pip), & Win/Lose/Winrate (Global + Per User) ── */
-(function () {
-  if (window.__aluUaProInit) return;
-  window.__aluUaProInit = true;
-
-  var UA_CACHE_KEY = 'alu_ua_pro_state_v1';
-  var uaItems = [];
-  var uaFilter = 'all';
-  var rendering = false;
-  var localState = {};
-  try { localState = JSON.parse(localStorage.getItem(UA_CACHE_KEY) || '{}') || {}; } catch (_) { localState = {}; }
-
-  function saveLocalState() {
-    try {
-      var keys = Object.keys(localState);
-      if (keys.length > 80) {
-        keys.slice(0, keys.length - 80).forEach(function (k) { delete localState[k]; });
-      }
-      localStorage.setItem(UA_CACHE_KEY, JSON.stringify(localState));
-    } catch (_) {}
+  function normTf(tf) {
+    const k = String(tf || 'M5').trim();
+    return TF_MAP_BIQUOTE[k] || TF_MAP_BIQUOTE[k.toUpperCase()] || '5m';
   }
 
   function pipOf(sym) {
-    var s = String(sym || '').toUpperCase();
-    if (s === 'XAUUSD' || s === 'ETHUSD') return 0.1;
-    if (s === 'BTCUSD' || s === 'USTEC' || s === 'USTEC_X100' || s === 'US30' || s === 'US500' || s === 'DE30' || s === 'UK100' || s === 'JP225') return 1;
-    if (s === 'XAGUSD') return 0.01;
-    if (s.indexOf('JPY') !== -1) return 0.01;
-    return 0.0001;
+    return PIP_SIZE[normSym(sym)] || 0.0001;
   }
 
-  function decOf(it) {
-    if (Number.isInteger(it && it.dec)) return it.dec;
-    var s = String((it && it.symbol) || '').toUpperCase();
-    if (s === 'XAUUSD' || s === 'BTCUSD' || s === 'ETHUSD' || s === 'USTEC' || s === 'US30' || s === 'US500' || s === 'DE30' || s === 'UK100' || s === 'JP225') return 2;
-    if (s.indexOf('JPY') !== -1 || s === 'XAGUSD') return 3;
-    return 5;
+  function decOf(sym) {
+    const d = DECIMALS[normSym(sym)];
+    return typeof d === 'number' ? d : 2;
   }
 
-  function spreadBufOf(sym) {
-    var s = String(sym || '').toUpperCase();
-    if (s === 'XAUUSD') return 0.30;
-    if (s === 'BTCUSD') return 15;
-    if (s === 'ETHUSD') return 1.5;
-    if (s === 'USTEC' || s === 'USTEC_X100' || s === 'US30' || s === 'US500' || s === 'DE30' || s === 'UK100' || s === 'JP225') return 2;
-    if (s === 'XAGUSD') return 0.03;
-    if (s.indexOf('JPY') !== -1) return 0.03;
-    return 0.0002;
+  function roundPrice(sym, val) {
+    const n = Number(val);
+    if (!Number.isFinite(n)) return 0;
+    const d = decOf(sym);
+    return Number(n.toFixed(d));
   }
 
-  function fmtPx(v, dec) {
-    var n = Number(v);
-    if (!Number.isFinite(n) || n <= 0) return '--';
-    return n.toFixed(Number.isInteger(dec) ? dec : 2);
-  }
-
-  function fmtPips(p) {
-    var n = Number(p);
-    if (!Number.isFinite(n)) return '0.0 pip';
-    return (n > 0 ? '+' : n < 0 ? '-' : '') + Math.abs(n).toFixed(1) + ' pip';
-  }
-
-  function relTime(ts) {
-    var d = Math.max(0, Math.floor((Date.now() - Number(ts || Date.now())) / 1000));
-    if (d < 60) return d + 'd lalu';
-    if (d < 3600) return Math.floor(d / 60) + 'm lalu';
-    if (d < 86400) return Math.floor(d / 3600) + 'j lalu';
-    return Math.floor(d / 86400) + 'h lalu';
-  }
-
-  function esc(s) {
-    return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
-      return ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c];
+  function updateWsBadge(mode, stale) {
+    state.wsStatus = stale ? 'API STALE' : mode;
+    const label = 'WS: ' + state.wsStatus;
+    const badges = document.querySelectorAll('#wsStatusBadge, [data-ws-badge], .ws-status-pill');
+    badges.forEach(function (el) {
+      if (el.textContent !== label) el.textContent = label;
+      el.style.color = stale ? '#fbbf24' : '#34d399';
+      el.style.borderColor = stale ? 'rgba(251,191,36,0.45)' : 'rgba(52,211,153,0.45)';
     });
+    const allEls = document.querySelectorAll('span, div, button');
+    for (let i = 0; i < allEls.length; i++) {
+      const el = allEls[i];
+      if (el.childElementCount === 0 && /^WS:\s*/i.test((el.textContent || '').trim())) {
+        if (el.textContent.trim() !== label) el.textContent = label;
+        el.style.color = stale ? '#fbbf24' : '#34d399';
+      }
+    }
   }
 
-  function livePriceOf(sym) {
+  async function fetchJsonTimeout(url, opts, timeoutMs) {
+    const ctrl = new AbortController();
+    const timer = setTimeout(function () {
+      try { ctrl.abort(); } catch (_) {}
+    }, timeoutMs || 5000);
     try {
-      if (typeof prices !== 'undefined' && prices && prices[sym] && Number.isFinite(Number(prices[sym].price))) {
-        return Number(prices[sym].price);
-      }
-    } catch (_) {}
-    return null;
+      const res = await fetch(url, Object.assign({ cache: 'no-store' }, opts || {}, { signal: ctrl.signal }));
+      const text = await res.text();
+      let data = null;
+      try { data = JSON.parse(text); } catch (_) { data = { raw: text }; }
+      return { ok: res.ok, status: res.status, data: data };
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
-  function evaluateItem(it) {
-    if (!it || !it.id) return it;
-    var st = localState[it.id] || {};
-    var dir = String(it.signal || '').toUpperCase() === 'BUY' ? 1 : -1;
-    var entry = Number(it.entry);
-    var sl = Number(it.sl);
-    var tp1 = Number(it.tp1 || 0);
-    var tp2 = Number(it.tp2 || 0);
-    var tp3 = Number(it.tp3 || 0);
-    var pip = pipOf(it.symbol);
-    var dec = decOf(it);
-    var buf = spreadBufOf(it.symbol);
-    var h = Object.assign({ tp1: false, tp2: false, tp3: false, sl: false }, it.hits || {}, st.hits || {});
-    var px = livePriceOf(it.symbol);
-    var changed = false;
+  function isPrimaryOnlyEndpoint(path) {
+    return /\/api\/(user-info|generate|admin|auth|trial|quota)/i.test(String(path || ''));
+  }
 
-    if (px && Number.isFinite(entry) && entry > 0 && !h.tp3 && !h.sl && !st.trailHit) {
-      if (!h.tp1 && tp1 > 0 && (dir === 1 ? px >= tp1 - buf : px <= tp1 + buf)) { h.tp1 = true; changed = true; }
-      if (!h.tp2 && tp2 > 0 && (dir === 1 ? px >= tp2 - buf : px <= tp2 + buf)) { h.tp2 = true; changed = true; }
-      if (!h.tp3 && tp3 > 0 && (dir === 1 ? px >= tp3 - buf : px <= tp3 + buf)) { h.tp3 = true; changed = true; }
+  async function fetchWithFailover(path, opts, timeoutMs) {
+    const order = isPrimaryOnlyEndpoint(path)
+      ? [0, 1]
+      : [state.activeBaseIdx, state.activeBaseIdx === 0 ? 1 : 0];
 
-      var trailSL = st.trailSL != null ? Number(st.trailSL) : null;
-      if (h.tp2 && tp1 > 0) {
-        var cand2 = Number(tp1.toFixed(dec));
-        if (trailSL == null || (dir === 1 ? cand2 > trailSL : cand2 < trailSL)) trailSL = cand2;
-      } else if (h.tp1) {
-        var bep1 = Number((entry + dir * pip * 2).toFixed(dec));
-        if (trailSL == null || (dir === 1 ? bep1 > trailSL : bep1 < trailSL)) trailSL = bep1;
-      } else if (tp1 > 0) {
-        var fav = (px - entry) * dir;
-        var tp1Dist = Math.abs(tp1 - entry);
-        if (tp1Dist > 0 && fav >= tp1Dist * 0.75) {
-          var bep0 = Number((entry + dir * pip).toFixed(dec));
-          if (trailSL == null || (dir === 1 ? bep0 > trailSL : bep0 < trailSL)) trailSL = bep0;
+    let lastErr = null;
+    for (let i = 0; i < order.length; i++) {
+      const idx = order[i];
+      const url = API_BASES[idx] + path;
+      try {
+        const res = await fetchJsonTimeout(url, opts, timeoutMs || 6500);
+        if (res.ok && res.data && !res.data.error) {
+          if (!isPrimaryOnlyEndpoint(path)) state.activeBaseIdx = idx;
+          return res.data;
         }
-      }
-
-      if (trailSL != null) {
-        st.trailSL = trailSL;
-        if (dir === 1 ? px <= trailSL : px >= trailSL) {
-          st.trailHit = true;
-          st.exitPrice = trailSL;
-        }
-      } else if (!h.tp1 && Number.isFinite(sl) && sl > 0 && (dir === 1 ? px <= sl : px >= sl)) {
-        h.sl = true;
-        st.exitPrice = sl;
-        changed = true;
+        lastErr = new Error((res.data && res.data.error) || ('HTTP ' + res.status));
+      } catch (err) {
+        lastErr = err;
       }
     }
+    throw lastErr || new Error('Worker unreachable');
+  }
 
-    if (st.trailSL == null) {
-      if (h.tp2 && tp1 > 0) st.trailSL = Number(tp1.toFixed(dec));
-      else if (h.tp1 && entry > 0) st.trailSL = Number((entry + dir * pip * 2).toFixed(dec));
+  function ingestQuote(sym, raw, source) {
+    const s = normSym(sym);
+    if (!s) return null;
+    const price = Number(raw.price ?? raw.close ?? raw.last ?? raw.bid ?? raw.ask);
+    if (!Number.isFinite(price) || price <= 0) return null;
+
+    const now = Date.now();
+    const ts = Number(raw.ts || raw.timestamp || now);
+    const prevTs = state.lastQuoteTs[s] || 0;
+    if (ts + 1500 < prevTs && state.quotes[s]) {
+      return state.quotes[s];
     }
 
-    localState[it.id] = Object.assign({}, st, { hits: h });
+    const bid = Number.isFinite(Number(raw.bid)) && Number(raw.bid) > 0 ? Number(raw.bid) : price;
+    const ask = Number.isFinite(Number(raw.ask)) && Number(raw.ask) > 0 ? Number(raw.ask) : price;
+    const prevClose = Number(raw.prevClose ?? raw.open ?? (state.quotes[s] && state.quotes[s].prevClose) ?? price);
+    const changePct = Number.isFinite(Number(raw.changePct ?? raw.change_percent))
+      ? Number(raw.changePct ?? raw.change_percent)
+      : (prevClose > 0 ? ((price - prevClose) / prevClose) * 100 : 0);
 
-    var refPx = px;
-    if (h.tp3 && tp3 > 0) refPx = tp3;
-    else if (st.trailHit && st.exitPrice != null) refPx = Number(st.exitPrice);
-    else if (h.sl && sl > 0) refPx = sl;
-    else if (!refPx || !(refPx > 0)) {
-      refPx = h.tp2 && tp2 > 0 ? tp2 : (h.tp1 && tp1 > 0 ? tp1 : entry);
+    const q = {
+      symbol: s,
+      price: roundPrice(s, price),
+      bid: roundPrice(s, bid),
+      ask: roundPrice(s, ask),
+      prevClose: roundPrice(s, prevClose),
+      changePct: Number(changePct.toFixed(2)),
+      ts: now,
+      source: source || 'biquote',
+      stale: Boolean(raw.stale)
+    };
+
+    state.quotes[s] = q;
+    state.lastQuoteTs[s] = now;
+    return q;
+  }
+
+  async function fetchDirectBiquoteLive(symbols) {
+    if (Date.now() < state.directCooldownUntil) return null;
+    try {
+      const res = await fetchJsonTimeout(BIQUOTE_BASE + '/latest?_t=' + Date.now(), { method: 'GET' }, 5000);
+      if (!res.ok || !res.data) throw new Error('Biquote latest HTTP ' + res.status);
+
+      const list = Array.isArray(res.data)
+        ? res.data
+        : Array.isArray(res.data.data)
+          ? res.data.data
+          : (typeof res.data === 'object' ? Object.entries(res.data).map(function (kv) {
+              return Object.assign({ symbol: kv[0] }, typeof kv[1] === 'object' ? kv[1] : { price: kv[1] });
+            }) : []);
+
+      let matched = 0;
+      for (let i = 0; i < list.length; i++) {
+        const item = list[i];
+        const sym = normSym(item.symbol || item.pair || item.ticker || item.name);
+        if (!sym) continue;
+        if (ingestQuote(sym, item, 'biquote')) matched++;
+      }
+
+      if (matched === 0) throw new Error('No symbols matched from Biquote');
+
+      const out = {};
+      const reqList = (symbols && symbols.length ? symbols : SIG_PAIRS).map(normSym);
+      for (let i = 0; i < reqList.length; i++) {
+        const s = reqList[i];
+        if (state.quotes[s]) out[s] = state.quotes[s];
+      }
+      return out;
+    } catch (_) {
+      state.directCooldownUntil = Date.now() + 1500;
+      return null;
     }
-    var pnlPip = (Number.isFinite(entry) && entry > 0 && Number.isFinite(refPx)) ? ((refPx - entry) * dir / pip) : 0;
+  }
+
+  async function fetchDirectBiquoteCandles(symbol, tf, limit) {
+    const s = normSym(symbol);
+    const interval = normTf(tf);
+    const count = Math.min(Math.max(Number(limit) || 200, 10), 500);
+    const url = BIQUOTE_BASE + '/' + encodeURIComponent(s) + '/ohlc?interval=' + encodeURIComponent(interval) + '&limit=' + count + '&_t=' + Date.now();
+    const res = await fetchJsonTimeout(url, { method: 'GET' }, 5500);
+    if (!res.ok || !res.data) throw new Error('Biquote OHLC failed');
+
+    const rows = Array.isArray(res.data)
+      ? res.data
+      : Array.isArray(res.data.candles)
+        ? res.data.candles
+        : Array.isArray(res.data.data)
+          ? res.data.data
+          : [];
+
+    const candles = [];
+    for (let i = 0; i < rows.length; i++) {
+      const r = rows[i];
+      const tRaw = Number(r.time ?? r.t ?? r.ts ?? r.timestamp ?? Date.parse(r.date || r.datetime || ''));
+      const time = tRaw > 1e12 ? Math.floor(tRaw / 1000) : Math.floor(tRaw);
+      const open = Number(r.open ?? r.o);
+      const high = Number(r.high ?? r.h);
+      const low = Number(r.low ?? r.l);
+      const close = Number(r.close ?? r.c);
+      if (!Number.isFinite(time) || !Number.isFinite(open) || !Number.isFinite(close)) continue;
+      candles.push({
+        time: time,
+        open: roundPrice(s, open),
+        high: roundPrice(s, Math.max(high, open, close)),
+        low: roundPrice(s, Math.min(low, open, close)),
+        close: roundPrice(s, close),
+        volume: Number(r.volume ?? r.v ?? 0)
+      });
+    }
+
+    candles.sort(function (a, b) { return a.time - b.time; });
+    if (candles.length > 0) {
+      const last = candles[candles.length - 1];
+      ingestQuote(s, { price: last.close, open: candles[0].open, ts: Date.now() }, 'biquote');
+    }
+    return candles;
+  }
+
+  function liveResponse(symbols, sourceMode, forceStale) {
+    const req = (symbols && symbols.length ? symbols : SIG_PAIRS).map(normSym);
+    const quotes = {};
+    const now = Date.now();
+    let freshCount = 0;
+    let totalCount = 0;
+
+    for (let i = 0; i < req.length; i++) {
+      const s = req[i];
+      const q = state.quotes[s];
+      if (!q) continue;
+      totalCount++;
+      const isFresh = !q.stale && (now - q.ts) < 15000;
+      if (isFresh) freshCount++;
+      quotes[s] = Object.assign({}, q, { stale: !isFresh });
+    }
+
+    const allStale = Boolean(forceStale) || (totalCount > 0 && freshCount === 0);
+    updateWsBadge(sourceMode, allStale);
 
     return {
-      raw: it,
-      hits: h,
-      trailSL: st.trailSL != null ? Number(st.trailSL) : null,
-      trailHit: !!st.trailHit,
-      pnlPip: pnlPip,
-      hasLivePx: !!(px && px > 0),
-      changed: changed
+      ok: true,
+      source: sourceMode,
+      provider: 'biquote',
+      stale: allStale,
+      quotes: quotes,
+      ts: now
     };
   }
 
-  function ensureSummaryBar() {
-    var wrap = document.getElementById('userActivityWrap');
-    var strip = document.getElementById('userActivityStrip');
-    if (!wrap || !strip) return null;
-    var bar = document.getElementById('uaWinrateBar');
-    if (!bar) {
-      bar = document.createElement('div');
-      bar.id = 'uaWinrateBar';
-      bar.className = 'flex flex-wrap items-center justify-between gap-1.5 bg-[#0a0f1c]/90 border border-gray-800/90 rounded-xl px-2.5 py-1.5 text-[9px] font-mono';
-      strip.parentNode.insertBefore(bar, strip);
+  async function realLive(symbols) {
+    const now = Date.now();
+    const list = Array.from(new Set((symbols || []).concat(SIG_PAIRS).map(normSym)));
+    list.forEach(function (s) { state.liveSeen[s] = now; });
+
+    const prioritized = list
+      .sort(function (a, b) { return (state.liveSeen[b] || 0) - (state.liveSeen[a] || 0); })
+      .slice(0, 24);
+
+    if (state.liveInflight && (now - state.liveInflightStartedAt) > 6500) {
+      state.liveInflight = null;
     }
-    return bar;
+
+    if (!state.liveInflight && (now - state.lastLiveFetchAt) >= 550) {
+      state.liveInflightStartedAt = now;
+      state.liveInflight = (async function () {
+        try {
+          const direct = await fetchDirectBiquoteLive(prioritized);
+          if (direct && Object.keys(direct).length > 0) {
+            state.lastLiveFetchAt = Date.now();
+            return liveResponse(prioritized, 'BIQUOTE LIVE', false);
+          }
+
+          const fb = await fetchWithFailover('/api/candles', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              mode: 'live',
+              symbols: prioritized,
+              provider: 'biquote',
+              source: 'biquote',
+              preferBiquote: true,
+              disableFxOpen: true,
+              nocache: true,
+              _t: Date.now()
+            })
+          }, 5000);
+
+          const fbQuotes = (fb && (fb.quotes || fb.data)) || {};
+          Object.keys(fbQuotes).forEach(function (k) {
+            ingestQuote(k, fbQuotes[k], state.activeBaseIdx === 0 ? 'api-primary' : 'api-backup');
+          });
+          state.lastLiveFetchAt = Date.now();
+          const modeLabel = state.activeBaseIdx === 0 ? 'API LIVE' : 'API CADANGAN';
+          return liveResponse(prioritized, modeLabel, Boolean(fb && fb.stale));
+        } catch (_) {
+          return liveResponse(prioritized, state.wsStatus || 'API STALE', true);
+        } finally {
+          state.liveInflight = null;
+        }
+      })();
+    }
+
+    if (state.liveInflight) return state.liveInflight;
+    return liveResponse(prioritized, state.wsStatus || 'BIQUOTE LIVE', false);
   }
 
-  function renderProUa() {
-    var strip = document.getElementById('userActivityStrip');
-    var cnt = document.getElementById('uaCountBadge');
-    if (!strip || !uaItems.length) return;
+  async function getCandles(symbol, tf, limit) {
+    const s = normSym(symbol);
+    const t = String(tf || 'M5').toUpperCase();
+    const lim = Number(limit) || 200;
+    const cacheKey = s + '_' + t;
 
-    var evaluated = uaItems.map(evaluateItem);
-    var syncUpdates = [];
-    var winCnt = 0, loseCnt = 0, runCnt = 0, netPip = 0;
-    var userStats = {};
-
-    evaluated.forEach(function (ev) {
-      var h = ev.hits;
-      var isWin = !!(h.tp1 || h.tp2 || h.tp3 || ev.trailHit);
-      var isLose = !isWin && !!(h.sl || ev.raw.status === 'SL HIT');
-      var uKey = String(ev.raw.email || 'user').trim().toLowerCase();
-      if (!userStats[uKey]) userStats[uKey] = { w: 0, l: 0, r: 0 };
-      if (isWin) { winCnt++; userStats[uKey].w++; }
-      else if (isLose) { loseCnt++; userStats[uKey].l++; }
-      else { runCnt++; userStats[uKey].r++; }
-      netPip += Number(ev.pnlPip || 0);
-      if (ev.changed) {
-        var stLbl = h.tp3 ? 'TP3 HIT' : h.tp2 ? 'TP2 HIT' : h.tp1 ? 'TP1 HIT' : (h.sl ? 'SL HIT' : 'RUNNING');
-        syncUpdates.push({ id: ev.raw.id, hits: h, status: stLbl });
+    try {
+      const directCandles = await fetchDirectBiquoteCandles(s, t, lim);
+      if (directCandles && directCandles.length >= 5) {
+        state.candleCache[cacheKey] = { ts: Date.now(), candles: directCandles };
+        state.recentMtfSnapshot[cacheKey] = { ts: Date.now(), candles: directCandles };
+        return { ok: true, symbol: s, tf: t, provider: 'biquote', candles: directCandles };
       }
-    });
-    saveLocalState();
+    } catch (_) {}
 
-    if (syncUpdates.length) {
+    const fb = await fetchWithFailover('/api/candles', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        mode: 'candles',
+        symbol: s,
+        tf: t,
+        limit: lim,
+        provider: 'biquote',
+        source: 'biquote',
+        preferBiquote: true,
+        disableFxOpen: true,
+        nocache: true,
+        _t: Date.now()
+      })
+    }, 6500);
+
+    const candles = (fb && fb.candles) || [];
+    if (candles.length > 0) {
+      state.candleCache[cacheKey] = { ts: Date.now(), candles: candles };
+      state.recentMtfSnapshot[cacheKey] = { ts: Date.now(), candles: candles };
+    }
+    return { ok: true, symbol: s, tf: t, provider: 'biquote', candles: candles };
+  }
+
+  function analyzeTfStructure(sym, tf, candles) {
+    if (!Array.isArray(candles) || candles.length < 10) {
+      return { tf: tf, bias: 'NEUTRAL', avgRange14: 0, lastClose: 0, choch: false, bos: false, ob: null, fvg: null };
+    }
+    const recent = candles.slice(-60);
+    const last14 = candles.slice(-14);
+    let sumRange = 0;
+    for (let i = 0; i < last14.length; i++) {
+      sumRange += Math.max(0, last14[i].high - last14[i].low);
+    }
+    const avgRange14 = sumRange / Math.max(1, last14.length);
+
+    const first = recent[0];
+    const mid = recent[Math.floor(recent.length / 2)];
+    const last = recent[recent.length - 1];
+    const prev = recent[recent.length - 2];
+    const prev2 = recent[recent.length - 3];
+
+    let bias = 'NEUTRAL';
+    if (last.close > mid.close && mid.close >= first.close) bias = 'BULLISH';
+    else if (last.close < mid.close && mid.close <= first.close) bias = 'BEARISH';
+    else if (last.close > prev2.close && last.close > prev.high) bias = 'BULLISH';
+    else if (last.close < prev2.close && last.close < prev.low) bias = 'BEARISH';
+
+    const swingHigh = Math.max.apply(null, recent.slice(-20, -2).map(function (c) { return c.high; }));
+    const swingLow = Math.min.apply(null, recent.slice(-20, -2).map(function (c) { return c.low; }));
+    const bos = (bias === 'BULLISH' && last.close > swingHigh) || (bias === 'BEARISH' && last.close < swingLow);
+    const choch = (bias === 'BEARISH' && last.close > swingHigh) || (bias === 'BULLISH' && last.close < swingLow);
+
+    let ob = null;
+    let fvg = null;
+    for (let i = recent.length - 3; i >= 3; i--) {
+      const c0 = recent[i - 2];
+      const c1 = recent[i - 1];
+      const c2 = recent[i];
+      if (!fvg && c2.low > c0.high) {
+        fvg = { dir: 'BUY', top: roundPrice(sym, c2.low), bottom: roundPrice(sym, c0.high) };
+      } else if (!fvg && c2.high < c0.low) {
+        fvg = { dir: 'SELL', top: roundPrice(sym, c0.low), bottom: roundPrice(sym, c2.high) };
+      }
+      if (!ob && c1.close < c1.open && c2.close > c1.high) {
+        ob = { dir: 'BUY', high: roundPrice(sym, c1.high), low: roundPrice(sym, c1.low) };
+      } else if (!ob && c1.close > c1.open && c2.close < c1.low) {
+        ob = { dir: 'SELL', high: roundPrice(sym, c1.high), low: roundPrice(sym, c1.low) };
+      }
+      if (ob && fvg) break;
+    }
+
+    return {
+      tf: tf,
+      bias: bias,
+      avgRange14: avgRange14,
+      lastClose: last.close,
+      swingHigh: roundPrice(sym, swingHigh),
+      swingLow: roundPrice(sym, swingLow),
+      bos: bos,
+      choch: choch,
+      ob: ob,
+      fvg: fvg
+    };
+  }
+
+  function computePivots(sym, d1Candles) {
+    if (!Array.isArray(d1Candles) || d1Candles.length < 2) return null;
+    const prev = d1Candles[d1Candles.length - 2];
+    const pp = (prev.high + prev.low + prev.close) / 3;
+    const r1 = 2 * pp - prev.low;
+    const s1 = 2 * pp - prev.high;
+    const r2 = pp + (prev.high - prev.low);
+    const s2 = pp - (prev.high - prev.low);
+    const r3 = prev.high + 2 * (pp - prev.low);
+    const s3 = prev.low - 2 * (prev.high - pp);
+    return {
+      PP: roundPrice(sym, pp),
+      R1: roundPrice(sym, r1),
+      R2: roundPrice(sym, r2),
+      R3: roundPrice(sym, r3),
+      S1: roundPrice(sym, s1),
+      S2: roundPrice(sym, s2),
+      S3: roundPrice(sym, s3)
+    };
+  }
+
+  function getTfsForStyle(style) {
+    const st = String(style || 'SCALPING').toUpperCase();
+    if (st.includes('SWING')) return ['D1', 'H4', 'H1'];
+    if (st.includes('INTRA')) return ['H4', 'H1', 'M15', 'M5'];
+    return ['H1', 'M15', 'M5', 'M1'];
+  }
+
+  function computeProTrendConsensus(style, structMap) {
+    const st = String(style || 'SCALPING').toUpperCase();
+    const weights = st.includes('SWING')
+      ? { D1: 3, H4: 2, H1: 1 }
+      : st.includes('INTRA')
+        ? { H4: 3, H1: 2, M15: 1.5, M5: 1 }
+        : { H1: 3, M15: 2, M5: 1.5 }; // M1 is trigger only, not HTF bias
+
+    let score = 0;
+    Object.keys(weights).forEach(function (tf) {
+      const info = structMap[tf];
+      if (!info) return;
+      if (info.bias === 'BULLISH') score += weights[tf];
+      else if (info.bias === 'BEARISH') score -= weights[tf];
+    });
+
+    const dir = score >= 1.5 ? 'BUY' : score <= -1.5 ? 'SELL' : 'NEUTRAL';
+    return { dir: dir, score: score, style: st };
+  }
+
+  function minSlPipsFor(sym, style, avgRange14) {
+    const s = normSym(sym);
+    const st = String(style || 'SCALPING').toUpperCase();
+    const pip = pipOf(s);
+    const atrPips = avgRange14 > 0 ? Math.round((avgRange14 * 0.65) / pip) : 0;
+
+    let floor = 12;
+    if (s === 'BTCUSD') {
+      floor = st.includes('SWING') ? 500 : st.includes('INTRA') ? 280 : 150;
+    } else if (s === 'ETHUSD') {
+      floor = st.includes('SWING') ? 300 : st.includes('INTRA') ? 150 : 80;
+    } else if (s === 'XAUUSD') {
+      floor = st.includes('SWING') ? 120 : st.includes('INTRA') ? 60 : 30;
+    } else if (s === 'XAGUSD') {
+      floor = st.includes('SWING') ? 80 : st.includes('INTRA') ? 45 : 25;
+    } else if (/^(USTEC|US30|US500|DE30|UK100|JP225)$/.test(s)) {
+      floor = st.includes('SWING') ? 150 : st.includes('INTRA') ? 80 : 40;
+    } else {
+      floor = st.includes('SWING') ? 45 : st.includes('INTRA') ? 22 : 12;
+    }
+    return Math.max(floor, atrPips);
+  }
+
+  async function enrichGenerateRequest(body) {
+    const sym = normSym(body.symbol || body.pair || 'XAUUSD');
+    const style = String(body.style || body.timeframe_style || 'SCALPING').toUpperCase();
+    const tfs = getTfsForStyle(style);
+    const needD1Pivot = !tfs.includes('D1');
+
+    const tasks = tfs.map(function (tf) {
+      const lim = tf === 'M1' ? 120 : 200;
+      return getCandles(sym, tf, lim).catch(function () { return { candles: [] }; });
+    });
+    if (needD1Pivot) {
+      tasks.push(getCandles(sym, 'D1', 5).catch(function () { return { candles: [] }; }));
+    }
+
+    const [liveRes, ...candleResults] = await Promise.all([
+      realLive([sym]),
+      ...tasks
+    ]);
+
+    const structMap = {};
+    tfs.forEach(function (tf, idx) {
+      const c = (candleResults[idx] && candleResults[idx].candles) || [];
+      structMap[tf] = analyzeTfStructure(sym, tf, c);
+    });
+
+    const d1Candles = needD1Pivot
+      ? ((candleResults[candleResults.length - 1] && candleResults[candleResults.length - 1].candles) || [])
+      : ((candleResults[tfs.indexOf('D1')] && candleResults[tfs.indexOf('D1')].candles) || []);
+    const pivots = computePivots(sym, d1Candles);
+    const consensus = computeProTrendConsensus(style, structMap);
+    const liveQuote = (liveRes && liveRes.quotes && liveRes.quotes[sym]) || state.quotes[sym] || null;
+
+    const lines = [
+      'PAIR: ' + sym + ' | STYLE: ' + style + ' | LIVE: ' + (liveQuote ? liveQuote.price : 'N/A'),
+      'ARAH ARUS UTAMA (PRO-TREND): ' + consensus.dir + ' (score=' + consensus.score + ')',
+      'ATURAN WAJIB: M1 HANYA PEMICU ENTRY (ENTRY_TRIGGER_ONLY). SL RANGE ZONE SCALPING TETAP PAKAI M5.'
+    ];
+    if (pivots) {
+      lines.push('PIVOT D1: PP=' + pivots.PP + ' | R1=' + pivots.R1 + ' R2=' + pivots.R2 + ' R3=' + pivots.R3 + ' | S1=' + pivots.S1 + ' S2=' + pivots.S2 + ' S3=' + pivots.S3);
+    }
+    tfs.forEach(function (tf) {
+      const st = structMap[tf];
+      if (!st) return;
+      const tag = tf === 'M1' ? ' [PEMICU ENTRY ONLY]' : (tf === 'M5' && style.includes('SCALP') ? ' [SL RANGE ZONE]' : '');
+      lines.push(tf + tag + ': bias=' + st.bias + ' close=' + st.lastClose + ' swingH=' + st.swingHigh + ' swingL=' + st.swingLow + (st.bos ? ' BOS' : '') + (st.choch ? ' CHoCH' : ''));
+    });
+
+    return Object.assign({}, body, {
+      symbol: sym,
+      style: style,
+      provider: 'biquote',
+      preferBiquote: true,
+      disableFxOpen: true,
+      nocache: true,
+      bypassCache: true,
+      m1TriggerOnly: true,
+      scalpingSlTf: 'M5',
+      livePrice: liveQuote ? liveQuote.price : body.livePrice,
+      proTrendConsensus: consensus,
+      detailedStructureData: {
+        tfs: tfs,
+        structMap: structMap,
+        pivots: pivots,
+        m1TriggerOnly: true,
+        scalpingSlTf: 'M5'
+      },
+      candleStructureText: lines.join('\n')
+    });
+  }
+
+  async function runSignalDoubleCheck(reqBody, respData) {
+    if (!respData || typeof respData !== 'object') return respData;
+    const sig = respData.signal || respData;
+    if (!sig || (!sig.entry && !sig.entry_price)) return respData;
+
+    const sym = normSym(reqBody.symbol || sig.symbol || 'XAUUSD');
+    const style = String(reqBody.style || sig.style || 'SCALPING').toUpperCase();
+    const slTf = style.includes('SWING') ? 'H1' : style.includes('INTRA') ? 'M15' : 'M5';
+    const pip = pipOf(sym);
+
+    const snapSl = state.recentMtfSnapshot[sym + '_' + slTf];
+    const snapM1 = state.recentMtfSnapshot[sym + '_M1'];
+    const now = Date.now();
+
+    const slCandles = (snapSl && (now - snapSl.ts) < 15000)
+      ? snapSl.candles
+      : ((await getCandles(sym, slTf, 100).catch(function () { return { candles: [] }; })).candles || []);
+
+    const m1Candles = style.includes('SCALP')
+      ? ((snapM1 && (now - snapM1.ts) < 15000)
+          ? snapM1.candles
+          : ((await getCandles(sym, 'M1', 60).catch(function () { return { candles: [] }; })).candles || []))
+      : [];
+
+    const slStruct = analyzeTfStructure(sym, slTf, slCandles);
+    const m1Struct = m1Candles.length ? analyzeTfStructure(sym, 'M1', m1Candles) : null;
+    const consensus = reqBody.proTrendConsensus || { dir: 'NEUTRAL' };
+    const livePrice = Number((state.quotes[sym] && state.quotes[sym].price) || reqBody.livePrice || sig.entry || sig.entry_price);
+
+    let dir = String(sig.direction || sig.action || sig.type || '').toUpperCase().includes('SELL') ? 'SELL' : 'BUY';
+    let entry = Number(sig.entry ?? sig.entry_price);
+    let sl = Number(sig.sl ?? sig.stop_loss);
+    let flippedToProTrend = false;
+
+    const hasValidChoch = Boolean(slStruct.choch || (m1Struct && m1Struct.choch));
+    if (consensus.dir !== 'NEUTRAL' && dir !== consensus.dir && !hasValidChoch) {
+      dir = consensus.dir;
+      flippedToProTrend = true;
+      const zone = (slStruct.ob && slStruct.ob.dir === dir) ? slStruct.ob : ((slStruct.fvg && slStruct.fvg.dir === dir) ? slStruct.fvg : null);
+      if (dir === 'BUY') {
+        entry = zone ? Math.min(livePrice - pip * 3, (zone.high + zone.low) / 2) : (livePrice - Math.max(pip * 8, slStruct.avgRange14 * 0.35));
+      } else {
+        entry = zone ? Math.max(livePrice + pip * 3, (zone.high + zone.low) / 2) : (livePrice + Math.max(pip * 8, slStruct.avgRange14 * 0.35));
+      }
+    }
+
+    if (dir === 'BUY' && entry >= livePrice) {
+      entry = livePrice - Math.max(pip * 5, slStruct.avgRange14 * 0.25);
+    } else if (dir === 'SELL' && entry <= livePrice) {
+      entry = livePrice + Math.max(pip * 5, slStruct.avgRange14 * 0.25);
+    }
+
+    const minPips = minSlPipsFor(sym, style, slStruct.avgRange14);
+    const minDist = minPips * pip;
+    const curDist = Math.abs(entry - sl);
+
+    if (!Number.isFinite(sl) || curDist < minDist || (dir === 'BUY' && sl >= entry) || (dir === 'SELL' && sl <= entry)) {
+      sl = dir === 'BUY' ? (entry - minDist) : (entry + minDist);
+    }
+
+    const finalDist = Math.abs(entry - sl);
+    const tp1 = dir === 'BUY' ? entry + finalDist * 1.0 : entry - finalDist * 1.0;
+    const tp2 = dir === 'BUY' ? entry + finalDist * 1.5 : entry - finalDist * 1.5;
+    const tp3 = dir === 'BUY' ? entry + finalDist * 2.2 : entry - finalDist * 2.2;
+
+    sig.direction = dir;
+    sig.action = dir + ' LIMIT';
+    sig.type = dir + ' LIMIT';
+    sig.entry = roundPrice(sym, entry);
+    sig.entry_price = sig.entry;
+    sig.sl = roundPrice(sym, sl);
+    sig.stop_loss = sig.sl;
+    sig.tp1 = roundPrice(sym, tp1);
+    sig.tp2 = roundPrice(sym, tp2);
+    sig.tp3 = roundPrice(sym, tp3);
+    sig.riskPips = Math.round(finalDist / pip);
+
+    if (flippedToProTrend) {
+      const note = '[Playbook Guard] Setup diselaraskan ke Pro-Trend ' + dir + ' LIMIT mengikuti arus utama (' + slTf + ' SL range, M1 trigger). ';
+      sig.reason = note + String(sig.reason || '');
+      if (Array.isArray(sig.thinking_steps) && sig.thinking_steps.length >= 4) {
+        sig.thinking_steps[sig.thinking_steps.length - 1] = 'Eksekusi ' + dir + ' LIMIT di ' + sig.entry + ' dengan SL ' + sig.sl + ' (' + sig.riskPips + ' pips, basis ' + slTf + ').';
+      }
+    }
+
+    return respData;
+  }
+
+  // Intercept window.fetch for /api/candles and /api/generate
+  const origFetch = window.fetch.bind(window);
+  window.fetch = async function (input, init) {
+    const urlStr = typeof input === 'string' ? input : (input && input.url) || '';
+
+    if (/\/api\/candles(\?|$)/i.test(urlStr)) {
+      let body = {};
       try {
-        fetch('/api/activity/hit', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ updates: syncUpdates })
-        }).catch(function () {});
+        if (init && typeof init.body === 'string') body = JSON.parse(init.body);
+      } catch (_) {}
+
+      if (body.mode === 'ws-auth') {
+        return new Response(JSON.stringify({ ok: false, disabled: true, provider: 'biquote' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' }
+        });
+      }
+
+      if (body.mode === 'live') {
+        const data = await realLive(body.symbols || []);
+        return new Response(JSON.stringify(data), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' }
+        });
+      }
+
+      if (body.mode === 'candles' || body.symbol) {
+        const data = await getCandles(body.symbol || 'XAUUSD', body.tf || 'M5', body.limit || 200);
+        return new Response(JSON.stringify(data), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' }
+        });
+      }
+    }
+
+    if (/\/api\/generate(\?|$)/i.test(urlStr) && init && typeof init.body === 'string') {
+      try {
+        const rawBody = JSON.parse(init.body);
+        const enriched = await enrichGenerateRequest(rawBody);
+        const nextInit = Object.assign({}, init, { body: JSON.stringify(enriched) });
+        const rawResp = await origFetch(input, nextInit);
+        const cloned = rawResp.clone();
+        const json = await cloned.json();
+        const checked = await runSignalDoubleCheck(enriched, json);
+        return new Response(JSON.stringify(checked), {
+          status: rawResp.status,
+          headers: { 'Content-Type': 'application/json' }
+        });
       } catch (_) {}
     }
 
-    var closedTotal = winCnt + loseCnt;
-    var winRate = closedTotal > 0 ? Math.round((winCnt / closedTotal) * 100) : 0;
+    return origFetch(input, init);
+  };
 
-    if (cnt) {
-      cnt.textContent = uaItems.length + ' Log · ' + winCnt + ' TP Hit';
-    }
-
-    var bar = ensureSummaryBar();
-    if (bar) {
-      var netCls = netPip >= 0 ? 'text-emerald-400' : 'text-red-400';
-      var wrCls = winRate >= 60 ? 'text-emerald-300' : (winRate >= 40 ? 'text-amber-300' : 'text-red-300');
-      bar.innerHTML =
-        '<div class="flex flex-wrap items-center gap-2">' +
-          '<span class="text-emerald-400 font-bold">WIN: ' + winCnt + '</span>' +
-          '<span class="text-gray-600">•</span>' +
-          '<span class="text-red-400 font-bold">LOSE: ' + loseCnt + '</span>' +
-          '<span class="text-gray-600">•</span>' +
-          '<span class="text-sky-300 font-bold">RUN: ' + runCnt + '</span>' +
-          '<span class="text-gray-600">•</span>' +
-          '<span class="' + wrCls + ' font-black">WR: ' + winRate + '%</span>' +
-        '</div>' +
-        '<div class="flex items-center gap-2">' +
-          '<span class="text-[8px] text-gray-400">Spread Buf + Trail Aktif</span>' +
-          '<span class="px-1.5 py-0.5 rounded bg-darkbg border border-panelborder font-black ' + netCls + '">PnL: ' + fmtPips(netPip) + '</span>' +
-        '</div>';
-    }
-
-    var filtered = evaluated.filter(function (ev) {
-      var h = ev.hits;
-      var hasTp = !!(h.tp1 || h.tp2 || h.tp3 || ev.trailHit || /TP[123] HIT/.test(String(ev.raw.status || '')));
-      var isSl = !hasTp && !!(h.sl || ev.raw.status === 'SL HIT');
-      if (uaFilter === 'tp') return hasTp;
-      if (uaFilter === 'run') return !hasTp && !isSl;
-      return true;
-    });
-
-    rendering = true;
+  async function poll() {
+    const now = Date.now();
+    if (state.pollBusy && (now - state.pollStartedAt) < 6000) return;
+    state.pollBusy = true;
+    state.pollStartedAt = now;
     try {
-      if (!filtered.length) {
-        strip.innerHTML = '<div class="text-[10px] font-mono text-gray-500 py-3 px-2">Belum ada aktivitas user pada filter ini.</div>';
-        return;
+      const res = await realLive(SIG_PAIRS);
+      if (res && res.quotes && typeof window.onQuote === 'function') {
+        Object.values(res.quotes).forEach(function (q) {
+          try { window.onQuote(q); } catch (_) {}
+        });
       }
-
-      strip.innerHTML = filtered.map(function (ev) {
-        var it = ev.raw;
-        var h = ev.hits;
-        var dec = decOf(it);
-        var isBuy = String(it.signal || '').toUpperCase() === 'BUY';
-        var sigCls = isBuy ? 'bg-sky-500/20 text-sky-300 border-sky-500/40' : 'bg-red-500/20 text-red-300 border-red-500/40';
-        var initial = String(it.email || 'U').trim().charAt(0).toUpperCase() || 'U';
-        var uSt = userStats[String(it.email || 'user').trim().toLowerCase()] || { w: 0, l: 0, r: 0 };
-        var uClosed = uSt.w + uSt.l;
-        var uWrTxt = uClosed > 0 ? (Math.round((uSt.w / uClosed) * 100) + '% WR') : '-- WR';
-
-        var badgeText = 'RUNNING LIVE', badgeCls = 'bg-sky-500/15 text-sky-300 border border-sky-500/35', cardBorder = 'border-panelborder hover:border-sky-500/40';
-        if (h.tp3 || it.status === 'TP3 HIT') {
-          badgeText = 'TP3 HIT · MAX'; badgeCls = 'bg-gradient-to-r from-amber-500 to-emerald-500 text-darkbg shadow-[0_0_12px_rgba(16,185,129,0.55)]'; cardBorder = 'border-emerald-400/60';
-        } else if (ev.trailHit) {
-          badgeText = (h.tp2 ? 'TP2' : 'TP1') + ' · TRAIL LOCKED'; badgeCls = 'bg-emerald-500/25 text-emerald-300 border border-emerald-400/50'; cardBorder = 'border-emerald-500/45';
-        } else if (h.tp2 || it.status === 'TP2 HIT') {
-          badgeText = 'TP2 HIT · TRAIL'; badgeCls = 'bg-emerald-500 text-darkbg'; cardBorder = 'border-emerald-500/50';
-        } else if (h.tp1 || it.status === 'TP1 HIT') {
-          badgeText = 'TP1 HIT · BEP'; badgeCls = 'bg-emerald-500/90 text-darkbg'; cardBorder = 'border-emerald-500/45';
-        } else if (h.sl || it.status === 'SL HIT') {
-          badgeText = 'SL HIT'; badgeCls = 'bg-red-500/20 text-red-400 border border-red-500/40'; cardBorder = 'border-red-500/30 opacity-85';
-        }
-
-        var pnlCls = ev.pnlPip > 0 ? 'text-emerald-400 bg-emerald-500/10 border-emerald-500/30'
-          : (ev.pnlPip < 0 ? 'text-red-400 bg-red-500/10 border-red-500/30' : 'text-gray-300 bg-darkbg border-panelborder');
-        var pnlLabel = (h.tp3 || h.sl || ev.trailHit) ? fmtPips(ev.pnlPip) : ((ev.hasLivePx ? 'Live ' : '') + fmtPips(ev.pnlPip));
-
-        var trailHtml = ev.trailSL != null
-          ? '<span class="text-amber-300 font-bold">TRAIL: ' + esc(fmtPx(ev.trailSL, dec)) + '</span>'
-          : '<span class="text-red-400 font-bold">SL: ' + esc(fmtPx(it.sl, dec)) + '</span>';
-
-        var tpPill = function (lbl, val, hit) {
-          var pCls = hit ? 'bg-emerald-500/25 border-emerald-400 text-emerald-300 shadow-[0_0_8px_rgba(16,185,129,0.3)]' : 'bg-darkbg/80 border-panelborder text-gray-400';
-          return '<div class="rounded-lg border px-1.5 py-1 text-center font-mono ' + pCls + '">' +
-            '<p class="text-[7px] font-bold leading-none">' + (hit ? '✓ ' : '') + lbl + '</p>' +
-            '<p class="text-[9px] font-extrabold mt-0.5">' + esc(fmtPx(val, dec)) + '</p>' +
-            '</div>';
-        };
-
-        return '<div class="min-w-[280px] sm:min-w-[304px] max-w-[318px] shrink-0 snap-start rounded-xl bg-[#0e1422]/90 border p-2.5 space-y-2 transition-all ' + cardBorder + '">' +
-          '<div class="flex items-center justify-between gap-1.5">' +
-            '<span class="px-2 py-0.5 rounded-full text-[8px] font-black tracking-wider uppercase ' + badgeCls + '">' + esc(badgeText) + '</span>' +
-            '<span class="px-1.5 py-0.5 rounded border text-[8px] font-mono font-black ' + pnlCls + '">' + esc(pnlLabel) + '</span>' +
-            '<span class="text-[8px] font-mono text-gray-500">' + esc(relTime(it.createdAt)) + '</span>' +
-          '</div>' +
-          '<div class="flex items-center justify-between gap-2">' +
-            '<div class="flex items-center gap-1.5 min-w-0">' +
-              '<span class="w-5 h-5 rounded-full bg-gradient-to-br from-sky-500 to-indigo-600 text-white text-[9px] font-black flex items-center justify-center shrink-0">' + esc(initial) + '</span>' +
-              '<div class="min-w-0">' +
-                '<p class="text-[10px] font-bold text-gray-200 truncate leading-tight">' + esc(it.email || 'user') + '</p>' +
-                '<p class="text-[8px] font-mono leading-tight mt-0.5"><span class="text-emerald-400 font-bold">' + uSt.w + 'W</span> <span class="text-gray-600">/</span> <span class="text-red-400 font-bold">' + uSt.l + 'L</span> <span class="text-gray-500">·</span> <span class="text-sky-300 font-bold">' + esc(uWrTxt) + '</span></p>' +
-              '</div>' +
-            '</div>' +
-            '<div class="flex items-center gap-1 shrink-0">' +
-              '<span class="text-[9px] font-black text-amber-300 bg-amber-500/10 border border-amber-500/30 px-1.5 py-0.5 rounded">' + esc(it.symbol) + '</span>' +
-              '<span class="text-[8px] font-mono text-gray-300 bg-darkbg border border-panelborder px-1.5 py-0.5 rounded">' + esc(it.style) + '</span>' +
-            '</div>' +
-          '</div>' +
-          '<div class="flex items-center justify-between gap-1.5 bg-darkbg/70 border border-panelborder/80 rounded-lg px-2 py-1 text-[9px] font-mono">' +
-            '<span class="px-1.5 py-0.5 rounded border font-black ' + sigCls + '">' + esc(it.signal) + ' ' + esc(it.orderType || 'LIMIT') + '</span>' +
-            '<span class="text-white font-bold">E: ' + esc(fmtPx(it.entry, dec)) + '</span>' +
-            trailHtml +
-          '</div>' +
-          '<div class="grid grid-cols-3 gap-1.5">' +
-            tpPill('TP1', it.tp1, !!h.tp1) +
-            tpPill('TP2', it.tp2, !!h.tp2) +
-            tpPill('TP3', it.tp3, !!h.tp3) +
-          '</div>' +
-        '</div>';
-      }).join('');
     } finally {
-      rendering = false;
+      state.pollBusy = false;
     }
   }
 
-  // Tangkap hasil fetch('/api/activity') secara otomatis
-  var prevFetch = window.fetch;
-  window.fetch = function (u, o) {
-    var p = prevFetch.apply(this, arguments);
-    if (typeof u === 'string' && u.indexOf('/api/activity') === 0 && u.indexOf('/hit') === -1) {
-      p.then(function (r) { return r.clone().json(); }).then(function (j) {
-        if (j && j.ok && Array.isArray(j.items)) {
-          uaItems = j.items;
-          setTimeout(renderProUa, 40);
-        }
-      }).catch(function () {});
-    }
-    return p;
+  window.ALU_BRIDGE = {
+    version: '6.0',
+    getQuotes: function () { return state.quotes; },
+    getQuote: function (sym) { return state.quotes[normSym(sym)] || null; },
+    getCandles: getCandles,
+    realLive: realLive,
+    normSym: normSym
   };
 
-  function bindUaPro() {
-    var strip = document.getElementById('userActivityStrip');
-    if (strip && !strip.__aluProObs) {
-      strip.__aluProObs = true;
-      var obs = new MutationObserver(function () {
-        if (!rendering && uaItems.length) setTimeout(renderProUa, 20);
-      });
-      obs.observe(strip, { childList: true });
-    }
-    var origFilter = window.__aluSetUaFilter;
-    if (typeof origFilter === 'function' && !origFilter.__aluProWrapped) {
-      window.__aluSetUaFilter = function (f) {
-        uaFilter = f || 'all';
-        origFilter(f);
-        setTimeout(renderProUa, 20);
-      };
-      window.__aluSetUaFilter.__aluProWrapped = true;
-    }
+  if (document.readyState === 'complete' || document.readyState === 'interactive') {
+    poll();
+  } else {
+    window.addEventListener('DOMContentLoaded', poll, { once: true });
   }
-
-  setInterval(function () {
-    if (document.hidden) return;
-    bindUaPro();
-    if (uaItems.length) renderProUa();
-  }, 4000);
-  window.addEventListener('load', function () { setTimeout(bindUaPro, 600); });
-})();
-
-/* ── Thinking Speed Boost (Full Teks Tanpa Potong & Tanpa Jeda Antar-Paragraf) ── */
-(function () {
-  if (window.__aluTypeRafBoost) return;
-  window.__aluTypeRafBoost = true;
-  var origSetTimeout = window.setTimeout;
-  window.setTimeout = function (fn, delay) {
-    if (typeof fn === 'function' && typeof requestAnimationFrame === 'function') {
-      var nm = fn.name || '';
-      if ((nm === 'typeChar' || nm === 'tick' || nm === 'nextStep') && Number(delay) <= 1500) {
-        return requestAnimationFrame(function () { fn(); });
-      }
-    }
-    return origSetTimeout.apply(window, arguments);
-  };
+  setInterval(poll, 1000);
 })();
