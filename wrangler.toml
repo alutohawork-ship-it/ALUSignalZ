@@ -2,6 +2,7 @@ name = "alusignalz"
 main = "worker_v6.js"
 compatibility_date = "2025-04-01"
 compatibility_flags = ["nodejs_compat", "nodejs_compat_populate_process_env"]
+keep_vars = true
 
 [vars]
 OPENAI_BASE_URL = "https://api.gutsverse.com/v1"
@@ -12,6 +13,7 @@ QWEN_MODEL = "gpt-6-astra"
 
 [env.cadangan]
 name = "alusignalz-cadangan"
+keep_vars = true
 
 [env.cadangan.vars]
 OPENAI_BASE_URL = "https://api.gutsverse.com/v1"
