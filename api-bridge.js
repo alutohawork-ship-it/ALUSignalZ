@@ -1,5 +1,9 @@
-/* api-bridge.js (v4, hemat request): semua polling harga live (api-bridge, biquote-feed, ws-auth-sync, Chart-Z)
-   digabung jadi SATU request ke server per ~2,5 dtk lewat cache di browser; tab tersembunyi memakai cache 30 dtk.
+/* api-bridge.js (v5, hemat request + Signal Z Double-Check + Worker Cache-Age Bypass):
+   semua polling harga live (api-bridge, biquote-feed, ws-auth-sync, Chart-Z)
+   digabung jadi SATU request ke server per ~2 dtk lewat cache di browser; tab tersembunyi memakai cache 60 dtk.
+   (v5):
+   - Auto nocache re-fetch jika /api/candles mengembalikan cache yang sudah basi (> 2x TF saat market buka).
+   - Signal Z Double-Check otomatis sebelum hasil /api/generate ditampilkan ke UI (cek harga live, SL/TP, arah LIMIT, RR, & momentum 3 candle terakhir).
    (v3): jembatan frontend (GitHub Pages) ke API Netlify.
    - /api/* diarahkan ke API_BASE.
    - /api/telegram/* diarahkan ke TELEGRAM_WORKER_URL.
@@ -48,7 +52,7 @@
   function saveLocalDrawings(em, by) { try { var all = JSON.parse(localStorage.getItem(DKEY) || '{}'); all[em] = by || {}; localStorage.setItem(DKEY, JSON.stringify(all)); } catch (e) {} }
 
   // ── Penggabung request harga live: banyak poller -> satu request ──
-  var LIVE_TTL = 5000;          // umur cache saat tab terlihat
+  var LIVE_TTL = 2000;          // umur cache saat tab terlihat (2 dtk agar Chart-Z tidak delay)
   var LIVE_TTL_HIDDEN = 60000;  // umur cache saat tab tersembunyi
   var rateLimitUntil = 0;
   var liveCache = {};           // SYM -> { q, at, stale }
@@ -59,13 +63,26 @@
   function jsonResp(obj, status) {
     return new Response(JSON.stringify(obj), { status: status || 200, headers: { 'content-type': 'application/json' } });
   }
+  function tfToMs(tf) {
+    var k = String(tf || 'm15').toLowerCase();
+    return ({ m1: 60e3, m5: 300e3, m15: 900e3, m30: 1800e3, h1: 3600e3, h4: 14400e3, d1: 86400e3 })[k] || 900e3;
+  }
+  function isWeekendMarketClosed(nowMs) {
+    var d = new Date(nowMs || Date.now());
+    var day = d.getUTCDay();
+    var hr = d.getUTCHours();
+    if (day === 6) return true;
+    if (day === 5 && hr >= 22) return true;
+    if (day === 0 && hr < 22) return true;
+    return false;
+  }
   function liveResponse(syms) {
     var now = Date.now(), quotes = [], stale = false;
     syms.forEach(function (s) {
       var h = liveCache[s];
       if (!h) return;
       quotes.push(h.q);
-      if (h.stale || now - h.at > 10000) stale = true;
+      if (h.stale || now - h.at > 6000) stale = true;
     });
     return jsonResp({ ok: true, quotes: quotes, source: 'bridge-cache', at: now, stale: stale });
   }
@@ -115,6 +132,144 @@
       if (missed && !depth) return liveRequest(u, o, body, 1);
       return liveResponse(syms);
     });
+  }
+
+  // ── Signal Z Double-Check (Anti-Miss sebelum keputusan ditampilkan ke UI) ──
+  function runSignalDoubleCheck(j, reqBody) {
+    if (!j || !j.ok || !j.signal) return Promise.resolve(j);
+    var sg = j.signal;
+    var dir = String(sg.signal || '').toUpperCase();
+    if ((dir !== 'BUY' && dir !== 'SELL') || sg.status === 'STANDBY' || sg.finished) return Promise.resolve(j);
+    var entry = Number(sg.entry), sl = Number(sg.sl), tp1 = Number(sg.tp1);
+    if (!(entry > 0 && sl > 0 && tp1 > 0)) return Promise.resolve(j);
+
+    var sym = nsym(sg.symbol || (reqBody && reqBody.symbol) || 'XAUUSD');
+    var style = String(sg.style || (reqBody && reqBody.style) || 'INTRADAY').toUpperCase();
+    var checkTf = style === 'SCALPING' ? 'm5' : (style === 'SWING' ? 'h1' : 'm15');
+    var email = (reqBody && (reqBody.email || reqBody.value)) || localStorage.getItem('alu_user_email') || '';
+    var lang = (reqBody && reqBody.lang === 'en') ? 'en' : 'id';
+    var dec = Number.isInteger(sg.dec) ? sg.dec : (sym.indexOf('JPY') !== -1 || sym === 'XAGUSD' ? 3 : (sym === 'EURUSD' || sym === 'GBPUSD' ? 5 : 2));
+
+    var pLive = email
+      ? liveRequest('/api/candles', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ mode: 'live', email: email, value: email, symbols: [sym] }) }, { mode: 'live', symbols: [sym] })
+          .then(function (r) { return r.json(); }).catch(function () { return null; })
+      : Promise.resolve(null);
+
+    var pBars = email
+      ? fetchWithFailover('/api/candles', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ mode: 'candles', email: email, value: email, allowAnySymbol: true, symbol: sym, tf: checkTf, limit: 20, nocache: true }) })
+          .then(function (r) { return r.json(); }).catch(function () { return null; })
+      : Promise.resolve(null);
+
+    return Promise.all([pLive, pBars]).then(function (res) {
+      var liveRes = res[0], barsRes = res[1];
+      var quotes = liveRes && Array.isArray(liveRes.quotes) ? liveRes.quotes : [];
+      var q = quotes.find(function (x) { return nsym(x && x.symbol) === sym; }) || quotes[0] || null;
+      var bars = barsRes && Array.isArray(barsRes.candles) ? barsRes.candles : [];
+      var lastBar = bars.length ? bars[bars.length - 1] : null;
+      var livePx = q && Number(q.bid) > 0
+        ? (Number(q.ask) > 0 ? (Number(q.bid) + Number(q.ask)) / 2 : Number(q.bid))
+        : (q && Number(q.price) > 0 ? Number(q.price) : (lastBar && Number(lastBar.c) > 0 ? Number(lastBar.c) : Number(j.price || 0)));
+
+      var warnsId = [], warnsEn = [], notesId = [], notesEn = [];
+      var isBuy = dir === 'BUY';
+      var orderType = String(sg.orderType || 'LIMIT').toUpperCase();
+
+      // 1. Cek Geometri SL/Entry/TP
+      var geoOk = isBuy ? (sl < entry && entry < tp1) : (sl > entry && entry > tp1);
+      if (!geoOk) {
+        warnsId.push('Urutan SL/Entry/TP tidak simetris');
+        warnsEn.push('Asymmetric SL/Entry/TP order');
+      }
+
+      // 2. Cek RR ke TP1
+      var risk = Math.abs(entry - sl);
+      var rew1 = Math.abs(tp1 - entry);
+      var rr1 = risk > 0 ? rew1 / risk : 0;
+      if (rr1 < 1.0) {
+        warnsId.push('RR ke TP1 di bawah 1:1 (' + rr1.toFixed(2) + ')');
+        warnsEn.push('RR to TP1 below 1:1 (' + rr1.toFixed(2) + ')');
+      } else {
+        notesId.push('RR TP1 1:' + rr1.toFixed(2));
+        notesEn.push('TP1 RR 1:' + rr1.toFixed(2));
+      }
+
+      // 3. Cek Harga Live terhadap SL / TP1 / Entry LIMIT
+      if (livePx > 0) {
+        if (isBuy ? livePx <= sl : livePx >= sl) {
+          warnsId.push('Harga live (' + livePx.toFixed(dec) + ') sudah menyentuh/melewati SL');
+          warnsEn.push('Live price (' + livePx.toFixed(dec) + ') already breached SL');
+        } else if (isBuy ? livePx >= tp1 : livePx <= tp1) {
+          warnsId.push('Harga live (' + livePx.toFixed(dec) + ') sudah melewati TP1');
+          warnsEn.push('Live price (' + livePx.toFixed(dec) + ') already reached TP1');
+        } else if (orderType === 'LIMIT') {
+          if (isBuy ? livePx < entry : livePx > entry) {
+            warnsId.push('Harga live sudah melewati Entry menuju zona SL — tunggu konfirmasi rejection ' + checkTf.toUpperCase());
+            warnsEn.push('Live price already past Entry toward SL — wait for ' + checkTf.toUpperCase() + ' rejection');
+          } else {
+            notesId.push('Harga live ' + livePx.toFixed(dec) + ' selaras posisi LIMIT');
+            notesEn.push('Live price ' + livePx.toFixed(dec) + ' aligned with LIMIT');
+          }
+        } else {
+          notesId.push('Harga live ' + livePx.toFixed(dec) + ' aktif dalam rentang aman');
+          notesEn.push('Live price ' + livePx.toFixed(dec) + ' active in safe range');
+        }
+      }
+
+      // 4. Cek Momentum & Freshness 3 Candle Terakhir
+      if (bars.length >= 3 && lastBar) {
+        var ageMin = Math.max(0, Math.round((Date.now() - Number(lastBar.t || Date.now())) / 60000));
+        if (!isWeekendMarketClosed(Date.now()) && ageMin > (tfToMs(checkTf) / 60000) * 3) {
+          warnsId.push('Data candle ' + checkTf.toUpperCase() + ' tertinggal ~' + ageMin + 'm');
+          warnsEn.push(checkTf.toUpperCase() + ' candle data lagging ~' + ageMin + 'm');
+        }
+        var bPrev = bars[bars.length - 2];
+        var bPrev2 = bars[bars.length - 3];
+        var oppCount = 0;
+        [bPrev2, bPrev, lastBar].forEach(function (b) {
+          if (!b) return;
+          if (isBuy && Number(b.c) < Number(b.o)) oppCount++;
+          if (!isBuy && Number(b.c) > Number(b.o)) oppCount++;
+        });
+        if (oppCount === 3) {
+          warnsId.push('3 candle ' + checkTf.toUpperCase() + ' terakhir masih menekan berlawanan arah — disarankan tunggu candle konfirmasi');
+          warnsEn.push('Last 3 ' + checkTf.toUpperCase() + ' candles still pushing against direction — wait for confirmation');
+        } else {
+          notesId.push('Struktur candle ' + checkTf.toUpperCase() + ' terverifikasi');
+          notesEn.push(checkTf.toUpperCase() + ' candle structure verified');
+        }
+      }
+
+      var statusId = warnsId.length ? 'PERINGATAN DOUBLE CHECK (' + warnsId.length + ')' : 'LOLOS DOUBLE CHECK ✓';
+      var statusEn = warnsEn.length ? 'DOUBLE CHECK WARNING (' + warnsEn.length + ')' : 'DOUBLE CHECK PASSED ✓';
+      var detailId = (warnsId.length ? warnsId : notesId).join(' · ');
+      var detailEn = (warnsEn.length ? warnsEn : notesEn).join(' · ');
+      var stepId = '[DOUBLE CHECK LIVE] ' + statusId + ' — ' + detailId;
+      var stepEn = '[LIVE DOUBLE CHECK] ' + statusEn + ' — ' + detailEn;
+
+      if (Array.isArray(sg.thinking_steps)) {
+        sg.thinking_steps = sg.thinking_steps.concat([lang === 'en' ? stepEn : stepId]);
+      }
+      if (sg.thinking_steps_i18n && typeof sg.thinking_steps_i18n === 'object') {
+        if (Array.isArray(sg.thinking_steps_i18n.id)) sg.thinking_steps_i18n.id = sg.thinking_steps_i18n.id.concat([stepId]);
+        if (Array.isArray(sg.thinking_steps_i18n.en)) sg.thinking_steps_i18n.en = sg.thinking_steps_i18n.en.concat([stepEn]);
+      }
+      if (typeof sg.reason === 'string' && sg.reason.indexOf('[DOUBLE CHECK') === -1) {
+        sg.reason = sg.reason + '\n\n' + (lang === 'en' ? stepEn : stepId);
+      }
+      if (sg.reasons && typeof sg.reasons === 'object') {
+        if (typeof sg.reasons.id === 'string' && sg.reasons.id.indexOf('[DOUBLE CHECK') === -1) sg.reasons.id += '\n\n' + stepId;
+        if (typeof sg.reasons.en === 'string' && sg.reasons.en.indexOf('[LIVE DOUBLE CHECK') === -1) sg.reasons.en += '\n\n' + stepEn;
+      }
+      sg.doubleCheck = {
+        ok: warnsId.length === 0,
+        warnings: lang === 'en' ? warnsEn : warnsId,
+        livePx: livePx || null,
+        checkTf: checkTf,
+        rr1: Number(rr1.toFixed(2)),
+        checkedAt: Date.now()
+      };
+      return j;
+    }).catch(function () { return j; });
   }
 
   // Failover otomatis antar-Worker (jika Worker utama kena 429/1027 atau 5xx/offline, pindah ke Worker cadangan)
@@ -173,16 +328,21 @@
       return Promise.resolve(new Response(JSON.stringify({ ok: false, msg: 'Stream XBTFX dinonaktifkan' }),
         { status: 404, headers: { 'content-type': 'application/json' } }));
     }
-    if (isApi && u.indexOf('/api/candles') === 0 && o && typeof o.body === 'string') {
-      var lb = null;
-      try { lb = JSON.parse(o.body); } catch (e) {}
-      if (lb && lb.mode === 'live') return liveRequest(u, o, lb);
+    var parsedBody = null;
+    if (isApi && o && typeof o.body === 'string') {
+      try { parsedBody = JSON.parse(o.body); } catch (e) {}
     }
-    if (isApi && u.indexOf('/api/candles') === 0 && o && typeof o.body === 'string') {
-      try {
-        var bq = JSON.parse(o.body);
-        if (bq.mode === undefined && bq.symbol && !bq.allowAnySymbol) { bq.allowAnySymbol = true; o = Object.assign({}, o, { body: JSON.stringify(bq) }); }
-      } catch (e) {}
+    if (isApi && u.indexOf('/api/candles') === 0 && parsedBody && parsedBody.mode === 'live') {
+      return liveRequest(u, o, parsedBody);
+    }
+    if (isApi && u.indexOf('/api/candles') === 0 && parsedBody) {
+      var changed = false;
+      if (parsedBody.mode === undefined && parsedBody.symbol && !parsedBody.allowAnySymbol) { parsedBody.allowAnySymbol = true; changed = true; }
+      if (parsedBody.mode === 'candles' && Number(parsedBody.limit) > 0 && Number(parsedBody.limit) <= 40 && parsedBody.nocache === undefined) {
+        parsedBody.nocache = true;
+        changed = true;
+      }
+      if (changed) o = Object.assign({}, o, { body: JSON.stringify(parsedBody) });
     }
     if (isApi && window.__aluApiRateLimitedUntil && Date.now() < window.__aluApiRateLimitedUntil && u.indexOf('/api/generate') !== 0 && u.indexOf('/api/user-info') !== 0 && u.indexOf('/api/telegram/') !== 0) {
       return Promise.resolve(jsonResp({ ok: false, error: 'Worker rate limit cooldown (1027)' }, 429));
@@ -193,33 +353,59 @@
         if (r && r.status === 429) window.__aluApiRateLimitedUntil = Date.now() + 30000;
       }).catch(function () {});
     }
-    if (isApi && u.indexOf('/api/candles') === 0 && o && typeof o.body === 'string') {
-      try {
-        var b = JSON.parse(o.body);
-        if (b.mode === undefined && b.symbol && b.interval) {
-          var key = b.symbol + '|' + b.interval;
-          p.then(function (r) { return r.clone().json(); })
-            .then(function (j) { if (j && j.source) LASTSRC[key] = j.source; })
-            .catch(function () {});
-        }
-      } catch (e) {}
-    }
-    if (isApi && u.indexOf('/api/candles') === 0 && o && typeof o.body === 'string') {
-      try {
-        var bd = JSON.parse(o.body);
-        var em = bd.email || bd.value;
-        if (bd.mode === 'drawings-save' && em) saveLocalDrawings(em, bd.bySymbol);
-        if (bd.mode === 'drawings-get' && em) {
-          p = p.then(function (r) {
-            return r.clone().json().then(function (j) {
-              if (j && j.ok && hasKeys(j.bySymbol)) { saveLocalDrawings(em, j.bySymbol); return r; }
-              var loc = localDrawings(em);
-              if (hasKeys(loc)) { j = j || { ok: true }; j.bySymbol = loc; j.source = 'local'; }
-              return new Response(JSON.stringify(j), { status: r.status, headers: { 'content-type': 'application/json' } });
+    // Worker Cache-Age Bypass untuk /api/candles (jika cache basi > 2x TF saat market buka, otomatis tarik ulang dengan nocache: true)
+    if (isApi && u.indexOf('/api/candles') === 0 && parsedBody && (parsedBody.mode === 'candles' || parsedBody.mode === undefined) && parsedBody.symbol && !parsedBody.nocache) {
+      var reqTf = parsedBody.tf || parsedBody.interval || 'm15';
+      var key = parsedBody.symbol + '|' + reqTf;
+      p = p.then(function (r) {
+        if (!r || !r.ok) return r;
+        return r.clone().json().then(function (j) {
+          if (j && j.source) LASTSRC[key] = j.source;
+          var rows = j && Array.isArray(j.candles) ? j.candles : [];
+          var lastBar = rows.length ? rows[rows.length - 1] : null;
+          var isCached = j && (j.source === 'cache' || j.source === 'stale-cache');
+          var isStaleBar = lastBar && Number(lastBar.t) > 0 && !isWeekendMarketClosed(Date.now()) && (Date.now() - Number(lastBar.t) > tfToMs(reqTf) * 2);
+          if (isCached && isStaleBar) {
+            var freshBody = Object.assign({}, parsedBody, { nocache: true });
+            return fetchWithFailover(u, Object.assign({}, o, { body: JSON.stringify(freshBody) })).then(function (fr) {
+              if (fr && fr.ok) {
+                fr.clone().json().then(function (fj) { if (fj && fj.source) LASTSRC[key] = fj.source; }).catch(function () {});
+                return fr;
+              }
+              return r;
             }).catch(function () { return r; });
+          }
+          return r;
+        }, function () { return r; });
+      });
+    }
+    // Signal Z Double-Check sebelum hasil /api/generate dikembalikan ke UI
+    if (isApi && u.indexOf('/api/generate') === 0 && parsedBody && !parsedBody.probe) {
+      p = p.then(function (r) {
+        if (!r || !r.ok) return r;
+        return r.clone().json().then(function (j) {
+          if (!j || !j.ok || !j.signal || (j.signal.signal !== 'BUY' && j.signal.signal !== 'SELL') || j.signal.status === 'STANDBY') {
+            return r;
+          }
+          return runSignalDoubleCheck(j, parsedBody).then(function (checked) {
+            return new Response(JSON.stringify(checked), { status: r.status, headers: { 'content-type': 'application/json' } });
           });
-        }
-      } catch (e) {}
+        }, function () { return r; });
+      });
+    }
+    if (isApi && u.indexOf('/api/candles') === 0 && parsedBody) {
+      var em = parsedBody.email || parsedBody.value;
+      if (parsedBody.mode === 'drawings-save' && em) saveLocalDrawings(em, parsedBody.bySymbol);
+      if (parsedBody.mode === 'drawings-get' && em) {
+        p = p.then(function (r) {
+          return r.clone().json().then(function (j) {
+            if (j && j.ok && hasKeys(j.bySymbol)) { saveLocalDrawings(em, j.bySymbol); return r; }
+            var loc = localDrawings(em);
+            if (hasKeys(loc)) { j = j || { ok: true }; j.bySymbol = loc; j.source = 'local'; }
+            return new Response(JSON.stringify(j), { status: r.status, headers: { 'content-type': 'application/json' } });
+          }).catch(function () { return r; });
+        });
+      }
     }
     return p;
   };
@@ -269,7 +455,7 @@
     window.wsBadge(apiOk === null ? 'API MENCARI...' : apiOk === true ? okLabel : 'API OFF', apiOk === true ? 'green' : apiOk === false ? 'red' : 'yellow');
   }
 
-  // Gambar ulang ringan: 500 ms, dan berhenti saat jari menyentuh SMC atau halaman tidak terlihat
+  // Gambar ulang ringan: 1000 ms, dan berhenti saat jari menyentuh SMC atau halaman tidak terlihat
   var touching = false;
   ['pointerdown', 'touchstart'].forEach(function (ev) {
     document.addEventListener(ev, function (e) { if (e.target && e.target.id === 'smcCanvas') touching = true; }, true);
@@ -295,7 +481,7 @@
     }
     setBadge();
     poll();
-    setInterval(poll, 6000);
+    setInterval(poll, 4000);
 
     // Label sumber candle
     if (typeof window.srcOf === 'function') {
