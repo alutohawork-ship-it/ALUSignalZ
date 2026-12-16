@@ -3413,7 +3413,7 @@ async function fetchFallbackLiveSnapshot(syms) {
   }));
   return out;
 }
-const LIVE_TTL_MS = 2500;
+const LIVE_TTL_MS = 800;
 const LIVE_SYMS = ['XAUUSD', 'BTCUSD', ...ADDED_PAIRS, 'BTCUSDT', 'ETHUSDT'];
 const LIVE_ALIAS = { ...SYMBOL_ALIAS };
 let liveSnap = { exp: 0, rows: [], at: 0, source: 'fallback-live' };
