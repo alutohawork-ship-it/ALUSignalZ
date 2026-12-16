@@ -1,18 +1,18 @@
-/* api-bridge.js (v5, hemat request + Signal Z Double-Check + Worker Cache-Age Bypass):
+/* api-bridge.js (v5.4, M1 Entry Trigger Only + M5 SL Range Zone Scalping + Pure Price Action + Pivot R1-R3/S1-S3 Map + 1s Smooth Live + Double-Check):
    semua polling harga live (api-bridge, biquote-feed, ws-auth-sync, Chart-Z)
-   digabung jadi SATU request ke server per ~2 dtk lewat cache di browser; tab tersembunyi memakai cache 60 dtk.
-   (v5):
-   - Auto nocache re-fetch jika /api/candles mengembalikan cache yang sudah basi (> 2x TF saat market buka).
-   - Signal Z Double-Check otomatis sebelum hasil /api/generate ditampilkan ke UI (cek harga live, SL/TP, arah LIMIT, RR, & momentum 3 candle terakhir).
-   (v3): jembatan frontend (GitHub Pages) ke API Netlify.
-   - /api/* diarahkan ke API_BASE.
-   - /api/telegram/* diarahkan ke TELEGRAM_WORKER_URL.
-   - /api/stream-token dijawab langsung di browser (XBTFX sudah tidak dipakai), tidak ada request ke Netlify.
-   - WebSocket xbtfx / alamat tidak valid dimatikan (koneksi palsu, tidak ada reconnect).
-   - Harga live: poll /api/candles mode live, masuk ke onQuote() halaman.
-   - Badge WS: teks XBTFX diganti status API. */
+   digabung jadi SATU request ke server per ~0.8-1 dtk lewat cache di browser; tab tersembunyi memakai cache 60 dtk.
+   (v5.4):
+   - Menambahkan M1 (250 bar, nocache: true) khusus sebagai PEMICU ENTRY (BOS/CHoCH/rejection/momentum M1) di /api/generate & Double-Check.
+   - Penentuan SL Range Zone untuk Scalping TETAP menggunakan M5 (avgRange14 M5), Intraday tetap M15, Swing tetap H1.
+   (v5.3):
+   - Tegas tanpa indikator (hapus EMA/RSI dari map AI); analisa AI murni menggunakan Struktur Candle (HH/HL/LH/LL, BOS/CHoCH, OB, FVG, Liquidity EQH/EQL, Anatomi Candle) & Map Pivot Lengkap (Pivot PP, Resisten R1/R2/R3, Support S1/S2/S3, PDH/PDL, Sesi Asia/London/NY).
+   (v5.2):
+   - Unrestricted Full MTF Candle Structure untuk AI (/api/generate): tanpa pemotongan candle (hingga 250 bar per TF: D1, H4, H1, M15, M5, M1).
+   - Double-Check diperkuat dengan 120 candle & validasi rasio SL terhadap rata-rata range candle murni.
+   (v5.1):
+   - LIVE_TTL 800ms + poll() 1000ms (dengan in-flight guard) agar speed candle & harga live mulus tiap 1 detik seperti MT5. */
 (function () {
-  window.SIG_PAIRS = ['XAUUSD', 'BTCUSD', 'USDJPY', 'GBPUSD', 'EURUSD', 'ETHUSD', 'GBPJPY', 'XAGUSD', 'USTEC', 'US30', 'US500', 'DE30', 'UK100', 'JP225'];
+  window.SIG_PAIRS = ['XAUUSD', 'BTCUSD', 'USDJPY', 'GBPUSD', 'EURUSD', 'ETHUSD', 'GBPJPY', 'XAGUSD', 'USTEC', 'US30', 'US500', 'DE30', 'JP225'];
   var TELEGRAM_WORKER_URL = 'https://alusignalz-telegram.aliyudintoha1.workers.dev';
   // Daftar Worker: Utama + Cadangan (isi URL Worker cadangan dari akun Cloudflare ke-2 / host lain, tanpa / di akhir)
   var API_BASES = [
@@ -52,7 +52,7 @@
   function saveLocalDrawings(em, by) { try { var all = JSON.parse(localStorage.getItem(DKEY) || '{}'); all[em] = by || {}; localStorage.setItem(DKEY, JSON.stringify(all)); } catch (e) {} }
 
   // ── Penggabung request harga live: banyak poller -> satu request ──
-  var LIVE_TTL = 2000;          // umur cache saat tab terlihat (2 dtk agar Chart-Z tidak delay)
+  var LIVE_TTL = 800;           // umur cache saat tab terlihat (0.8 dtk agar pergerakan candle smooth tiap ~1 dtk)
   var LIVE_TTL_HIDDEN = 60000;  // umur cache saat tab tersembunyi
   var rateLimitUntil = 0;
   var liveCache = {};           // SYM -> { q, at, stale }
@@ -66,6 +66,12 @@
   function tfToMs(tf) {
     var k = String(tf || 'm15').toLowerCase();
     return ({ m1: 60e3, m5: 300e3, m15: 900e3, m30: 1800e3, h1: 3600e3, h4: 14400e3, d1: 86400e3 })[k] || 900e3;
+  }
+  function decOfSym(sym) {
+    var s = nsym(sym);
+    if (s.indexOf('JPY') !== -1 || s === 'XAGUSD') return 3;
+    if (s === 'EURUSD' || s === 'GBPUSD' || s === 'AUDUSD' || s === 'NZDUSD' || s === 'USDCAD' || s === 'USDCHF') return 5;
+    return 2;
   }
   function isWeekendMarketClosed(nowMs) {
     var d = new Date(nowMs || Date.now());
@@ -118,8 +124,8 @@
     var fresh = syms.every(function (s) { return liveTried[s] && t0 - liveTried[s] < ttl; });
     if (fresh) return Promise.resolve(liveResponse(syms));
     if (!liveInflight) {
-      // tunggu 60 ms supaya poller lain yang bersamaan ikut terkumpul dalam satu request
-      liveInflight = new Promise(function (ok) { setTimeout(ok, 60); })
+      // tunggu 30 ms supaya poller lain yang bersamaan ikut terkumpul dalam satu request
+      liveInflight = new Promise(function (ok) { setTimeout(ok, 30); })
         .then(function () { return realLive(u, o, body); })
         .then(
           function (res) { liveInflight = null; return res; },
@@ -134,7 +140,358 @@
     });
   }
 
-  // ── Signal Z Double-Check (Anti-Miss sebelum keputusan ditampilkan ke UI) ──
+  // ── Pure Price Action & Pivot Map Engine (Tanpa Batas & Tanpa Indikator untuk AI + M1 Pemicu) ──
+  function calcAvgCandleRange(bars, period) {
+    if (!bars || !bars.length) return 0;
+    var n = Math.min(period || 14, bars.length);
+    var sum = 0;
+    for (var i = bars.length - n; i < bars.length; i++) {
+      sum += Math.max(0, Number(bars[i].h) - Number(bars[i].l));
+    }
+    return n > 0 ? sum / n : 0;
+  }
+  function detectSwings(bars, lr) {
+    var highs = [], lows = [];
+    var w = lr || 3;
+    for (var i = w; i < bars.length - w; i++) {
+      var h = Number(bars[i].h), l = Number(bars[i].l);
+      var isH = true, isL = true;
+      for (var k = 1; k <= w; k++) {
+        if (Number(bars[i - k].h) >= h || Number(bars[i + k].h) > h) isH = false;
+        if (Number(bars[i - k].l) <= l || Number(bars[i + k].l) < l) isL = false;
+      }
+      if (isH) highs.push({ idx: i, t: Number(bars[i].t), price: h });
+      if (isL) lows.push({ idx: i, t: Number(bars[i].t), price: l });
+    }
+    return { highs: highs, lows: lows };
+  }
+  function detectCandlePattern(b, prev) {
+    var o = Number(b.o), h = Number(b.h), l = Number(b.l), c = Number(b.c);
+    var rng = Math.max(1e-9, h - l);
+    var body = Math.abs(c - o);
+    var uw = h - Math.max(o, c);
+    var lw = Math.min(o, c) - l;
+    var tags = [];
+    if (body / rng < 0.15) tags.push('DOJI');
+    else if (body / rng > 0.72) tags.push(c >= o ? 'BULL_MARUBOZU' : 'BEAR_MARUBOZU');
+    if (lw > body * 2 && uw < body * 0.8) tags.push('PIN_BULL');
+    if (uw > body * 2 && lw < body * 0.8) tags.push('PIN_BEAR');
+    if (prev) {
+      var po = Number(prev.o), pc = Number(prev.c), ph = Number(prev.h), pl = Number(prev.l);
+      if (c > o && pc < po && c >= po && o <= pc) tags.push('BULL_ENGULF');
+      if (c < o && pc > po && c <= po && o >= pc) tags.push('BEAR_ENGULF');
+      if (h <= ph && l >= pl) tags.push('INSIDE_BAR');
+    }
+    return {
+      dir: c >= o ? 'BULL' : 'BEAR',
+      bodyPct: Math.round((body / rng) * 100),
+      upperWickPct: Math.round((uw / rng) * 100),
+      lowerWickPct: Math.round((lw / rng) * 100),
+      tags: tags
+    };
+  }
+  function analyzeTfStructure(bars, tf, dec) {
+    if (!Array.isArray(bars) || bars.length < 5) return null;
+    var clean = bars.map(function (b) {
+      return { t: Number(b.t), o: Number(b.o), h: Number(b.h), l: Number(b.l), c: Number(b.c), v: Number(b.v || 0) };
+    }).filter(function (b) { return Number.isFinite(b.o) && Number.isFinite(b.c) && b.h >= b.l; });
+    if (clean.length < 5) return null;
+
+    var last = clean[clean.length - 1];
+    var avgRange14 = calcAvgCandleRange(clean, 14);
+    var swings = detectSwings(clean, tf === 'd1' ? 2 : 3);
+
+    // Struktur Murni Price Action (HH/HL/LH/LL + BOS / CHoCH tanpa indikator)
+    var sh = swings.highs, sl = swings.lows;
+    var lastSH = sh.length ? sh[sh.length - 1] : null;
+    var prevSH = sh.length > 1 ? sh[sh.length - 2] : null;
+    var lastSL = sl.length ? sl[sl.length - 1] : null;
+    var prevSL = sl.length > 1 ? sl[sl.length - 2] : null;
+    var seqTags = [];
+    if (lastSH && prevSH) seqTags.push(lastSH.price > prevSH.price ? 'HH' : 'LH');
+    if (lastSL && prevSL) seqTags.push(lastSL.price > prevSL.price ? 'HL' : 'LL');
+
+    var bias = 'SIDEWAYS';
+    if (seqTags.indexOf('HH') !== -1 && seqTags.indexOf('HL') !== -1) bias = 'BULLISH';
+    else if (seqTags.indexOf('LH') !== -1 && seqTags.indexOf('LL') !== -1) bias = 'BEARISH';
+    else if (lastSH && lastSL) {
+      var midSwing = (lastSH.price + lastSL.price) / 2;
+      bias = last.c > midSwing ? 'BULLISH_CONSOLIDATION' : 'BEARISH_CONSOLIDATION';
+    }
+
+    var structureEvent = 'NONE';
+    if (lastSH && last.c > lastSH.price) structureEvent = (bias.indexOf('BEAR') === 0 ? 'CHoCH_BULL' : 'BOS_BULL') + ' > ' + lastSH.price.toFixed(dec);
+    else if (lastSL && last.c < lastSL.price) structureEvent = (bias.indexOf('BULL') === 0 ? 'CHoCH_BEAR' : 'BOS_BEAR') + ' < ' + lastSL.price.toFixed(dec);
+
+    // Unfilled Fair Value Gaps (FVG)
+    var fvgs = [];
+    for (var i = 2; i < clean.length; i++) {
+      var b0 = clean[i - 2], b2 = clean[i];
+      if (b2.l > b0.h) {
+        var filledBull = false;
+        for (var m = i + 1; m < clean.length; m++) { if (clean[m].l <= b0.h) { filledBull = true; break; } }
+        if (!filledBull) fvgs.push({ type: 'BULL_FVG', low: Number(b0.h.toFixed(dec)), high: Number(b2.l.toFixed(dec)), mid: Number(((b0.h + b2.l) / 2).toFixed(dec)), t: b2.t });
+      } else if (b2.h < b0.l) {
+        var filledBear = false;
+        for (var n = i + 1; n < clean.length; n++) { if (clean[n].h >= b0.l) { filledBear = true; break; } }
+        if (!filledBear) fvgs.push({ type: 'BEAR_FVG', low: Number(b2.h.toFixed(dec)), high: Number(b0.l.toFixed(dec)), mid: Number(((b2.h + b0.l) / 2).toFixed(dec)), t: b2.t });
+      }
+    }
+
+    // Order Blocks (last opposing candle before strong displacement > 1.15 * avgRange14)
+    var obs = [];
+    for (var j = 1; j < clean.length - 1; j++) {
+      var cur = clean[j], nxt = clean[j + 1];
+      var disp = Math.abs(nxt.c - nxt.o);
+      if (avgRange14 > 0 && disp >= avgRange14 * 1.15) {
+        if (cur.c < cur.o && nxt.c > nxt.o && nxt.c > cur.h) {
+          obs.push({ type: 'BULL_OB', low: Number(cur.l.toFixed(dec)), high: Number(cur.h.toFixed(dec)), mid: Number(((cur.l + cur.h) / 2).toFixed(dec)), t: cur.t });
+        } else if (cur.c > cur.o && nxt.c < nxt.o && nxt.c < cur.l) {
+          obs.push({ type: 'BEAR_OB', low: Number(cur.l.toFixed(dec)), high: Number(cur.h.toFixed(dec)), mid: Number(((cur.l + cur.h) / 2).toFixed(dec)), t: cur.t });
+        }
+      }
+    }
+
+    // Equal Highs / Equal Lows (Liquidity Pools)
+    var tol = avgRange14 > 0 ? avgRange14 * 0.22 : (last.c * 0.0008);
+    var eqh = [], eql = [];
+    for (var a = Math.max(0, sh.length - 6); a < sh.length - 1; a++) {
+      for (var b = a + 1; b < sh.length; b++) {
+        if (Math.abs(sh[a].price - sh[b].price) <= tol) eqh.push(Number(((sh[a].price + sh[b].price) / 2).toFixed(dec)));
+      }
+    }
+    for (var c = Math.max(0, sl.length - 6); c < sl.length - 1; c++) {
+      for (var d = c + 1; d < sl.length; d++) {
+        if (Math.abs(sl[c].price - sl[d].price) <= tol) eql.push(Number(((sl[c].price + sl[d].price) / 2).toFixed(dec)));
+      }
+    }
+
+    // Detail 12 candle terakhir + anatomi
+    var recentStart = Math.max(0, clean.length - 12);
+    var recentCandles = [];
+    for (var r = recentStart; r < clean.length; r++) {
+      var cb = clean[r];
+      var pat = detectCandlePattern(cb, r > 0 ? clean[r - 1] : null);
+      recentCandles.push({
+        t: cb.t,
+        o: Number(cb.o.toFixed(dec)),
+        h: Number(cb.h.toFixed(dec)),
+        l: Number(cb.l.toFixed(dec)),
+        c: Number(cb.c.toFixed(dec)),
+        dir: pat.dir,
+        bodyPct: pat.bodyPct,
+        uwPct: pat.upperWickPct,
+        lwPct: pat.lowerWickPct,
+        patterns: pat.tags
+      });
+    }
+
+    var lastRange = last.h - last.l;
+    var rangeRatio = avgRange14 > 0 ? Number((lastRange / avgRange14).toFixed(2)) : 1;
+    var tfKey = String(tf || '').toLowerCase();
+
+    return {
+      tf: tf.toUpperCase(),
+      role: tfKey === 'm1' ? 'ENTRY_TRIGGER_ONLY' : 'STRUCTURE_AND_SL_ZONE',
+      totalBars: clean.length,
+      lastClose: Number(last.c.toFixed(dec)),
+      avgRange14: Number(avgRange14.toFixed(dec)),
+      rangeRatio: rangeRatio,
+      bias: bias,
+      structureSequence: seqTags.join('+') || 'RANGE',
+      structureEvent: structureEvent,
+      swingHighs: sh.slice(-4).map(function (x) { return Number(x.price.toFixed(dec)); }),
+      swingLows: sl.slice(-4).map(function (x) { return Number(x.price.toFixed(dec)); }),
+      unfilledFVG: fvgs.slice(-4),
+      orderBlocks: obs.slice(-4),
+      liquidityEQH: eqh.slice(-3),
+      liquidityEQL: eql.slice(-3),
+      recentCandles12: recentCandles
+    };
+  }
+  function buildPivotAndSessions(d1Bars, m15Bars, dec) {
+    var out = {};
+    if (Array.isArray(d1Bars) && d1Bars.length >= 2) {
+      var prevD = d1Bars[d1Bars.length - 2];
+      var pdh = Number(prevD.h), pdl = Number(prevD.l), pdc = Number(prevD.c);
+      var pp = (pdh + pdl + pdc) / 3;
+      out.pdh = Number(pdh.toFixed(dec));
+      out.pdl = Number(pdl.toFixed(dec));
+      out.pivot = {
+        pp: Number(pp.toFixed(dec)),
+        r1: Number((2 * pp - pdl).toFixed(dec)),
+        r2: Number((pp + (pdh - pdl)).toFixed(dec)),
+        r3: Number((pdh + 2 * (pp - pdl)).toFixed(dec)),
+        s1: Number((2 * pp - pdh).toFixed(dec)),
+        s2: Number((pp - (pdh - pdl)).toFixed(dec)),
+        s3: Number((pdl - 2 * (pdh - pp)).toFixed(dec))
+      };
+    }
+    if (Array.isArray(m15Bars) && m15Bars.length) {
+      var now = new Date();
+      var dayStart = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(), 0, 0, 0);
+      var asia = { h: -Infinity, l: Infinity }, lon = { h: -Infinity, l: Infinity }, ny = { h: -Infinity, l: Infinity };
+      m15Bars.forEach(function (b) {
+        var t = Number(b.t);
+        if (t < dayStart) return;
+        var hr = new Date(t).getUTCHours();
+        var bh = Number(b.h), bl = Number(b.l);
+        if (hr >= 0 && hr < 7) { asia.h = Math.max(asia.h, bh); asia.l = Math.min(asia.l, bl); }
+        else if (hr >= 7 && hr < 13) { lon.h = Math.max(lon.h, bh); lon.l = Math.min(lon.l, bl); }
+        else if (hr >= 13 && hr < 21) { ny.h = Math.max(ny.h, bh); ny.l = Math.min(ny.l, bl); }
+      });
+      out.sessions = {};
+      if (Number.isFinite(asia.h)) out.sessions.asia = { h: Number(asia.h.toFixed(dec)), l: Number(asia.l.toFixed(dec)) };
+      if (Number.isFinite(lon.h)) out.sessions.london = { h: Number(lon.h.toFixed(dec)), l: Number(lon.l.toFixed(dec)) };
+      if (Number.isFinite(ny.h)) out.sessions.ny = { h: Number(ny.h.toFixed(dec)), l: Number(ny.l.toFixed(dec)) };
+    }
+    return out;
+  }
+  function formatStructureSummaryText(sym, livePx, pivots, structs) {
+    var lines = [
+      '[PURE PRICE ACTION & PIVOT MAP - TANPA INDIKATOR | ' + sym + (livePx ? ' | LIVE ' + livePx : '') + ']',
+      'ATURAN MAP AI: Gunakan MURNI struktur candle (BOS/CHoCH/OB/FVG/Liquidity/Swing/Anatomi Candle) & level Pivot di bawah. JANGAN gunakan indikator (EMA/MA/RSI/MACD/Stoch). R1/R2/R3 = Pivot Resisten 1/2/3; S1/S2/S3 = Pivot Support 1/2/3. M1 HANYA sebagai pemicu/konfirmasi entry (trigger); penentuan SL Range Zone untuk SCALPING TETAP menggunakan M5.'
+    ];
+    if (pivots && pivots.pivot) {
+      var pv = pivots.pivot;
+      lines.push(
+        'Pivot Map (D1): PDH=' + pivots.pdh + ' | PDL=' + pivots.pdl + ' | Pivot(PP)=' + pv.pp +
+        ' | Resisten: R1=' + pv.r1 + ', R2=' + pv.r2 + ', R3=' + pv.r3 +
+        ' | Support: S1=' + pv.s1 + ', S2=' + pv.s2 + ', S3=' + pv.s3
+      );
+    }
+    if (pivots && pivots.sessions) {
+      var sParts = [];
+      if (pivots.sessions.asia) sParts.push('Asia(' + pivots.sessions.asia.l + '-' + pivots.sessions.asia.h + ')');
+      if (pivots.sessions.london) sParts.push('London(' + pivots.sessions.london.l + '-' + pivots.sessions.london.h + ')');
+      if (pivots.sessions.ny) sParts.push('NY(' + pivots.sessions.ny.l + '-' + pivots.sessions.ny.h + ')');
+      if (sParts.length) lines.push('Sessions: ' + sParts.join(' | '));
+    }
+    structs.forEach(function (st) {
+      if (!st) return;
+      var fvgTxt = st.unfilledFVG.map(function (f) { return f.type + '[' + f.low + '-' + f.high + ']'; }).join(', ') || 'none';
+      var obTxt = st.orderBlocks.map(function (o) { return o.type + '[' + o.low + '-' + o.high + ']'; }).join(', ') || 'none';
+      var liqTxt = (st.liquidityEQH.length ? 'EQH:' + st.liquidityEQH.join(',') + ' ' : '') + (st.liquidityEQL.length ? 'EQL:' + st.liquidityEQL.join(',') : '');
+      var roleTag = st.tf === 'M1' ? ' [PEMICU ENTRY ONLY]' : '';
+      lines.push(
+        st.tf + roleTag + '(' + st.totalBars + 'bars): Bias=' + st.bias + '(' + st.structureSequence + ') Ev=' + st.structureEvent +
+        ' AvgRange14=' + st.avgRange14 + ' (Ratio ' + st.rangeRatio + 'x)' +
+        ' SH=[' + st.swingHighs.join(',') + '] SL=[' + st.swingLows.join(',') + ']' +
+        ' OB={' + obTxt + '} FVG={' + fvgTxt + '}' + (liqTxt ? ' LIQ={' + liqTxt.trim() + '}' : '')
+      );
+      var cStr = st.recentCandles12.slice(-6).map(function (c) {
+        return c.dir + '(' + c.o + '/' + c.h + '/' + c.l + '/' + c.c + ',B' + c.bodyPct + '%' + (c.patterns.length ? ',' + c.patterns.join('+') : '') + ')';
+      }).join(' -> ');
+      lines.push('  ' + st.tf + ' Last6: ' + cStr);
+    });
+    return lines.join('\n');
+  }
+  function enrichGenerateRequest(reqBody) {
+    if (!reqBody || typeof reqBody !== 'object') return Promise.resolve(reqBody);
+    var sym = nsym(reqBody.symbol || reqBody.market || 'XAUUSD');
+    var email = reqBody.email || reqBody.value || '';
+    try { if (!email) email = localStorage.getItem('alu_user_email') || ''; } catch (e) {}
+    if (!sym || !email) return Promise.resolve(reqBody);
+
+    var dec = decOfSym(sym);
+    var tfs = ['d1', 'h4', 'h1', 'm15', 'm5', 'm1'];
+    var fetchTf = function (tf, fresh) {
+      return fetchWithFailover('/api/candles', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          mode: 'candles',
+          email: email,
+          value: email,
+          allowAnySymbol: true,
+          symbol: sym,
+          tf: tf,
+          limit: 250,
+          nocache: !!fresh
+        })
+      }).then(function (r) { return r.json(); }).catch(function () { return null; });
+    };
+    var fetchLive = liveRequest('/api/candles', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mode: 'live', email: email, value: email, symbols: [sym] })
+    }, { mode: 'live', symbols: [sym] }).then(function (r) { return r.json(); }).catch(function () { return null; });
+
+    var allWork = Promise.all([
+      fetchTf('d1', false),
+      fetchTf('h4', false),
+      fetchTf('h1', true),
+      fetchTf('m15', true),
+      fetchTf('m5', true),
+      fetchTf('m1', true),
+      fetchLive
+    ]).then(function (res) {
+      var candlesByTf = {};
+      var structs = [];
+      tfs.forEach(function (tf, i) {
+        var rows = res[i] && Array.isArray(res[i].candles) ? res[i].candles : [];
+        if (rows.length) {
+          candlesByTf[tf] = rows;
+          var s = analyzeTfStructure(rows, tf, dec);
+          if (s) structs.push(s);
+        }
+      });
+      var liveRes = res[6];
+      var quotes = liveRes && Array.isArray(liveRes.quotes) ? liveRes.quotes : [];
+      var q = quotes.find(function (x) { return nsym(x && x.symbol) === sym; }) || quotes[0] || null;
+      var livePx = q && Number(q.bid) > 0
+        ? (Number(q.ask) > 0 ? Number(((Number(q.bid) + Number(q.ask)) / 2).toFixed(dec)) : Number(q.bid))
+        : (q && Number(q.price) > 0 ? Number(q.price) : null);
+
+      var pivots = buildPivotAndSessions(candlesByTf.d1 || [], candlesByTf.m15 || [], dec);
+      var summaryText = formatStructureSummaryText(sym, livePx, pivots, structs);
+
+      var out = Object.assign({}, reqBody, {
+        noCandleLimit: true,
+        detailedStructure: true,
+        purePriceAction: true,
+        noIndicators: true,
+        m1TriggerOnly: true,
+        scalpingSlTf: 'm5',
+        candleLimit: Math.max(Number(reqBody.candleLimit || 0), 250),
+        limit: Math.max(Number(reqBody.limit || 0), 250),
+        mtfCandles: candlesByTf,
+        detailedStructureData: {
+          symbol: sym,
+          livePrice: livePx,
+          purePriceAction: true,
+          noIndicators: true,
+          m1TriggerOnly: true,
+          scalpingSlTf: 'm5',
+          pivotsAndSessions: pivots,
+          timeframes: structs
+        },
+        candleStructureText: summaryText
+      });
+      if (typeof out.extraContext === 'string') {
+        out.extraContext = out.extraContext + '\n\n' + summaryText;
+      } else {
+        out.extraContext = summaryText;
+      }
+      return out;
+    });
+
+    var timeoutFallback = new Promise(function (resolve) {
+      setTimeout(function () {
+        resolve(Object.assign({}, reqBody, {
+          noCandleLimit: true,
+          detailedStructure: true,
+          purePriceAction: true,
+          noIndicators: true,
+          m1TriggerOnly: true,
+          scalpingSlTf: 'm5'
+        }));
+      }, 4500);
+    });
+    return Promise.race([allWork, timeoutFallback]);
+  }
+
+  // ── Signal Z Double-Check (Anti-Miss: M1 Pemicu Entry + M5 SL Range Zone untuk Scalping) ──
   function runSignalDoubleCheck(j, reqBody) {
     if (!j || !j.ok || !j.signal) return Promise.resolve(j);
     var sg = j.signal;
@@ -145,10 +502,11 @@
 
     var sym = nsym(sg.symbol || (reqBody && reqBody.symbol) || 'XAUUSD');
     var style = String(sg.style || (reqBody && reqBody.style) || 'INTRADAY').toUpperCase();
+    // SL Range Zone Scalping TETAP menggunakan M5 (Intraday M15, Swing H1), sedangkan M1 hanya pemicu entry
     var checkTf = style === 'SCALPING' ? 'm5' : (style === 'SWING' ? 'h1' : 'm15');
     var email = (reqBody && (reqBody.email || reqBody.value)) || localStorage.getItem('alu_user_email') || '';
     var lang = (reqBody && reqBody.lang === 'en') ? 'en' : 'id';
-    var dec = Number.isInteger(sg.dec) ? sg.dec : (sym.indexOf('JPY') !== -1 || sym === 'XAGUSD' ? 3 : (sym === 'EURUSD' || sym === 'GBPUSD' ? 5 : 2));
+    var dec = Number.isInteger(sg.dec) ? sg.dec : decOfSym(sym);
 
     var pLive = email
       ? liveRequest('/api/candles', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ mode: 'live', email: email, value: email, symbols: [sym] }) }, { mode: 'live', symbols: [sym] })
@@ -156,16 +514,23 @@
       : Promise.resolve(null);
 
     var pBars = email
-      ? fetchWithFailover('/api/candles', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ mode: 'candles', email: email, value: email, allowAnySymbol: true, symbol: sym, tf: checkTf, limit: 20, nocache: true }) })
+      ? fetchWithFailover('/api/candles', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ mode: 'candles', email: email, value: email, allowAnySymbol: true, symbol: sym, tf: checkTf, limit: 120, nocache: true }) })
           .then(function (r) { return r.json(); }).catch(function () { return null; })
       : Promise.resolve(null);
 
-    return Promise.all([pLive, pBars]).then(function (res) {
-      var liveRes = res[0], barsRes = res[1];
+    var pM1 = email
+      ? fetchWithFailover('/api/candles', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ mode: 'candles', email: email, value: email, allowAnySymbol: true, symbol: sym, tf: 'm1', limit: 60, nocache: true }) })
+          .then(function (r) { return r.json(); }).catch(function () { return null; })
+      : Promise.resolve(null);
+
+    return Promise.all([pLive, pBars, pM1]).then(function (res) {
+      var liveRes = res[0], barsRes = res[1], m1Res = res[2];
       var quotes = liveRes && Array.isArray(liveRes.quotes) ? liveRes.quotes : [];
       var q = quotes.find(function (x) { return nsym(x && x.symbol) === sym; }) || quotes[0] || null;
       var bars = barsRes && Array.isArray(barsRes.candles) ? barsRes.candles : [];
+      var m1Bars = m1Res && Array.isArray(m1Res.candles) ? m1Res.candles : [];
       var lastBar = bars.length ? bars[bars.length - 1] : null;
+      var lastM1 = m1Bars.length ? m1Bars[m1Bars.length - 1] : null;
       var livePx = q && Number(q.bid) > 0
         ? (Number(q.ask) > 0 ? (Number(q.bid) + Number(q.ask)) / 2 : Number(q.bid))
         : (q && Number(q.price) > 0 ? Number(q.price) : (lastBar && Number(lastBar.c) > 0 ? Number(lastBar.c) : Number(j.price || 0)));
@@ -181,7 +546,7 @@
         warnsEn.push('Asymmetric SL/Entry/TP order');
       }
 
-      // 2. Cek RR ke TP1
+      // 2. Cek RR ke TP1 & Jarak SL terhadap rata-rata range candle murni (14 bar TF SL: M5 untuk Scalping)
       var risk = Math.abs(entry - sl);
       var rew1 = Math.abs(tp1 - entry);
       var rr1 = risk > 0 ? rew1 / risk : 0;
@@ -191,6 +556,11 @@
       } else {
         notesId.push('RR TP1 1:' + rr1.toFixed(2));
         notesEn.push('TP1 RR 1:' + rr1.toFixed(2));
+      }
+      var avgRng14 = calcAvgCandleRange(bars, 14);
+      if (avgRng14 > 0 && risk > 0 && risk < avgRng14 * 0.55) {
+        warnsId.push('Jarak SL terlalu sempit (' + risk.toFixed(dec) + ' < 0.55x Range14 ' + checkTf.toUpperCase() + ' ' + avgRng14.toFixed(dec) + '), rawan tersapu noise');
+        warnsEn.push('SL distance too tight (' + risk.toFixed(dec) + ' < 0.55x ' + checkTf.toUpperCase() + ' Range14 ' + avgRng14.toFixed(dec) + '), high sweep risk');
       }
 
       // 3. Cek Harga Live terhadap SL / TP1 / Entry LIMIT
@@ -203,8 +573,8 @@
           warnsEn.push('Live price (' + livePx.toFixed(dec) + ') already reached TP1');
         } else if (orderType === 'LIMIT') {
           if (isBuy ? livePx < entry : livePx > entry) {
-            warnsId.push('Harga live sudah melewati Entry menuju zona SL — tunggu konfirmasi rejection ' + checkTf.toUpperCase());
-            warnsEn.push('Live price already past Entry toward SL — wait for ' + checkTf.toUpperCase() + ' rejection');
+            warnsId.push('Harga live sudah melewati Entry menuju zona SL — tunggu konfirmasi rejection M1/' + checkTf.toUpperCase());
+            warnsEn.push('Live price already past Entry toward SL — wait for M1/' + checkTf.toUpperCase() + ' rejection');
           } else {
             notesId.push('Harga live ' + livePx.toFixed(dec) + ' selaras posisi LIMIT');
             notesEn.push('Live price ' + livePx.toFixed(dec) + ' aligned with LIMIT');
@@ -215,7 +585,8 @@
         }
       }
 
-      // 4. Cek Momentum & Freshness 3 Candle Terakhir
+      // 4. Cek Struktur Penuh & Momentum Candle Terakhir pada TF SL (M5 untuk Scalping)
+      var stFull = analyzeTfStructure(bars, checkTf, dec);
       if (bars.length >= 3 && lastBar) {
         var ageMin = Math.max(0, Math.round((Date.now() - Number(lastBar.t || Date.now())) / 60000));
         if (!isWeekendMarketClosed(Date.now()) && ageMin > (tfToMs(checkTf) / 60000) * 3) {
@@ -234,8 +605,38 @@
           warnsId.push('3 candle ' + checkTf.toUpperCase() + ' terakhir masih menekan berlawanan arah — disarankan tunggu candle konfirmasi');
           warnsEn.push('Last 3 ' + checkTf.toUpperCase() + ' candles still pushing against direction — wait for confirmation');
         } else {
-          notesId.push('Struktur candle ' + checkTf.toUpperCase() + ' terverifikasi');
-          notesEn.push(checkTf.toUpperCase() + ' candle structure verified');
+          notesId.push('Struktur & SL Zone ' + checkTf.toUpperCase() + (stFull ? ' (' + stFull.bias + ', ' + bars.length + ' bar)' : '') + ' terverifikasi');
+          notesEn.push(checkTf.toUpperCase() + ' structure & SL Zone' + (stFull ? ' (' + stFull.bias + ', ' + bars.length + ' bars)' : '') + ' verified');
+        }
+      }
+
+      // 5. Cek M1 Khusus Pemicu Entry (bukan untuk SL range zone)
+      var m1Struct = analyzeTfStructure(m1Bars, 'm1', dec);
+      if (m1Bars.length >= 3 && lastM1) {
+        var m1AgeMin = Math.max(0, Math.round((Date.now() - Number(lastM1.t || Date.now())) / 60000));
+        if (!isWeekendMarketClosed(Date.now()) && m1AgeMin > 3) {
+          warnsId.push('Data pemicu M1 tertinggal ~' + m1AgeMin + 'm');
+          warnsEn.push('M1 trigger data lagging ~' + m1AgeMin + 'm');
+        }
+        var m1Prev = m1Bars[m1Bars.length - 2];
+        var m1Prev2 = m1Bars[m1Bars.length - 3];
+        var oppM1 = 0;
+        [m1Prev2, m1Prev, lastM1].forEach(function (b) {
+          if (!b) return;
+          if (isBuy && Number(b.c) < Number(b.o)) oppM1++;
+          if (!isBuy && Number(b.c) > Number(b.o)) oppM1++;
+        });
+        var lastM1Pat = detectCandlePattern(lastM1, m1Prev);
+        var hasM1TriggerPat = isBuy
+          ? (lastM1Pat.tags.indexOf('PIN_BULL') !== -1 || lastM1Pat.tags.indexOf('BULL_ENGULF') !== -1 || (m1Struct && (m1Struct.structureEvent.indexOf('CHoCH_BULL') === 0 || m1Struct.structureEvent.indexOf('BOS_BULL') === 0)))
+          : (lastM1Pat.tags.indexOf('PIN_BEAR') !== -1 || lastM1Pat.tags.indexOf('BEAR_ENGULF') !== -1 || (m1Struct && (m1Struct.structureEvent.indexOf('CHoCH_BEAR') === 0 || m1Struct.structureEvent.indexOf('BOS_BEAR') === 0)));
+        if (oppM1 === 3 && !hasM1TriggerPat) {
+          warnsId.push('Pemicu M1 belum konfirmasi (3 candle M1 terakhir masih berlawanan arah)');
+          warnsEn.push('M1 entry trigger not yet confirmed (last 3 M1 candles still opposing)');
+        } else {
+          var m1EvTxt = m1Struct && m1Struct.structureEvent !== 'NONE' ? ', ' + m1Struct.structureEvent : '';
+          notesId.push('Pemicu M1 (' + (m1Struct ? m1Struct.bias + m1EvTxt : 'aktif') + ') selaras');
+          notesEn.push('M1 trigger (' + (m1Struct ? m1Struct.bias + m1EvTxt : 'active') + ') aligned');
         }
       }
 
@@ -265,13 +666,17 @@
         warnings: lang === 'en' ? warnsEn : warnsId,
         livePx: livePx || null,
         checkTf: checkTf,
+        slRangeTf: checkTf,
+        triggerTf: 'm1',
+        avgRange14: avgRng14 > 0 ? Number(avgRng14.toFixed(dec)) : null,
+        barsChecked: bars.length,
+        m1BarsChecked: m1Bars.length,
         rr1: Number(rr1.toFixed(2)),
         checkedAt: Date.now()
       };
       return j;
     }).catch(function () { return j; });
   }
-
   // Failover otomatis antar-Worker (jika Worker utama kena 429/1027 atau 5xx/offline, pindah ke Worker cadangan)
   var _fetch = window.fetch;
   function pickHealthyBaseIdx(startIdx) {
@@ -347,7 +752,16 @@
     if (isApi && window.__aluApiRateLimitedUntil && Date.now() < window.__aluApiRateLimitedUntil && u.indexOf('/api/generate') !== 0 && u.indexOf('/api/user-info') !== 0 && u.indexOf('/api/telegram/') !== 0) {
       return Promise.resolve(jsonResp({ ok: false, error: 'Worker rate limit cooldown (1027)' }, 429));
     }
-    var p = isApi ? fetchWithFailover(u, o) : _fetch.call(this, u, o);
+    var p;
+    if (isApi && u.indexOf('/api/generate') === 0 && parsedBody && !parsedBody.probe) {
+      p = enrichGenerateRequest(parsedBody).then(function (enrichedBody) {
+        return fetchWithFailover(u, Object.assign({}, o, { body: JSON.stringify(enrichedBody) }));
+      }).catch(function () {
+        return fetchWithFailover(u, o);
+      });
+    } else {
+      p = isApi ? fetchWithFailover(u, o) : _fetch.call(this, u, o);
+    }
     if (isApi) {
       p.then(function (r) {
         if (r && r.status === 429) window.__aluApiRateLimitedUntil = Date.now() + 30000;
@@ -426,10 +840,13 @@
     var m = (typeof window.market === 'string' && window.market && window.market !== 'VISION') ? window.market : null;
     return ['XAUUSD', 'BTCUSD'].concat(window.SIG_PAIRS || [], [m]).filter(function (x, i, a) { return x && a.indexOf(x) === i; });
   }
+  var pollBusy = false;
   function poll() {
+    if (pollBusy) return;
     var email = localStorage.getItem('alu_user_email');
     if (!email || typeof window.onQuote !== 'function') return;
     if (document.hidden) return;
+    pollBusy = true;
     window.fetch('/api/candles', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -446,7 +863,8 @@
         });
         apiOk = true; setBadge();
       })
-      .catch(function () { if (apiOk !== 'limit') apiOk = false; setBadge(); });
+      .catch(function () { if (apiOk !== 'limit') apiOk = false; setBadge(); })
+      .finally(function () { pollBusy = false; });
   }
   function setBadge() {
     if (typeof window.wsBadge !== 'function') return;
@@ -481,7 +899,7 @@
     }
     setBadge();
     poll();
-    setInterval(poll, 4000);
+    setInterval(poll, 1000);
 
     // Label sumber candle
     if (typeof window.srcOf === 'function') {
