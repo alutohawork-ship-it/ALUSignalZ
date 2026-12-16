@@ -7524,8 +7524,22 @@ function pickRangeTargets(entry, sl, dir, ctx, smcMap, marketMapPayload, tf2 = '
 
 function guardManualAI_v255(raw, ctx, style, smcMap, marketMapPayload = null, extraLevels = null) {
   if (!raw || typeof raw !== 'object') return null;
-  const sig = String(raw.signal || raw.direction || '').toUpperCase().trim();
+  let sig = String(raw.signal || raw.direction || '').toUpperCase().trim();
   if (sig !== 'BUY' && sig !== 'SELL') return null;
+  const cons = extraLevels && extraLevels.proTrendConsensus;
+  const mmBias = marketMapPayload && marketMapPayload.bias && marketMapPayload.bias.dir;
+  const anchorDir = (cons && (cons.dir === 'BUY' || cons.dir === 'SELL'))
+    ? cons.dir
+    : (mmBias === 'bull' ? 'BUY' : mmBias === 'bear' ? 'SELL' : null);
+  if (anchorDir && sig !== anchorDir) {
+    const execTk = style === 'Swing' ? 'H1' : (style === 'Intraday' ? 'M15' : 'M5');
+    const execEv = smcMap && smcMap[execTk] ? String(smcMap[execTk].lastInternalEvent || smcMap[execTk].lastSwingEvent || '') : '';
+    const hasChoch = anchorDir === 'BUY' ? execEv.includes('CHoCH_BEAR') : execEv.includes('CHoCH_BULL');
+    const strongCons = (cons && Math.abs(Number(cons.score || 0)) >= 2.5) || (marketMapPayload && marketMapPayload.bias && Number(marketMapPayload.bias.score || 0) >= 60);
+    if (!hasChoch && strongCons) {
+      sig = anchorDir;
+    }
+  }
   const dir = sig === 'BUY' ? 1 : -1;
   const f = ctx.f;
   const price = ctx.price;
@@ -7672,8 +7686,8 @@ function guardManualAI_v255(raw, ctx, style, smcMap, marketMapPayload = null, ex
   const maxReasonableSL = style === 'Swing'
     ? swingMaxSL
     : style === 'Intraday'
-      ? Math.max(intraFloorMax, isIntraCounter ? atrVal * 3.0 : atrVal * 4.0)
-      : (isScalpCounter ? atrVal * 1.45 : atrVal * 2.2);
+      ? Math.max(intraFloorMax, atrVal * 4.0)
+      : (atrVal * 2.2);
   const invInfo = outerInvalidationEdge(smcMap, style, dir, entry, atrVal, maxReasonableSL);
   const nearSwing = invInfo.edge;
   let invLabel = invInfo.label || (style === 'Scalping' ? 'Swing/Zona M5' : 'Struktur');
@@ -9165,7 +9179,7 @@ function formatReasoningCard({ symbol = '', signal, orderType = 'LIMIT', entry, 
   ].join('\n');
 }
 
-async function runManual(ctx, d, style, forceFresh = false) {
+async function runManual(ctx, d, style, forceFresh = false, reqBody = null) {
   const f = ctx.f;
   const sess = sessionOf(Date.now(), ctx.symbol);
   const sessMultMap = { ASIA: 0.85, DEAD: 0.80, NY_PM: 0.90, LONDON_MID: 1.0, LONDON_CLOSE: 1.05, LONDON_KZ: 1.15, NY_AM_KZ: 1.25 };
@@ -9445,6 +9459,8 @@ FORMAT OUTPUT (HANYA JSON valid):
     tdo_1100_wib: tdo1100,
     fundamental_map: fundamentalCtx ? { bias: fundamentalCtx.bias, regime: fundamentalCtx.regime, session: fundamentalCtx.session, high_impact_warning: fundamentalCtx.highImpactWarning, summary: fundamentalCtx.promptText } : null,
     market_map: marketMapPayload,
+    pro_trend_consensus: (reqBody && reqBody.proTrendConsensus) ? reqBody.proTrendConsensus : null,
+    candle_structure_map: (reqBody && reqBody.candleStructureText) ? String(reqBody.candleStructureText).slice(0, 6000) : null,
     ...(marketMapPayload ? {} : { liquidity_pools: poolsSummary, smc_map: smcMap }),
   };
 
@@ -9645,10 +9661,12 @@ FORMAT OUTPUT (HANYA JSON valid):
         || (dSide === 1 ? ((m.cisd && m.cisd.plus) || ev.includes('BULL')) : ((m.cisd && m.cisd.minus) || ev.includes('BEAR'))));
     };
 
-    // Dinamis: cek zona BUY & zona SELL; jika harga sedang di zona lawan yang terkonfirmasi M5/M15, ikut zona aktif
+    // Anti-Lawan Arus: hanya boleh ikut zona lawan jika sideways/range atau ada CHoCH terkonfirmasi (jangan flip dari 1 sweep kecil melawan tren utama)
     let candMain = findBestZoneForDir(dir);
     const candOpp = findBestZoneForDir(-dir);
-    if (candOpp && isInsideOrNear(candOpp.zone, -dir) && hasDirConf(candOpp.tf, -dir) && (!candMain || !isInsideOrNear(candMain.zone, dir))) {
+    const oppMap = candOpp ? smcMap[candOpp.tf] : null;
+    const oppChoch = oppMap && String(oppMap.lastInternalEvent || '').includes('CHoCH');
+    if (candOpp && (isSideways || oppChoch) && isInsideOrNear(candOpp.zone, -dir) && hasDirConf(candOpp.tf, -dir) && (!candMain || !isInsideOrNear(candMain.zone, dir))) {
       dir = -dir;
       candMain = candOpp;
     }
@@ -9699,7 +9717,7 @@ FORMAT OUTPUT (HANYA JSON valid):
       const h1Sp = (mCtx.h1Range && mCtx.h1Range.span > 0) ? mCtx.h1Range.span : 0;
       const minDSwing = style === 'Swing' && h1Sp > 0 ? Math.max(minD, h1Sp * 0.12) : minD;
       const maxDSwing = h1Sp > 0 ? Math.max(minDSwing * 1.35, Math.min(Math.max(atrRef * 4.0, h1Sp * 0.35), h1Sp * 0.45)) : atrRef * 4.0;
-      const maxD = style === 'Swing' ? maxDSwing : style === 'Intraday' ? (inCounter ? atrRef * 2.2 : atrRef * 3.0) : (scCounter ? atrRef * 1.45 : atrRef * 2.2);
+      const maxD = style === 'Swing' ? maxDSwing : style === 'Intraday' ? (atrRef * 3.0) : (atrRef * 2.2);
       const finalD = Math.min(maxD, Math.max(minDSwing, dSl));
       sl = f(entry - dir * finalD);
     } else {
@@ -9759,19 +9777,23 @@ FORMAT OUTPUT (HANYA JSON valid):
   const _sharedBucket = Math.floor(Date.now() / (_sharedTtlSec * 1000));
   const _sharedKey = `sig_shared_v1:${ctx.symbol}:${style}:${_sharedBucket}`;
   let aiRes = null;
-  try {
-    const _cachedSig = await kvGet(_sharedKey);
-    const _cAi = _cachedSig && _cachedSig.aiRes ? _cachedSig.aiRes : null;
-    if (_cAi && Number.isFinite(_cAi.entry) && Number.isFinite(_cAi.sl) && Number.isFinite(_cAi.tp1)) {
-      const _px = Number(ctx.price);
-      const _slHit = _cAi.signal === 'BUY' ? (_px <= _cAi.sl) : (_px >= _cAi.sl);
-      const _tpHit = _cAi.signal === 'BUY' ? (_px >= _cAi.tp1) : (_px <= _cAi.tp1);
-      if (!_slHit && !_tpHit) aiRes = _cAi;
-    }
-  } catch {}
+  const _skipShared = !!(forceFresh || (reqBody && (reqBody.bypassCache || reqBody.nocache)));
+  if (!_skipShared) {
+    try {
+      const _cachedSig = await kvGet(_sharedKey);
+      const _cAi = _cachedSig && _cachedSig.aiRes ? _cachedSig.aiRes : null;
+      if (_cAi && Number.isFinite(_cAi.entry) && Number.isFinite(_cAi.sl) && Number.isFinite(_cAi.tp1)) {
+        const _px = Number(ctx.price);
+        const _slHit = _cAi.signal === 'BUY' ? (_px <= _cAi.sl) : (_px >= _cAi.sl);
+        const _tpHit = _cAi.signal === 'BUY' ? (_px >= _cAi.tp1) : (_px <= _cAi.tp1);
+        const _drifted = Math.abs(_px - Number(_cAi.entry)) > atrRef * 1.5;
+        if (!_slHit && !_tpHit && !_drifted) aiRes = _cAi;
+      }
+    } catch {}
+  }
   if (!aiRes) {
     const aiRaw = await aiJson(SYS_PROMPT, payloadAI, 26000);
-    aiRes = guardManualAI_v255(aiRaw, mCtx, style, smcMap, marketMapPayload, { pdh, pdl, pivot_levels, poolsSummary });
+    aiRes = guardManualAI_v255(aiRaw, mCtx, style, smcMap, marketMapPayload, { pdh, pdl, pivot_levels, poolsSummary, proTrendConsensus: reqBody && reqBody.proTrendConsensus });
     if (!aiRes) {
       aiRes = buildDeterministicTvSmc();
     }
@@ -10445,7 +10467,7 @@ async function handleCandles(body, lang, res, isBot, email) {
 
   let out;
   const forceFresh = !!body.forceNew || !prev;
-  try { out = isBot ? runBot(ctx, data) : await runManual(ctx, data, style, forceFresh); }
+  try { out = isBot ? runBot(ctx, data) : await runManual(ctx, data, style, forceFresh, body); }
   catch (e) { console.error('[v238] engine error:', e.message, e.stack); out = standby(ctx, style, 'Engine error: ' + e.message); }
   if (!out || !out.signal) out = standby(ctx, style, 'Menunggu setup valid.');
 
