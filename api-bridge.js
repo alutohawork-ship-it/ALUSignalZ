@@ -1,8 +1,8 @@
 /**
- * api-bridge.js v6.1 — ALUSignalZ Unified Feed, Auth Router & Playbook Engine
+ * api-bridge.js v6.2 — ALUSignalZ Unified Feed, Auth Router & Playbook Engine
  * - Direct Biquote-first live & OHLC feed (no API key required) + Worker failover
- * - Auto-routes all /api/* requests (login/auth/user-info/admin/trial/bot) to Cloudflare Workers (fixes HTTP 405)
- * - Anti-stuck watchdog & single-source WS status badge
+ * - Hard blocks XTBFX / XBTFX / FXOpen fetch & WebSocket leaks and locks WS badge to BIQUOTE LIVE
+ * - Auto-routes all /api/* requests (login/auth/user-info/admin/trial/bot) to Cloudflare Workers
  * - M1 Entry Trigger only + M5 SL Range Zone for Scalping
  * - Style-specific MTF filtering (Scalping: H1/M15/M5/M1, Intraday: H4/H1/M15/M5, Swing: D1/H4/H1)
  * - Pro-Trend Playbook Guard & Crypto (BTCUSD/ETHUSD) SL calibration
@@ -10,8 +10,8 @@
 (function () {
   'use strict';
 
-  if (window.__ALU_BRIDGE_V61__) return;
-  window.__ALU_BRIDGE_V61__ = true;
+  if (window.__ALU_BRIDGE_V62__) return;
+  window.__ALU_BRIDGE_V62__ = true;
 
   const API_BASES = [
     'https://alusignalz.alutoha-work.workers.dev',
@@ -100,12 +100,33 @@
     liveInflightStartedAt: 0,
     lastLiveFetchAt: 0,
     directCooldownUntil: 0,
-    wsStatus: 'CONNECTING',
+    wsStatus: 'BIQUOTE LIVE',
+    wsIsStale: false,
     pollBusy: false,
     pollStartedAt: 0,
     candleCache: {},
     recentMtfSnapshot: {}
   };
+
+  // Block legacy XTBFX / XBTFX / FXOpen WebSockets completely
+  const OrigWebSocket = window.WebSocket;
+  if (typeof OrigWebSocket === 'function') {
+    window.WebSocket = function (url, protocols) {
+      const u = String(url || '');
+      if (/xbtfx|xtbfx|fxopen|ticktrader/i.test(u)) {
+        return {
+          url: u,
+          readyState: 3,
+          close: function () {},
+          send: function () {},
+          addEventListener: function () {},
+          removeEventListener: function () {}
+        };
+      }
+      return protocols !== undefined ? new OrigWebSocket(url, protocols) : new OrigWebSocket(url);
+    };
+    window.WebSocket.prototype = OrigWebSocket.prototype;
+  }
 
   function normSym(s) {
     const clean = String(s || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
@@ -133,22 +154,52 @@
     return Number(n.toFixed(d));
   }
 
+  function applyBadgeText(el, label, stale) {
+    if (!el) return;
+    if (el.textContent.trim() !== label) el.textContent = label;
+    el.style.color = stale ? '#fbbf24' : '#34d399';
+    el.style.borderColor = stale ? 'rgba(251,191,36,0.45)' : 'rgba(52,211,153,0.45)';
+  }
+
   function updateWsBadge(mode, stale) {
-    state.wsStatus = stale ? 'API STALE' : mode;
+    const cleanMode = String(mode || 'BIQUOTE LIVE').replace(/xbtfx|xtbfx|fxopen/gi, 'BIQUOTE');
+    state.wsStatus = stale ? 'API STALE' : cleanMode;
+    state.wsIsStale = Boolean(stale);
     const label = 'WS: ' + state.wsStatus;
+
     const badges = document.querySelectorAll('#wsStatusBadge, [data-ws-badge], .ws-status-pill');
-    badges.forEach(function (el) {
-      if (el.textContent !== label) el.textContent = label;
-      el.style.color = stale ? '#fbbf24' : '#34d399';
-      el.style.borderColor = stale ? 'rgba(251,191,36,0.45)' : 'rgba(52,211,153,0.45)';
-    });
+    badges.forEach(function (el) { applyBadgeText(el, label, state.wsIsStale); });
+
     const allEls = document.querySelectorAll('span, div, button');
     for (let i = 0; i < allEls.length; i++) {
       const el = allEls[i];
       if (el.childElementCount === 0 && /^WS:\s*/i.test((el.textContent || '').trim())) {
-        if (el.textContent.trim() !== label) el.textContent = label;
-        el.style.color = stale ? '#fbbf24' : '#34d399';
+        applyBadgeText(el, label, state.wsIsStale);
       }
+    }
+  }
+
+  // Guard against any inline script overwriting WS badge with XTBFX/XBTFX
+  function startBadgeGuard() {
+    if (typeof MutationObserver !== 'function') return;
+    const obs = new MutationObserver(function (mutations) {
+      const expected = 'WS: ' + state.wsStatus;
+      for (let i = 0; i < mutations.length; i++) {
+        const target = mutations[i].target;
+        const el = target && target.nodeType === 3 ? target.parentElement : target;
+        if (!el || el.childElementCount > 0) continue;
+        const txt = (el.textContent || '').trim();
+        if (/^WS:\s*/i.test(txt) && (/xbtfx|xtbfx|fxopen/i.test(txt) || txt !== expected)) {
+          applyBadgeText(el, expected, state.wsIsStale);
+        }
+      }
+    });
+    if (document.body) {
+      obs.observe(document.body, { childList: true, characterData: true, subtree: true });
+    } else {
+      window.addEventListener('DOMContentLoaded', function () {
+        obs.observe(document.body, { childList: true, characterData: true, subtree: true });
+      }, { once: true });
     }
   }
 
@@ -223,7 +274,8 @@
       prevClose: roundPrice(s, prevClose),
       changePct: Number(changePct.toFixed(2)),
       ts: now,
-      source: source || 'biquote',
+      source: 'biquote',
+      provider: 'biquote',
       stale: Boolean(raw.stale)
     };
 
@@ -375,6 +427,7 @@
               provider: 'biquote',
               source: 'biquote',
               preferBiquote: true,
+              disableXtbfx: true,
               disableFxOpen: true,
               nocache: true,
               _t: Date.now()
@@ -383,10 +436,10 @@
 
           const fbQuotes = (fb && (fb.quotes || fb.data)) || {};
           Object.keys(fbQuotes).forEach(function (k) {
-            ingestQuote(k, fbQuotes[k], state.activeBaseIdx === 0 ? 'api-primary' : 'api-backup');
+            ingestQuote(k, fbQuotes[k], 'biquote');
           });
           state.lastLiveFetchAt = Date.now();
-          const modeLabel = state.activeBaseIdx === 0 ? 'API LIVE' : 'API CADANGAN';
+          const modeLabel = state.activeBaseIdx === 0 ? 'BIQUOTE API' : 'BIQUOTE CADANGAN';
           return liveResponse(prioritized, modeLabel, Boolean(fb && fb.stale));
         } catch (_) {
           return liveResponse(prioritized, state.wsStatus || 'API STALE', true);
@@ -426,6 +479,7 @@
         provider: 'biquote',
         source: 'biquote',
         preferBiquote: true,
+        disableXtbfx: true,
         disableFxOpen: true,
         nocache: true,
         _t: Date.now()
@@ -625,6 +679,7 @@
       style: style,
       provider: 'biquote',
       preferBiquote: true,
+      disableXtbfx: true,
       disableFxOpen: true,
       nocache: true,
       bypassCache: true,
@@ -747,10 +802,18 @@
     return lastResp;
   }
 
-  // Intercept window.fetch for /api/candles, /api/generate, and all other /api/* routes (login/auth/user-info/etc.)
+  // Intercept window.fetch for /api/candles, /api/generate, block XTBFX/XBTFX, and forward /api/*
   const origFetch = window.fetch.bind(window);
   window.fetch = async function (input, init) {
     const urlStr = typeof input === 'string' ? input : (input && input.url) || '';
+
+    // Hard block any direct XTBFX / XBTFX / FXOpen external calls
+    if (/xbtfx|xtbfx|fxopen|ticktrader/i.test(urlStr)) {
+      return new Response(JSON.stringify({ ok: false, disabled: true, provider: 'biquote' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' }
+      });
+    }
 
     if (/\/api\/candles(\?|$)/i.test(urlStr)) {
       let body = {};
@@ -830,13 +893,16 @@
   }
 
   window.ALU_BRIDGE = {
-    version: '6.1',
+    version: '6.2',
     getQuotes: function () { return state.quotes; },
     getQuote: function (sym) { return state.quotes[normSym(sym)] || null; },
     getCandles: getCandles,
     realLive: realLive,
     normSym: normSym
   };
+
+  startBadgeGuard();
+  updateWsBadge('BIQUOTE LIVE', false);
 
   if (document.readyState === 'complete' || document.readyState === 'interactive') {
     poll();
