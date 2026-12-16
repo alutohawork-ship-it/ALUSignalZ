@@ -3169,7 +3169,7 @@ const YAHOO_SYM = {
   JP225: ['^N225', 'NIY=F'],
 };
 const BINANCE_SYM = { BTCUSD: 'BTCUSDT', ETHUSD: 'ETHUSDT', BTCUSDT: 'BTCUSDT', ETHUSDT: 'ETHUSDT', SOLUSD: 'SOLUSDT', XRPUSD: 'XRPUSDT', BNBUSD: 'BNBUSDT' };
-const SPREAD_HALF = { XAUUSD: 0.15, XAGUSD: 0.015, BTCUSD: 12, ETHUSD: 1.2, GBPJPY: 0.015, USDJPY: 0.01, EURUSD: 0.00008, GBPUSD: 0.0001, USTEC: 1.5, USTEC_X100: 1.5, US30: 2.0, US30_X10: 2.0, US500: 0.5, US500_X100: 0.5, DE30: 1.2, JP225: 3.0 };
+const SPREAD_HALF = { XAUUSD: 0.15, XAGUSD: 0.015, BTCUSD: 12, ETHUSD: 1.2, GBPJPY: 0.015, USDJPY: 0.01, EURUSD: 0.00008, GBPUSD: 0.0001, USTEC: 1.5, USTEC_X100: 1.5, US30: 2.0, US30_X10: 2.0, US500: 0.5, US500_X100: 0.5, DE30: 1.2, UK100: 1.0, JP225: 3.0 };
 async function fetchJsonSafe(url, headers = {}, ms = 4500) {
   try {
     const r = await fetch(url, { headers, signal: AbortSignal.timeout(ms) });
@@ -4513,7 +4513,7 @@ function sessionOf(ms, symbol = 'XAUUSD') {
   let b = BUCKETS.find(x => hAdj >= x.from && hAdj < x.to) || BUCKETS.find(x => h >= x.from && h < x.to) || BUCKETS[6];
 
   const dowUtc = d.getUTCDay();
-  const isBtc = String(symbol).toUpperCase() === 'BTCUSD';
+  const isBtc = ['BTCUSD', 'ETHUSD', 'SOLUSD', 'XRPUSD', 'BNBUSD'].includes(String(symbol).toUpperCase());
   const weekend = isBtc && (dowUtc === 6 || dowUtc === 0);
 
   let liq = b.liq;
@@ -5881,7 +5881,7 @@ const VIS_KEYS = [process.env.VISION_API_KEY, process.env.OPENAI_API_KEY, ...AI_
 
 const TL_KEYS = ['TICKERLAYER_API_KEY', ...Array.from({ length: 19 }, (_, i) => 'TICKERLAYER_API_KEY_' + (i + 1))].map(n => process.env[n] || '').filter(Boolean);
 
-const DEC = { XAUUSD: 2, XAGUSD: 3, BTCUSD: 2, ETHUSD: 2, SOLUSD: 2, XRPUSD: 4, BNBUSD: 2, DXY: 2, US30: 2, NAS100: 2, SPX500: 2, GER40: 2, UK100: 2, JPN225: 0, EURUSD: 5, GBPUSD: 5, USDJPY: 3, GBPJPY: 3, AUDUSD: 5, USDCAD: 5, USDCHF: 5, NZDUSD: 5 };
+const DEC = { XAUUSD: 2, XAGUSD: 3, BTCUSD: 2, ETHUSD: 2, SOLUSD: 2, XRPUSD: 4, BNBUSD: 2, DXY: 2, US30: 2, USTEC: 2, US500: 2, DE30: 2, JP225: 0, NAS100: 2, SPX500: 2, GER40: 2, UK100: 2, JPN225: 0, EURUSD: 5, GBPUSD: 5, USDJPY: 3, GBPJPY: 3, AUDUSD: 5, USDCAD: 5, USDCHF: 5, NZDUSD: 5 };
 const PIP = { XAUUSD: 0.1, XAGUSD: 0.01, BTCUSD: 1, ETHUSD: 0.1, SOLUSD: 0.1, DXY: 0.01, US30: 1, US30_X10: 1, US500: 1, US500_X100: 1, USTEC: 1, USTEC_X100: 1, NAS100: 1, SPX500: 1, DE30: 1, UK100: 1, GER40: 1, FR40: 1, AUS200: 1, STOXX50: 1, JP225: 1 };
 const PIP_DISPLAY = { BTCUSD: 0.1 };
 const pipOf = (s, d) => PIP[s] ?? Math.pow(10, -(d - 1));
@@ -5966,8 +5966,8 @@ function enforceSide(s) {
   s.entry = e;
   s.entryPrice = e;
   let sl = f(Number(s.sl));
-  const minEnfPip = isForex(s.symbol) ? 6 : 10;
-  const defEnfPip = isForex(s.symbol) ? 15 : (s.symbol === 'ETHUSD' ? 60 : 30);
+  const minEnfPip = isForex(s.symbol) ? 6 : (s.symbol === 'BTCUSD' ? 120 : (s.symbol === 'ETHUSD' ? 60 : 10));
+  const defEnfPip = isForex(s.symbol) ? 15 : (s.symbol === 'BTCUSD' ? 200 : (s.symbol === 'ETHUSD' ? 100 : 30));
   let slRepaired = false;
   if (!Number.isFinite(sl) || (dir === 1 ? sl >= e : sl <= e) || Math.abs(e - sl) < minEnfPip * pip) {
     sl = f(e - dir * defEnfPip * pip);
@@ -7668,21 +7668,21 @@ function guardManualAI_v255(raw, ctx, style, smcMap, marketMapPayload = null, ex
   // Scalping M5: gunakan invalidasi Swing/FVG M5 terdekat tanpa floor 28 pip atau pelebaran volatilitas sesi
   const h1Span = (ctx.h1Range && ctx.h1Range.span > 0) ? ctx.h1Range.span : 0;
   const minSL = style === 'Scalping'
-    ? Math.max(atrVal * 0.65, ctx.symbol === 'XAUUSD' ? ctx.pip * 25 : (ctx.symbol === 'BTCUSD' ? ctx.pip * 120 : ctx.pip * 10))
+    ? Math.max(atrVal * 0.65, ctx.symbol === 'XAUUSD' ? ctx.pip * 25 : (ctx.symbol === 'BTCUSD' ? ctx.pip * 150 : (ctx.symbol === 'ETHUSD' ? ctx.pip * 80 : ctx.pip * 10)))
     : style === 'Intraday'
-      ? Math.max(atrVal * 1.15, (ctx.symbol === 'XAUUSD' ? ctx.pip * 45 : (ctx.symbol === 'BTCUSD' ? ctx.pip * 220 : ctx.pip * 16)) * (ctx.sessMult || 1.0))
-      : Math.max(ps ? ps.slMin : atrVal * 1.2, atrVal * 1.0, h1Span > 0 ? h1Span * 0.12 : 0, ctx.pip * 12);
+      ? Math.max(atrVal * 1.15, (ctx.symbol === 'XAUUSD' ? ctx.pip * 45 : (ctx.symbol === 'BTCUSD' ? ctx.pip * 280 : (ctx.symbol === 'ETHUSD' ? ctx.pip * 150 : ctx.pip * 16))) * (ctx.sessMult || 1.0))
+      : Math.max(ps ? ps.slMin : atrVal * 1.2, atrVal * 1.0, h1Span > 0 ? h1Span * 0.12 : 0, ctx.symbol === 'BTCUSD' ? ctx.pip * 500 : (ctx.symbol === 'ETHUSD' ? ctx.pip * 300 : ctx.pip * 12));
   const effMinSL = (ctx.preNewsActive && style !== 'Scalping') ? (minSL * 1.2) : minSL;
   const biasOf = (m) => !m ? 0 : (m.swingTrend === 'BULLISH' ? 1 : m.swingTrend === 'BEARISH' ? -1 : 0);
   const intraDir = smcMap ? (biasOf(smcMap.M15) || biasOf(smcMap.H1)) : 0;
   const swingDir = smcMap ? (biasOf(smcMap.H1) || biasOf(smcMap.H4)) : 0;
   const isScalpCounter = style === 'Scalping' && ((intraDir !== 0 && dir !== intraDir) || (swingDir !== 0 && dir !== swingDir));
   const isIntraCounter = style === 'Intraday' && (swingDir !== 0 && dir !== swingDir);
-  const swingFloorMax = ctx.symbol === 'XAUUSD' ? ctx.pip * 250 : (ctx.symbol === 'BTCUSD' ? ctx.pip * 1200 : ctx.pip * 120);
+  const swingFloorMax = ctx.symbol === 'XAUUSD' ? ctx.pip * 250 : (ctx.symbol === 'BTCUSD' ? ctx.pip * 1400 : (ctx.symbol === 'ETHUSD' ? ctx.pip * 700 : ctx.pip * 120));
   const swingMaxSL = Math.max(swingFloorMax, atrVal * 5.0, h1Span > 0 ? Math.max(minSL * 1.5, h1Span * 0.55) : 0);
   const intraFloorMax = isIntraCounter
-    ? (ctx.symbol === 'XAUUSD' ? ctx.pip * 90 : (ctx.symbol === 'BTCUSD' ? ctx.pip * 450 : ctx.pip * 45))
-    : (ctx.symbol === 'XAUUSD' ? ctx.pip * 120 : (ctx.symbol === 'BTCUSD' ? ctx.pip * 600 : ctx.pip * 60));
+    ? (ctx.symbol === 'XAUUSD' ? ctx.pip * 90 : (ctx.symbol === 'BTCUSD' ? ctx.pip * 550 : (ctx.symbol === 'ETHUSD' ? ctx.pip * 300 : ctx.pip * 45)))
+    : (ctx.symbol === 'XAUUSD' ? ctx.pip * 120 : (ctx.symbol === 'BTCUSD' ? ctx.pip * 700 : (ctx.symbol === 'ETHUSD' ? ctx.pip * 400 : ctx.pip * 60)));
   const maxReasonableSL = style === 'Swing'
     ? swingMaxSL
     : style === 'Intraday'
@@ -9200,19 +9200,19 @@ async function runManual(ctx, d, style, forceFresh = false, reqBody = null) {
   const mCtx = { ...ctx, atr: atrRef, sess, sessMult, h1Range: h1RangeInit, preNewsActive: false };
 
   const tfLim = style === 'Swing'
-    ? { D1: 18, H4: 18, H1: 20, M30: 8, M15: 6, M5: 6, M1: 4 }
+    ? { D1: 18, H4: 18, H1: 20 }
     : style === 'Intraday'
-      ? { D1: 6, H4: 6, H1: 18, M30: 8, M15: 24, M5: 16, M1: 4 }
-      : { D1: 6, H4: 6, H1: 6, M30: 6, M15: 18, M5: 24, M1: 18 };
+      ? { H4: 12, H1: 18, M15: 24, M5: 16 }
+      : { H1: 14, M15: 18, M5: 24, M1: 14 };
 
   const smcMap = {
-    D1: analyzeTfMap(d.d1, 'D1', ctx.price, f, tfLim.D1),
-    H4: analyzeTfMap(d.h4, 'H4', ctx.price, f, tfLim.H4),
-    H1: analyzeTfMap(d.h1, 'H1', ctx.price, f, tfLim.H1),
-    M30: analyzeTfMap(d.m30, 'M30', ctx.price, f, tfLim.M30),
-    M15: analyzeTfMap(d.m15, 'M15', ctx.price, f, tfLim.M15),
-    M5: analyzeTfMap(d.m5, 'M5', ctx.price, f, tfLim.M5),
-    M1: analyzeTfMap(d.m1, 'M1', ctx.price, f, tfLim.M1),
+    D1: tfLim.D1 ? analyzeTfMap(d.d1, 'D1', ctx.price, f, tfLim.D1) : null,
+    H4: tfLim.H4 ? analyzeTfMap(d.h4, 'H4', ctx.price, f, tfLim.H4) : null,
+    H1: tfLim.H1 ? analyzeTfMap(d.h1, 'H1', ctx.price, f, tfLim.H1) : null,
+    M30: null,
+    M15: tfLim.M15 ? analyzeTfMap(d.m15, 'M15', ctx.price, f, tfLim.M15) : null,
+    M5: tfLim.M5 ? analyzeTfMap(d.m5, 'M5', ctx.price, f, tfLim.M5) : null,
+    M1: tfLim.M1 ? analyzeTfMap(d.m1, 'M1', ctx.price, f, tfLim.M1) : null,
   };
   const fundamentalCtx = await getWorkerFundamentalContext({ symbol: ctx.symbol, style }).catch(() => null);
   if (fundamentalCtx && fundamentalCtx.preNews && fundamentalCtx.preNews.active) mCtx.preNewsActive = true;
@@ -9268,10 +9268,10 @@ async function runManual(ctx, d, style, forceFresh = false, reqBody = null) {
   const sessDesc = sess ? `${sess.key} (${sess.wib} WIB, mode ${sess.mode}, likuiditas ${sess.liq}x — ${sess.note})` : 'GLOBAL';
 
   const STYLE_GUIDE = style === 'Intraday'
-    ? 'SETUP INTRADAY (M5+M15+H1 · Range M15 & H1): Analisa M5+M15+H1 dengan dealing_range utama M15 & H1. Zona & struktur utama di H1/M15, refine konfirmasi entry di M5/M15. SL wajib di luar struktur H1/M15 agar tidak tersapu wick. Awali field setup dengan "Intraday M15/H1 · ".'
+    ? 'SETUP INTRADAY (H4+H1+M15+M5 · Range M15 & H1): Fokus HANYA pada H4, H1, M15, dan M5 (tanpa D1/M1). Zona & struktur utama di H1/M15 dengan bias H4, konfirmasi entry di M5/M15. SL wajib di luar struktur H1/M15 agar tidak tersapu wick. Awali field setup dengan "Intraday M15/H1 · ".'
     : style === 'Swing'
-      ? 'SETUP SWING (Range H1 & H4/Daily): Bias & dealing_range utama di D1, H4, dan H1. AREA, ZONA ENTRY & SL INVALIDASI wajib berbasis H1/H4/D1 (konfirmasi M15/H1, TANPA M5/M1). Beri ruang SL struktur H4/H1 yang memadai. Awali field setup dengan "Swing H1/H4/D1 · ".'
-      : 'SETUP SCALPING (M15+M5+M1 · Range M5): Analisa M5+M15 dengan dealing_range utama M5. Gunakan M1 HANYA untuk refine & konfirmasi pemicu entry (CHoCH/CISD/Sweep M1) di dalam zona M5/M15, sedangkan SL WAJIB tetap di luar zona/struktur M5 (min 25 pip XAUUSD). Awali field setup dengan "Scalping M5/M1 · ".';
+      ? 'SETUP SWING (D1+H4+H1 · Range H1 & H4/Daily): Fokus HANYA pada D1, H4, dan H1 (TANPA M15/M5/M1). AREA, ZONA ENTRY & SL INVALIDASI wajib berbasis H1/H4/D1. Beri ruang SL struktur H4/H1 yang memadai. Awali field setup dengan "Swing H1/H4/D1 · ".'
+      : 'SETUP SCALPING (H1+M15+M5+M1 · Range M5): Fokus HANYA pada H1, M15, M5, dan M1 (tanpa D1/H4). Bias dari H1/M15, dealing_range & SL Zone tetap di M5 (min 25 pip XAUUSD, 150 pip BTCUSD, 80 pip ETHUSD), dan M1 HANYA untuk refine pemicu entry. Awali field setup dengan "Scalping M5/M1 · ".';
 
   const SYS_PROMPT = `Anda adalah Analis Kuantitatif SMC/ICT Profesional untuk Alu Signal Z.
 ${STYLE_GUIDE}
