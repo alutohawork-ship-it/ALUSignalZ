@@ -40,6 +40,11 @@
   };
   var LASTSRC = {};
   var apiOk = null; // null = belum tahu, true = poll berhasil, false = gagal
+  var liveSourceMode = null; // 'biquote' | 'worker' | 'backup'
+  var bqDirectCooldownUntil = 0;
+  var BQ_BASE_DIRECT = 'https://biquote.io/api';
+  var BQ_IV_DIRECT = { m1: '1m', m5: '5m', m15: '15m', m30: '30m', h1: '1h', h4: '4h', d1: '1d', '1m': '1m', '5m': '5m', '15m': '15m', '30m': '30m', '1h': '1h', '4h': '4h', '1d': '1d' };
+  var lastQuoteTs = {};
   var LABEL_OF = {
     'biquote': 'Biquote', 'biquote-ws': 'Biquote WS', 'biquote-rest': 'Biquote', 'biquote-fallback': 'Biquote',
     'tickerlayer-fallback': 'TickerLayer',
@@ -104,27 +109,117 @@
     b.disableFxOpen = true;
     return b;
   }
+  function fetchDirectBiquoteLive(want) {
+    var now = Date.now();
+    if (!want.length || now < bqDirectCooldownUntil) return Promise.resolve({ map: {}, ok: false });
+    var reqSyms = [];
+    want.forEach(function (x) {
+      reqSyms.push(x);
+      if (/_X\d+$/i.test(x)) reqSyms.push(x.replace(/_X(\d+)$/i, '_x$1'));
+    });
+    var qs = reqSyms.filter(function (x, i, a) { return a.indexOf(x) === i; }).map(function (x) { return 'symbols=' + encodeURIComponent(x); }).join('&');
+    return fetchWithTimeout(BQ_BASE_DIRECT + '/latest?' + qs, { method: 'GET', cache: 'no-store' }, 2600)
+      .then(function (r) {
+        if (!r || !r.ok) throw new Error('bq_' + (r ? r.status : 0));
+        return r.json();
+      })
+      .then(function (d) {
+        var entries = Array.isArray(d) ? d : (d && d.symbol ? [d] : Object.values(d || {}));
+        var map = {};
+        entries.forEach(function (e) {
+          if (!e || !e.symbol) return;
+          var bid = Number(e.bid), ask = Number(e.ask);
+          if (!(bid > 0)) return;
+          if (e.stale === true) return;
+          var k = nsym(e.symbol);
+          var ts = Date.parse(e.timestamp || e.lastQuoteAt) || Date.now();
+          map[k] = { symbol: k, bid: bid, ask: ask > 0 ? ask : bid, price: bid, t: ts, source: 'biquote-direct' };
+        });
+        return { map: map, ok: Object.keys(map).length > 0 };
+      })
+      .catch(function () {
+        bqDirectCooldownUntil = Date.now() + 15000;
+        return { map: {}, ok: false };
+      });
+  }
+  function fetchDirectBiquoteCandles(sym, tfKey, lim) {
+    var bqIv = BQ_IV_DIRECT[String(tfKey || 'm15').toLowerCase()];
+    if (!bqIv || !sym || Date.now() < bqDirectCooldownUntil) return Promise.resolve(null);
+    var s = String(sym).trim().toUpperCase();
+    var reqLim = Math.min(Math.max(parseInt(lim, 10) || 200, 10) + 5, 1000);
+    return fetchWithTimeout(BQ_BASE_DIRECT + '/' + encodeURIComponent(s) + '/ohlc?interval=' + bqIv + '&limit=' + reqLim, { method: 'GET', cache: 'no-store' }, 3200)
+      .then(function (r) {
+        if (!r || !r.ok) throw new Error('bq_ohlc_' + (r ? r.status : 0));
+        return r.json();
+      })
+      .then(function (d) {
+        var bars = d && Array.isArray(d.bars) ? d.bars : [];
+        var rows = [];
+        var seenT = {};
+        for (var i = 0; i < bars.length; i++) {
+          var b = bars[i];
+          var t = Date.parse(b && b.openTime);
+          var o = Number(b && b.open), h = Number(b && b.high), l = Number(b && b.low), c = Number(b && b.close);
+          if (!Number.isFinite(t) || !(o > 0) || !(h > 0) || !(l > 0) || !(c > 0)) continue;
+          if (seenT[t]) continue;
+          seenT[t] = 1;
+          rows.push({ t: t, o: o, h: h, l: l, c: c });
+        }
+        rows.sort(function (a, b) { return a.t - b.t; });
+        if (rows.length < 10) return null;
+        return rows.slice(-Math.min(Math.max(parseInt(lim, 10) || 200, 10), 1000));
+      })
+      .catch(function () { return null; });
+  }
   function realLive(u, o, body) {
     var now = Date.now();
-    if (now < rateLimitUntil) return Promise.resolve({ passthrough: jsonResp({ ok: false, error: 'Rate limit cooldown' }, 429) });
     var want = Object.keys(liveSeen).filter(function (s) { return now - liveSeen[s] < 60000; }).sort(function (a, b) { return (liveSeen[b] || 0) - (liveSeen[a] || 0); }).slice(0, 24);
-    var b = forceBiquotePayload(Object.assign({}, body, { symbols: want, nocache: true, _t: now }));
-    return fetchWithFailover(u, Object.assign({}, o, { body: JSON.stringify(b) })).then(function (r) {
-      if (r.status === 429) {
-        rateLimitUntil = Date.now() + 30000;
-        window.__aluApiRateLimitedUntil = rateLimitUntil;
-        return { passthrough: r };
-      }
-      return r.clone().json().then(function (j) {
-        if (!r.ok || !j || !j.ok || !Array.isArray(j.quotes)) return { passthrough: r };
-        var tOk = Date.now();
-        want.forEach(function (s) { liveTried[s] = tOk; });
-        j.quotes.forEach(function (q) {
-          var k = nsym(q && q.symbol);
-          if (k) liveCache[k] = { q: q, at: tOk, stale: !!j.stale };
-        });
+    return fetchDirectBiquoteLive(want).then(function (bqRes) {
+      var tOk = Date.now();
+      var missing = [];
+      want.forEach(function (s) {
+        var q = bqRes.map[s];
+        if (q) {
+          liveTried[s] = tOk;
+          liveCache[s] = { q: q, at: tOk, stale: false };
+        } else {
+          missing.push(s);
+        }
+      });
+      if (bqRes.ok && missing.length === 0) {
+        liveSourceMode = 'biquote';
         return {};
-      }, function () { return { passthrough: r }; });
+      }
+      if (Date.now() < rateLimitUntil) {
+        if (bqRes.ok) { liveSourceMode = 'biquote'; return {}; }
+        return { passthrough: jsonResp({ ok: false, error: 'Rate limit cooldown' }, 429) };
+      }
+      var b = forceBiquotePayload(Object.assign({}, body, { symbols: missing.length ? missing : want, nocache: true, _t: tOk }));
+      return fetchWithFailover(u, Object.assign({}, o, { body: JSON.stringify(b) })).then(function (r) {
+        if (r.status === 429) {
+          rateLimitUntil = Date.now() + 30000;
+          window.__aluApiRateLimitedUntil = rateLimitUntil;
+          if (bqRes.ok) { liveSourceMode = 'biquote'; return {}; }
+          return { passthrough: r };
+        }
+        return r.clone().json().then(function (j) {
+          if (!r.ok || !j || !j.ok || !Array.isArray(j.quotes)) {
+            if (bqRes.ok) { liveSourceMode = 'biquote'; return {}; }
+            return { passthrough: r };
+          }
+          var tWk = Date.now();
+          (missing.length ? missing : want).forEach(function (s) { liveTried[s] = tWk; });
+          j.quotes.forEach(function (q) {
+            var k = nsym(q && q.symbol);
+            if (k && !bqRes.map[k]) liveCache[k] = { q: q, at: tWk, stale: !!j.stale };
+          });
+          liveSourceMode = bqRes.ok ? 'biquote' : (activeBaseIdx > 0 ? 'backup' : 'worker');
+          return {};
+        }, function () { return bqRes.ok ? {} : { passthrough: r }; });
+      }).catch(function (err) {
+        if (bqRes.ok) { liveSourceMode = 'biquote'; return {}; }
+        throw err;
+      });
     });
   }
   function liveRequest(u, o, body, depth) {
@@ -968,6 +1063,22 @@
     if (isApi && u.indexOf('/api/candles') === 0 && parsedBody && parsedBody.mode === 'live') {
       return liveRequest(u, o, parsedBody);
     }
+    if (isApi && u.indexOf('/api/candles') === 0 && parsedBody && (parsedBody.mode === 'candles' || parsedBody.mode === undefined) && parsedBody.symbol) {
+      var directSym = nsym(parsedBody.symbol);
+      var directTf = parsedBody.tf || parsedBody.interval || 'm15';
+      var directLim = parsedBody.limit || parsedBody.count || 200;
+      if (directSym && BQ_IV_DIRECT[String(directTf).toLowerCase()]) {
+        return fetchDirectBiquoteCandles(directSym, directTf, directLim).then(function (rows) {
+          if (rows && rows.length >= 10) {
+            LASTSRC[parsedBody.symbol + '|' + directTf] = 'biquote';
+            return jsonResp({ ok: true, candles: rows, source: 'biquote', stale: false });
+          }
+          var fbBody = forceBiquotePayload(parsedBody);
+          if (fbBody.mode === undefined && fbBody.symbol && !fbBody.allowAnySymbol) fbBody.allowAnySymbol = true;
+          return fetchWithFailover(u, Object.assign({}, o, { body: JSON.stringify(fbBody) }));
+        });
+      }
+    }
     if (isApi && u.indexOf('/api/candles') === 0 && parsedBody) {
       parsedBody = forceBiquotePayload(parsedBody);
       if (parsedBody.mode === undefined && parsedBody.symbol && !parsedBody.allowAnySymbol) { parsedBody.allowAnySymbol = true; }
@@ -1117,6 +1228,9 @@
           var ask = Number(q.ask) > 0 ? Number(q.ask) : bid;
           var price = Number(q.price) > 0 ? Number(q.price) : bid;
           if (bid > 0) {
+            var qTs = Number(q.t) || 0;
+            if (qTs > 0 && lastQuoteTs[q.symbol] && qTs < lastQuoteTs[q.symbol]) return;
+            if (qTs > 0) lastQuoteTs[q.symbol] = qTs;
             sigParts.push(q.symbol + ':' + bid);
             window.onQuote({ channel: 'quote', symbol: q.symbol, bid: bid, ask: ask, price: price });
           }
@@ -1134,7 +1248,7 @@
     if (typeof window.wsBadge !== 'function') return;
     if (apiOk === 'limit') return window.wsBadge('API LIMIT', 'red');
     if (apiOk === 'stale') return window.wsBadge('API STALE', 'yellow');
-    var okLabel = activeBaseIdx > 0 ? 'API CADANGAN' : 'API LIVE';
+    var okLabel = liveSourceMode === 'biquote' ? 'BIQUOTE LIVE' : (activeBaseIdx > 0 ? 'API CADANGAN' : 'API LIVE');
     window.wsBadge(apiOk === null ? 'API MENCARI...' : apiOk === true ? okLabel : 'API OFF', apiOk === true ? 'green' : apiOk === false ? 'red' : 'yellow');
   }
 
