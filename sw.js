@@ -1,4 +1,4 @@
-const CACHE_NAME = 'alu-signal-z-v1';
+const CACHE_NAME = 'alu-signal-z-v2';
 
 self.addEventListener('install', (event) => {
   self.skipWaiting();
