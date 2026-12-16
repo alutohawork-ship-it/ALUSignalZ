@@ -1,4 +1,4 @@
-/* api-bridge.js (v5.8, Hard Anti-Counter-Trend Playbook Guard + Anti-SL-Sempit + Anti-Delay/Anti-Stack + Full Biquote + M1 Entry Trigger + M5 SL Range Zone + Pivot R1-R3/S1-S3):
+/* api-bridge.js (v5.9, Optimized Zero-Duplicate Double-Check + Synced Thinking Steps + Hard Anti-Counter-Trend Playbook Guard + Anti-SL-Sempit + Anti-Delay/Anti-Stack + Full Biquote + M1 Entry Trigger + M5 SL Range Zone + Pivot R1-R3/S1-S3):
    semua polling harga live (api-bridge, biquote-feed, Chart-Z)
    digabung jadi SATU request ke server per ~0.8-1 dtk lewat cache di browser; tab tersembunyi memakai cache 60 dtk.
    (v5.6):
@@ -591,15 +591,23 @@
           .then(function (r) { return r.json(); }).catch(function () { return null; })
       : Promise.resolve(null);
 
-    var pBars = email
-      ? fetchWithFailover('/api/candles', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ mode: 'candles', email: email, value: email, allowAnySymbol: true, symbol: sym, tf: checkTf, limit: 120, nocache: true }) })
-          .then(function (r) { return r.json(); }).catch(function () { return null; })
-      : Promise.resolve(null);
+    var freshSnap = (window.__aluLastEnrichBySym && window.__aluLastEnrichBySym[sym] && (Date.now() - window.__aluLastEnrichBySym[sym].at < 15000)) ? window.__aluLastEnrichBySym[sym] : null;
+    var cachedCheckBars = freshSnap && freshSnap.candlesByTf && Array.isArray(freshSnap.candlesByTf[checkTf]) && freshSnap.candlesByTf[checkTf].length >= 20 ? freshSnap.candlesByTf[checkTf] : null;
+    var cachedM1Bars = freshSnap && freshSnap.candlesByTf && Array.isArray(freshSnap.candlesByTf.m1) && freshSnap.candlesByTf.m1.length >= 20 ? freshSnap.candlesByTf.m1 : null;
 
-    var pM1 = email
-      ? fetchWithFailover('/api/candles', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ mode: 'candles', email: email, value: email, allowAnySymbol: true, symbol: sym, tf: 'm1', limit: 60, nocache: true }) })
-          .then(function (r) { return r.json(); }).catch(function () { return null; })
-      : Promise.resolve(null);
+    var pBars = cachedCheckBars
+      ? Promise.resolve({ ok: true, candles: cachedCheckBars })
+      : (email
+        ? fetchWithFailover('/api/candles', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ mode: 'candles', email: email, value: email, allowAnySymbol: true, symbol: sym, tf: checkTf, limit: 120, nocache: true }) })
+            .then(function (r) { return r.json(); }).catch(function () { return null; })
+        : Promise.resolve(null));
+
+    var pM1 = cachedM1Bars
+      ? Promise.resolve({ ok: true, candles: cachedM1Bars })
+      : (email
+        ? fetchWithFailover('/api/candles', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ mode: 'candles', email: email, value: email, allowAnySymbol: true, symbol: sym, tf: 'm1', limit: 60, nocache: true }) })
+            .then(function (r) { return r.json(); }).catch(function () { return null; })
+        : Promise.resolve(null));
 
     return Promise.all([pLive, pBars, pM1]).then(function (res) {
       var liveRes = res[0], barsRes = res[1], m1Res = res[2];
@@ -799,6 +807,26 @@
         var fixNoteEn = '[PLAYBOOK GUARD] Initial ' + dir + ' was COUNTER-TREND against ' + cons.dir + ' flow without valid CHoCH — auto-aligned to ' + newDir + ' LIMIT @ ' + entry + ', structural SL ' + sl + '.';
         sg.reason = fixNoteId + '\n\n' + (sg.reason || '');
         sg.reasonEn = fixNoteEn + '\n\n' + (sg.reasonEn || '');
+        if (sg.reasons && typeof sg.reasons === 'object') {
+          sg.reasons.id = sg.reason;
+          sg.reasons.en = sg.reasonEn;
+        }
+        var syncStep4Id = '4. Re-Analis Korelasi & Playbook Guard (' + style + ' | Live ' + livePx.toFixed(dec) + '): Arah awal (' + dir + ') terdeteksi melawan arus ' + cons.dir + ' — dikoreksi ke ' + newDir + ' LIMIT @ ' + entry + ' (' + zDesc + ') agar selaras arus utama.';
+        var syncStep5Id = '5. Hasil & Kesimpulan: Keputusan final ' + newDir + ' LIMIT @ ' + entry + ' | SL ' + sl + ' | TP1 ' + sg.tp1 + ' | TP2 ' + sg.tp2 + ' | TP3 ' + sg.tp3 + ' (Pro-Trend).';
+        var syncStep4En = '4. Correlation & Playbook Guard (' + style + ' | Live ' + livePx.toFixed(dec) + '): Initial ' + dir + ' was counter-trend against ' + cons.dir + ' — aligned to ' + newDir + ' LIMIT @ ' + entry + '.';
+        var syncStep5En = '5. Result & Conclusion: Final ' + newDir + ' LIMIT @ ' + entry + ' | SL ' + sl + ' | TP1 ' + sg.tp1 + ' | TP2 ' + sg.tp2 + ' | TP3 ' + sg.tp3 + ' (Pro-Trend).';
+        if (Array.isArray(sg.thinking_steps) && sg.thinking_steps.length >= 2) {
+          sg.thinking_steps[sg.thinking_steps.length - 2] = syncStep4Id;
+          sg.thinking_steps[sg.thinking_steps.length - 1] = syncStep5Id;
+        }
+        if (sg.thinking_steps_i18n && Array.isArray(sg.thinking_steps_i18n.id) && sg.thinking_steps_i18n.id.length >= 2) {
+          sg.thinking_steps_i18n.id[sg.thinking_steps_i18n.id.length - 2] = syncStep4Id;
+          sg.thinking_steps_i18n.id[sg.thinking_steps_i18n.id.length - 1] = syncStep5Id;
+        }
+        if (sg.thinking_steps_i18n && Array.isArray(sg.thinking_steps_i18n.en) && sg.thinking_steps_i18n.en.length >= 2) {
+          sg.thinking_steps_i18n.en[sg.thinking_steps_i18n.en.length - 2] = syncStep4En;
+          sg.thinking_steps_i18n.en[sg.thinking_steps_i18n.en.length - 1] = syncStep5En;
+        }
         warnsId = [fixNoteId];
         warnsEn = [fixNoteEn];
         dir = newDir; isBuy = isNewBuy; risk = slDistNew; rr1 = 1.0;
@@ -1114,6 +1142,8 @@
   setInterval(function () {
     if (document.hidden || touching) return;
     if (typeof window.market === 'string' && window.market === 'VISION') return;
+    var smcEl = document.getElementById('smcCanvas');
+    if (!smcEl || smcEl.offsetParent === null) return;
     if (typeof window.drawChart === 'function') window.drawChart();
     if (typeof window.drawSMC === 'function') window.drawSMC();
   }, 1000);
