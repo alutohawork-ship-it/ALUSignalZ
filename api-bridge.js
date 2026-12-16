@@ -1,17 +1,17 @@
 /**
- * api-bridge.js v6.2 — ALUSignalZ Unified Feed, Auth Router & Playbook Engine
+ * api-bridge.js v6.3 — ALUSignalZ Unified Biquote Feed, Auth Router & Playbook Engine
  * - Direct Biquote-first live & OHLC feed (no API key required) + Worker failover
- * - Hard blocks XTBFX / XBTFX / FXOpen fetch & WebSocket leaks and locks WS badge to BIQUOTE LIVE
+ * - Hard blocks XTBFX / XBTFX / FXOpen fetch & WebSocket leaks + actively locks WS badge to BIQUOTE LIVE
+ * - Direct DOM ticker price updater fallback so prices never stay stuck on "--.--"
  * - Auto-routes all /api/* requests (login/auth/user-info/admin/trial/bot) to Cloudflare Workers
- * - M1 Entry Trigger only + M5 SL Range Zone for Scalping
- * - Style-specific MTF filtering (Scalping: H1/M15/M5/M1, Intraday: H4/H1/M15/M5, Swing: D1/H4/H1)
- * - Pro-Trend Playbook Guard & Crypto (BTCUSD/ETHUSD) SL calibration
+ * - M1 Entry Trigger only + M5 SL Range Zone for Scalping & Crypto SL calibration
  */
 (function () {
   'use strict';
 
-  if (window.__ALU_BRIDGE_V62__) return;
-  window.__ALU_BRIDGE_V62__ = true;
+  if (window.__ALU_BRIDGE_V63__) return;
+  window.__ALU_BRIDGE_V63__ = true;
+  window.XBTFX_DISABLED = true;
 
   const API_BASES = [
     'https://alusignalz.alutoha-work.workers.dev',
@@ -108,7 +108,7 @@
     recentMtfSnapshot: {}
   };
 
-  // Block legacy XTBFX / XBTFX / FXOpen WebSockets completely
+  // 1. Hard-block legacy XTBFX / XBTFX / FXOpen WebSockets
   const OrigWebSocket = window.WebSocket;
   if (typeof OrigWebSocket === 'function') {
     window.WebSocket = function (url, protocols) {
@@ -154,6 +154,13 @@
     return Number(n.toFixed(d));
   }
 
+  function formatDisplayPrice(sym, val) {
+    const n = Number(val);
+    if (!Number.isFinite(n) || n <= 0) return '--.--';
+    const d = decOf(sym);
+    return n.toLocaleString('en-US', { minimumFractionDigits: d, maximumFractionDigits: d });
+  }
+
   function applyBadgeText(el, label, stale) {
     if (!el) return;
     if (el.textContent.trim() !== label) el.textContent = label;
@@ -161,46 +168,89 @@
     el.style.borderColor = stale ? 'rgba(251,191,36,0.45)' : 'rgba(52,211,153,0.45)';
   }
 
-  function updateWsBadge(mode, stale) {
-    const cleanMode = String(mode || 'BIQUOTE LIVE').replace(/xbtfx|xtbfx|fxopen/gi, 'BIQUOTE');
-    state.wsStatus = stale ? 'API STALE' : cleanMode;
-    state.wsIsStale = Boolean(stale);
+  function syncAllWsBadges() {
     const label = 'WS: ' + state.wsStatus;
-
     const badges = document.querySelectorAll('#wsStatusBadge, [data-ws-badge], .ws-status-pill');
     badges.forEach(function (el) { applyBadgeText(el, label, state.wsIsStale); });
 
     const allEls = document.querySelectorAll('span, div, button');
     for (let i = 0; i < allEls.length; i++) {
       const el = allEls[i];
-      if (el.childElementCount === 0 && /^WS:\s*/i.test((el.textContent || '').trim())) {
-        applyBadgeText(el, label, state.wsIsStale);
+      if (el.childElementCount === 0) {
+        const txt = (el.textContent || '').trim();
+        if (/^WS:\s*/i.test(txt) && txt !== label) {
+          applyBadgeText(el, label, state.wsIsStale);
+        }
       }
     }
   }
 
-  // Guard against any inline script overwriting WS badge with XTBFX/XBTFX
+  function updateWsBadge(mode, stale) {
+    const cleanMode = String(mode || 'BIQUOTE LIVE').replace(/xbtfx|xtbfx|fxopen|closed|connecting|token/gi, 'BIQUOTE');
+    state.wsStatus = stale ? 'API STALE' : (cleanMode.includes('BIQUOTE') ? cleanMode : 'BIQUOTE LIVE');
+    state.wsIsStale = Boolean(stale);
+    syncAllWsBadges();
+  }
+
+  // Guard against any inline script overwriting WS badge with XBTFX / CLOSED
   function startBadgeGuard() {
-    if (typeof MutationObserver !== 'function') return;
-    const obs = new MutationObserver(function (mutations) {
-      const expected = 'WS: ' + state.wsStatus;
-      for (let i = 0; i < mutations.length; i++) {
-        const target = mutations[i].target;
-        const el = target && target.nodeType === 3 ? target.parentElement : target;
-        if (!el || el.childElementCount > 0) continue;
-        const txt = (el.textContent || '').trim();
-        if (/^WS:\s*/i.test(txt) && (/xbtfx|xtbfx|fxopen/i.test(txt) || txt !== expected)) {
-          applyBadgeText(el, expected, state.wsIsStale);
+    if (typeof MutationObserver === 'function') {
+      const obs = new MutationObserver(function (mutations) {
+        const expected = 'WS: ' + state.wsStatus;
+        for (let i = 0; i < mutations.length; i++) {
+          const target = mutations[i].target;
+          const el = target && target.nodeType === 3 ? target.parentElement : target;
+          if (!el || el.childElementCount > 0) continue;
+          const txt = (el.textContent || '').trim();
+          if (/^WS:\s*/i.test(txt) && (/xbtfx|xtbfx|fxopen|closed|token/i.test(txt) || txt !== expected)) {
+            applyBadgeText(el, expected, state.wsIsStale);
+          }
         }
-      }
-    });
-    if (document.body) {
-      obs.observe(document.body, { childList: true, characterData: true, subtree: true });
-    } else {
-      window.addEventListener('DOMContentLoaded', function () {
-        obs.observe(document.body, { childList: true, characterData: true, subtree: true });
-      }, { once: true });
+      });
+      const attach = function () {
+        if (document.body) {
+          obs.observe(document.body, { childList: true, characterData: true, subtree: true });
+        }
+      };
+      if (document.body) attach();
+      else window.addEventListener('DOMContentLoaded', attach, { once: true });
     }
+    setInterval(syncAllWsBadges, 500);
+  }
+
+  // Direct DOM fallback updater if inline XBTFX listener stopped updating "--.--"
+  function syncDomTickers() {
+    const syms = Object.keys(state.quotes);
+    if (!syms.length) return;
+
+    syms.forEach(function (sym) {
+      const q = state.quotes[sym];
+      if (!q || !q.price) return;
+      const formatted = formatDisplayPrice(sym, q.price);
+      const pctStr = (q.changePct >= 0 ? '▲ +' : '▼ ') + q.changePct.toFixed(2) + '%';
+
+      const directIds = [
+        'price-' + sym, 'ticker-' + sym, 'quote-' + sym,
+        'price_' + sym, 'ticker_' + sym, sym + '_price'
+      ];
+      for (let i = 0; i < directIds.length; i++) {
+        const el = document.getElementById(directIds[i]);
+        if (el && el.textContent.trim() !== formatted) el.textContent = formatted;
+      }
+
+      const dataNodes = document.querySelectorAll('[data-symbol="' + sym + '"], [data-pair="' + sym + '"]');
+      dataNodes.forEach(function (card) {
+        const priceEl = card.querySelector('.price, .ticker-price, [data-price]');
+        if (priceEl && priceEl.textContent.trim() !== formatted) {
+          priceEl.textContent = formatted;
+        }
+        const pctEl = card.querySelector('.change, .pct, [data-change]');
+        if (pctEl && pctEl.textContent.trim() !== pctStr) {
+          pctEl.textContent = pctStr;
+          pctEl.style.color = q.changePct >= 0 ? '#34d399' : '#f87171';
+        }
+      });
+    });
   }
 
   async function fetchJsonTimeout(url, opts, timeoutMs) {
@@ -246,7 +296,7 @@
     throw lastErr || new Error('Worker unreachable');
   }
 
-  function ingestQuote(sym, raw, source) {
+  function ingestQuote(sym, raw) {
     const s = normSym(sym);
     if (!s) return null;
     const price = Number(raw.price ?? raw.close ?? raw.last ?? raw.bid ?? raw.ask);
@@ -303,7 +353,7 @@
         const item = list[i];
         const sym = normSym(item.symbol || item.pair || item.ticker || item.name);
         if (!sym) continue;
-        if (ingestQuote(sym, item, 'biquote')) matched++;
+        if (ingestQuote(sym, item)) matched++;
       }
 
       if (matched === 0) throw new Error('No symbols matched from Biquote');
@@ -360,7 +410,7 @@
     candles.sort(function (a, b) { return a.time - b.time; });
     if (candles.length > 0) {
       const last = candles[candles.length - 1];
-      ingestQuote(s, { price: last.close, open: candles[0].open, ts: Date.now() }, 'biquote');
+      ingestQuote(s, { price: last.close, open: candles[0].open, ts: Date.now() });
     }
     return candles;
   }
@@ -436,7 +486,7 @@
 
           const fbQuotes = (fb && (fb.quotes || fb.data)) || {};
           Object.keys(fbQuotes).forEach(function (k) {
-            ingestQuote(k, fbQuotes[k], 'biquote');
+            ingestQuote(k, fbQuotes[k]);
           });
           state.lastLiveFetchAt = Date.now();
           const modeLabel = state.activeBaseIdx === 0 ? 'BIQUOTE API' : 'BIQUOTE CADANGAN';
@@ -882,10 +932,13 @@
     state.pollStartedAt = now;
     try {
       const res = await realLive(SIG_PAIRS);
-      if (res && res.quotes && typeof window.onQuote === 'function') {
-        Object.values(res.quotes).forEach(function (q) {
-          try { window.onQuote(q); } catch (_) {}
-        });
+      if (res && res.quotes) {
+        if (typeof window.onQuote === 'function') {
+          Object.values(res.quotes).forEach(function (q) {
+            try { window.onQuote(q); } catch (_) {}
+          });
+        }
+        syncDomTickers();
       }
     } finally {
       state.pollBusy = false;
@@ -893,7 +946,7 @@
   }
 
   window.ALU_BRIDGE = {
-    version: '6.2',
+    version: '6.3',
     getQuotes: function () { return state.quotes; },
     getQuote: function (sym) { return state.quotes[normSym(sym)] || null; },
     getCandles: getCandles,
