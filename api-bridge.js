@@ -1,4 +1,4 @@
-/* api-bridge.js (v5.7, Anti-Delay & Anti-Stack Watchdog + Full Biquote Feed — FXOpen Dinonaktifkan + M1 Entry Trigger + M5 SL Range Zone Scalping + Pure Price Action + Pivot R1-R3/S1-S3 + 1s Smooth Live):
+/* api-bridge.js (v5.8, Hard Anti-Counter-Trend Playbook Guard + Anti-SL-Sempit + Anti-Delay/Anti-Stack + Full Biquote + M1 Entry Trigger + M5 SL Range Zone + Pivot R1-R3/S1-S3):
    semua polling harga live (api-bridge, biquote-feed, Chart-Z)
    digabung jadi SATU request ke server per ~0.8-1 dtk lewat cache di browser; tab tersembunyi memakai cache 60 dtk.
    (v5.6):
@@ -359,9 +359,61 @@
     }
     return out;
   }
-  function formatStructureSummaryText(sym, livePx, pivots, structs) {
+  function computeProTrendConsensus(structs, candlesByTf, style) {
+    var byTf = {};
+    (structs || []).forEach(function (s) { if (s && s.tf) byTf[s.tf] = s; });
+    var stUp = String(style || 'INTRADAY').toUpperCase();
+    var weights = stUp === 'SCALPING'
+      ? { H1: 1.5, M15: 2.5, M5: 2.0 }
+      : stUp === 'SWING'
+        ? { D1: 3.0, H4: 2.5, H1: 2.0 }
+        : { H4: 1.5, H1: 2.5, M15: 2.0, M5: 1.0 };
+    var score = 0;
+    Object.keys(weights).forEach(function (tf) {
+      var st = byTf[tf];
+      if (!st) return;
+      var w = weights[tf];
+      if (st.bias === 'BULLISH') score += 2 * w;
+      else if (st.bias === 'BULLISH_CONSOLIDATION') score += 1 * w;
+      else if (st.bias === 'BEARISH') score -= 2 * w;
+      else if (st.bias === 'BEARISH_CONSOLIDATION') score -= 1 * w;
+      if (String(st.structureEvent || '').indexOf('BOS_BULL') === 0 || String(st.structureEvent || '').indexOf('CHoCH_BULL') === 0) score += 0.8 * w;
+      if (String(st.structureEvent || '').indexOf('BOS_BEAR') === 0 || String(st.structureEvent || '').indexOf('CHoCH_BEAR') === 0) score -= 0.8 * w;
+    });
+    var execTf = stUp === 'SCALPING' ? 'm5' : (stUp === 'SWING' ? 'h1' : 'm15');
+    var execBars = (candlesByTf && candlesByTf[execTf]) || [];
+    var momScore = 0;
+    if (execBars.length >= 5) {
+      var last5 = execBars.slice(-5);
+      var bull5 = 0, bear5 = 0;
+      last5.forEach(function (b) { if (Number(b.c) > Number(b.o)) bull5++; else if (Number(b.c) < Number(b.o)) bear5++; });
+      var net5 = Number(last5[last5.length - 1].c) - Number(last5[0].o);
+      if (bull5 >= 4 && net5 > 0) momScore = 2;
+      else if (bear5 >= 4 && net5 < 0) momScore = -2;
+      else if (bull5 >= 3 && net5 > 0) momScore = 1;
+      else if (bear5 >= 3 && net5 < 0) momScore = -1;
+    }
+    var execSt = byTf[execTf.toUpperCase()];
+    var execEv = execSt ? String(execSt.structureEvent || '') : '';
+    var hasChochBull = execEv.indexOf('CHoCH_BULL') === 0;
+    var hasChochBear = execEv.indexOf('CHoCH_BEAR') === 0;
+    var dir = score >= 1.5 ? 'BUY' : (score <= -1.5 ? 'SELL' : (momScore > 0 ? 'BUY' : momScore < 0 ? 'SELL' : 'NEUTRAL'));
+    return {
+      dir: dir,
+      score: Number(score.toFixed(2)),
+      momDir: momScore > 0 ? 'BUY' : (momScore < 0 ? 'SELL' : 'MIXED'),
+      execTf: execTf.toUpperCase(),
+      hasChochBull: hasChochBull,
+      hasChochBear: hasChochBear
+    };
+  }
+  function formatStructureSummaryText(sym, livePx, pivots, structs, consensus) {
+    var consLine = consensus && consensus.dir && consensus.dir !== 'NEUTRAL'
+      ? 'ARAH ARUS UTAMA (PRO-TREND): ' + consensus.dir + ' (Skor HTF ' + consensus.score + ', Momentum ' + consensus.execTf + ' ' + consensus.momDir + '). DILARANG counter-trend melawan ' + consensus.dir + ' tanpa CHoCH + displacement terkonfirmasi di zona Extremum.'
+      : 'ARAH ARUS UTAMA: NETRAL/SIDEWAYS — cari LIMIT pantulan hanya di batas Extremum (Discount/Demand atau Premium/Supply).';
     var lines = [
       '[PURE PRICE ACTION & PIVOT MAP - TANPA INDIKATOR | ' + sym + (livePx ? ' | LIVE ' + livePx : '') + ']',
+      consLine,
       'ATURAN MAP AI: Gunakan MURNI struktur candle (BOS/CHoCH/OB/FVG/Liquidity/Swing/Anatomi Candle) & level Pivot di bawah. JANGAN gunakan indikator (EMA/MA/RSI/MACD/Stoch). R1/R2/R3 = Pivot Resisten 1/2/3; S1/S2/S3 = Pivot Support 1/2/3. M1 HANYA sebagai pemicu/konfirmasi entry (trigger); penentuan SL Range Zone untuk SCALPING TETAP menggunakan M5.'
     ];
     if (pivots && pivots.pivot) {
@@ -456,15 +508,29 @@
         : (q && Number(q.price) > 0 ? Number(q.price) : null);
 
       var pivots = buildPivotAndSessions(candlesByTf.d1 || [], candlesByTf.m15 || [], dec);
-      var summaryText = formatStructureSummaryText(sym, livePx, pivots, structs);
+      var consensus = computeProTrendConsensus(structs, candlesByTf, reqBody.style);
+      var summaryText = formatStructureSummaryText(sym, livePx, pivots, structs, consensus);
+      window.__aluLastEnrichBySym = window.__aluLastEnrichBySym || {};
+      window.__aluLastEnrichBySym[sym] = {
+        at: Date.now(),
+        dec: dec,
+        livePx: livePx,
+        pivots: pivots,
+        structs: structs,
+        candlesByTf: candlesByTf,
+        consensus: consensus
+      };
 
       var out = Object.assign({}, reqBody, {
+        nocache: true,
+        bypassCache: true,
         noCandleLimit: true,
         detailedStructure: true,
         purePriceAction: true,
         noIndicators: true,
         m1TriggerOnly: true,
         scalpingSlTf: 'm5',
+        proTrendConsensus: consensus,
         candleLimit: Math.max(Number(reqBody.candleLimit || 0), 250),
         limit: Math.max(Number(reqBody.limit || 0), 250),
         mtfCandles: candlesByTf,
@@ -652,8 +718,108 @@
         }
       }
 
-      var statusId = warnsId.length ? 'PERINGATAN DOUBLE CHECK (' + warnsId.length + ')' : 'LOLOS DOUBLE CHECK ✓';
-      var statusEn = warnsEn.length ? 'DOUBLE CHECK WARNING (' + warnsEn.length + ')' : 'DOUBLE CHECK PASSED ✓';
+      // 6. Hard Anti-Counter-Trend & Anti-SL-Sempit Playbook Guard (Bridge Enforcement)
+      var snap = (window.__aluLastEnrichBySym && window.__aluLastEnrichBySym[sym]) || null;
+      var cons = (snap && snap.consensus) ? snap.consensus : computeProTrendConsensus(stFull ? [stFull] : [], (function () { var o = {}; o[checkTf] = bars; return o; })(), style);
+      var pipVal = (typeof pipOf === 'function') ? pipOf(sym) : (sym === 'XAUUSD' || sym === 'ETHUSD' ? 0.1 : (sym === 'BTCUSD' ? 1 : (sym.indexOf('JPY') !== -1 || sym === 'XAGUSD' ? 0.01 : 0.0001)));
+      var minPipFloor = style === 'SCALPING'
+        ? (sym === 'XAUUSD' ? 25 * pipVal : (sym === 'BTCUSD' ? 120 * pipVal : (isForexSym(sym) ? 10 * pipVal : 15 * pipVal)))
+        : style === 'INTRADAY'
+          ? (sym === 'XAUUSD' ? 45 * pipVal : (sym === 'BTCUSD' ? 220 * pipVal : (isForexSym(sym) ? 16 * pipVal : 25 * pipVal)))
+          : (sym === 'XAUUSD' ? 80 * pipVal : (sym === 'BTCUSD' ? 400 * pipVal : 30 * pipVal));
+      var minBreathingSl = Math.max(minPipFloor, avgRng14 > 0 ? avgRng14 * (style === 'SCALPING' ? 0.70 : 1.05) : 0);
+
+      function isForexSym(s) {
+        return /^(EUR|GBP|AUD|NZD|USD|CAD|CHF|JPY){2}$/.test(String(s || ''));
+      }
+      function pickProTrendZone(targetDir, pxNow) {
+        var wantOb = targetDir === 'BUY' ? 'BULL_OB' : 'BEAR_OB';
+        var wantFvg = targetDir === 'BUY' ? 'BULL_FVG' : 'BEAR_FVG';
+        var tfList = style === 'SCALPING' ? ['M5', 'M15'] : (style === 'SWING' ? ['H1', 'H4'] : ['M15', 'H1']);
+        var structsPool = (snap && Array.isArray(snap.structs) && snap.structs.length) ? snap.structs : (stFull ? [stFull] : []);
+        for (var ti = 0; ti < tfList.length; ti++) {
+          var tfSt = structsPool.find(function (x) { return x && x.tf === tfList[ti]; });
+          if (!tfSt) continue;
+          var cands = (tfSt.orderBlocks || []).filter(function (o) { return o && o.type === wantOb; })
+            .concat((tfSt.unfilledFVG || []).filter(function (f) { return f && f.type === wantFvg; }));
+          var valid = cands.filter(function (z) {
+            var edge = targetDir === 'BUY' ? z.high : z.low;
+            return targetDir === 'BUY' ? edge < pxNow - pipVal * 2 : edge > pxNow + pipVal * 2;
+          }).sort(function (a, b) {
+            var ea = targetDir === 'BUY' ? a.high : a.low;
+            var eb = targetDir === 'BUY' ? b.high : b.low;
+            return Math.abs(ea - pxNow) - Math.abs(eb - pxNow);
+          });
+          if (valid.length) return { zone: valid[0], tf: tfSt.tf, avgR: tfSt.avgRange14 || avgRng14 };
+        }
+        return null;
+      }
+
+      var hasValidChoch = isBuy ? (cons.hasChochBull || (m1Struct && String(m1Struct.structureEvent || '').indexOf('CHoCH_BULL') === 0))
+                                : (cons.hasChochBear || (m1Struct && String(m1Struct.structureEvent || '').indexOf('CHoCH_BEAR') === 0));
+      var isInvalidCounter = cons && (cons.dir === 'BUY' || cons.dir === 'SELL') && dir !== cons.dir && !hasValidChoch && (cons.momDir === cons.dir || Math.abs(cons.score) >= 2.5);
+
+      if (isInvalidCounter && livePx > 0) {
+        var newDir = cons.dir;
+        var isNewBuy = newDir === 'BUY';
+        var zPick = pickProTrendZone(newDir, livePx);
+        var refAvg = (zPick && zPick.avgR > 0) ? zPick.avgR : (avgRng14 > 0 ? avgRng14 : minPipFloor);
+        var newEntry = zPick
+          ? (isNewBuy ? zPick.zone.high : zPick.zone.low)
+          : (isNewBuy ? livePx - Math.max(pipVal * 5, refAvg * 0.45) : livePx + Math.max(pipVal * 5, refAvg * 0.45));
+        var rawInv = zPick ? (isNewBuy ? zPick.zone.low : zPick.zone.high) : (isNewBuy ? newEntry - minBreathingSl : newEntry + minBreathingSl);
+        var buf15 = Math.max(Math.abs(newEntry - rawInv) * 0.15, pipVal * 3);
+        var slDistNew = Math.max(minBreathingSl, Math.abs(newEntry - rawInv) + buf15);
+        var newSl = isNewBuy ? (newEntry - slDistNew) : (newEntry + slDistNew);
+        var newTp1 = isNewBuy ? (newEntry + slDistNew * 1.0) : (newEntry - slDistNew * 1.0);
+        var newTp2 = isNewBuy ? (newEntry + slDistNew * 1.5) : (newEntry - slDistNew * 1.5);
+        var newTp3 = isNewBuy ? (newEntry + slDistNew * 2.0) : (newEntry - slDistNew * 2.0);
+
+        var fmt = function (v) { return Number(Number(v).toFixed(dec)); };
+        entry = fmt(newEntry); sl = fmt(newSl); tp1 = fmt(newTp1);
+        sg.signal = newDir;
+        sg.orderType = 'LIMIT';
+        sg.fill = 'LIMIT';
+        sg.status = 'PENDING';
+        sg.state = 'LIMIT_PLACED';
+        sg.entryMode = 'PULLBACK';
+        sg.entry = entry;
+        sg.entryPrice = entry;
+        sg.sl = sl;
+        sg.tp1 = tp1;
+        sg.tp2 = fmt(newTp2);
+        sg.tp3 = fmt(newTp3);
+        sg.riskPips = Math.max(1, Math.round(slDistNew / pipVal));
+        if (sg.chart && typeof sg.chart === 'object') {
+          sg.chart.entry = entry; sg.chart.sl = sl; sg.chart.tp1 = sg.tp1; sg.chart.tp2 = sg.tp2; sg.chart.tp3 = sg.tp3;
+        }
+        var zDesc = zPick ? (zPick.zone.type + ' ' + zPick.tf + ' (' + zPick.zone.low + '-' + zPick.zone.high + ')') : ('Pullback Pro-Trend ' + checkTf.toUpperCase());
+        sg.setup = (style === 'SCALPING' ? 'Scalping M5/M1' : style) + ' · Anti-Lawan Arus Pro-Trend · ' + zDesc;
+        var fixNoteId = '[PLAYBOOK GUARD] Sinyal awal (' + dir + ') terdeteksi MELAWAN ARUS ' + cons.dir + ' (Skor ' + cons.score + ') tanpa CHoCH valid — otomatis dikoreksi ke ' + newDir + ' LIMIT @ ' + entry + ' (' + zDesc + '), SL struktural ' + sl + '.';
+        var fixNoteEn = '[PLAYBOOK GUARD] Initial ' + dir + ' was COUNTER-TREND against ' + cons.dir + ' flow without valid CHoCH — auto-aligned to ' + newDir + ' LIMIT @ ' + entry + ', structural SL ' + sl + '.';
+        sg.reason = fixNoteId + '\n\n' + (sg.reason || '');
+        sg.reasonEn = fixNoteEn + '\n\n' + (sg.reasonEn || '');
+        warnsId = [fixNoteId];
+        warnsEn = [fixNoteEn];
+        dir = newDir; isBuy = isNewBuy; risk = slDistNew; rr1 = 1.0;
+      } else if (minBreathingSl > 0 && risk > 0 && risk < minBreathingSl) {
+        // Anti-SL-Sempit: pastikan SL tidak dicekik di bawah range M5 (Scalping) / M15 (Intraday) / H1 (Swing)
+        var widenedSl = Number((isBuy ? (entry - minBreathingSl) : (entry + minBreathingSl)).toFixed(dec));
+        sl = widenedSl;
+        sg.sl = widenedSl;
+        sg.tp1 = Number((isBuy ? (entry + minBreathingSl * 1.0) : (entry - minBreathingSl * 1.0)).toFixed(dec));
+        sg.tp2 = Number((isBuy ? (entry + minBreathingSl * 1.5) : (entry - minBreathingSl * 1.5)).toFixed(dec));
+        sg.tp3 = Number((isBuy ? (entry + minBreathingSl * 2.0) : (entry - minBreathingSl * 2.0)).toFixed(dec));
+        sg.riskPips = Math.max(1, Math.round(minBreathingSl / pipVal));
+        if (sg.chart && typeof sg.chart === 'object') {
+          sg.chart.sl = sg.sl; sg.chart.tp1 = sg.tp1; sg.chart.tp2 = sg.tp2; sg.chart.tp3 = sg.tp3;
+        }
+        notesId.push('SL diperlebar ke batas aman ' + checkTf.toUpperCase() + ' (' + sg.riskPips + ' pip)');
+        notesEn.push('SL widened to safe ' + checkTf.toUpperCase() + ' range (' + sg.riskPips + ' pips)');
+      }
+
+      var statusId = warnsId.length ? 'KOREKSI PLAYBOOK (' + warnsId.length + ')' : 'LOLOS DOUBLE CHECK ✓';
+      var statusEn = warnsEn.length ? 'PLAYBOOK ADJUSTED (' + warnsEn.length + ')' : 'DOUBLE CHECK PASSED ✓';
       var detailId = (warnsId.length ? warnsId : notesId).join(' · ');
       var detailEn = (warnsEn.length ? warnsEn : notesEn).join(' · ');
       var stepId = '[DOUBLE CHECK LIVE] ' + statusId + ' — ' + detailId;
