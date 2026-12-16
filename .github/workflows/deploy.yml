@@ -1,4 +1,4 @@
- name: Deploy Worker
+name: Deploy Worker
 on:
   workflow_dispatch:
 jobs:
@@ -12,6 +12,12 @@ jobs:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           command: deploy
+          secrets: |
+            KV_REST_API_URL
+            KV_REST_API_TOKEN
+        env:
+          KV_REST_API_URL: ${{ secrets.KV_REST_API_URL }}
+          KV_REST_API_TOKEN: ${{ secrets.KV_REST_API_TOKEN }}
       - name: Deploy Worker Cadangan
         if: always()
         uses: cloudflare/wrangler-action@v3
@@ -19,3 +25,9 @@ jobs:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN_2 }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID_2 }}
           command: deploy --env cadangan
+          secrets: |
+            KV_REST_API_URL
+            KV_REST_API_TOKEN
+        env:
+          KV_REST_API_URL: ${{ secrets.KV_REST_API_URL }}
+          KV_REST_API_TOKEN: ${{ secrets.KV_REST_API_TOKEN }}
