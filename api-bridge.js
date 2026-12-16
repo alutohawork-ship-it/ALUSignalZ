@@ -1,4 +1,4 @@
-/* api-bridge.js (v5.9, Optimized Zero-Duplicate Double-Check + Synced Thinking Steps + Hard Anti-Counter-Trend Playbook Guard + Anti-SL-Sempit + Anti-Delay/Anti-Stack + Full Biquote + M1 Entry Trigger + M5 SL Range Zone + Pivot R1-R3/S1-S3):
+/* api-bridge.js (v6.0, Style-Scoped TFs + Crypto BTC/ETH Calibration + Optimized Zero-Duplicate Double-Check + Optimized Zero-Duplicate Double-Check + Synced Thinking Steps + Hard Anti-Counter-Trend Playbook Guard + Anti-SL-Sempit + Anti-Delay/Anti-Stack + Full Biquote + M1 Entry Trigger + M5 SL Range Zone + Pivot R1-R3/S1-S3):
    semua polling harga live (api-bridge, biquote-feed, Chart-Z)
    digabung jadi SATU request ke server per ~0.8-1 dtk lewat cache di browser; tab tersembunyi memakai cache 60 dtk.
    (v5.6):
@@ -458,8 +458,15 @@
     if (!sym || !email) return Promise.resolve(reqBody);
 
     var dec = decOfSym(sym);
-    var tfs = ['d1', 'h4', 'h1', 'm15', 'm5', 'm1'];
-    var fetchTf = function (tf, fresh) {
+    var stUp = String(reqBody.style || 'INTRADAY').toUpperCase();
+    // Scope TF sesuai gaya agar ringan & fokus:
+    // Scalping: H1, M15, M5, M1 (+ D1 5 bar hanya untuk Pivot R1-R3/S1-S3)
+    // Intraday: H4, H1, M15, M5 (+ D1 5 bar hanya untuk Pivot R1-R3/S1-S3)
+    // Swing   : D1, H4, H1
+    var tfs = stUp === 'SCALPING'
+      ? ['h1', 'm15', 'm5', 'm1']
+      : (stUp === 'SWING' ? ['d1', 'h4', 'h1'] : ['h4', 'h1', 'm15', 'm5']);
+    var fetchTf = function (tf, fresh, lim) {
       return fetchWithFailover('/api/candles', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -470,7 +477,7 @@
           allowAnySymbol: true,
           symbol: sym,
           tf: tf,
-          limit: 250,
+          limit: lim || 250,
           nocache: !!fresh
         })
       }).then(function (r) { return r.json(); }).catch(function () { return null; });
@@ -481,15 +488,11 @@
       body: JSON.stringify({ mode: 'live', email: email, value: email, symbols: [sym] })
     }, { mode: 'live', symbols: [sym] }).then(function (r) { return r.json(); }).catch(function () { return null; });
 
-    var allWork = Promise.all([
-      fetchTf('d1', false),
-      fetchTf('h4', false),
-      fetchTf('h1', true),
-      fetchTf('m15', true),
-      fetchTf('m5', true),
-      fetchTf('m1', true),
-      fetchLive
-    ]).then(function (res) {
+    var reqs = tfs.map(function (tf) { return fetchTf(tf, tf !== 'd1' && tf !== 'h4', 250); });
+    if (stUp !== 'SWING') reqs.push(fetchTf('d1', false, 5));
+    reqs.push(fetchLive);
+
+    var allWork = Promise.all(reqs).then(function (res) {
       var candlesByTf = {};
       var structs = [];
       tfs.forEach(function (tf, i) {
@@ -500,7 +503,11 @@
           if (s) structs.push(s);
         }
       });
-      var liveRes = res[6];
+      if (stUp !== 'SWING') {
+        var d1Only = res[tfs.length];
+        if (d1Only && Array.isArray(d1Only.candles) && d1Only.candles.length) candlesByTf.d1 = d1Only.candles;
+      }
+      var liveRes = res[res.length - 1];
       var quotes = liveRes && Array.isArray(liveRes.quotes) ? liveRes.quotes : [];
       var q = quotes.find(function (x) { return nsym(x && x.symbol) === sym; }) || quotes[0] || null;
       var livePx = q && Number(q.bid) > 0
@@ -564,7 +571,7 @@
           m1TriggerOnly: true,
           scalpingSlTf: 'm5'
         }));
-      }, 4500);
+      }, 6500);
     });
     return Promise.race([allWork, timeoutFallback]);
   }
@@ -731,10 +738,10 @@
       var cons = (snap && snap.consensus) ? snap.consensus : computeProTrendConsensus(stFull ? [stFull] : [], (function () { var o = {}; o[checkTf] = bars; return o; })(), style);
       var pipVal = (typeof pipOf === 'function') ? pipOf(sym) : (sym === 'XAUUSD' || sym === 'ETHUSD' ? 0.1 : (sym === 'BTCUSD' ? 1 : (sym.indexOf('JPY') !== -1 || sym === 'XAGUSD' ? 0.01 : 0.0001)));
       var minPipFloor = style === 'SCALPING'
-        ? (sym === 'XAUUSD' ? 25 * pipVal : (sym === 'BTCUSD' ? 120 * pipVal : (isForexSym(sym) ? 10 * pipVal : 15 * pipVal)))
+        ? (sym === 'XAUUSD' ? 25 * pipVal : (sym === 'BTCUSD' ? 150 * pipVal : (sym === 'ETHUSD' ? 80 * pipVal : (isForexSym(sym) ? 10 * pipVal : 15 * pipVal))))
         : style === 'INTRADAY'
-          ? (sym === 'XAUUSD' ? 45 * pipVal : (sym === 'BTCUSD' ? 220 * pipVal : (isForexSym(sym) ? 16 * pipVal : 25 * pipVal)))
-          : (sym === 'XAUUSD' ? 80 * pipVal : (sym === 'BTCUSD' ? 400 * pipVal : 30 * pipVal));
+          ? (sym === 'XAUUSD' ? 45 * pipVal : (sym === 'BTCUSD' ? 280 * pipVal : (sym === 'ETHUSD' ? 150 * pipVal : (isForexSym(sym) ? 16 * pipVal : 25 * pipVal))))
+          : (sym === 'XAUUSD' ? 80 * pipVal : (sym === 'BTCUSD' ? 500 * pipVal : (sym === 'ETHUSD' ? 300 * pipVal : 30 * pipVal)));
       var minBreathingSl = Math.max(minPipFloor, avgRng14 > 0 ? avgRng14 * (style === 'SCALPING' ? 0.70 : 1.05) : 0);
 
       function isForexSym(s) {
