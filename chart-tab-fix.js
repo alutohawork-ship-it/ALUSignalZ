@@ -1,4 +1,4 @@
-// chart-tab-fix.js — Chart-Z Pro v8.2 (60fps Smooth Candle Tick + 1s Live Poll + Race-Condition Guard)
+// chart-tab-fix.js — Chart-Z Pro v8.4 (Full Biquote Feed + FXOpen Disabled + 60fps Smooth Candle Tick + 1s Live Poll + Race-Condition Guard)
 (function () {
   const STATE_KEY = 'alu_chart_z_state_v5';
   const FAV_TOOLS_KEY = 'alu_chart_z_fav_tools_v1';
@@ -411,13 +411,25 @@
   }
 
   function getEmail() {
-    return (typeof K !== 'undefined' && localStorage.getItem(K.email)) || '';
+    try {
+      if (typeof K !== 'undefined') {
+        const em = K.email && localStorage.getItem(K.email);
+        if (em) return em;
+        if (K.type && localStorage.getItem(K.type) === 'admin_reg' && K.admin) {
+          const adm = localStorage.getItem(K.admin);
+          if (adm) return adm;
+        }
+      }
+      return localStorage.getItem('alu_user_email') || localStorage.getItem('alu_admin_code') || '';
+    } catch (e) {
+      return '';
+    }
   }
 
   function meta() {
     return window.__aluChartMarkets
       ? window.__aluChartMarkets.getMeta(st.symbol)
-      : { symbol: st.symbol, digits: 2, pip: 0.01, category: 'FXOPEN' };
+      : { symbol: st.symbol, digits: 2, pip: 0.01, category: 'BIQUOTE' };
   }
 
   function getPipUnit() {
@@ -618,7 +630,7 @@
     return st.drawingsBySymbol[st.symbol];
   }
 
-  // ---- FXOpen WebSocket + Smooth 60fps Tick Interpolation & 1s Fallback Polling ----
+  // ---- Full Biquote Feed (FXOpen WS Disabled) + Smooth 60fps Tick Interpolation & 1s Live Polling ----
   let ws = null;
   let wsSubSym = '';
   let fallbackTimer = null;
@@ -669,6 +681,9 @@
         st.candles.push({ t: barStart, o: bid, h: bid, l: bid, c: bid, v: 1 });
         if (st.candles.length > 500) st.candles.shift();
       }
+    } else {
+      st.candles.push({ t: barStart, o: bid, h: bid, l: bid, c: bid, v: 1 });
+      st.loadStatus = 'ok';
     }
     updatePriceHeader();
     if (st.bid > 0 && Math.abs(bid - st.bid) > 0 && isChartTabActive()) {
@@ -688,6 +703,7 @@
   let liveMiss = 0;
   let lastTailSync = 0;
   let candleReqSeq = 0;
+  let loadingCandles = false;
 
   function normSym(x) { return String(x || '').toUpperCase().replace(/[^A-Z0-9]/g, ''); }
 
@@ -703,6 +719,7 @@
     try {
       const r = await post('/api/candles', {
         value: email, email, mode: 'candles', allowAnySymbol: true,
+        provider: 'biquote', source: 'biquote', preferBiquote: true, disableFxOpen: true,
         symbol: reqSym, tf: reqTf, limit: 30, nocache: true,
       });
       if (reqSeq !== candleReqSeq || reqSym !== st.symbol || reqTf !== st.tf) return;
@@ -733,7 +750,11 @@
       const reqSeq = candleReqSeq;
       const sym = st.symbol;
       try {
-        const r = await post('/api/candles', { value: email, email, mode: 'live', symbols: [sym] });
+        const r = await post('/api/candles', {
+          value: email, email, mode: 'live',
+          provider: 'biquote', source: 'biquote', preferBiquote: true, disableFxOpen: true,
+          symbols: [sym],
+        });
         if (reqSeq !== candleReqSeq || sym !== st.symbol) return;
         const quotes = r && r.ok && r.data && Array.isArray(r.data.quotes) ? r.data.quotes : [];
         const q = quotes.find(x => normSym(x.symbol) === normSym(sym));
@@ -777,14 +798,18 @@
   }
 
   async function connectChartWs() {
+    // FXOpen WebSocket dinonaktifkan — gunakan full Biquote REST live polling 1s
+    if (ws) { try { ws.close(); } catch (e) {} ws = null; }
+    wsSubSym = '';
+    st.wsStatus = 'REST LIVE';
+    return startFallbackPoll();
+    /* legacy ws-auth disabled
     const email = getEmail();
-    if (!email || typeof post !== 'function') {
-      // v-fix: jangan berhenti diam-diam bila email/login belum siap saat mount; poller memeriksa email tiap putaran
-      st.wsStatus = 'REST LIVE';
-      return startFallbackPoll();
-    }
     try {
-      const r = await post('/api/candles', { value: email, email, mode: 'ws-auth' });
+      const r = await post('/api/candles', {
+        value: email, email, mode: 'ws-auth',
+        provider: 'biquote', source: 'biquote', preferBiquote: true, disableFxOpen: true,
+      });
       if (!r || !r.ok || !r.data || !r.data.wsUrl) {
         st.wsStatus = 'REST LIVE';
         return startFallbackPoll();
@@ -818,7 +843,7 @@
             }
           } else if (msg.Response === 'FeedTick' && msg.Result) {
             const res = msg.Result;
-            if (res.Symbol === st.symbol && res.BestBid && res.BestBid.Price) {
+            if (normSym(res.Symbol) === normSym(st.symbol) && res.BestBid && res.BestBid.Price) {
               applyLiveTick(Number(res.BestBid.Price), Number(res.BestAsk && res.BestAsk.Price), Number(res.Timestamp));
             }
           }
@@ -836,20 +861,32 @@
       st.wsStatus = 'REST LIVE';
       startFallbackPoll();
     }
+    */
   }
 
   async function loadCandles() {
     const email = getEmail();
-    if (!email || typeof post !== 'function') return;
+    if (!email || typeof post !== 'function') {
+      st.loadStatus = 'error';
+      renderCanvas();
+      return;
+    }
     const reqSeq = ++candleReqSeq;
     const reqSym = st.symbol;
     const reqTf = st.tf;
+    loadingCandles = true;
+    st.loadStatus = 'loading';
+    renderCanvas();
     try {
       const r = await post('/api/candles', {
         value: email,
         email,
         mode: 'candles',
         allowAnySymbol: true,
+        provider: 'biquote',
+        source: 'biquote',
+        preferBiquote: true,
+        disableFxOpen: true,
         symbol: reqSym,
         tf: reqTf,
         limit: 320,
@@ -859,17 +896,30 @@
       if (r && r.ok && r.data && Array.isArray(r.data.candles)) {
         st.candles = r.data.candles;
         if (st.candles.length) {
+          st.loadStatus = 'ok';
           const lastC = st.candles[st.candles.length - 1].c;
           st.bid = lastC;
           st.targetBid = lastC;
           st.animFromBid = lastC;
+        } else {
+          st.loadStatus = 'empty';
         }
         st.rightOffset = 7;
         st.pricePanOffset = 0;
         updatePriceHeader();
         renderCanvas();
+      } else {
+        st.loadStatus = 'error';
+        renderCanvas();
       }
-    } catch (e) {}
+    } catch (e) {
+      if (reqSeq === candleReqSeq) {
+        st.loadStatus = 'error';
+        renderCanvas();
+      }
+    } finally {
+      if (reqSeq === candleReqSeq) loadingCandles = false;
+    }
   }
 
   async function selectSymbol(sym) {
@@ -1922,6 +1972,32 @@
 
     const vr = getVisibleRange();
     const dispBars = buildDisplayBars(st.candles);
+
+    if (!dispBars.length) {
+      ctx.save();
+      const statusText = st.loadStatus === 'loading'
+        ? `Memuat chart Biquote ${st.symbol}...`
+        : st.loadStatus === 'error'
+          ? `Feed Biquote ${st.symbol} belum merespons — mencoba ulang...`
+          : `Menunggu data candle Biquote ${st.symbol}...`;
+      ctx.font = '600 12px system-ui, -apple-system, sans-serif';
+      const tw = ctx.measureText(statusText).width;
+      const bx = Math.max(12, (w - tw - 28) / 2);
+      const by = Math.max(18, mainH * 0.44);
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.88)';
+      ctx.strokeStyle = 'rgba(56, 189, 248, 0.35)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      if (ctx.roundRect) ctx.roundRect(bx, by, tw + 28, 32, 8);
+      else ctx.rect(bx, by, tw + 28, 32);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#cbd5e1';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(statusText, bx + (tw + 28) / 2, by + 16);
+      ctx.restore();
+    }
 
     // Grid & Price Axis Labels
     ctx.strokeStyle = 'rgba(148, 163, 184, 0.08)';
@@ -3949,7 +4025,7 @@
     const symEl = document.getElementById('alu-ct-sym');
     const catEl = document.getElementById('alu-ct-cat');
     if (symEl) symEl.textContent = st.symbol;
-    if (catEl) catEl.textContent = meta().category || 'FXOPEN';
+    if (catEl) catEl.textContent = meta().category || 'BIQUOTE';
   }
 
   function updateTfButtons() {
@@ -4242,7 +4318,7 @@
     modal.style.cssText = 'position:fixed;inset:0;z-index:99999;background:rgba(2,6,23,0.94);display:flex;flex-direction:column;padding:14px;color:#f8fafc;font-family:sans-serif;';
     modal.innerHTML = `
       <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
-        <strong style="font-size:15px;color:#38bdf8;">Chart-Z • Pilih Pair FXOpen (<span id="alu-ct-count">0</span>)</strong>
+        <strong style="font-size:15px;color:#38bdf8;">Chart-Z • Pilih Pair Biquote (<span id="alu-ct-count">0</span>)</strong>
         <button id="alu-ct-close" style="background:#1e293b;color:#fff;border:none;border-radius:8px;padding:6px 12px;font-weight:700;">✕</button>
       </div>
       <input id="alu-ct-search" type="text" placeholder="Cari pair (XAUUSD, US30, EURJPY, AAPL, BTCUSD)..."
@@ -4361,7 +4437,7 @@
           <div style="display:flex;align-items:center;gap:4px;overflow-x:auto;flex:1;min-width:0;">
             <button id="alu-ct-picker" style="display:flex;align-items:center;gap:4px;background:#1e293b;color:#fff;border:1px solid #334155;border-radius:7px;padding:4px 7px;font-weight:800;font-size:11px;white-space:nowrap;">
               <span id="alu-ct-sym">${st.symbol}</span>
-              <span id="alu-ct-cat" style="font-size:7.5px;padding:1px 4px;border-radius:4px;background:#334155;color:#cbd5e1;">FXOPEN</span>
+              <span id="alu-ct-cat" style="font-size:7.5px;padding:1px 4px;border-radius:4px;background:#334155;color:#cbd5e1;">BIQUOTE</span>
               <span>▾</span>
             </button>
             <button id="alu-ct-typebtn" style="background:#1e293b;color:#e2e8f0;border:1px solid #334155;border-radius:7px;padding:4px 6px;font-size:10px;font-weight:700;white-space:nowrap;">
@@ -4516,7 +4592,7 @@
     setInterval(() => {
       if (!isChartTabActive()) return;
       if (!fallbackTimer) startFallbackPoll();
-      if (!st.candles.length) loadCandles();
+      if (!st.candles.length && !loadingCandles) loadCandles();
     }, 5000);
   }
 
@@ -4527,7 +4603,7 @@
       mountChartTab();
       syncChartChromeState();
       setTimeout(resizeCanvas, 60);
-      if (!st.candles.length) loadCandles();
+      if (!st.candles.length && !loadingCandles) loadCandles();
     },
     selectSymbol,
     selectTf,
