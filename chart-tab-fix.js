@@ -742,11 +742,18 @@
   function startFallbackPoll() {
     clearInterval(fallbackTimer);
     let pollBusy = false;
+    let pollStartedAt = 0;
     fallbackTimer = setInterval(async () => {
-      if (!isChartTabActive() || pollBusy) return;
+      if (!isChartTabActive()) return;
+      const nowMs = Date.now();
+      if (pollBusy) {
+        if (nowMs - pollStartedAt > 6000) pollBusy = false;
+        else return;
+      }
       const email = getEmail();
       if (!email || typeof post !== 'function') return;
       pollBusy = true;
+      pollStartedAt = nowMs;
       const reqSeq = candleReqSeq;
       const sym = st.symbol;
       try {
