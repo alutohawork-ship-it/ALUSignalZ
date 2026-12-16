@@ -1,4 +1,4 @@
-/* api-bridge.js (v5.6, Full Biquote Feed — FXOpen Dinonaktifkan + M1 Entry Trigger + M5 SL Range Zone Scalping + Pure Price Action + Pivot R1-R3/S1-S3 + 1s Smooth Live):
+/* api-bridge.js (v5.7, Anti-Delay & Anti-Stack Watchdog + Full Biquote Feed — FXOpen Dinonaktifkan + M1 Entry Trigger + M5 SL Range Zone Scalping + Pure Price Action + Pivot R1-R3/S1-S3 + 1s Smooth Live):
    semua polling harga live (api-bridge, biquote-feed, Chart-Z)
    digabung jadi SATU request ke server per ~0.8-1 dtk lewat cache di browser; tab tersembunyi memakai cache 60 dtk.
    (v5.6):
@@ -55,7 +55,7 @@
   function saveLocalDrawings(em, by) { try { var all = JSON.parse(localStorage.getItem(DKEY) || '{}'); all[em] = by || {}; localStorage.setItem(DKEY, JSON.stringify(all)); } catch (e) {} }
 
   // ── Penggabung request harga live: banyak poller -> satu request (Full Biquote, FXOpen dinonaktifkan) ──
-  var LIVE_TTL = 800;           // umur cache saat tab terlihat (0.8 dtk agar pergerakan candle smooth tiap ~1 dtk)
+  var LIVE_TTL = 550;           // umur cache saat tab terlihat (0.55 dtk agar poller 1 dtk tidak pernah ter-skip setelah round-trip)
   var LIVE_TTL_HIDDEN = 60000;  // umur cache saat tab tersembunyi
   var rateLimitUntil = 0;
   var liveCache = {};           // SYM -> { q, at, stale }
@@ -107,8 +107,8 @@
   function realLive(u, o, body) {
     var now = Date.now();
     if (now < rateLimitUntil) return Promise.resolve({ passthrough: jsonResp({ ok: false, error: 'Rate limit cooldown' }, 429) });
-    var want = Object.keys(liveSeen).filter(function (s) { return now - liveSeen[s] < 60000; }).slice(0, 24);
-    var b = forceBiquotePayload(Object.assign({}, body, { symbols: want }));
+    var want = Object.keys(liveSeen).filter(function (s) { return now - liveSeen[s] < 60000; }).sort(function (a, b) { return (liveSeen[b] || 0) - (liveSeen[a] || 0); }).slice(0, 24);
+    var b = forceBiquotePayload(Object.assign({}, body, { symbols: want, nocache: true, _t: now }));
     return fetchWithFailover(u, Object.assign({}, o, { body: JSON.stringify(b) })).then(function (r) {
       if (r.status === 429) {
         rateLimitUntil = Date.now() + 30000;
@@ -700,6 +700,16 @@
     }
     return -1;
   }
+  function fetchWithTimeout(fullUrl, opts, timeoutMs) {
+    if (typeof AbortController === 'undefined' || (opts && opts.signal)) {
+      return _fetch.call(window, fullUrl, opts);
+    }
+    var ac = new AbortController();
+    var ms = timeoutMs || 4500;
+    var timer = setTimeout(function () { try { ac.abort(); } catch (e) {} }, ms);
+    var nextOpts = Object.assign({}, opts || {}, { signal: ac.signal });
+    return _fetch.call(window, fullUrl, nextOpts).finally(function () { clearTimeout(timer); });
+  }
   function fetchWithFailover(u, o, triedCount, startIdx) {
     var n = API_BASES.length;
     var attempt = triedCount || 0;
@@ -707,7 +717,9 @@
     if (idx === -1) idx = activeBaseIdx;
     activeBaseIdx = idx;
     API_BASE = API_BASES[idx];
-    return _fetch.call(window, API_BASE + u, o).then(function (r) {
+    var isLiveOrCandle = typeof u === 'string' && u.indexOf('/api/candles') === 0;
+    var timeoutMs = isLiveOrCandle ? 4500 : 25000;
+    return fetchWithTimeout(API_BASE + u, o, timeoutMs).then(function (r) {
       var failStatus = r && (r.status === 429 || r.status === 502 || r.status === 503 || r.status === 504);
       if (failStatus && n > 1 && attempt + 1 < n) {
         workerCooldownUntil[API_BASE] = Date.now() + 300000; // 5 menit cooldown untuk Worker yg limit/down
@@ -854,17 +866,42 @@
     var m = (typeof window.market === 'string' && window.market && window.market !== 'VISION') ? window.market : null;
     return ['XAUUSD', 'BTCUSD'].concat(window.SIG_PAIRS || [], [m]).filter(function (x, i, a) { return x && a.indexOf(x) === i; });
   }
+  function getPollCred() {
+    try {
+      var kEmail = (typeof K !== 'undefined' && K.email) ? K.email : 'alu_user_email';
+      var kAdmin = (typeof K !== 'undefined' && K.admin) ? K.admin : 'alu_admin_code';
+      var kType = (typeof K !== 'undefined' && K.type) ? K.type : 'alu_user_type';
+      var tp = localStorage.getItem(kType);
+      return (tp === 'admin_reg' ? localStorage.getItem(kAdmin) : localStorage.getItem(kEmail))
+        || localStorage.getItem('alu_user_email')
+        || localStorage.getItem('alu_admin_code')
+        || '';
+    } catch (e) { return ''; }
+  }
   var pollBusy = false;
+  var pollStartedAt = 0;
+  var lastQuoteSig = '';
+  var sameQuoteCount = 0;
   function poll() {
-    if (pollBusy) return;
-    var email = localStorage.getItem('alu_user_email');
+    var now = Date.now();
+    if (pollBusy) {
+      // Watchdog anti-stack: jika request menggantung > 6 dtk, lepaskan lock agar tidak macet
+      if (now - pollStartedAt > 6000) {
+        pollBusy = false;
+        liveInflight = null;
+      } else {
+        return;
+      }
+    }
+    var email = getPollCred();
     if (!email || typeof window.onQuote !== 'function') return;
     if (document.hidden) return;
     pollBusy = true;
+    pollStartedAt = now;
     window.fetch('/api/candles', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ mode: 'live', email: email, value: email, symbols: liveSyms() })
+      body: JSON.stringify({ mode: 'live', email: email, value: email, symbols: liveSyms(), nocache: true, _t: now })
     })
       .then(function (r) {
         if (r.status === 429) { apiOk = 'limit'; setBadge(); throw new Error('limit'); }
@@ -872,10 +909,22 @@
       })
       .then(function (j) {
         if (!j || !j.ok || !Array.isArray(j.quotes) || j.quotes.length === 0) throw new Error('bad');
+        var sigParts = [];
         j.quotes.forEach(function (q) {
-          window.onQuote({ channel: 'quote', symbol: q.symbol, bid: q.bid, ask: q.ask, price: q.price });
+          if (!q || !q.symbol) return;
+          var bid = Number(q.bid) > 0 ? Number(q.bid) : Number(q.price);
+          var ask = Number(q.ask) > 0 ? Number(q.ask) : bid;
+          var price = Number(q.price) > 0 ? Number(q.price) : bid;
+          if (bid > 0) {
+            sigParts.push(q.symbol + ':' + bid);
+            window.onQuote({ channel: 'quote', symbol: q.symbol, bid: bid, ask: ask, price: price });
+          }
         });
-        apiOk = true; setBadge();
+        var sig = sigParts.join('|');
+        if (sig && sig === lastQuoteSig) sameQuoteCount++;
+        else { lastQuoteSig = sig; sameQuoteCount = 0; }
+        apiOk = j.stale ? 'stale' : true;
+        setBadge();
       })
       .catch(function () { if (apiOk !== 'limit') apiOk = false; setBadge(); })
       .finally(function () { pollBusy = false; });
@@ -883,6 +932,7 @@
   function setBadge() {
     if (typeof window.wsBadge !== 'function') return;
     if (apiOk === 'limit') return window.wsBadge('API LIMIT', 'red');
+    if (apiOk === 'stale') return window.wsBadge('API STALE', 'yellow');
     var okLabel = activeBaseIdx > 0 ? 'API CADANGAN' : 'API LIVE';
     window.wsBadge(apiOk === null ? 'API MENCARI...' : apiOk === true ? okLabel : 'API OFF', apiOk === true ? 'green' : apiOk === false ? 'red' : 'yellow');
   }
@@ -902,7 +952,10 @@
     if (typeof window.drawSMC === 'function') window.drawSMC();
   }, 1000);
 
-  window.addEventListener('load', function () {
+  var liveStarted = false;
+  function startLiveEngine() {
+    if (liveStarted) return;
+    liveStarted = true;
     // Badge: teks XBTFX dari halaman diganti status API
     if (typeof window.wsBadge === 'function') {
       var origBadge = window.wsBadge;
@@ -925,7 +978,9 @@
         return LABEL_OF[s] || 'server';
       };
     }
-  });
+  }
+  if (document.readyState === 'complete') startLiveEngine();
+  else window.addEventListener('load', startLiveEngine);
   // ── Sinkron bahasa: header (ID/EN) <-> kalender & berita (AluI18n) ──
   function syncFromHeader(l) {
     if (l !== 'id' && l !== 'en') return;
