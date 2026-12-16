@@ -1,4 +1,4 @@
-// chart-tab-fix.js — Chart-Z Pro v8.4 (Full Biquote Feed + FXOpen Disabled + 60fps Smooth Candle Tick + 1s Live Poll + Race-Condition Guard)
+// chart-tab-fix.js — Chart-Z Pro v8.5 (Instant TF Candle Cache + Pre-warm + Full Biquote Feed + 60fps Smooth Candle Tick + 1s Live Poll)
 (function () {
   const STATE_KEY = 'alu_chart_z_state_v5';
   const FAV_TOOLS_KEY = 'alu_chart_z_fav_tools_v1';
@@ -704,6 +704,30 @@
   let lastTailSync = 0;
   let candleReqSeq = 0;
   let loadingCandles = false;
+  const candleMemCache = new Map();
+  function cacheKey(sym, tf) { return `${normSym(sym)}|${String(tf || 'm15').toLowerCase()}`; }
+  function prewarmAdjacentTfs(sym, activeTf) {
+    const email = getEmail();
+    if (!email || typeof post !== 'function') return;
+    ['m1', 'm5', 'm15'].forEach((tf, idx) => {
+      if (tf === activeTf) return;
+      const k = cacheKey(sym, tf);
+      const hit = candleMemCache.get(k);
+      if (hit && Date.now() - hit.at < 30000) return;
+      setTimeout(() => {
+        if (normSym(st.symbol) !== normSym(sym)) return;
+        post('/api/candles', {
+          value: email, email, mode: 'candles', allowAnySymbol: true,
+          provider: 'biquote', source: 'biquote', preferBiquote: true, disableFxOpen: true,
+          symbol: sym, tf, limit: 220, nocache: false,
+        }).then(r => {
+          if (r && r.ok && r.data && Array.isArray(r.data.candles) && r.data.candles.length) {
+            candleMemCache.set(k, { candles: r.data.candles, at: Date.now() });
+          }
+        }).catch(() => {});
+      }, 350 * (idx + 1));
+    });
+  }
 
   function normSym(x) { return String(x || '').toUpperCase().replace(/[^A-Z0-9]/g, ''); }
 
@@ -871,19 +895,20 @@
     */
   }
 
-  async function loadCandles() {
+  async function loadCandles(silentBg = false) {
     const email = getEmail();
     if (!email || typeof post !== 'function') {
-      st.loadStatus = 'error';
-      renderCanvas();
+      if (!st.candles.length) { st.loadStatus = 'error'; renderCanvas(); }
       return;
     }
     const reqSeq = ++candleReqSeq;
     const reqSym = st.symbol;
     const reqTf = st.tf;
     loadingCandles = true;
-    st.loadStatus = 'loading';
-    renderCanvas();
+    if (!silentBg && !st.candles.length) {
+      st.loadStatus = 'loading';
+      renderCanvas();
+    }
     try {
       const r = await post('/api/candles', {
         value: email,
@@ -896,7 +921,7 @@
         disableFxOpen: true,
         symbol: reqSym,
         tf: reqTf,
-        limit: 320,
+        limit: 240,
         nocache: true,
       });
       if (reqSeq !== candleReqSeq || reqSym !== st.symbol || reqTf !== st.tf) return;
@@ -904,23 +929,27 @@
         st.candles = r.data.candles;
         if (st.candles.length) {
           st.loadStatus = 'ok';
+          candleMemCache.set(cacheKey(reqSym, reqTf), { candles: st.candles.slice(), at: Date.now() });
           const lastC = st.candles[st.candles.length - 1].c;
           st.bid = lastC;
           st.targetBid = lastC;
           st.animFromBid = lastC;
+          prewarmAdjacentTfs(reqSym, reqTf);
         } else {
           st.loadStatus = 'empty';
         }
-        st.rightOffset = 7;
-        st.pricePanOffset = 0;
+        if (!silentBg) {
+          st.rightOffset = 7;
+          st.pricePanOffset = 0;
+        }
         updatePriceHeader();
         renderCanvas();
-      } else {
+      } else if (!st.candles.length) {
         st.loadStatus = 'error';
         renderCanvas();
       }
     } catch (e) {
-      if (reqSeq === candleReqSeq) {
+      if (reqSeq === candleReqSeq && !st.candles.length) {
         st.loadStatus = 'error';
         renderCanvas();
       }
@@ -935,20 +964,23 @@
     liveMiss = 0;
     lastTailSync = 0;
     st.symbol = sym;
-    st.candles = [];
+    const cached = candleMemCache.get(cacheKey(sym, st.tf));
+    st.candles = (cached && cached.candles.length) ? cached.candles.slice() : [];
     st.selectedId = null;
     st.draft = null;
-    st.bid = 0;
-    st.targetBid = 0;
-    st.animFromBid = 0;
+    const lastCached = st.candles.length ? st.candles[st.candles.length - 1].c : 0;
+    st.bid = lastCached;
+    st.targetBid = lastCached;
+    st.animFromBid = lastCached;
     st.ask = 0;
+    st.loadStatus = st.candles.length ? 'ok' : 'loading';
     st.pricePanOffset = 0;
     st.priceScaleZoom = 1;
     saveLocalState();
     updatePriceHeader();
     updateSelectionToolbar();
     renderCanvas();
-    await loadCandles();
+    await loadCandles(!!st.candles.length);
     subscribeWsSymbol(sym);
   }
 
@@ -958,11 +990,19 @@
     liveMiss = 0;
     lastTailSync = 0;
     st.tf = tf;
-    st.candles = [];
+    const cached = candleMemCache.get(cacheKey(st.symbol, tf));
+    st.candles = (cached && cached.candles.length) ? cached.candles.slice() : [];
+    st.loadStatus = st.candles.length ? 'ok' : 'loading';
+    if (st.candles.length) {
+      const lastC = st.candles[st.candles.length - 1].c;
+      st.bid = lastC;
+      st.targetBid = lastC;
+      st.animFromBid = lastC;
+    }
     saveLocalState();
     updateTfButtons();
     renderCanvas();
-    await loadCandles();
+    await loadCandles(!!st.candles.length);
   }
 
   // ---- Technical Indicators Math Engine ----
