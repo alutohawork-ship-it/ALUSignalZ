@@ -91,13 +91,14 @@
     return false;
   }
   function liveResponse(syms) {
-    var now = Date.now(), quotes = [], stale = false;
+    var now = Date.now(), quotes = [], freshCount = 0;
     syms.forEach(function (s) {
       var h = liveCache[s];
       if (!h) return;
       quotes.push(h.q);
-      if (h.stale || now - h.at > 6000) stale = true;
+      if (!h.stale && now - h.at <= 15000) freshCount++;
     });
+    var stale = quotes.length > 0 && freshCount === 0;
     return jsonResp({ ok: true, quotes: quotes, source: 'biquote-bridge-cache', at: now, stale: stale });
   }
   function forceBiquotePayload(obj) {
@@ -118,7 +119,7 @@
       if (/_X\d+$/i.test(x)) reqSyms.push(x.replace(/_X(\d+)$/i, '_x$1'));
     });
     var qs = reqSyms.filter(function (x, i, a) { return a.indexOf(x) === i; }).map(function (x) { return 'symbols=' + encodeURIComponent(x); }).join('&');
-    return fetchWithTimeout(BQ_BASE_DIRECT + '/latest?' + qs, { method: 'GET', cache: 'no-store' }, 2600)
+    return fetchWithTimeout(BQ_BASE_DIRECT + '/latest?' + qs, { method: 'GET', cache: 'no-store' }, 5000)
       .then(function (r) {
         if (!r || !r.ok) throw new Error('bq_' + (r ? r.status : 0));
         return r.json();
@@ -138,7 +139,7 @@
         return { map: map, ok: Object.keys(map).length > 0 };
       })
       .catch(function () {
-        bqDirectCooldownUntil = Date.now() + 15000;
+        bqDirectCooldownUntil = Date.now() + 4000;
         return { map: {}, ok: false };
       });
   }
