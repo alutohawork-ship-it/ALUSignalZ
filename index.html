@@ -2728,6 +2728,7 @@ function scheduleLiveUiRefresh() {
   if (__quoteUiTimer) return;
   __quoteUiTimer = setTimeout(() => {
     __quoteUiTimer = null;
+    if (document.hidden) return;
     try { if (typeof renderTickers === 'function') renderTickers(); } catch (_) {}
     try {
       const sigPxEl = document.getElementById('sigLivePrice');
@@ -2736,9 +2737,12 @@ function scheduleLiveUiRefresh() {
       }
     } catch (_) {}
     try { if (typeof window.__aluRenderUnified === 'function') window.__aluRenderUnified(); } catch (_) {}
-    try { if (typeof drawChart === 'function') drawChart(); } catch (_) {}
-    try { if (typeof drawSMC === 'function') drawSMC(); } catch (_) {}
-  }, 150);
+    const smcEl = document.getElementById('smcCanvas');
+    if (smcEl && smcEl.offsetParent !== null) {
+      try { if (typeof drawChart === 'function') drawChart(); } catch (_) {}
+      try { if (typeof drawSMC === 'function') drawSMC(); } catch (_) {}
+    }
+  }, 250);
 }
 
 function onQuote(m) {
@@ -8004,57 +8008,92 @@ mountAluSignalZLogo('#aluHeaderLogo', { showText: false, width: 42 });
     return visible[0] || innermost[0] || candidates[candidates.length - 1];
   }
 
+  let __cachedOldCard = null;
+  let __unifiedMountedOnce = false;
+  const __unifiedRefs = {};
   function mountAndRenderUnified() {
     const uWrap = document.getElementById('homeUnifiedTickerWrap');
     if (!uWrap) return;
-    uWrap.classList.remove('hidden');
-    const oldCard = findOldTickerCard();
-    if (oldCard && oldCard.parentElement) {
-      if (oldCard.nextElementSibling !== uWrap) {
-        oldCard.insertAdjacentElement('afterend', uWrap);
+    if (!__unifiedMountedOnce) {
+      uWrap.classList.remove('hidden');
+      if (!__cachedOldCard) __cachedOldCard = findOldTickerCard();
+      const oldCard = __cachedOldCard;
+      if (oldCard && oldCard.parentElement) {
+        if (oldCard.nextElementSibling !== uWrap) {
+          oldCard.insertAdjacentElement('afterend', uWrap);
+        }
+        oldCard.style.setProperty('display', 'none', 'important');
+      } else {
+        const spEl = document.getElementById('sessionPanel');
+        if (spEl && spEl.parentElement && uWrap.nextElementSibling !== spEl) {
+          spEl.parentElement.insertBefore(uWrap, spEl);
+        }
       }
-      oldCard.style.setProperty('display', 'none', 'important');
-    } else {
-      const spEl = document.getElementById('sessionPanel');
-      if (spEl && spEl.parentElement && uWrap.nextElementSibling !== spEl) {
-        spEl.parentElement.insertBefore(uWrap, spEl);
-      }
+      __unifiedMountedOnce = true;
     }
     const uGrid = document.getElementById('homeUnifiedGrid');
     if (!uGrid || uGrid.offsetParent === null) return;
     const ALL_LIST = ['XAUUSD', 'BTCUSD', 'ETHUSD', 'GBPJPY', 'USDJPY', 'EURUSD', 'XAGUSD', 'GBPUSD', 'USTEC', 'USTEC_X100', 'US30', 'US500', 'DE30', 'JP225'];
-    const makeSparkSvg = (cArr, up) => {
+    const calcSparkPts = (cArr) => {
       const pts = (cArr && cArr.length >= 2) ? cArr.slice(-18).map(b => Number(b.close ?? b.c)).filter(Number.isFinite) : [];
-      if (pts.length < 2) return '<svg width="54" height="20" viewBox="0 0 54 20"><line x1="2" y1="10" x2="52" y2="10" stroke="#38bdf8" stroke-width="1.5" stroke-opacity="0.4"/></svg>';
+      if (pts.length < 2) return '2,10 52,10';
       const mn = Math.min(...pts), mx = Math.max(...pts), sp = (mx - mn) || 1;
-      const dPts = pts.map((v, i) => ((i / (pts.length - 1)) * 50 + 2).toFixed(1) + ',' + (17 - ((v - mn) / sp) * 14).toFixed(1)).join(' ');
-      const col = up ? '#34d399' : '#f87171';
-      return '<svg width="54" height="20" viewBox="0 0 54 20"><polyline fill="none" stroke="' + col + '" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" points="' + dPts + '"/></svg>';
+      return pts.map((v, i) => ((i / (pts.length - 1)) * 50 + 2).toFixed(1) + ',' + (17 - ((v - mn) / sp) * 14).toFixed(1)).join(' ');
     };
     const pxMap = (typeof prices !== 'undefined' && prices) ? prices : {};
-    uGrid.innerHTML = ALL_LIST.map(sym => {
+    if (!uGrid.dataset.built) {
+      uGrid.innerHTML = ALL_LIST.map(sym => {
+        const lbl = sym === 'USTEC_X100' ? 'USTEC_x100' : sym;
+        const isIdx = ['USTEC', 'USTEC_X100', 'US30', 'US500', 'DE30', 'JP225'].includes(sym);
+        const symCls = isIdx ? 'text-amber-300' : 'text-white';
+        const aliasTxt = (typeof pairAliasOf === 'function' ? pairAliasOf(sym) : '') || (isIdx ? 'INDEX' : 'LIVE');
+        return '<div data-unified-sym="' + sym + '" class="cursor-pointer min-w-[228px] sm:min-w-[242px] shrink-0 snap-start bg-[#0e1422] border border-panelborder hover:border-gray-500 rounded-xl px-2.5 py-2 flex items-center justify-between gap-2 transition">'
+          + '<div class="min-w-[82px]"><p class="text-[10px] font-black ' + symCls + ' flex items-center gap-1"><span data-u-dot="' + sym + '" class="w-1.5 h-1.5 rounded-full bg-gray-600"></span>' + lbl + '</p><p class="text-[8px] font-mono text-gray-400 truncate max-w-[84px]">' + aliasTxt + '</p></div>'
+          + '<div class="shrink-0 flex items-center justify-center"><svg width="54" height="20" viewBox="0 0 54 20"><polyline data-u-poly="' + sym + '" fill="none" stroke="#38bdf8" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" points="2,10 52,10"/></svg></div>'
+          + '<div class="text-right min-w-[62px]"><p data-u-px="' + sym + '" class="text-[10px] font-mono font-extrabold text-white">--.--</p><p data-u-pct="' + sym + '" class="text-[8px] font-mono text-gray-400">0.00%</p></div>'
+          + '</div>';
+      }).join('');
+      uGrid.dataset.built = '1';
+      ALL_LIST.forEach(sym => {
+        __unifiedRefs[sym] = {
+          card: uGrid.querySelector('[data-unified-sym="' + sym + '"]'),
+          dot: uGrid.querySelector('[data-u-dot="' + sym + '"]'),
+          poly: uGrid.querySelector('[data-u-poly="' + sym + '"]'),
+          px: uGrid.querySelector('[data-u-px="' + sym + '"]'),
+          pct: uGrid.querySelector('[data-u-pct="' + sym + '"]'),
+          lastPx: '', lastPct: '', lastPts: '', lastSel: null
+        };
+      });
+    }
+    ALL_LIST.forEach(sym => {
+      const ref = __unifiedRefs[sym];
+      if (!ref) return;
       const pObj = pxMap[sym];
       const pxTxt = (pObj && Number.isFinite(pObj.price))
         ? (typeof fmt === 'function' ? fmt(pObj.price) : String(pObj.price))
         : '--.--';
       const c1 = (typeof candles !== 'undefined' && candles[sym] && candles[sym][1]) ? candles[sym][1] : [];
-      let pct = 0, pctTxt = '0.00%', pctCls = 'text-gray-400';
+      let pct = 0, pctTxt = '0.00%', pctCol = '#9ca3af';
       if (pObj && c1.length >= 2 && c1[0].open > 0) {
         pct = ((pObj.price - c1[0].open) / c1[0].open) * 100;
         pctTxt = (pct >= 0 ? '+' : '') + pct.toFixed(2) + '%';
-        pctCls = pct > 0 ? 'text-emerald-400' : pct < 0 ? 'text-red-400' : 'text-gray-400';
+        pctCol = pct > 0 ? '#34d399' : pct < 0 ? '#f87171' : '#9ca3af';
       }
-      const lbl = sym === 'USTEC_X100' ? 'USTEC_x100' : sym;
-      const isIdx = ['USTEC', 'USTEC_X100', 'US30', 'US500', 'DE30', 'JP225'].includes(sym);
-      const symCls = isIdx ? 'text-amber-300' : 'text-white';
-      const aliasTxt = (typeof pairAliasOf === 'function' ? pairAliasOf(sym) : '') || (isIdx ? 'INDEX' : 'LIVE');
+      if (ref.px && ref.lastPx !== pxTxt) { ref.px.textContent = pxTxt; ref.lastPx = pxTxt; }
+      if (ref.pct && ref.lastPct !== pctTxt) { ref.pct.textContent = pctTxt; ref.pct.style.color = pctCol; ref.lastPct = pctTxt; }
+      if (ref.dot) ref.dot.className = 'w-1.5 h-1.5 rounded-full ' + (pObj ? 'bg-emerald-400' : 'bg-gray-600');
+      const ptsStr = calcSparkPts(c1);
+      if (ref.poly && ref.lastPts !== ptsStr) {
+        ref.poly.setAttribute('points', ptsStr);
+        ref.poly.setAttribute('stroke', c1.length >= 2 ? (pct >= 0 ? '#34d399' : '#f87171') : '#38bdf8');
+        ref.lastPts = ptsStr;
+      }
       const isSel = (typeof market !== 'undefined' && market === sym);
-      return '<div data-unified-sym="' + sym + '" class="cursor-pointer min-w-[228px] sm:min-w-[242px] shrink-0 snap-start bg-[#0e1422] border ' + (isSel ? 'border-sky-400' : 'border-panelborder hover:border-gray-500') + ' rounded-xl px-2.5 py-2 flex items-center justify-between gap-2 transition">'
-        + '<div class="min-w-[82px]"><p class="text-[10px] font-black ' + symCls + ' flex items-center gap-1"><span class="w-1.5 h-1.5 rounded-full ' + (pObj ? 'bg-emerald-400' : 'bg-gray-600') + '"></span>' + lbl + '</p><p class="text-[8px] font-mono text-gray-400 truncate max-w-[84px]">' + aliasTxt + '</p></div>'
-        + '<div class="shrink-0 flex items-center justify-center">' + makeSparkSvg(c1, pct >= 0) + '</div>'
-        + '<div class="text-right min-w-[62px]"><p class="text-[10px] font-mono font-extrabold text-white">' + pxTxt + '</p><p class="text-[8px] font-mono ' + pctCls + '">' + pctTxt + '</p></div>'
-        + '</div>';
-    }).join('');
+      if (ref.card && ref.lastSel !== isSel) {
+        ref.card.style.borderColor = isSel ? '#38bdf8' : '';
+        ref.lastSel = isSel;
+      }
+    });
     if (!uGrid.__aluClickBound) {
       uGrid.__aluClickBound = true;
       uGrid.addEventListener('click', ev => {
