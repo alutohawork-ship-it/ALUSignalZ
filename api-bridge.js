@@ -1,6 +1,7 @@
 /**
- * api-bridge.js v6.0 — ALUSignalZ Unified Feed & Playbook Engine
+ * api-bridge.js v6.1 — ALUSignalZ Unified Feed, Auth Router & Playbook Engine
  * - Direct Biquote-first live & OHLC feed (no API key required) + Worker failover
+ * - Auto-routes all /api/* requests (login/auth/user-info/admin/trial/bot) to Cloudflare Workers (fixes HTTP 405)
  * - Anti-stuck watchdog & single-source WS status badge
  * - M1 Entry Trigger only + M5 SL Range Zone for Scalping
  * - Style-specific MTF filtering (Scalping: H1/M15/M5/M1, Intraday: H4/H1/M15/M5, Swing: D1/H4/H1)
@@ -9,8 +10,8 @@
 (function () {
   'use strict';
 
-  if (window.__ALU_BRIDGE_V6__) return;
-  window.__ALU_BRIDGE_V6__ = true;
+  if (window.__ALU_BRIDGE_V61__) return;
+  window.__ALU_BRIDGE_V61__ = true;
 
   const API_BASES = [
     'https://alusignalz.alutoha-work.workers.dev',
@@ -168,7 +169,7 @@
   }
 
   function isPrimaryOnlyEndpoint(path) {
-    return /\/api\/(user-info|generate|admin|auth|trial|quota)/i.test(String(path || ''));
+    return /\/api\/(user-info|generate|admin|auth|login|trial|quota)/i.test(String(path || ''));
   }
 
   async function fetchWithFailover(path, opts, timeoutMs) {
@@ -535,7 +536,7 @@
       ? { D1: 3, H4: 2, H1: 1 }
       : st.includes('INTRA')
         ? { H4: 3, H1: 2, M15: 1.5, M5: 1 }
-        : { H1: 3, M15: 2, M5: 1.5 }; // M1 is trigger only, not HTF bias
+        : { H1: 3, M15: 2, M5: 1.5 };
 
     let score = 0;
     Object.keys(weights).forEach(function (tf) {
@@ -730,7 +731,23 @@
     return respData;
   }
 
-  // Intercept window.fetch for /api/candles and /api/generate
+  async function forwardApiToWorker(apiPath, init) {
+    const order = [0, 1];
+    let lastResp = null;
+    for (let i = 0; i < order.length; i++) {
+      const targetUrl = API_BASES[order[i]] + apiPath;
+      try {
+        const resp = await origFetch(targetUrl, init);
+        if (resp.status !== 405 && resp.status < 500) {
+          return resp;
+        }
+        lastResp = resp;
+      } catch (_) {}
+    }
+    return lastResp;
+  }
+
+  // Intercept window.fetch for /api/candles, /api/generate, and all other /api/* routes (login/auth/user-info/etc.)
   const origFetch = window.fetch.bind(window);
   window.fetch = async function (input, init) {
     const urlStr = typeof input === 'string' ? input : (input && input.url) || '';
@@ -767,10 +784,12 @@
 
     if (/\/api\/generate(\?|$)/i.test(urlStr) && init && typeof init.body === 'string') {
       try {
+        const parsed = new URL(urlStr, window.location.origin);
+        const apiPath = parsed.pathname + parsed.search;
         const rawBody = JSON.parse(init.body);
         const enriched = await enrichGenerateRequest(rawBody);
         const nextInit = Object.assign({}, init, { body: JSON.stringify(enriched) });
-        const rawResp = await origFetch(input, nextInit);
+        const rawResp = (await forwardApiToWorker(apiPath, nextInit)) || (await origFetch(input, nextInit));
         const cloned = rawResp.clone();
         const json = await cloned.json();
         const checked = await runSignalDoubleCheck(enriched, json);
@@ -778,6 +797,15 @@
           status: rawResp.status,
           headers: { 'Content-Type': 'application/json' }
         });
+      } catch (_) {}
+    }
+
+    if (/\/api\//i.test(urlStr) && !/\/api\/candles(\?|$)/i.test(urlStr)) {
+      try {
+        const parsed = new URL(urlStr, window.location.origin);
+        const apiPath = parsed.pathname + parsed.search;
+        const workerResp = await forwardApiToWorker(apiPath, init);
+        if (workerResp) return workerResp;
       } catch (_) {}
     }
 
@@ -802,7 +830,7 @@
   }
 
   window.ALU_BRIDGE = {
-    version: '6.0',
+    version: '6.1',
     getQuotes: function () { return state.quotes; },
     getQuote: function (sym) { return state.quotes[normSym(sym)] || null; },
     getCandles: getCandles,
