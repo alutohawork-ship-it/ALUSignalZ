@@ -560,7 +560,7 @@ function setAdminTab(t) {
                     <p data-i18n="botHistTitle" class="text-[8px] font-bold text-gray-400 tracking-wider uppercase">Riwayat Scanner</p>
                     <div class="flex items-center gap-1.5">
                       <span id="botHistRecap" class="text-[8px] font-mono text-sky-400">0W / 0L · 0%</span>
-                      <button onclick="clearHistoryTab('botz', 'today')" title="Hapus history Bot hari ini" class="text-[9px] text-gray-500 hover:text-red-400 px-0.5"><i class="fa-solid fa-trash"></i></button>
+                      <button onclick="clearHistoryTab('botz', 'all')" title="Hapus semua riwayat Scanner Bot" class="text-[9px] text-gray-500 hover:text-red-400 px-1 py-0.5 flex items-center gap-1"><i class="fa-solid fa-trash"></i><span>Hapus</span></button>
                     </div>
                   </div>
                   <div id="botHistory" class="space-y-1 max-h-[160px] lg:max-h-[210px] overflow-y-auto pr-1"></div>
@@ -6356,6 +6356,14 @@ setInterval(() => {
 window.addEventListener('load', async () => {
   loadLive();
   trades = loadTrades();
+  try {
+    if (!localStorage.getItem('alu_bot_hist_cleared_v1')) {
+      const beforeLen = trades.length;
+      trades = trades.filter(t => !(t && (t.src === 'bot' || String(t.id || '').startsWith('bot_')) && t.status === 'CLOSED'));
+      if (trades.length !== beforeLen && typeof saveTrades === 'function') saveTrades();
+      localStorage.setItem('alu_bot_hist_cleared_v1', '1');
+    }
+  } catch (_) {}
   applyLang();
   await checkSession();
   calSync();
@@ -7412,14 +7420,24 @@ mountAluSignalZLogo('#aluHeaderLogo', { showText: false, width: 42 });
   }
   function ensureVisionZVisible() {
     const sel = document.getElementById('marketSelect');
+    const paneVis = document.getElementById('pane-vision');
     const navVis = isVisionNavTabActive();
-    const isVis = (sel && sel.value === 'VISION') || (typeof market !== 'undefined' && market === 'VISION') || navVis;
+    const paneVisActive = !!(paneVis && paneVis.classList.contains('active'));
+    const isVis = paneVis ? (navVis || paneVisActive) : ((sel && sel.value === 'VISION') || (typeof market !== 'undefined' && market === 'VISION'));
     const vp = document.getElementById('visionPanel');
     if (!isVis) {
-      if (vp && vp.dataset.visForced === '1') {
+      if (vp) {
         delete vp.dataset.visForced;
         vp.style.removeProperty('display');
-        if (vp.parentElement) vp.parentElement.style.removeProperty('display');
+        if (paneVis) vp.classList.add('hidden');
+        let p = vp.parentElement;
+        while (p && p !== document.body && p.id !== 'mainApp') {
+          if (p.dataset && p.dataset.visAncForced === '1') {
+            delete p.dataset.visAncForced;
+            p.style.removeProperty('display');
+          }
+          p = p.parentElement;
+        }
       }
       return;
     }
@@ -7431,9 +7449,11 @@ mountAluSignalZLogo('#aluHeaderLogo', { showText: false, width: 42 });
       vp.classList.remove('hidden');
       vp.style.setProperty('display', 'block', 'important');
       let p = vp.parentElement;
-      while (p && p !== document.body) {
+      while (p && p !== document.body && p.id !== 'mainApp') {
+        if (p.id && p.id.startsWith('pane-') && p.id !== 'pane-vision') break;
+        p.dataset.visAncForced = '1';
         p.classList.remove('hidden');
-        if (p.id === 'mainApp' || p.classList.contains('flex-col') || p.classList.contains('flex')) {
+        if (p.classList.contains('flex-col') || p.classList.contains('flex')) {
           p.style.setProperty('display', 'flex', 'important');
         } else {
           p.style.setProperty('display', 'block', 'important');
