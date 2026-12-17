@@ -1,35 +1,42 @@
-// bitquote-feed-fix.js — v5.1 (hemat invocation Vercel): Instant Live Bar Bridge (M1/M5/M15/H1/H4 Chart-Z), Wick Preservation & Clean SMC Header
+// biquote-feed-fix.js — v5.2: Smooth Realtime Tick/Candle Bridge, Anti-WS Conflict, Single-Sanitize & Anti-Burst
 (function () {
-  if (window.__BITQUOTE_FEED_V5__) return;
-  window.__BITQUOTE_FEED_V5__ = true;
-  window.__BITQUOTE_FEED_FIX_INIT__ = true;
+  if (window.__BIQUOTE_FEED_V5__) return;
+  window.__BIQUOTE_FEED_V5__ = true;
+  window.__BITQUOTE_FEED_V5__ = true; // kompatibilitas guard lama
+  window.__BIQUOTE_FEED_FIX_INIT__ = true;
 
-  // Hapus cache lama versi sebelumnya
   ['alu_candle_vault_bq_v1', 'alu_candle_vault_bq_v2', 'alu_candle_vault_bq_v3', 'alu_candle_vault_bq_v4'].forEach(k => {
     try { localStorage.removeItem(k); } catch {}
   });
 
-  // Tutup paksa socket FXOpen lama jika sempat terbuka
-  try {
-    if (window.ws && typeof window.ws.close === 'function') {
-      window.ws.onclose = null;
-      window.ws.onerror = null;
-      window.ws.close();
-      window.ws = null;
-    }
-    if (window.socket && typeof window.socket.close === 'function') {
-      window.socket.close();
-      window.socket = null;
-    }
-  } catch {}
+  function killLegacySockets() {
+    try {
+      if (window.ws && typeof window.ws.close === 'function') {
+        window.ws.onclose = null;
+        window.ws.onerror = null;
+        window.ws.onmessage = null;
+        window.ws.close();
+        window.ws = null;
+      }
+      if (window.socket && typeof window.socket.close === 'function') {
+        window.socket.onclose = null;
+        window.socket.onerror = null;
+        window.socket.onmessage = null;
+        window.socket.close();
+        window.socket = null;
+      }
+    } catch {}
+  }
+  killLegacySockets();
 
   const FEED_CONFIG = {
     disableFxOpen: true,
-    activeProvider: 'bitquote',
+    disableWebSocket: true,
+    activeProvider: 'biquote',
     requiresApiKey: false,
     allowKeylessPublic: true,
-    providerLabel: 'BITQUOTE LIVE',
-    pollIntervalMs: 3000, // v5.1: dari 1200 ms; memangkas invocation /api/candles ~60%
+    providerLabel: 'BIQUOTE LIVE',
+    pollIntervalMs: 2500,
     vaultStorageKey: 'alu_candle_vault_bq_v5',
     maxVaultBars: 240,
     maxVaultAgeMs: 10 * 60 * 1000,
@@ -37,14 +44,10 @@
 
   const ALL_TFS = ['1m', '5m', '15m', '30m', '1h', '4h'];
   const TF_SECONDS = {
-    '1m': 60, M1: 60,
-    '3m': 180, M3: 180,
-    '5m': 300, M5: 300,
-    '15m': 900, M15: 900,
-    '30m': 1800, M30: 1800,
-    '1h': 3600, H1: 3600,
-    '4h': 14400, H4: 14400,
-    '1d': 86400, D1: 86400,
+    '1m': 60, M1: 60, '3m': 180, M3: 180,
+    '5m': 300, M5: 300, '15m': 900, M15: 900,
+    '30m': 1800, M30: 1800, '1h': 3600, H1: 3600,
+    '4h': 14400, H4: 14400, '1d': 86400, D1: 86400,
   };
 
   function normalizeTf(rawTf) {
@@ -72,18 +75,15 @@
     return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
   }
 
-  function getTfMs(iv) {
-    return getTfSec(iv) * 1000;
-  }
-
-  function snapBucketMs(rawT, iv) {
+  const getTfMs = iv => getTfSec(iv) * 1000;
+  const snapBucketMs = (rawT, iv) => {
     const ms = toUnixMs(rawT);
     const step = getTfMs(iv);
     return ms > 0 ? Math.floor(ms / step) * step : 0;
-  }
+  };
 
   // =========================================================================
-  // 1. 8 PAIR RESMI
+  // 1. 14 PAIR RESMI
   // =========================================================================
   const PAIR_LISTING = [
     { symbol: 'XAUUSD', providerSymbol: 'XAUUSD', label: 'Gold / USD', category: 'Metals', aliases: ['XAUUSD', 'GOLD', 'XAU'], min: 100, max: 50000, pip: 0.1, tv: 'OANDA:XAUUSD', h24: false },
@@ -103,9 +103,11 @@
   ];
 
   const VALID_SYMBOLS = new Set(PAIR_LISTING.map(p => p.symbol));
+  const CRYPTO_SYMBOLS = new Set(PAIR_LISTING.filter(p => p.category === 'Crypto').map(p => p.symbol));
   const activeSymbols = PAIR_LISTING.map(p => p.symbol);
   const lastLiveTickAt = {};
   const liveQuotesMap = {};
+  const rolloverFetchAt = new Map();
   let activeSmcTf = '5m';
 
   function getLatestLivePrice(sym) {
@@ -172,7 +174,7 @@
   syncAllPairsToRegistry();
 
   // =========================================================================
-  // 2. ALIASING ser() AGAR 'M1'/'M5'/'M15'/'H1' & '1m'/'5m'/'15m'/'1h' SAMA
+  // 2. ALIASING ser()
   // =========================================================================
   function wrapSeriesAccessor() {
     if (typeof window.ser === 'function' && !window.ser.__bqAliased) {
@@ -187,14 +189,11 @@
   wrapSeriesAccessor();
 
   // =========================================================================
-  // 3. VAULT CACHE, SANITIZER & JEMBATAN BAR AKTIF (ANTI-FREEZE M5/M15/H1)
+  // 3. VAULT CACHE, SANITIZER & LIVE BAR BRIDGE
   // =========================================================================
   function readVault() {
-    try {
-      return JSON.parse(localStorage.getItem(FEED_CONFIG.vaultStorageKey) || '{}') || {};
-    } catch {
-      return {};
-    }
+    try { return JSON.parse(localStorage.getItem(FEED_CONFIG.vaultStorageKey) || '{}') || {}; }
+    catch { return {}; }
   }
 
   function writeVault(vault) {
@@ -216,8 +215,7 @@
   }
 
   function loadSeriesFromVault(sym, iv) {
-    const vault = readVault();
-    const entry = vault[`${sym}:${normalizeTf(iv)}`];
+    const entry = readVault()[`${sym}:${normalizeTf(iv)}`];
     if (!entry || !Array.isArray(entry.rows) || entry.rows.length < 10) return null;
     if (Date.now() - Number(entry.savedAt || 0) > FEED_CONFIG.maxVaultAgeMs) return null;
     return entry;
@@ -233,17 +231,11 @@
     const v = Number(r.volume ?? r.v ?? r[5] ?? 0);
     if (!t || !Number.isFinite(o) || !Number.isFinite(h) || !Number.isFinite(l) || !Number.isFinite(c)) return null;
     if (o <= 0 || h <= 0 || l <= 0 || c <= 0) return null;
-    return {
-      time: t, t,
-      open: o, o,
-      high: Math.max(o, h, l, c), h: Math.max(o, h, l, c),
-      low: Math.min(o, h, l, c), l: Math.min(o, h, l, c),
-      close: c, c,
-      volume: Number.isFinite(v) ? v : 0, v: Number.isFinite(v) ? v : 0,
-    };
+    const hi = Math.max(o, h, l, c);
+    const lo = Math.min(o, h, l, c);
+    return { time: t, t, open: o, o, high: hi, h: hi, low: lo, l: lo, close: c, c, volume: Number.isFinite(v) ? v : 0, v: Number.isFinite(v) ? v : 0 };
   }
 
-  // Pastikan bar waktu berjalan (nowBucket) selalu ada dan mempertahankan wick/close live
   function ensureActiveLiveBar(rows, sym, iv, existingRows) {
     const normIv = normalizeTf(iv);
     if (!Array.isArray(rows) || !rows.length) return rows;
@@ -251,16 +243,11 @@
     const step = getTfMs(normIv);
     const nowBucket = snapBucketMs(Date.now(), normIv);
     const livePx = getLatestLivePrice(sym);
-
-    // Ambil bar aktif yang sudah terbentuk di memori sebelumnya agar wick tidak terhapus
     const prevActive = Array.isArray(existingRows)
       ? existingRows.find(b => Number(b.time ?? b.t) === nowBucket)
       : null;
 
     let last = rows[rows.length - 1];
-
-    // Jika candle server tertinggal 1-2 bar dari jam sekarang (misal M5 masih 21:25 saat jam 21:33),
-    // langsung buka candle berjalan (21:30) agar Chart-Z M5 tidak membeku
     if (last && nowBucket > last.time && nowBucket - last.time <= step * 2) {
       const openPx = prevActive ? Number(prevActive.open) : Number(last.close);
       const curClose = livePx > 0 ? livePx : (prevActive ? Number(prevActive.close) : openPx);
@@ -276,9 +263,7 @@
         v: prevActive ? Number(prevActive.v || 1) : 1,
       };
       rows.push(liveBar);
-      last = liveBar;
     } else if (last && last.time === nowBucket) {
-      // Gabungkan high/low wick live yang sudah tercatat sebelumnya + tick terbaru
       if (prevActive) {
         last.high = last.h = Math.max(last.high, Number(prevActive.high));
         last.low = last.l = Math.min(last.low, Number(prevActive.low));
@@ -289,7 +274,6 @@
         if (livePx < last.low) last.low = last.l = livePx;
       }
     }
-
     return rows;
   }
 
@@ -306,7 +290,7 @@
 
     const sample = sorted.slice(-40).map(b => b.close).sort((a, b) => a - b);
     const median = sample[Math.floor(sample.length / 2)];
-    const maxDev = median * 0.025;
+    const maxDev = median * (CRYPTO_SYMBOLS.has(sym) ? 0.06 : 0.025);
     const filtered = sorted.filter(b => Math.abs(b.close - median) <= maxDev);
     const clean = (filtered.length >= 10 ? filtered : sorted).slice(-350);
 
@@ -325,11 +309,12 @@
   }
 
   // =========================================================================
-  // 4. REAL-TIME TICK-TO-CANDLE ENGINE (SEMUA TIMEFRAME: 1m, 5m, 15m, 1h, 4h)
+  // 4. REAL-TIME TICK-TO-CANDLE ENGINE (ANTI-BURST SAAT GANTI BAR)
   // =========================================================================
   function applyLiveTickToAllTimeframes(sym, px, tsMs) {
     if (typeof ser !== 'function' || !Number.isFinite(px) || px <= 0) return;
     const curMarket = typeof market !== 'undefined' ? market : 'XAUUSD';
+    const curIv = getActiveTf();
 
     ALL_TFS.forEach(iv => {
       const s = ser(sym, iv);
@@ -345,7 +330,7 @@
         if (px > last.high) last.high = last.h = px;
         if (px < last.low) last.low = last.l = px;
         s.ver = (s.ver || 0) + 1;
-        s.srcName = 'Bitquote Live';
+        s.srcName = 'Biquote Live';
       } else if (bucket > last.time && bucket - last.time <= step * 2) {
         const openPx = Number(last.close) || px;
         s.rows.push({
@@ -358,34 +343,32 @@
         });
         if (s.rows.length > 350) s.rows.shift();
         s.ver = (s.ver || 0) + 1;
-        s.srcName = 'Bitquote Live';
+        s.srcName = 'Biquote Live';
 
-        if (sym === curMarket) {
-          bitquoteFetchSeries(sym, iv, false);
+        // Cegah burst: hanya resync segera untuk TF aktif atau SMC TF dengan jeda 4 dtk
+        if (sym === curMarket && (iv === curIv || iv === normalizeTf(activeSmcTf))) {
+          const rKey = `${sym}:${iv}`;
+          if (Date.now() - (rolloverFetchAt.get(rKey) || 0) > 4000) {
+            rolloverFetchAt.set(rKey, Date.now());
+            biquoteFetchSeries(sym, iv, false);
+          }
         }
       }
     });
   }
 
   // =========================================================================
-  // 5. PERBAIKAN TEKS CANVAS SMC ('BiLIVEt' & TIMEFRAME '1m' -> '15m')
+  // 5. PERBAIKAN HEADER SMC & REDRAW SMOOTH
   // =========================================================================
   function patchCanvasTextOverlap() {
     if (CanvasRenderingContext2D.prototype.__bqTextPatchedV5) return;
     const origFillText = CanvasRenderingContext2D.prototype.fillText;
     CanvasRenderingContext2D.prototype.fillText = function (text, x, y, maxWidth) {
       let str = String(text ?? '');
-
-      // Hilangkan teks duplikat 'LIVE · 3,647.06' di header SMC karena badge harga kanan sudah aktif
-      if (/^LIVE\s*[·•]\s*[\d.,]+/i.test(str) && y < 48) {
-        return;
-      }
-
-      // Sinkronkan label timeframe di header canvas SMC dengan tombol timeframe aktif
+      if (/^LIVE\s*[·•]\s*[\d.,]+/i.test(str) && y < 48) return;
       if (/^SMC\s*[·•]/i.test(str) && activeSmcTf) {
         str = str.replace(/([·•]\s*)(1m|5m|15m|30m|1h|4h|1H|4H)(\s*[·•])/i, `$1${activeSmcTf}$3`);
       }
-
       return maxWidth !== undefined
         ? origFillText.call(this, str, x, y, maxWidth)
         : origFillText.call(this, str, x, y);
@@ -433,7 +416,6 @@
         if (typeof window.liveTf !== 'undefined') window.liveTf = normIv;
       } catch {}
 
-      // Jangan paksa timpa jika candle sudah fresh; pastikan bar berjalan tetap aktif
       if (typeof ser === 'function') {
         const s = ser(curMarket, normIv);
         if (s && Array.isArray(s.rows) && s.rows.length) {
@@ -441,9 +423,7 @@
           triggerAllChartsRedraw();
         }
       }
-      bitquoteFetchSeries(curMarket, normIv, false).then(() => {
-        triggerAllChartsRedraw();
-      });
+      biquoteFetchSeries(curMarket, normIv, false).then(() => triggerAllChartsRedraw());
     }, true);
   }
   bindTimeframeSyncButtons();
@@ -459,7 +439,7 @@
             s.rows = ensureActiveLiveBar(cached.rows, sKey, iv, cached.rows);
             s.at = 0;
             s.ver = (s.ver || 0) + 1;
-            s.srcName = 'Bitquote Live';
+            s.srcName = 'Biquote Live';
           }
         }
       });
@@ -467,7 +447,7 @@
   }
 
   // =========================================================================
-  // 6. API CALLER & INTERCEPTOR CANDLES UNTUK CHART-Z (M1/M5/M15/H1/H4)
+  // 6. API CALLER (SINGLE-SANITIZE)
   // =========================================================================
   let lastBadgeKey = '';
   function setStableBadge(text, color) {
@@ -481,23 +461,6 @@
 
   function getEmail() {
     return (localStorage.getItem(typeof K !== 'undefined' ? K.email : 'alu_user_email') || '').trim().toLowerCase();
-  }
-
-  function enrichCandlesResponse(payload, res) {
-    if (!payload || payload.mode !== 'candles' || !res || !res.ok || !res.data) return res;
-    const sym = normalizeIncomingSymbol(payload.symbol) || String(payload.symbol || '').toUpperCase();
-    const normIv = normalizeTf(payload.interval || '1m');
-    const rawList = Array.isArray(res.data.candles)
-      ? res.data.candles
-      : (Array.isArray(res.data.rows) ? res.data.rows : null);
-
-    if (sym && rawList && rawList.length >= 5) {
-      const existing = typeof ser === 'function' ? (ser(sym, normIv).rows || []) : [];
-      const bridged = sanitizeServerCandles(rawList, normIv, sym, existing);
-      if (Array.isArray(res.data.candles)) res.data.candles = bridged;
-      if (Array.isArray(res.data.rows)) res.data.rows = bridged;
-    }
-    return res;
   }
 
   async function callCandlesApi(payload) {
@@ -519,10 +482,8 @@
       payload
     );
 
-    if (typeof post === 'function') {
-      const r = await post('/api/candles', body);
-      return enrichCandlesResponse(body, r);
-    }
+    if (typeof post === 'function') return post('/api/candles', body);
+
     try {
       const res = await fetch('/api/candles', {
         method: 'POST',
@@ -530,14 +491,14 @@
         body: JSON.stringify(body),
       });
       const data = await res.json().catch(() => ({}));
-      return enrichCandlesResponse(body, { ok: res.ok, status: res.status, data });
+      return { ok: res.ok, status: res.status, data };
     } catch {
       return { ok: false, status: 0, network: true, data: { error: 'Koneksi terputus' } };
     }
   }
 
   // =========================================================================
-  // 7. LIVE QUOTE GUARD & INSTANT CHART-Z / SIGNAL-Z UPDATE
+  // 7. LIVE QUOTE GUARD & INSTANT CHART-Z UPDATE
   // =========================================================================
   let isResumingBackfill = false;
   let livePollTimer = null;
@@ -563,9 +524,9 @@
   function triggerSafeBackfill(sym, iv) {
     const normIv = normalizeTf(iv);
     const key = `${sym}:${normIv}`;
-    if (Date.now() - (backfillCooldown.get(key) || 0) < 15000) return; // v5.1: 3000 -> 15000 (cegah loop backfill saat pasar sepi/tutup)
+    if (Date.now() - (backfillCooldown.get(key) || 0) < 15000) return;
     backfillCooldown.set(key, Date.now());
-    bitquoteFetchSeries(sym, normIv, true).then(() => triggerAllChartsRedraw());
+    biquoteFetchSeries(sym, normIv, true).then(() => triggerAllChartsRedraw());
   }
 
   function wrapQuoteHandler() {
@@ -592,7 +553,8 @@
             const s = ser(sym, curIv);
             if (s && Array.isArray(s.rows) && s.rows.length) {
               const lastClose = Number(s.rows[s.rows.length - 1].close);
-              if (lastClose > 0 && Math.abs(px - lastClose) / lastClose > 0.02) {
+              const maxJump = CRYPTO_SYMBOLS.has(sym) ? 0.05 : 0.02;
+              if (lastClose > 0 && Math.abs(px - lastClose) / lastClose > maxJump) {
                 if (sym === curMarket) triggerSafeBackfill(sym, curIv);
                 return;
               }
@@ -603,7 +565,6 @@
             triggerSafeBackfill(sym, curIv);
           }
 
-          // Update bar aktif di semua timeframe (1m, 5m, 15m, 30m, 1h, 4h) secara serentak
           applyLiveTickToAllTimeframes(sym, px, nowMs);
 
           const res = origOnQuote.call(this, Object.assign({}, q, { symbol: sym, price: px }));
@@ -611,7 +572,7 @@
           if (typeof ser === 'function' && sym === curMarket) {
             const s = ser(sym, curIv);
             if (s && Array.isArray(s.rows) && s.rows.length >= 10) {
-              s.srcName = 'Bitquote Live';
+              s.srcName = 'Biquote Live';
               saveSeriesToVault(sym, curIv, s.rows);
             }
             triggerAllChartsRedraw();
@@ -625,7 +586,7 @@
 
           return res;
         } catch (err) {
-          console.warn('[Bitquote] Quote skipped:', err);
+          console.warn('[Biquote] Quote skipped:', err);
         }
       };
       wrapped.__bqV5Wrapped = true;
@@ -638,9 +599,10 @@
       clearInterval(livePollTimer);
       livePollTimer = null;
     }
+    killLegacySockets();
   }
 
-  async function pollBitquoteLive() {
+  async function pollBiquoteLive() {
     if (livePollInflight || isResumingBackfill) return;
     if (!getEmail() && !FEED_CONFIG.allowKeylessPublic) return;
 
@@ -651,7 +613,6 @@
     try {
       const r = await callCandlesApi({
         mode: 'live',
-        nocache: true,
         symbols: activeSymbols,
         providerSymbols: activeSymbols.map(getProviderSymbol),
       });
@@ -671,7 +632,7 @@
         setStableBadge('AKSES HABIS', 'red');
       }
     } catch (err) {
-      console.warn('[Bitquote] Poll error:', err);
+      console.warn('[Biquote] Poll error:', err);
     } finally {
       livePollInflight = false;
     }
@@ -679,10 +640,10 @@
 
   function startLivePoller() {
     stopLiveEngine();
-    pollBitquoteLive();
+    pollBiquoteLive();
     livePollTimer = setInterval(() => {
       if (document.visibilityState === 'hidden') return;
-      pollBitquoteLive();
+      pollBiquoteLive();
     }, FEED_CONFIG.pollIntervalMs);
   }
 
@@ -697,10 +658,8 @@
       isResumingBackfill = true;
       setStableBadge('SYNC CANDLE...', 'yellow');
       try {
-        await bitquoteFetchSeries(curMarket, curIv, true);
-        if (smcTfVal !== curIv) {
-          await bitquoteFetchSeries(curMarket, smcTfVal, true);
-        }
+        await biquoteFetchSeries(curMarket, curIv, true);
+        if (smcTfVal !== curIv) await biquoteFetchSeries(curMarket, smcTfVal, true);
         triggerAllChartsRedraw();
       } finally {
         isResumingBackfill = false;
@@ -708,23 +667,24 @@
     }
 
     if (!livePollTimer) startLivePoller();
-    else pollBitquoteLive();
+    else pollBiquoteLive();
   }
 
   const SOURCE_LABELS = {
-    bitquote: 'Bitquote Live',
-    biquote: 'Bitquote Live',
-    'bitquote-public': 'Bitquote Live',
-    'biquote-fallback': 'Bitquote Live',
-    cache: 'Bitquote Live',
-    'stale-cache': 'Bitquote Live',
+    biquote: 'Biquote Live',
+    bitquote: 'Biquote Live',
+    'biquote-public': 'Biquote Live',
+    'bitquote-public': 'Biquote Live',
+    'biquote-fallback': 'Biquote Live',
+    cache: 'Biquote Live',
+    'stale-cache': 'Biquote Live',
     binance: 'Binance Live',
     'binance-fallback': 'Binance Live',
     'tickerlayer-fallback': 'TickerLayer',
     'yahoo-fallback': 'Yahoo Finance',
   };
 
-  function bitquoteFetchSeries(k, iv, force) {
+  function biquoteFetchSeries(k, iv, force) {
     wrapSeriesAccessor();
     const normIv = normalizeTf(iv);
     if (!k || k === 'VISION' || !VALID_SYMBOLS.has(k) || typeof ser !== 'function') return Promise.resolve();
@@ -736,10 +696,10 @@
     const effectiveForce = Boolean(force || gapForce);
     const now = Date.now();
     const shortTtl = k === curMarket
-      ? (normIv === '1m' ? 12000 : normIv === '5m' ? 20000 : 35000)
+      ? (normIv === '1m' ? 10000 : normIv === '5m' ? 20000 : 35000)
       : 45000;
 
-    if (gapForce && s.at && now - s.at < 15000) return Promise.resolve(); // v5.1: gap tak boleh memaksa fetch lebih sering dari 15 dtk
+    if (gapForce && s.at && now - s.at < 15000) return Promise.resolve();
     if (!effectiveForce && s.at && now - s.at < shortTtl) return Promise.resolve();
     if (!effectiveForce && now < s.retryAt) return Promise.resolve();
     if (!getEmail() && !FEED_CONFIG.allowKeylessPublic) return Promise.resolve();
@@ -750,17 +710,19 @@
         const r = await callCandlesApi({
           mode: 'candles',
           allowAnySymbol: true,
-          nocache: Boolean(effectiveForce || k === curMarket),
+          nocache: Boolean(force),
           symbol: k,
           providerSymbol: getProviderSymbol(k),
           interval: normIv,
           limit,
         });
 
-        const incoming = typeof parseCandles === 'function' ? parseCandles(r) : [];
-        if (incoming.length >= 10) {
-          // Pertahankan bar aktif & wick live yang sudah berjalan di memori
-          const clean = sanitizeServerCandles(incoming, normIv, k, s.rows);
+        const rawList = Array.isArray(r.data?.candles)
+          ? r.data.candles
+          : (Array.isArray(r.data?.rows) ? r.data.rows : (typeof parseCandles === 'function' ? parseCandles(r) : []));
+
+        if (rawList.length >= 10) {
+          const clean = sanitizeServerCandles(rawList, normIv, k, s.rows);
           s.rows = clean;
           s.at = Date.now();
           s.ver = (s.ver || 0) + 1;
@@ -768,7 +730,7 @@
           s.errLog = '';
           s.retryAt = 0;
           const rawSrc = String(r.data?.source || '').toLowerCase();
-          s.srcName = rawSrc.includes('fxopen') ? 'Bitquote Live' : (SOURCE_LABELS[rawSrc] || 'Bitquote Live');
+          s.srcName = rawSrc.includes('fxopen') ? 'Biquote Live' : (SOURCE_LABELS[rawSrc] || 'Biquote Live');
           saveSeriesToVault(k, normIv, clean);
 
           try {
@@ -781,7 +743,7 @@
           if (typeof fetchExt === 'function') await fetchExt(k, normIv);
         }
       } catch (err) {
-        console.warn('[Bitquote] Fetch series error:', err);
+        console.warn('[Biquote] Fetch series error:', err);
         s.retryAt = Date.now() + 10000;
       }
     })().finally(() => {
@@ -791,16 +753,16 @@
     return s.p;
   }
 
-  function bitquoteSrcOf(k, iv) {
+  function biquoteSrcOf(k, iv) {
     if (k === 'VISION') return 'Vision AI';
-    if (Date.now() - (lastLiveTickAt[k] || 0) < 12000) return 'Bitquote Live';
-    if (typeof ser !== 'function') return 'Bitquote Live';
+    if (Date.now() - (lastLiveTickAt[k] || 0) < 12000) return 'Biquote Live';
+    if (typeof ser !== 'function') return 'Biquote Live';
     const s = ser(k, normalizeTf(iv));
-    if (s.rows && s.rows.length >= 10) return s.srcName || 'Bitquote Live';
-    return 'Bitquote Live';
+    if (s.rows && s.rows.length >= 10) return s.srcName || 'Biquote Live';
+    return 'Biquote Live';
   }
 
-  const bitquoteConnect = async function () {
+  const biquoteConnect = async function () {
     stopLiveEngine();
     wrapSeriesAccessor();
     syncAllPairsToRegistry();
@@ -810,24 +772,25 @@
       setStableBadge('LOGIN DULU', 'gray');
       return;
     }
-    setStableBadge('BITQUOTE...', 'yellow');
+    setStableBadge('BIQUOTE...', 'yellow');
     await handleBrowserResume();
   };
 
   function enforceFeedOwnership() {
     wrapSeriesAccessor();
-    window.connect = bitquoteConnect;
-    window.openSocket = bitquoteConnect;
+    killLegacySockets();
+    window.connect = biquoteConnect;
+    window.openSocket = biquoteConnect;
     window.watchdog = function () {
       if (!livePollTimer && (getEmail() || FEED_CONFIG.allowKeylessPublic)) startLivePoller();
     };
-    window.fetchSeries = bitquoteFetchSeries;
-    window.srcOf = bitquoteSrcOf;
+    window.fetchSeries = biquoteFetchSeries;
+    window.srcOf = biquoteSrcOf;
   }
   enforceFeedOwnership();
 
   // =========================================================================
-  // 8. PUBLIC API UNTUK UI, PAIR LISTING, & CHART-Z
+  // 8. PUBLIC API
   // =========================================================================
   window.AluMiddleware = {
     getConfig: () => Object.assign({}, FEED_CONFIG),
@@ -845,12 +808,11 @@
       }, {}),
     getTrackedPairs: () => activeSymbols.slice(),
     getLiveQuotes: (symbols = activeSymbols) =>
-      callCandlesApi({ mode: 'live', nocache: true, symbols, providerSymbols: symbols.map(getProviderSymbol) }),
+      callCandlesApi({ mode: 'live', symbols, providerSymbols: symbols.map(getProviderSymbol) }),
     getCandles: (symbol, interval = '15m', limit = 250) =>
       callCandlesApi({
         mode: 'candles',
         allowAnySymbol: true,
-        nocache: true,
         symbol,
         providerSymbol: getProviderSymbol(symbol),
         interval: normalizeTf(interval),
@@ -877,10 +839,10 @@
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', () => {
       enforceFeedOwnership();
-      bitquoteConnect();
+      biquoteConnect();
     });
   } else {
     enforceFeedOwnership();
-    bitquoteConnect();
+    biquoteConnect();
   }
 })();
