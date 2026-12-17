@@ -532,6 +532,13 @@
 
     // --- TAB 3: CHART-Z ---
     panes.chart.dataset.chartHost = '1';
+    // Kembalikan Chart-Z: chart + SMC dipasang ke pane Chart-Z (sebelumnya ikut pindah ke pane Signal Z)
+    const chartCol = document.createElement('div');
+    chartCol.id = 'chartZCol';
+    chartCol.className = 'flex flex-col gap-2.5';
+    if (chartPanel) chartCol.appendChild(chartPanel);
+    if (smcPanel) chartCol.appendChild(smcPanel);
+    panes.chart.appendChild(chartCol);
 
     // --- TAB 4: SIGNAL Z (2 Kolom Kiri & Kanan untuk Landscape / Desktop) ---
     if (marketCard && marketSelect) {
@@ -602,8 +609,6 @@
     if (signalBtn) sigLeftCol.appendChild(signalBtn);
     if (signalCard) sigLeftCol.appendChild(signalCard);
 
-    if (chartPanel) sigRightCol.appendChild(chartPanel);
-    if (smcPanel) sigRightCol.appendChild(smcPanel);
     sigRightCol.appendChild(signalDailyRecap);
     sigRightCol.appendChild(runningSignalBox);
 
