@@ -10,7 +10,7 @@
     if (!s || !(Number(q.bid) > 0)) return;
     // quote poll yang lebih lambat tidak boleh menimpa harga WS yang masih segar
     if (!fromWs && now - (wsAt[s] || 0) < 3000) return;
-    if (fromWs) wsAt[s] = now;
+    if (fromWs) { wsAt[s] = now; (window.__bqWs = window.__bqWs || {})[s] = { at: now, q: { symbol: s, bid: q.bid, ask: q.ask, price: q.bid } }; }
     var k = ALIAS_MAP.get(norm(s));
     // ada celah data: buang candle lokal yang bolong, ambil ulang dari server
     var gap = k && anyAt[s] && now - anyAt[s] > 15000;
