@@ -5820,10 +5820,10 @@ const TL_BASE = 'https://api.tickerlayer.com';
 
 const AI_BASE = (process.env.QWEN_BASE_URL || process.env.OPENAI_BASE_URL || 'https://api.gutsverse.com/v1').replace(/\/+$/, '');
 const AI_KEYS = [process.env.QWEN_MANUAL_API_KEY, process.env.QWEN_API_KEY, process.env.QWEN_API_KEY_2, process.env.OPENAI_API_KEY].filter(Boolean);
-const AI_MODELS = [process.env.QWEN_MANUAL_MODEL || 'gpt-6-astra', process.env.QWEN_MODEL || 'gpt-6-astra'].filter((v, i, a) => v && a.indexOf(v) === i);
+const AI_MODELS = [process.env.QWEN_MANUAL_MODEL || 'deepseek-v4.1-flash', process.env.QWEN_MODEL || 'deepseek-v4.1-flash'].filter((v, i, a) => v && a.indexOf(v) === i);
 
 const VIS_BASE = (process.env.VISION_BASE_URL || AI_BASE).replace(/\/+$/, '');
-const VIS_MODELS = [process.env.AI_VISION_MODEL || 'claude-opus-5.5'].filter((v, i, a) => v && a.indexOf(v) === i);  // model vision: hanya dari env (default claude-opus-5.5)
+const VIS_MODELS = [process.env.AI_VISION_MODEL || 'deepseek-v4.1-flash'].filter((v, i, a) => v && a.indexOf(v) === i);  // model vision: hanya dari env (default claude-opus-5.5)
 const VIS_KEYS = [process.env.VISION_API_KEY, process.env.OPENAI_API_KEY, ...AI_KEYS].filter((v, i, a) => v && a.indexOf(v) === i);
 
 const TL_KEYS = ['TICKERLAYER_API_KEY', ...Array.from({ length: 19 }, (_, i) => 'TICKERLAYER_API_KEY_' + (i + 1))].map(n => process.env[n] || '').filter(Boolean);
@@ -5892,7 +5892,7 @@ const cache = new Map();
 const outcomes = new Map();
 const stories = new Map();
 const visionCache = new Map();
-let lastVision = { status: 'idle', err: '', model: VIS_MODELS[0] || 'claude-opus-5.5' };
+let lastVision = { status: 'idle', err: '', model: VIS_MODELS[0] || 'deepseek-v4.1-flash' };
 const isNum = v => v !== null && v !== undefined && v !== '' && Number.isFinite(Number(v));
 const num = (v, f = 0) => (isNum(v) ? Number(v) : f);
 const tsMs = t => (t < 1e12 ? t * 1000 : t);
@@ -6418,7 +6418,7 @@ async function aiJson(sys, obj, ms) {
 }
 
 async function aiVisionImg(sys, text, dataUrl, ms) {
-  if (!VIS_KEYS.length) { lastVision = { status: 'no-key', err: 'VIS_KEY kosong', model: VIS_MODELS[0] || 'claude-opus-5.5' }; return null; }
+  if (!VIS_KEYS.length) { lastVision = { status: 'no-key', err: 'VIS_KEY kosong', model: VIS_MODELS[0] || 'deepseek-v4.1-flash' }; return null; }
   const msgs = [
     { role: 'system', content: sys },
     { role: 'user', content: [{ type: 'text', text }, { type: 'image_url', image_url: { url: dataUrl } }] },
@@ -6535,7 +6535,7 @@ function guardVision(v, ctx, style, b, live, sess) {
   lastVision = { status: 'ok', err: '', model: v._model || lastVision.model };
   return {
     dir, entry, sl, ot, conv,
-    model: v._model || VIS_MODELS[0] || 'claude-opus-5.5',
+    model: v._model || VIS_MODELS[0] || 'deepseek-v4.1-flash',
     setup: String(v.setup || ''),
     zoneLow: zone ? zone.lo : (isNum(v.zoneLow) ? Number(v.zoneLow) : null),
     zoneHigh: zone ? zone.hi : (isNum(v.zoneHigh) ? Number(v.zoneHigh) : null),
@@ -6559,7 +6559,7 @@ async function reasonManual(f) {
       L.push('• Entry: ' + f.signal + ' ' + (f.orderType === 'MARKET' ? 'NOW' : 'LIMIT') + ' @ ' + f.entry + ' — ' + (f.orderReason || ''));
       L.push('• SL: ' + f.sl + ' (' + f.riskPips + ' pip) · TP: ' + tpList);
       L.push('• Conviction: ' + f.conviction + '/100 ' + f.convictionLevel + ' · Risk ' + f.riskMultiplier + 'x · Prob ' + f.probability);
-      L.push('• ' + (en ? 'Vision AI (' + (f.visionModel || 'claude-opus-5.5') + '): ' : 'Analisa Vision (' + (f.visionModel || 'claude-opus-5.5') + '): ') + (en ? (f.vReasonEn || f.vReason) : f.vReason));
+      L.push('• ' + (en ? 'Vision AI (' + (f.visionModel || 'deepseek-v4.1-flash') + '): ' : 'Analisa Vision (' + (f.visionModel || 'deepseek-v4.1-flash') + '): ') + (en ? (f.vReasonEn || f.vReason) : f.vReason));
       return L.join('\n');
     };
     return { id: mk(false), en: mk(true), ai: true };
@@ -6821,7 +6821,7 @@ async function runManualCore(ctx, d, style, forcedDir = null, forceFresh = false
       }
     }
   } else if (HYBRID && !VIS_KEYS.length) {
-    lastVision = { status: 'no-key', err: 'VIS_KEY kosong', model: VIS_MODELS[0] || 'claude-opus-5.5' };
+    lastVision = { status: 'no-key', err: 'VIS_KEY kosong', model: VIS_MODELS[0] || 'deepseek-v4.1-flash' };
   }
   p.visionStatus = !HYBRID ? 'disabled' : (hybrid ? 'ok' : lastVision.status);
   p.visionModel = hybrid ? hybrid.model : lastVision.model;
@@ -10489,7 +10489,7 @@ async function handleVision(body, lang, res) {
       pair: symFb,
       decimals: decFb,
       conviction: 50,
-      _model: VIS_MODELS[0] || 'claude-opus-5.5',
+      _model: VIS_MODELS[0] || 'deepseek-v4.1-flash',
       perImageAnalyses: ['Struktur harga di sekitar ' + vPrice.toFixed(decFb) + ' terkalibrasi otomatis.'],
       perImageAnalysesEn: ['Price structure around ' + vPrice.toFixed(decFb) + ' auto-calibrated.'],
       reason: 'Kalibrasi struktur aktif: LIMIT di area supply terdekat dengan SL terukur.',
@@ -10642,7 +10642,7 @@ async function handleVision(body, lang, res) {
     card: { reason: lang === 'en' ? ren : rid, reasons: { id: rid, en: ren } },
     thinking_steps: visionSteps,
     thinking_steps_i18n: { id: visionStepsId, en: visionStepsEn },
-    reasonSource: 'VISION_AI', aiReasoning: true, visionModel: j._model || 'claude-opus-5.5',
+    reasonSource: 'VISION_AI', aiReasoning: true, visionModel: j._model || 'deepseek-v4.1-flash',
     createdAt: Date.now(), lastTickAt: Date.now(), filledAt: isLimit ? null : Date.now(),
     expiresAt: Date.now() + (EXPMS[style] || 18e5), source: 'VISION_AI',
   });
@@ -11519,7 +11519,7 @@ async function __xChartIndicatorAiHandler(req, res) {
 
     const baseKey = (process.env.AI_API_KEY || process.env.OPENAI_API_KEY || '').trim();
     const baseUrl = (process.env.AI_BASE_URL || 'https://api.gutsverse.com/v1').replace(/\/+$/, '');
-    const model = (process.env.AI_MODEL || 'gpt-6-astra').trim();
+    const model = (process.env.AI_MODEL || 'deepseek-v4.1-flash').trim();
 
     let aiResult = null;
     if (baseKey) {
