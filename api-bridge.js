@@ -20,7 +20,8 @@
   // Daftar Worker: Utama + Cadangan (tanpa / di akhir)
   var API_BASES = [
     'https://alusignalz.alutoha-work.workers.dev',
-    'https://alusignalz-cadangan.aliyudintoha1.workers.dev'
+    'https://alusignalz-cadangan.aliyudintoha1.workers.dev',
+    'https://alusignalz-cadangan2.workaliyudin.workers.dev'
   ];
   try {
     var savedBackup = localStorage.getItem('alu_api_backup_url');
