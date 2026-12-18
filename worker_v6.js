@@ -9482,7 +9482,7 @@ ${STYLE_GUIDE}
 [MODE KETAT: HANYA FAKTA] [/crosscheck] [Verifikasi Fakta] [Sertakan Sumber] [Ultrathink / Berpikir Bertahap] [/red-team] [First Principles]:
 - NEWS PHASE (news_phase): WARN_2H = wajib beri tahu di thinking dan card bahwa ada high-impact dalam 2 jam (sebut judul, jam lokal device dari news_phase.localTime, forecast vs previous). PRE_SETUP (30-15 menit) atau MACRO (15 menit sebelum s/d 60 menit sesudah) = scalping dan swing diblokir; hanya INTRADAY news setup (entry LIMIT, SL struktural, TP mengikuti struktur).
 - PROMPT MACRO (khusus, agar tidak bentrok): macro_regime adalah SATU-SATUNYA sumber bias makro (dari data rilis ketenagakerjaan dan inflasi). Jika macro_regime ada, abaikan bias DXY, US10Y, atau VIX sebagai bias makro. macro_regime.bias sudah dihitung untuk arah pair ini; jangan membalik arahnya. Jika bias BULLISH atau BEARISH, setup LAWAN arah bias hanya boleh bila struktur H4 dan H1 sama-sama membalik (CHoCH) dan wajib disebut di reason. Jika NEUTRAL, ikuti struktur teknikal.\n- ATURAN URUTAN ANALISA (WAJIB): baca dulu "structure" yang dibentuk dari SELURUH 200 candle per TF (trend BULLISH/BEARISH/MIXED/RANGE, bos, zone PREMIUM/DISCOUNT, swing high/low terakhir, resistance/support terdekat). Baru setelah itu baca ringkasan candle (recent_ohlc, live_candles_momentum) sebagai konfirmasi, bukan sebagai sumber utama. Cek "data_quality": jika ada TF dengan ok=false, sebut di reason bahwa data TF itu tipis.
-- WAJIB BACA "live_candles_momentum" dan "recent_ohlc" (candle M5/M15/H1 terbaru beserta jam WIB) SEBELUM menyimpulkan siapa yang dominan! Jika "market_map.tf[TF].struktur" masih bertuliskan "bull" dari swing lama tetapi "live_candles_momentum" / "recent_ohlc" menunjukkan tekanan jual aktif (misal STRONG_BEARISH / mayoritas candle terakhir merah turun tajam), DILARANG KERAS menulis "buyer mendominasi"—jelaskan apa adanya bahwa tekanan candle terbaru sedang bearish/terjun menekan struktur lama!
+- WAJIB BACA "live_candles_momentum" dan "recent_ohlc" (candle M1/M5/M15/M30/H1/H4/D1 terbaru langsung dari data Chart-Z beserta jam WIB) SEBELUM menyimpulkan siapa yang dominan! Jika "market_map.tf[TF].struktur" masih bertuliskan "bull" dari swing lama tetapi "live_candles_momentum" / "recent_ohlc" menunjukkan tekanan jual aktif (misal STRONG_BEARISH / mayoritas candle terakhir merah turun tajam), DILARANG KERAS menulis "buyer mendominasi"—jelaskan apa adanya bahwa tekanan candle terbaru sedang bearish/terjun menekan struktur lama!
 - Petakan LEBIH DARI 1 likuiditas bila tersedia ("likuiditas_belum_terambil" EQH/EQL, PDH/PDL, dan "sweep_terbaru") agar narasi tidak terpaku pada satu likuiditas saja dan bervariasi sesuai data live terkini.
 - Gunakan HANYA angka harga, zona OB/FVG, sweep, BOS/CHoCH, Pivot, dan data fundamental yang benar-benar ada di JSON input. Jika informasi tidak pasti atau tidak ada di data valid, katakan 'Tidak tersedia' dan jangan menebak/mengarang.
 - [Sertakan Sumber] & [First Principles]: Bedah akar kendali buyer/seller, likuiditas, dan struktur dasar secara bertahap (Ultrathink / Chain-of-Thought), serta cantumkan sumber referensi/dasar data di setiap klaim.
@@ -9519,13 +9519,13 @@ ATURAN MUTLAK:
    - CEK STRUKTUR KIRI & KANAN: DILARANG SELL MARKET di dalam Demand OB / Bullish FVG (M15/M5) dan DILARANG BUY MARKET di dalam Supply OB / Bearish FVG (M15/M5). Jika memasang LIMIT, pastikan harga LIMIT benar-benar menunggu pullback di zona yang belum terlewat oleh live_price.
    - DILARANG MARKET SELL di area DISCOUNT (<35%) atau MARKET BUY di area PREMIUM (>65%) kecuali baru saja terjadi Sweep/Grab + CISD/CHoCH terkonfirmasi di M5/M15. Aturan IDM hanya berlaku jika OB di balik IDM masih dekat (<= 2.5x ATR).
    - Field "reason" berisi cerita singkat & lugas: apa yang sedang terjadi di candle sekarang, kenapa zona ini dipilih, serta titik entry, SL invalidasi, dan target TP—JANGAN menulis daftar data kaku.
-   - Field "scenario" (atau "setup") wajib menjelaskan skenario REAL LOGIC sesuai kondisi candle & struktur nyata (bukan label tempelan), beserta syarat invalidasinya.
+   - Field "scenario" (atau "setup") wajib memakai format JIKA–MAKA berbasis data candle live & struktur nyata (bukan label tempelan), contoh: "Jika M15/H1 close di atas/bawah [harga], lanjut ke [target]; batal jika kembali menembus [invalidasi]".
    - Gunakan "fundamental_map" (jika tersedia) sebagai KONFLUENSI makro & berita khusus pair (JANGAN memblokir sinyal teknikal; jika searah prioritaskan TP2/TP3, jika berlawanan beri catatan risiko di reason).
 6. GAYA PENULISAN & ALUR BERPIKIR "thinking_steps" (WAJIB array string berurutan berbahasa Indonesia):
    - JANGAN sekadar menyalin atau menjabarkan daftar data matematis (hindari format tag kaku seperti "Swing BULLISH | Int BEARISH | CISD -").
    - Ceritakan "WHAT HAPPENED" di balik pergerakan candle: siapa yang pegang kendali (buyer/seller), bagaimana karakter candle terbaru (dorongan impulsif, ekor penolakan/sweep, atau konsolidasi), apa yang memicu harga bereaksi di area penting, dan ke mana harga mengarah selanjutnya.
     - Ikuti alur berpikir berurutan 5 fase ini secara disiplin (setiap item adalah 1 string di array):
-      1. "1. Sesi Berjalan (${sess ? sess.key : 'GLOBAL'} | Volatilitas ${volLabel}): ..." (jelaskan kondisi sesi saat ini, likuiditas, karakter volatilitas, dan efeknya ke lebar wick/pergerakan harga)
+      1. "1. Sesi Berjalan (${sess ? sess.key : 'GLOBAL'} | Volatilitas ${volLabel} | Sumber ${reqBody && reqBody.chartZDirect ? 'Chart-Z Live' : 'Worker Feed'}): ..." (jelaskan kondisi sesi saat ini, likuiditas, karakter volatilitas, dan efeknya ke lebar wick/pergerakan harga)
       2. "2. Update Fundamental & Makro: ..." (Tulis dalam 1 PARAGRAF RAPI & MENGALIR—DILARANG membuat daftar nomor 1–8 atau poin acak-acakan! Evaluasi secara internal 8 rezim dari fundamental_map lalu ceritakan yang paling berpengaruh saja beserta sumber resminya [DXY dari Biquote, US10Y & VIX dari Yahoo Finance, Kalender dari Forex Factory/Biquote, Berita dari FXStreet/ForexLive/BBC World]. Jika ada ISU GEOPOLITIK HOT, jelaskan singkat judul berita, sumber, dan dampaknya ke Safe Haven/pair; tutup dengan 1 kalimat tegas: Kesimpulan Makro [Bullish/Bearish/Netral/Mixed] + 2–3 Faktor Dominan)
       3. "3. Teknikal Top-Down (D1 -> M5 + Pivot/PDH-PDL): ..." — pecah berurutan:
          - "D1: ..." (cerita besar harian & area premium/discount)
@@ -9535,7 +9535,7 @@ ATURAN MUTLAK:
          - "M15: ..." (area POI utama & konfluensi Pivot S1-S3/P/R1-R3 serta PDH/PDL)
          - "M5/M1: ..." (pemicu eksekusi dari candle terbaru: rejection, sweep, atau perubahan arah; M1 dipakai khusus refine Scalping)
       4. "4. Re-Analis Korelasi & /red-team (${style} vs HTF & Makro | Harga Running ${f(ctx.price)}): ..." (cek keselarasan 3 gaya & Makro/DXY, lalu lakukan uji /red-team: kritik potensi gagal/SL setup ini—pastikan tidak melawan tangga BOS kuat, tidak entry di pucuk dekat zona lawan, dan SL aman di balik struktur invalidasi)
-      5. "5. Hasil & Kesimpulan: ..." (klasifikasikan kondisi akhir: [Super Bullish / Bullish / Bearish / Super Bearish / Konsolidasi / Transisi], fokus strategi sesuai klasifikasi, keputusan final BUY LIMIT atau SELL LIMIT @ entry, SL invalidasi, TP1-TP3, syarat valid/invalid, serta risiko maks 1-2%)
+      5. "5. Hasil & Kesimpulan: ..." (klasifikasikan kondisi akhir, keputusan final BUY LIMIT atau SELL LIMIT @ entry, SL invalidasi, TP1-TP3, skenario JIKA–MAKA berbasis close candle & batas invalidasi, serta risiko maks 1-2%)
 7. VALIDASI ZONA ENTRY SCALPING / INTRADAY / SWING: Pastikan zona entry masih valid pada TF eksekusi (M5 Scalping, M15 Intraday, H1/H4 Swing) dan belum terisi penuh (status !== "terisi_penuh").
 8. STRUKTUR SnD / OB BASE (RBR / DBD / DBR / RBD): Identifikasi asal zona apakah terbentuk dari base continuation (RBR/DBD) atau reversal (DBR/RBD) dengan displacement kuat dan konfluensi overlap_htf.
 9. SINKRONISASI SNR / PIVOT LTF–HTF (M5–H4): Sinkronkan pivot_levels (S1–S3, P, R1–R3), pdh/pdl, dan strong_weak antar TF M5–H4 sebagai konfluensi entry atau batas target TP.
@@ -9632,14 +9632,22 @@ FORMAT OUTPUT (HANYA JSON valid):
     o: f(c.o), h: f(c.h), l: f(c.l), c: f(c.c),
   }));
   const liveMomentum = {
-    M5: calcCandleMomentum(d.m5, 10),
-    M15: calcCandleMomentum(d.m15, 10),
-    H1: calcCandleMomentum(d.h1, 8),
+    M1: calcCandleMomentum(d.m1, 20),
+    M5: calcCandleMomentum(d.m5, 20),
+    M15: calcCandleMomentum(d.m15, 16),
+    M30: calcCandleMomentum(d.m30, 12),
+    H1: calcCandleMomentum(d.h1, 12),
+    H4: calcCandleMomentum(d.h4, 10),
+    D1: calcCandleMomentum(d.d1, 10),
   };
   const recentOhlc = {
-    M5: packOhlc(d.m5, 10),
-    M15: packOhlc(d.m15, 8),
-    H1: packOhlc(d.h1, 6),
+    M1: packOhlc(d.m1, 30),
+    M5: packOhlc(d.m5, 40),
+    M15: packOhlc(d.m15, 32),
+    M30: packOhlc(d.m30, 24),
+    H1: packOhlc(d.h1, 24),
+    H4: packOhlc(d.h4, 20),
+    D1: packOhlc(d.d1, 20),
   };
 
   const payloadAI = {
@@ -9647,6 +9655,7 @@ FORMAT OUTPUT (HANYA JSON valid):
     style,
     live_price: f(ctx.price),
     data_quality: ctzDataQuality(d),
+    data_source: (reqBody && reqBody.chartZDirect) ? 'CHARTZ_LIVE_BRIDGE' : 'WORKER_FEED',
     macro_regime: macroRegimeNow || null,
     news_phase: ctx.newsPhase || { phase: 'NONE' },
     news_auto_style: !!ctx.newsAutoStyle,
@@ -10047,7 +10056,12 @@ FORMAT OUTPUT (HANYA JSON valid):
   }
 
   const buildFallbackSteps = () => {
-    const out = ['Hallo Boss ayo kita cari profit.'];
+    const _srcLbl = (reqBody && reqBody.chartZDirect) ? 'Chart-Z Live' : 'Worker Feed';
+    const out = [
+      `1. Sesi Berjalan (${sess ? sess.key : 'GLOBAL'} | Volatilitas ${volLabel} | Sumber ${_srcLbl}): Membaca candle OHLC live terbaru dan range sesi berjalan.`,
+      fundamentalCtx ? `2. Update Fundamental & Makro: ${fundamentalCtx.promptText}` : '2. Update Fundamental & Makro: Data makro netral/tidak tersedia; fokus penuh pada struktur harga.',
+      '3. Teknikal Top-Down (D1 -> M1 + Pivot/PDH-PDL):'
+    ];
     for (const tfKey of ['D1', 'H4', 'H1', 'M30', 'M15', 'M5', 'M1']) {
       const m = smcMap[tfKey];
       if (!m) continue;
@@ -10056,9 +10070,13 @@ FORMAT OUTPUT (HANYA JSON valid):
       const obTxt = aiRes.signal === 'BUY'
         ? (dOB ? `Demand OB ${dOB.lo}–${dOB.hi}` : 'belum ada Demand OB fresh')
         : (sOB ? `Supply OB ${sOB.lo}–${sOB.hi}` : 'belum ada Supply OB fresh');
-      out.push(`${tfKey}: Swing ${m.swingTrend} (${m.lastSwingEvent}) | Internal ${m.internalTrend} (${m.lastInternalEvent}) | ${m.priceZone} | ${obTxt}.`);
+      out.push(`${tfKey}: Swing ${m.swingTrend} (${m.lastSwingEvent}) · Internal ${m.internalTrend} (${m.lastInternalEvent}) · ${m.priceZone} · ${obTxt}.`);
     }
-    out.push(`Kesimpulan: ${aiRes.signal} ${aiRes.orderType} @ ${aiRes.entry} | SL ${aiRes.sl} | TP1 ${aiRes.tp1}`);
+    const _ifThen = aiRes.signal === 'BUY'
+      ? `Jika harga bertahan di atas ${aiRes.sl} dan reclaim ${aiRes.entry}, lanjut ke TP1 ${aiRes.tp1}; batal jika close menembus di bawah ${aiRes.sl}.`
+      : `Jika harga bertahan di bawah ${aiRes.sl} dan reject ${aiRes.entry}, lanjut ke TP1 ${aiRes.tp1}; batal jika close menembus di atas ${aiRes.sl}.`;
+    out.push(`4. Re-Analis Korelasi & /red-team (${style} vs HTF & Makro | Harga Running ${f(ctx.price)}): Bias makro ${fundamentalCtx ? fundamentalCtx.bias : 'NETRAL'}; zona pullback ${aiRes.signal} ${aiRes.orderType} dicek ulang terhadap momentum candle terbaru.`);
+    out.push(`5. Hasil & Kesimpulan: ${aiRes.signal} ${aiRes.orderType} @ ${aiRes.entry} | SL ${aiRes.sl} | TP1 ${aiRes.tp1} | TP2 ${aiRes.tp2} | TP3 ${aiRes.tp3}. ${_ifThen}`);
     return out;
   };
 
@@ -10083,6 +10101,7 @@ FORMAT OUTPUT (HANYA JSON valid):
   const thinkingStepsEn = (Array.isArray(aiRes.thinking_steps_en) && aiRes.thinking_steps_en.length >= 4)
     ? aiRes.thinking_steps_en
     : buildFallbackStepsEn();
+  const _chartZSource = (reqBody && reqBody.chartZDirect) ? 'CHARTZ_LIVE_BRIDGE' : 'WORKER_FEED';
   const thinkingSteps = ctx.lang === 'en' ? thinkingStepsEn : thinkingStepsId;
 
   const riskDist = Math.abs(aiRes.entry - aiRes.sl);
@@ -10625,7 +10644,7 @@ async function handleCandles(body, lang, res, isBot, email) {
 
   const data = {};
   for (const tf of ['m1', 'm5', 'm15', 'm30', 'h1', 'h4', 'd1']) {
-    let inc = clean((body.candles || {})[tf] ?? body[tf]);
+    let inc = clean((body.candles || {})[tf] ?? (body.mtfCandles || {})[tf] ?? body[tf]);
     if (tf === 'm1' && inc.length >= 10) {
       const atrRef = atr(inc) || pipVal * 10;
       inc = sanitizeCandles(inc, atrRef, 4);
@@ -10643,7 +10662,8 @@ async function handleCandles(body, lang, res, isBot, email) {
 
   const need = isBot ? ['m1', 'm5', 'm15'] : (NEED[style] || NEED.Scalping);
   await Promise.all(need.map(async tf => {
-    if (data[tf].length >= 120) {
+    const _minSkip = tf === 'd1' ? 40 : (body.chartZDirect ? 80 : 120);
+    if (data[tf].length >= _minSkip) {
       const lastBar = data[tf][data[tf].length - 1];
       const lastT = tsMs(lastBar && lastBar.t);
       const maxAge = tf === 'm1' ? 120e3 : tf === 'm5' ? 6 * 60e3 : tf === 'm15' ? 16 * 60e3 : tf === 'm30' ? 32 * 60e3 : tf === 'h1' ? 65 * 60e3 : 4 * 3600e3;
