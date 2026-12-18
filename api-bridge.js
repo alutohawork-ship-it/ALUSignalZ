@@ -94,13 +94,56 @@
   }
 
   // ── Penggabung request harga live: banyak poller -> satu request (Full Biquote) ──
-  var LIVE_TTL = 550;           // umur cache saat tab terlihat (0.55 dtk)
+  var LIVE_TTL = 450;           // umur cache saat tab terlihat (0.45 dtk, responsif per-detik)
   var LIVE_TTL_HIDDEN = 60000;  // umur cache saat tab tersembunyi
   var rateLimitUntil = 0;
   var liveCache = {};           // SYM -> { q, at, stale }
   var liveTried = {};           // SYM -> waktu terakhir diminta ke server
   var liveSeen = {};            // SYM -> waktu terakhir diminta oleh poller mana pun
   var liveInflight = null;
+  var CANDLE_MEM_CACHE = {};    // "SYM|tf" -> { data, at, ttl }
+  var CANDLE_MEM_INFLIGHT = {}; // "SYM|tf" -> Promise
+  var apiFailStreak = 0;
+
+  function candleTtlOf(tf) {
+    var k = String(tf || 'm15').toLowerCase();
+    if (k === 'm1' || k === '1m') return 15000;
+    if (k === 'm5' || k === '5m') return 45000;
+    if (k === 'm15' || k === '15m') return 90000;
+    return 180000;
+  }
+  function emitTick(q, atMs) {
+    if (!q || !q.symbol) return;
+    var bid = Number(q.bid) > 0 ? Number(q.bid) : Number(q.price);
+    var ask = Number(q.ask) > 0 ? Number(q.ask) : bid;
+    var price = Number(q.price) > 0 ? Number(q.price) : bid;
+    if (!(bid > 0) && !(price > 0)) return;
+    var evData = { symbol: nsym(q.symbol), rawSymbol: q.symbol, bid: bid, ask: ask, price: price > 0 ? price : bid, at: atMs || Date.now() };
+    try {
+      window.dispatchEvent(new CustomEvent('alu:tick', { detail: evData }));
+    } catch (e) {}
+  }
+  // Hook global agar SignalR / biquote-stable.js dapat menyuntikkan tick push sub-detik langsung ke seluruh UI & Chart-Z
+  window.__aluPushTick = function (q) {
+    if (!q || !q.symbol) return;
+    var k = nsym(q.symbol);
+    var tOk = Date.now();
+    liveCache[k] = { q: q, at: tOk, stale: false };
+    liveTried[k] = tOk;
+    liveSeen[k] = tOk;
+    apiFailStreak = 0;
+    apiOk = true;
+    setBadge();
+    if (typeof window.onQuote === 'function') {
+      var bid = Number(q.bid) > 0 ? Number(q.bid) : Number(q.price);
+      var ask = Number(q.ask) > 0 ? Number(q.ask) : bid;
+      var price = Number(q.price) > 0 ? Number(q.price) : bid;
+      if (bid > 0) {
+        try { window.onQuote({ channel: 'quote', symbol: q.symbol, bid: bid, ask: ask, price: price }); } catch (e) {}
+      }
+    }
+    emitTick(q, tOk);
+  };
 
   function nsym(x) { return String(x || '').toUpperCase().replace(/[^A-Z0-9]/g, ''); }
   function jsonResp(obj, status) {
@@ -134,7 +177,7 @@
       var h = liveCache[s];
       if (!h) return;
       quotes.push(h.q);
-      if (h.stale || now - h.at > 6000) stale = true;
+      if (h.stale || now - h.at > 10000) stale = true;
     });
     return jsonResp({ ok: true, quotes: quotes, source: 'biquote-bridge-cache', at: now, stale: stale });
   }
@@ -150,14 +193,18 @@
     if (now < rateLimitUntil) {
       return Promise.resolve({ passthrough: jsonResp({ ok: false, error: 'Rate limit cooldown' }, 429) });
     }
-    var want = Object.keys(liveSeen)
-      .filter(function (s) { return now - liveSeen[s] < 60000; })
-      .sort(function (a, b) { return (liveSeen[b] || 0) - (liveSeen[a] || 0); })
-      .slice(0, 24);
+    var activeM = (typeof window.market === 'string' && window.market && window.market !== 'VISION') ? nsym(window.market) : '';
+    var prio = ['XAUUSD', 'BTCUSD'];
+    if (activeM && prio.indexOf(activeM) === -1) prio.unshift(activeM);
+    var want = prio.concat(
+      Object.keys(liveSeen)
+        .filter(function (s) { return now - liveSeen[s] < 60000 && prio.indexOf(s) === -1; })
+        .sort(function (a, b) { return (liveSeen[b] || 0) - (liveSeen[a] || 0); })
+    ).filter(function (x, i, a) { return x && a.indexOf(x) === i; }).slice(0, 16);
     var b = forceBiquotePayload(Object.assign({}, body, { symbols: want, nocache: true, _t: now }));
     return fetchWithFailover(u, Object.assign({}, o, { body: JSON.stringify(b) })).then(function (r) {
       if (r.status === 429) {
-        rateLimitUntil = Date.now() + 30000;
+        rateLimitUntil = Date.now() + 15000;
         window.__aluApiRateLimitedUntil = rateLimitUntil;
         return { passthrough: r };
       }
@@ -167,7 +214,10 @@
         want.forEach(function (s) { liveTried[s] = tOk; });
         j.quotes.forEach(function (q) {
           var k = nsym(q && q.symbol);
-          if (k) liveCache[k] = { q: q, at: tOk, stale: !!j.stale };
+          if (k) {
+            liveCache[k] = { q: q, at: tOk, stale: !!j.stale };
+            emitTick(q, tOk);
+          }
         });
         return {};
       }, function () { return { passthrough: r }; });
@@ -182,7 +232,7 @@
     var fresh = syms.every(function (s) { return liveTried[s] && t0 - liveTried[s] < ttl; });
     if (fresh) return Promise.resolve(liveResponse(syms));
     if (!liveInflight) {
-      liveInflight = new Promise(function (ok) { setTimeout(ok, 30); })
+      liveInflight = new Promise(function (ok) { setTimeout(ok, 10); })
         .then(function () { return realLive(u, o, body); })
         .then(
           function (res) { liveInflight = null; return res; },
@@ -956,11 +1006,11 @@
     activeBaseIdx = idx;
     API_BASE = API_BASES[idx];
     var isLiveOrCandle = typeof u === 'string' && u.indexOf('/api/candles') === 0;
-    var timeoutMs = isLiveOrCandle ? 4500 : 25000;
+    var timeoutMs = isLiveOrCandle ? 3000 : 25000;
     return fetchWithTimeout(API_BASE + u, o, timeoutMs).then(function (r) {
       var failStatus = r && (r.status === 429 || r.status === 502 || r.status === 503 || r.status === 504);
       if (failStatus && n > 1 && attempt + 1 < n) {
-        workerCooldownUntil[API_BASE] = Date.now() + 300000;
+        workerCooldownUntil[API_BASE] = Date.now() + 20000;
         var nextIdx = pickHealthyBaseIdx((idx + 1) % n);
         if (nextIdx !== -1 && nextIdx !== idx) {
           activeBaseIdx = nextIdx;
@@ -969,13 +1019,13 @@
         }
       }
       if (r && r.status === 429) {
-        rateLimitUntil = Date.now() + 30000;
+        rateLimitUntil = Date.now() + 15000;
         window.__aluApiRateLimitedUntil = rateLimitUntil;
       }
       return r;
     }, function (err) {
       if (n > 1 && attempt + 1 < n) {
-        workerCooldownUntil[API_BASE] = Date.now() + 120000;
+        workerCooldownUntil[API_BASE] = Date.now() + 15000;
         var nextIdx = pickHealthyBaseIdx((idx + 1) % n);
         if (nextIdx !== -1 && nextIdx !== idx) {
           activeBaseIdx = nextIdx;
@@ -1000,6 +1050,27 @@
 
     if (isApi && u.indexOf('/api/candles') === 0 && parsedBody && parsedBody.mode === 'live') {
       return liveRequest(u, o, parsedBody);
+    }
+    if (isApi && u.indexOf('/api/candles') === 0 && parsedBody && (parsedBody.mode === 'candles' || parsedBody.mode === undefined) && parsedBody.symbol && !parsedBody.nocache) {
+      var _ckTf = String(parsedBody.tf || parsedBody.interval || 'm15').toLowerCase();
+      var _ck = nsym(parsedBody.symbol) + '|' + _ckTf;
+      var _mem = CANDLE_MEM_CACHE[_ck];
+      var _now = Date.now();
+      if (_mem && _mem.data) {
+        // Trigger background refresh jika sudah lewat TTL (stale-while-revalidate)
+        if (_now - _mem.at >= _mem.ttl && !CANDLE_MEM_INFLIGHT[_ck] && !(window.__aluApiRateLimitedUntil > _now)) {
+          var _bgBody = forceBiquotePayload(Object.assign({}, parsedBody));
+          if (!_bgBody.allowAnySymbol) _bgBody.allowAnySymbol = true;
+          CANDLE_MEM_INFLIGHT[_ck] = fetchWithFailover(u, Object.assign({}, o, { body: JSON.stringify(_bgBody) }))
+            .then(function (fr) { return fr && fr.ok ? fr.clone().json() : null; })
+            .then(function (fj) {
+              if (fj && fj.ok && Array.isArray(fj.candles) && fj.candles.length) {
+                CANDLE_MEM_CACHE[_ck] = { data: fj, at: Date.now(), ttl: candleTtlOf(_ckTf) };
+              }
+            }).catch(function () {}).finally(function () { delete CANDLE_MEM_INFLIGHT[_ck]; });
+        }
+        return Promise.resolve(jsonResp(_mem.data, 200));
+      }
     }
     if (isApi && u.indexOf('/api/candles') === 0 && parsedBody) {
       parsedBody = forceBiquotePayload(parsedBody);
@@ -1028,7 +1099,7 @@
 
     if (isApi) {
       p.then(function (r) {
-        if (r && r.status === 429) window.__aluApiRateLimitedUntil = Date.now() + 30000;
+        if (r && r.status === 429) window.__aluApiRateLimitedUntil = Date.now() + 15000;
       }).catch(function () {});
     }
 
@@ -1040,6 +1111,9 @@
         if (!r || !r.ok) return r;
         return r.clone().json().then(function (j) {
           if (j && j.source) LASTSRC[key] = j.source;
+          if (j && j.ok && Array.isArray(j.candles) && j.candles.length) {
+            CANDLE_MEM_CACHE[nsym(parsedBody.symbol) + '|' + String(reqTf).toLowerCase()] = { data: j, at: Date.now(), ttl: candleTtlOf(reqTf) };
+          }
           var rows = j && Array.isArray(j.candles) ? j.candles : [];
           var lastBar = rows.length ? rows[rows.length - 1] : null;
           var isCached = j && (j.source === 'cache' || j.source === 'stale-cache');
@@ -1130,7 +1204,7 @@
   function poll() {
     var now = Date.now();
     if (pollBusy) {
-      if (now - pollStartedAt > 6000) {
+      if (now - pollStartedAt > 4500) {
         pollBusy = false;
         liveInflight = null;
       } else {
@@ -1167,10 +1241,15 @@
         var sig = sigParts.join('|');
         if (sig && sig === lastQuoteSig) sameQuoteCount++;
         else { lastQuoteSig = sig; sameQuoteCount = 0; }
+        apiFailStreak = 0;
         apiOk = j.stale ? 'stale' : true;
         setBadge();
       })
-      .catch(function () { if (apiOk !== 'limit') apiOk = false; setBadge(); })
+      .catch(function () {
+        apiFailStreak++;
+        if (apiOk !== 'limit' && apiFailStreak >= 3) apiOk = false;
+        setBadge();
+      })
       .finally(function () { pollBusy = false; });
   }
 
