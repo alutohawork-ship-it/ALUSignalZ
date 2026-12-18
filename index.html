@@ -5465,28 +5465,44 @@ function drawSMC() {
   sx.globalAlpha = 1;
 
   if (live != null) {
-    const ly = yOf(live);
-    const liveDirS = prices[k] ? prices[k].dir : 0;
-    const lc = liveDirS < 0 ? '#f87171' : '#34d399';
+    const P = prices[k];
+    const bidVal = (P && P.bid > 0) ? P.bid : live;
+    const ly = yOf(bidVal);
+    const liveDirS = P ? P.dir : 0;
+    const lc = liveDirS < 0 ? '#f87171' : liveDirS > 0 ? '#34d399' : '#38bdf8';
+    const bgTag = liveDirS < 0 ? '#dc2626' : liveDirS > 0 ? '#059669' : '#0369a1';
+    const msTf = (typeof TF_MIN !== 'undefined' && TF_MIN[iv] ? TF_MIN[iv] : 5) * 60000;
+    const nowMs = Date.now();
+    const secLeft = Math.max(0, Math.floor((msTf - (nowMs % msTf)) / 1000));
+    const twoS = v => (v < 10 ? '0' : '') + v;
+    const cdTxt = (secLeft >= 3600 ? Math.floor(secLeft / 3600) + ':' : '') + twoS(Math.floor((secLeft % 3600) / 60)) + ':' + twoS(secLeft % 60);
+
+    // Garis BID putus-putus penuh seperti Chart-Z
     sx.save();
-    sx.strokeStyle = lc; sx.globalAlpha = .7; sx.lineWidth = 1; sx.setLineDash([1, 3]);
+    sx.strokeStyle = lc; sx.globalAlpha = .9; sx.lineWidth = 1.1; sx.setLineDash([5, 3]);
     sx.beginPath(); sx.moveTo(plotL, ly); sx.lineTo(plotR, ly); sx.stroke();
     sx.restore();
-    const ty = Math.max(plotT + 7, Math.min(plotB - 7, ly));
+
+    // Label 2 baris di sumbu kanan: Harga BID + Countdown Candle live
+    const ty = Math.max(plotT + 14, Math.min(plotB - 14, ly));
     sx.save();
-    sx.font = 'bold 8px ui-monospace, monospace';
-    sx.textAlign = 'left'; sx.textBaseline = 'middle';
-    rr(sx, plotR + 6, ty - 7, CHART_GUT - 12, 14, 3);
-    sx.fillStyle = liveDirS < 0 ? 'rgba(239,68,68,.25)' : 'rgba(16,185,129,.25)'; sx.fill();
+    rr(sx, plotR + 2, ty - 13, CHART_GUT - 4, 26, 4);
+    sx.fillStyle = bgTag; sx.fill();
     sx.strokeStyle = lc; sx.lineWidth = .8; sx.stroke();
-    sx.fillStyle = liveDirS < 0 ? '#fca5a5' : '#86efac';
-    sx.fillText(fmt(live), plotR + 10, ty + .5);
+    sx.textAlign = 'center'; sx.textBaseline = 'middle';
+    sx.font = 'bold 8.5px ui-monospace, monospace';
+    sx.fillStyle = '#ffffff';
+    sx.fillText(fmt(bidVal), plotR + CHART_GUT / 2, ty - 5);
+    sx.font = 'bold 7.5px ui-monospace, monospace';
+    sx.fillStyle = '#e0f2fe';
+    sx.fillText(cdTxt, plotR + CHART_GUT / 2, ty + 7);
     sx.restore();
+
     sx.save();
     sx.font = 'bold 9px ui-monospace, monospace';
     sx.textAlign = 'right'; sx.textBaseline = 'top';
     sx.fillStyle = lc;
-    sx.fillText('LIVE ' + fmt(live), plotR - 4, 3);
+    sx.fillText('BID ' + fmt(bidVal) + ' · ' + cdTxt, plotR - 4, 3);
     sx.restore();
   }
 
@@ -11028,23 +11044,62 @@ function draw(){
  function tag(v,c){cx.fillStyle=c;cx.fillRect(X+1,y(v)-7,58,14);cx.fillStyle='#fff';cx.fillText(v.toFixed(dec),X+4,y(v)+3)}
  lv.forEach(function(l){tag(l[1],l[2])});
  var P=prices[market],bid=P&&P.bid>0?P.bid:px,by=Math.max(T0+7,Math.min(Y-21,y(bid)));
- cx.save();cx.strokeStyle='#38bdf8';cx.lineWidth=1;cx.setLineDash([5,3]);line(0,by,X,by);cx.restore();
- var ms=(TF_MIN[iv]||1)*60000,s=Math.floor((ms-Date.now()%ms)/1000),two=function(v){return(v<10?'0':'')+v};
- var cd=!P||!P.recv||Date.now()-P.recv>15000?'JEDA':(s>=3600?Math.floor(s/3600)+':':'')+two(Math.floor(s%3600/60))+':'+two(s%60);
+ cx.save();cx.strokeStyle='#38bdf8';cx.lineWidth=1.1;cx.setLineDash([5,3]);line(0,by,X,by);cx.restore();
+ var ms=(TF_MIN[iv]||1)*60000,s=Math.max(0,Math.floor((ms-Date.now()%ms)/1000)),two=function(v){return(v<10?'0':'')+v};
+ var cd=(s>=3600?Math.floor(s/3600)+':':'')+two(Math.floor(s%3600/60))+':'+two(s%60);
  cx.fillStyle='#0369a1';cx.fillRect(X+1,by-7,58,28);cx.fillStyle='#fff';cx.fillText(bid.toFixed(dec),X+4,by+3);cx.fillText(cd,X+4,by+17);
  
  if(t){cx.fillStyle='#fff';var run=t.status==='PENDING'?'menunggu entry':(pipsOf(t,px)>=0?'+':'')+Math.round(pipsOf(t,px))+' pip';cx.fillText((t.signal||'')+' · '+(t.status||'')+' · '+run,6,28)}}
 build();
 var box=document.createElement('div');box.id='aluLiveBox';box.className=lm.className.replace(/\bhidden\b/g,'');box.style.cssText='flex-shrink:0;margin:8px 0';
 while(lm.firstChild)box.appendChild(lm.firstChild);
-setInterval(function(){var sr=document.getElementById('signalResultCard');if(!sr)return;
- lm.style.setProperty('display','none','important');
- if(!window.__aluDesk&&sr.nextElementSibling!==box)sr.after(box);
- box.classList.toggle('hidden',sr.classList.contains('hidden'));
- var tf=getLiveMapTf(activeTrade()),ms=tf==='5m'?3e5:tf==='1h'?36e5:6e4,left=Math.floor((ms-Date.now()%ms)/1000),p=function(v){return(v<10?'0':'')+v};
- box.querySelectorAll('span,button').forEach(function(e){if(!e.children.length&&/^(M1|M5|H1):\s*\d/.test(e.textContent.trim()))e.textContent=(tf==='5m'?'M5':tf==='1h'?'H1':'M1')+': '+p(Math.floor(left/60))+':'+p(left%60)});
- if(cv.offsetParent)draw()},1000);
-window.addEventListener('alu:tick',function(){if(!document.hidden&&cv.offsetParent)draw()});
+function _hideStuckTimerBadge(scope){
+ if(!scope)return;
+ scope.querySelectorAll('span,button,div').forEach(function(e){
+  if(e.children.length)return;
+  var tx=(e.textContent||'').trim();
+  if(/^(M1|M5|M15|M30|H1|H4|D1):\s*\d{1,2}:\d{2}$/.test(tx)){
+   e.style.setProperty('display','none','important');
+  }
+ });
+}
+setInterval(function(){
+ var sr=document.getElementById('signalResultCard');
+ if(sr){
+  lm.style.setProperty('display','none','important');
+  if(!window.__aluDesk&&sr.nextElementSibling!==box)sr.after(box);
+  box.classList.toggle('hidden',sr.classList.contains('hidden'));
+ }
+ _hideStuckTimerBadge(box);
+ _hideStuckTimerBadge(document.getElementById('pane-signal'));
+ if(!document.hidden&&cv.offsetParent)draw();
+},1000);
+var _smcLastSec = -1;
+function _smcDynamicLoop() {
+  if (!document.hidden) {
+    var sec = Math.floor(Date.now() / 1000);
+    if (sec !== _smcLastSec) {
+      _smcLastSec = sec;
+      var sc = document.getElementById('smcCanvas');
+      if (sc && sc.offsetParent !== null && typeof drawSMC === 'function') {
+        try { drawSMC(); } catch (e) {}
+      }
+      if (cv && cv.offsetParent !== null) {
+        try { draw(); } catch (e) {}
+      }
+    }
+  }
+  requestAnimationFrame(_smcDynamicLoop);
+}
+requestAnimationFrame(_smcDynamicLoop);
+window.addEventListener('alu:tick', function () {
+  if (document.hidden) return;
+  if (cv && cv.offsetParent !== null) { try { draw(); } catch (e) {} }
+  var sc = document.getElementById('smcCanvas');
+  if (sc && sc.offsetParent !== null && typeof drawSMC === 'function') {
+    try { drawSMC(); } catch (e) {}
+  }
+});
 })();
 </script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/microsoft-signalr/8.0.7/signalr.min.js"></script>
