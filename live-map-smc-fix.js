@@ -321,12 +321,16 @@
       ctx.restore();
     });
 
+    const czLm = (window.__aluChartZBridge && typeof window.__aluChartZBridge.getBidLineState === 'function')
+      ? window.__aluChartZBridge.getBidLineState(k, iv)
+      : null;
     const P_lm = (typeof prices !== 'undefined' && prices[k]) ? prices[k] : null;
-    const bidLm = (P_lm && P_lm.bid > 0) ? P_lm.bid : live;
-    const cdLm = candleCountdownText(iv);
+    const bidLm = (czLm && czLm.bid > 0) ? czLm.bid : ((P_lm && P_lm.bid > 0) ? P_lm.bid : live);
+    const cdLm = (czLm && czLm.countdown) ? czLm.countdown : candleCountdownText(iv);
+    const lcLm = (czLm && czLm.color) ? czLm.color : (liveDir < 0 ? '#ef5350' : '#26a69a');
     if (bidLm != null) {
       const y = yOf(bidLm);
-      const lc = liveDir < 0 ? '#f87171' : liveDir > 0 ? '#34d399' : '#38bdf8';
+      const lc = lcLm;
       ctx.save();
       ctx.strokeStyle = lc;
       ctx.globalAlpha = 0.9;
@@ -345,8 +349,8 @@
         text: fmt(bidLm),
         sub: cdLm,
         c: '#ffffff',
-        bg: liveDir < 0 ? '#dc2626' : liveDir > 0 ? '#059669' : '#0369a1',
-        border: liveDir < 0 ? '#f87171' : liveDir > 0 ? '#34d399' : '#38bdf8',
+        bg: lcLm,
+        border: lcLm,
         y: yOf(bidLm),
       });
     }
@@ -810,12 +814,15 @@
     }
     ctx.globalAlpha = 1;
 
+    const czSmc = (window.__aluChartZBridge && typeof window.__aluChartZBridge.getBidLineState === 'function')
+      ? window.__aluChartZBridge.getBidLineState(k, iv)
+      : null;
     const P_smc = (typeof prices !== 'undefined' && prices[k]) ? prices[k] : null;
-    const bidSmc = (P_smc && P_smc.bid > 0) ? P_smc.bid : live;
-    const liveDirS = P_smc ? P_smc.dir : 0;
-    const lcSmc = liveDirS < 0 ? '#f87171' : liveDirS > 0 ? '#34d399' : '#38bdf8';
-    const bgTagSmc = liveDirS < 0 ? '#dc2626' : liveDirS > 0 ? '#059669' : '#0369a1';
-    const cdSmc = candleCountdownText(iv);
+    const bidSmc = (czSmc && czSmc.bid > 0) ? czSmc.bid : ((P_smc && P_smc.bid > 0) ? P_smc.bid : live);
+    const liveDirS = czSmc ? czSmc.dir : (P_smc ? P_smc.dir : 0);
+    const lcSmc = (czSmc && czSmc.color) ? czSmc.color : (liveDirS < 0 ? '#ef5350' : '#26a69a');
+    const bgTagSmc = lcSmc;
+    const cdSmc = (czSmc && czSmc.countdown) ? czSmc.countdown : candleCountdownText(iv);
 
     if (bidSmc != null) {
       const ly = yOf(bidSmc);
@@ -946,13 +953,17 @@
     requestAnimationFrame(dynamicClockLoop);
   }
 
-  window.addEventListener('alu:tick', () => {
+  function onChartZSync() {
     if (document.hidden) return;
     const sc = document.getElementById('smcCanvas');
     if (sc && sc.offsetParent !== null && typeof drawSMC === 'function') scheduleSmcRedraw();
     const pc = document.getElementById('priceChart');
     if (pc && pc.offsetParent !== null && typeof drawChart === 'function') drawChart();
-  });
+  }
+  window.addEventListener('alu:tick', onChartZSync);
+  if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'function') {
+    window.__aluChartZBridge.subscribe(onChartZSync);
+  }
 
   function init() {
     window.syncLiveBtns();
