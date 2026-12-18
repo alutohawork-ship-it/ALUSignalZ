@@ -9,7 +9,7 @@ const VERSION = 'v252';
 
 const AI_BASE = (process.env.QWEN_BASE_URL || process.env.OPENAI_BASE_URL || 'https://api.gutsverse.com/v1').replace(/\/+$/, '');
 const AI_KEYS = [process.env.QWEN_MANUAL_API_KEY, process.env.QWEN_API_KEY, process.env.QWEN_API_KEY_2, process.env.OPENAI_API_KEY].filter(Boolean);
-const AI_MODELS = [process.env.QWEN_MANUAL_MODEL || 'gpt-6-astra', process.env.QWEN_MODEL || 'gpt-6-astra'].filter((v, i, a) => v && a.indexOf(v) === i);
+const AI_MODELS = [process.env.QWEN_MANUAL_MODEL || 'deepseek-v4.1-flash', process.env.QWEN_MODEL || 'deepseek-v4.1-flash'].filter((v, i, a) => v && a.indexOf(v) === i);
 const VISION_MODELS = [process.env.QWEN_VISION_MODEL, process.env.OPENAI_VISION_MODEL, ...AI_MODELS].filter((v, i, a) => v && a.indexOf(v) === i);
 
 const DEC = {
