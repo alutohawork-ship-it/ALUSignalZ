@@ -43,37 +43,31 @@
     return `${tfLbl}: ${String(mm).padStart(2, '0')}:${String(ss).padStart(2, '0')}`;
   }
 
-  function syncChartPanelTimerBadge(iv, tfMs) {
-    const cpEl = document.getElementById('chartPanel');
-    if (!cpEl) return;
-
-    // Sembunyikan badge timer lama dari script eksternal agar tidak beradu/berkedip
-    cpEl.querySelectorAll('span, div, button').forEach(el => {
-      if (el.id === 'aluLiveMapTimerBadge' || el.id === 'tradeStatus' || el.closest('#aluLiveMapTimerBadge')) return;
-      const txt = (el.textContent || '').trim();
-      if (/^(M1|M5|H1):\s*\d+/i.test(txt) && el.children.length <= 1) {
-        el.style.display = 'none';
-      }
+  function syncChartPanelTimerBadge() {
+    const oldBadge = document.getElementById('aluLiveMapTimerBadge');
+    if (oldBadge) oldBadge.remove();
+    ['chartPanel', 'aluLiveBox'].forEach(id => {
+      const cpEl = document.getElementById(id);
+      if (!cpEl) return;
+      cpEl.querySelectorAll('span, div, button').forEach(el => {
+        if (el.id === 'tradeStatus' || el.children.length > 1) return;
+        const txt = (el.textContent || '').trim();
+        if (/^(M1|M5|M15|M30|H1|H4|D1):\s*\d{1,2}:\d{2}$/i.test(txt)) {
+          el.style.setProperty('display', 'none', 'important');
+        }
+      });
     });
-
-    // Tempel badge timer khusus milik Live Map Chart dengan format seperti SMC Map (MM:SS)
-    let badge = document.getElementById('aluLiveMapTimerBadge');
-    if (!badge) {
-      const topRow = cpEl.firstElementChild;
-      if (!topRow) return;
-      badge = document.createElement('span');
-      badge.id = 'aluLiveMapTimerBadge';
-      badge.className = 'text-[9px] font-mono font-bold px-2 py-0.5 rounded-full border border-sky-500/40 bg-sky-500/10 text-sky-300 whitespace-nowrap ml-auto inline-flex items-center gap-1';
-      topRow.appendChild(badge);
-    }
-    badge.innerHTML = `<i class="fa-regular fa-clock text-[8px]"></i> ${formatLiveTimerLabel(iv, tfMs)}`;
   }
 
-  setInterval(() => {
-    const curIv = window.__aluLiveMapTf || resolveLiveMapTf(typeof activeTrade === 'function' ? activeTrade() : null);
-    const curMs = (curIv === '5m' ? 5 : curIv === '1h' ? 60 : 1) * 60000;
-    syncChartPanelTimerBadge(curIv, curMs);
-  }, 1000);
+  function candleCountdownText(iv) {
+    const tfMin = (typeof TF_MIN !== 'undefined' && TF_MIN[iv])
+      ? TF_MIN[iv]
+      : (iv === '5m' ? 5 : iv === '15m' ? 15 : iv === '30m' ? 30 : iv === '1h' ? 60 : iv === '4h' ? 240 : iv === '1d' ? 1440 : 1);
+    const msTf = tfMin * 60000;
+    const secLeft = Math.max(0, Math.floor((msTf - (Date.now() % msTf)) / 1000));
+    const two = v => (v < 10 ? '0' : '') + v;
+    return (secLeft >= 3600 ? Math.floor(secLeft / 3600) + ':' : '') + two(Math.floor((secLeft % 3600) / 60)) + ':' + two(secLeft % 60);
+  }
 
   // ── 1. LIVE MAP CHART (TANPA INDIKATOR + JENIS CANDLE) ──────────────────
   function ensureLiveTypeButtons() {
@@ -327,14 +321,17 @@
       ctx.restore();
     });
 
-    if (live != null) {
-      const y = yOf(live);
-      const lc = liveDir < 0 ? '#f87171' : '#34d399';
+    const P_lm = (typeof prices !== 'undefined' && prices[k]) ? prices[k] : null;
+    const bidLm = (P_lm && P_lm.bid > 0) ? P_lm.bid : live;
+    const cdLm = candleCountdownText(iv);
+    if (bidLm != null) {
+      const y = yOf(bidLm);
+      const lc = liveDir < 0 ? '#f87171' : liveDir > 0 ? '#34d399' : '#38bdf8';
       ctx.save();
       ctx.strokeStyle = lc;
-      ctx.globalAlpha = 0.6;
-      ctx.lineWidth = 1;
-      ctx.setLineDash([1, 3]);
+      ctx.globalAlpha = 0.9;
+      ctx.lineWidth = 1.1;
+      ctx.setLineDash([5, 3]);
       ctx.beginPath();
       ctx.moveTo(plotL, y);
       ctx.lineTo(plotR, y);
@@ -343,12 +340,14 @@
     }
 
     const tags = L.map(l => ({ text: (l.hit ? '✓ ' : '') + l.label + ' ' + fmt(l.v), c: l.c, bg: l.bg, y: yOf(l.v) }));
-    if (live != null) {
+    if (bidLm != null) {
       tags.push({
-        text: fmt(live),
-        c: liveDir < 0 ? '#fca5a5' : '#86efac',
-        bg: liveDir < 0 ? 'rgba(239,68,68,.25)' : 'rgba(16,185,129,.25)',
-        y: yOf(live),
+        text: fmt(bidLm),
+        sub: cdLm,
+        c: '#ffffff',
+        bg: liveDir < 0 ? '#dc2626' : liveDir > 0 ? '#059669' : '#0369a1',
+        border: liveDir < 0 ? '#f87171' : liveDir > 0 ? '#34d399' : '#38bdf8',
+        y: yOf(bidLm),
       });
     }
     tags.sort((a, b) => a.y - b.y);
@@ -363,15 +362,26 @@
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
     for (const g of tags) {
-      const x = plotR + 6, w = gut - 12, h = 14, y = g.y - h / 2;
+      const x = plotR + 4, w = gut - 8, h = g.sub ? 26 : 14, y = g.y - h / 2;
       rr(ctx, x, y, w, h, 3);
       ctx.fillStyle = g.bg;
       ctx.fill();
-      ctx.strokeStyle = g.c;
+      ctx.strokeStyle = g.border || g.c;
       ctx.lineWidth = 0.8;
       ctx.stroke();
       ctx.fillStyle = g.c;
-      ctx.fillText(g.text, x + 4, g.y + 0.5);
+      if (g.sub) {
+        ctx.textAlign = 'center';
+        ctx.font = 'bold 8.5px ui-monospace, monospace';
+        ctx.fillText(g.text, x + w / 2, g.y - 5);
+        ctx.font = 'bold 7.5px ui-monospace, monospace';
+        ctx.fillStyle = '#e0f2fe';
+        ctx.fillText(g.sub, x + w / 2, g.y + 7);
+        ctx.textAlign = 'left';
+        ctx.font = 'bold 8px ui-monospace, monospace';
+      } else {
+        ctx.fillText(g.text, x + 4, g.y + 0.5);
+      }
     }
   };
 
@@ -800,15 +810,20 @@
     }
     ctx.globalAlpha = 1;
 
-    if (live != null) {
-      const ly = yOf(live);
-      const liveDirS = prices[k] ? prices[k].dir : 0;
-      const lc = liveDirS < 0 ? '#f87171' : '#34d399';
+    const P_smc = (typeof prices !== 'undefined' && prices[k]) ? prices[k] : null;
+    const bidSmc = (P_smc && P_smc.bid > 0) ? P_smc.bid : live;
+    const liveDirS = P_smc ? P_smc.dir : 0;
+    const lcSmc = liveDirS < 0 ? '#f87171' : liveDirS > 0 ? '#34d399' : '#38bdf8';
+    const bgTagSmc = liveDirS < 0 ? '#dc2626' : liveDirS > 0 ? '#059669' : '#0369a1';
+    const cdSmc = candleCountdownText(iv);
+
+    if (bidSmc != null) {
+      const ly = yOf(bidSmc);
       ctx.save();
-      ctx.strokeStyle = lc;
-      ctx.globalAlpha = 0.7;
-      ctx.lineWidth = 1;
-      ctx.setLineDash([1, 3]);
+      ctx.strokeStyle = lcSmc;
+      ctx.globalAlpha = 0.92;
+      ctx.lineWidth = 1.1;
+      ctx.setLineDash([5, 3]);
       ctx.beginPath();
       ctx.moveTo(plotL, ly);
       ctx.lineTo(plotR, ly);
@@ -835,31 +850,32 @@
 
     ctx.restore();
 
-    if (live != null) {
-      const ly = yOf(live);
-      const liveDirS = prices[k] ? prices[k].dir : 0;
-      const lc = liveDirS < 0 ? '#f87171' : '#34d399';
-      const ty = Math.max(plotT + 7, Math.min(plotB - 7, ly));
+    if (bidSmc != null) {
+      const ly = yOf(bidSmc);
+      const ty = Math.max(plotT + 14, Math.min(plotB - 14, ly));
       ctx.save();
-      ctx.font = 'bold 8px ui-monospace, monospace';
-      ctx.textAlign = 'left';
-      ctx.textBaseline = 'middle';
-      rr(ctx, plotR + 6, ty - 7, gut - 12, 14, 3);
-      ctx.fillStyle = liveDirS < 0 ? 'rgba(239,68,68,.25)' : 'rgba(16,185,129,.25)';
+      rr(ctx, plotR + 2, ty - 13, gut - 4, 26, 4);
+      ctx.fillStyle = bgTagSmc;
       ctx.fill();
-      ctx.strokeStyle = lc;
+      ctx.strokeStyle = lcSmc;
       ctx.lineWidth = 0.8;
       ctx.stroke();
-      ctx.fillStyle = liveDirS < 0 ? '#fca5a5' : '#86efac';
-      ctx.fillText(fmt(live), plotR + 10, ty + 0.5);
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.font = 'bold 8.5px ui-monospace, monospace';
+      ctx.fillStyle = '#ffffff';
+      ctx.fillText(fmt(bidSmc), plotR + gut / 2, ty - 5);
+      ctx.font = 'bold 7.5px ui-monospace, monospace';
+      ctx.fillStyle = '#e0f2fe';
+      ctx.fillText(cdSmc, plotR + gut / 2, ty + 7);
       ctx.restore();
 
       ctx.save();
       ctx.font = 'bold 9px ui-monospace, monospace';
       ctx.textAlign = 'right';
       ctx.textBaseline = 'top';
-      ctx.fillStyle = lc;
-      ctx.fillText('LIVE ' + fmt(live), plotR - 4, 3);
+      ctx.fillStyle = lcSmc;
+      ctx.fillText('BID ' + fmt(bidSmc) + ' · ' + cdSmc, plotR - 4, 3);
       ctx.restore();
     }
   };
@@ -914,12 +930,38 @@
     };
   }
 
+  let lastTickSec = -1;
+  function dynamicClockLoop() {
+    if (!document.hidden) {
+      const sec = Math.floor(Date.now() / 1000);
+      if (sec !== lastTickSec) {
+        lastTickSec = sec;
+        syncChartPanelTimerBadge();
+        const sc = document.getElementById('smcCanvas');
+        if (sc && sc.offsetParent !== null && typeof drawSMC === 'function') drawSMC();
+        const pc = document.getElementById('priceChart');
+        if (pc && pc.offsetParent !== null && typeof drawChart === 'function') drawChart();
+      }
+    }
+    requestAnimationFrame(dynamicClockLoop);
+  }
+
+  window.addEventListener('alu:tick', () => {
+    if (document.hidden) return;
+    const sc = document.getElementById('smcCanvas');
+    if (sc && sc.offsetParent !== null && typeof drawSMC === 'function') scheduleSmcRedraw();
+    const pc = document.getElementById('priceChart');
+    if (pc && pc.offsetParent !== null && typeof drawChart === 'function') drawChart();
+  });
+
   function init() {
     window.syncLiveBtns();
+    syncChartPanelTimerBadge();
     bindSmcGestures();
     enforceSinglePriceUI();
     if (typeof drawChart === 'function') drawChart();
     if (typeof drawSMC === 'function') drawSMC();
+    requestAnimationFrame(dynamicClockLoop);
   }
 
   if (document.readyState === 'loading') {
