@@ -5605,40 +5605,16 @@ function playThinkingSteps(steps, onComplete) {
 
   let alive = true;
   __thinkingCancel = () => { alive = false; };
-  let cur = '', idx = 0;
-
-  function nextStep() {
+  // NON-BLOCKING (0ms): tampilkan semua langkah secara instan dan langsung munculkan sinyal!
+  const fullTxt = list.map(s => String(s ?? '').trim()).filter(Boolean).join('\n\n');
+  body.dataset.rawText = fullTxt;
+  body.textContent = fullTxt;
+  body.scrollTop = 0;
+  if (typeof onComplete === 'function') onComplete();
+  setTimeout(() => {
     if (!alive) return;
-    if (idx >= list.length) {
-      setTimeout(() => {
-        if (!alive) return;
-        box.classList.add('hidden');
-        if (typeof onComplete === 'function') onComplete();
-      }, 500);
-      return;
-    }
-    const rawLine = String(list[idx] ?? '').trim();
-    const line = rawLine + '\n\n';
-    const chunk = Math.max(28, Math.ceil(line.length / 3));
-    const readPauseMs = Math.min(1250, Math.max(550, Math.round(450 + rawLine.length * 3)));
-    let c = 0;
-    function typeBurst() {
-      if (!alive) return;
-      if (c < line.length) {
-        const nextC = Math.min(line.length, c + chunk);
-        cur += line.slice(c, nextC);
-        c = nextC;
-        body.innerHTML = esc(cur) + '<span class="ai-cursor"></span>';
-        body.scrollTop = body.scrollHeight;
-        setTimeout(typeBurst, 5);
-      } else {
-        idx++;
-        setTimeout(nextStep, readPauseMs);
-      }
-    }
-    typeBurst();
-  }
-  nextStep();
+    box.classList.add('hidden');
+  }, 4500);
 }
 
 function stopThinkingInline() {
