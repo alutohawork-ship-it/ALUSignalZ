@@ -19,3 +19,10 @@ jobs:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN_2 }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID_2 }}
           command: deploy --env cadangan
+      - name: Deploy Worker Cadangan 2
+        if: always()
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN_4 }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID_4 }}
+          command: deploy --env cadangan2
