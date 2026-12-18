@@ -6715,14 +6715,14 @@ window.addEventListener('load', async () => {
         <div class="flex items-center gap-2 border-b border-gray-800 pb-2 mb-2">
           <i class="fa-solid fa-brain text-purple-400 text-[10px] animate-pulse"></i>
           <span class="text-[10px] font-extrabold text-purple-400 tracking-wider">AI SEDANG BERPIKIR</span>
-          <span id="signalThinkingSub" class="text-[8px] font-mono text-gray-500 ml-auto">Top-Down · GPT-6-Astra</span>
+          <span id="signalThinkingSub" class="text-[8px] font-mono text-gray-500 ml-auto">Top-Down · DeepSeek V4.1 Flash</span>
         </div>
         <div id="signalThinkingText" class="text-[10px] font-mono text-gray-300 leading-relaxed whitespace-pre-wrap max-h-48 overflow-y-auto"></div>
       `;
     }
 
     const sub = card.querySelector('#signalThinkingSub') || card.querySelector('.ml-auto');
-    if (sub) sub.textContent = isVis ? 'Vision AI · GPT-6-Astra' : 'Top-Down · GPT-6-Astra';
+    if (sub) sub.textContent = isVis ? 'Vision AI · DeepSeek V4.1 Flash' : 'Top-Down · DeepSeek V4.1 Flash';
 
     // Selalu tampilkan card thinking tepat di bawah tombol Analisa (#signalBtn) baik di Signal Z maupun Vision Z
     if (sigBtn && sigBtn.parentElement && sigBtn.offsetParent !== null) {
