@@ -2780,6 +2780,7 @@ function removeVisionImage(idx) {
 }
 
 async function connect() {
+  if (window.XBTFX_DISABLED) return;
   clearTimeout(reconT);
   clearInterval(pingT);
   if (ws) { const o = ws; ws = null; o.onclose = null; o.close(); }
@@ -2801,6 +2802,7 @@ async function connect() {
 }
 
 function openSocket(token) {
+  if (window.XBTFX_DISABLED) return;
   wsBadge('XBTFX CONNECTING...', 'yellow');
   const sock = new WebSocket(WS_URL);
   ws = sock;
@@ -2856,7 +2858,7 @@ function scheduleLiveUiRefresh() {
       try { if (typeof drawChart === 'function') drawChart(); } catch (_) {}
       try { if (typeof drawSMC === 'function') drawSMC(); } catch (_) {}
     }
-  }, 250);
+  }, 100);
 }
 
 function onQuote(m) {
@@ -7663,7 +7665,7 @@ mountAluSignalZLogo('#aluHeaderLogo', { showText: false, width: 42 });
         const wsTxt = wsEl ? (wsEl.textContent || '') : '';
         const isClosed = /CLOSED|OFF/i.test(wsTxt);
         const isStale = (btcPx > 0 || xauPx > 0) && (nowMs - window.__aluFeedWatch.at > 60000);
-        if ((isClosed || isStale) && (nowMs - window.__aluFeedWatch.lastRecon > 30000) && typeof connect === 'function') {
+        if (!window.XBTFX_DISABLED && (isClosed || isStale) && (nowMs - window.__aluFeedWatch.lastRecon > 30000) && typeof connect === 'function') {
           window.__aluFeedWatch.lastRecon = nowMs;
           window.__aluFeedWatch.at = nowMs;
           try { connect(); } catch (_) {}
@@ -8107,7 +8109,7 @@ mountAluSignalZLogo('#aluHeaderLogo', { showText: false, width: 42 });
       const allKeys = Object.keys(MARKETS).filter(k => k !== 'VISION');
       const staleKeys = allKeys.filter(k => {
         const p = prices[k];
-        return !p || !p.recv || (now - p.recv > 6000);
+        return !p || !p.recv || (now - p.recv > 12000);
       });
       // 1. Ambil harga live Biquote untuk pair yang stale via POST /api/candles mode=live
       if (staleKeys.length) {
@@ -10139,10 +10141,49 @@ if ('serviceWorker' in navigator) {
     }
   }
 
+  var ROWS_CACHE = {};
+  var PRELOAD_DONE = {};
+  var lastPushAt = 0;
+  function cacheKey(sym, tf) { return normSym(sym) + '|' + String(tf || '15m').toLowerCase(); }
+  function tfToMsByKey(tf) {
+    for (var i = 0; i < TFS.length; i++) if (TFS[i].k === tf) return TFS[i].ms;
+    return 900000;
+  }
+  function preloadAdjacentTfs(sym) {
+    var pk = normSym(sym);
+    if (PRELOAD_DONE[pk]) return;
+    PRELOAD_DONE[pk] = true;
+    ['1m', '5m', '15m', '1h'].forEach(function (tf, idx) {
+      var ck = cacheKey(sym, tf);
+      if (ROWS_CACHE[ck] && ROWS_CACHE[ck].rows && ROWS_CACHE[ck].rows.length) return;
+      setTimeout(function () {
+        if (normSym(S.sym) !== pk) return;
+        api('candles', {
+          symbol: sym, providerSymbol: sym, interval: tf,
+          limit: tf === '1m' ? 300 : 250, nocache: false, allowAnySymbol: true
+        }).then(function (j) {
+          if (j && j.ok && Array.isArray(j.candles) && j.candles.length) {
+            var rows = normRows(j.candles);
+            if (!ROWS_CACHE[ck]) ROWS_CACHE[ck] = { rows: rows, at: Date.now() };
+          }
+        }).catch(function () {});
+      }, 350 * (idx + 1));
+    });
+  }
+
   function loadCandles(force) {
     var id = ++S.reqId;
     var sym = S.sym, tf = S.tf;
-    S.busy = true; S.err = '';
+    var ck = cacheKey(sym, tf);
+    var cached = ROWS_CACHE[ck];
+    if (!force && cached && cached.rows && cached.rows.length) {
+      S.rows = cached.rows;
+      S.err = '';
+      computeDerived();
+      markDirty();
+    }
+    S.busy = true;
+    if (!S.rows.length) S.err = '';
     markDirty();
     api('candles', {
       symbol: sym, providerSymbol: sym, interval: tf,
@@ -10150,13 +10191,17 @@ if ('serviceWorker' in navigator) {
     }).then(function (j) {
       if (id !== S.reqId) return;                       // permintaan lama, abaikan
       if (j && j.ok && Array.isArray(j.candles) && j.candles.length) {
-        S.rows = normRows(j.candles);
+        var rows = normRows(j.candles);
+        ROWS_CACHE[ck] = { rows: rows, at: Date.now() };
+        S.rows = rows;
+        S.err = '';
         computeDerived();
-      } else {
+        preloadAdjacentTfs(sym);
+      } else if (!S.rows.length) {
         S.err = (j && (j.err || j.reason)) || 'Data candle belum tersedia dari Biquote';
       }
     }).catch(function () {
-      if (id === S.reqId) S.err = 'Gagal memuat data Biquote';
+      if (id === S.reqId && !S.rows.length) S.err = 'Gagal memuat data Biquote';
     }).then(function () {
       if (id === S.reqId) S.busy = false;
       markDirty();
@@ -10173,7 +10218,22 @@ if ('serviceWorker' in navigator) {
     });
   }
 
+  function updateRowsWithTick(r, ms, px, nowTs) {
+    if (!r || !r.length) return;
+    var bucket = Math.floor(nowTs / ms) * ms;
+    var last = r[r.length - 1];
+    if (bucket === last.t) {
+      last.c = px; last.h = Math.max(last.h, px); last.l = Math.min(last.l, px);
+    } else if (bucket > last.t) {
+      var o = last.c;
+      r.push({ t: bucket, o: o, h: Math.max(o, px), l: Math.min(o, px), c: px, v: 0 });
+      if (r.length > MAX_ROWS) r.shift();
+    }
+  }
+
   function tickLive() {
+    if (document.hidden) return;
+    if (Date.now() - lastPushAt < 900) return; // sudah ada tick push real-time baru
     var sym = S.sym;
     api('live', { symbols: [sym], providerSymbols: [sym] }).then(function (j) {
       if (sym !== S.sym || !j || !j.ok || !Array.isArray(j.quotes)) return;
@@ -10189,20 +10249,36 @@ if ('serviceWorker' in navigator) {
   }
 
   function applyLive(px) {
-    var r = S.rows;
-    if (!r.length) return;
-    var ms = tfMs(), bucket = Math.floor(Date.now() / ms) * ms;
-    var last = r[r.length - 1];
-    if (bucket === last.t) {
-      last.c = px; last.h = Math.max(last.h, px); last.l = Math.min(last.l, px);
-    } else if (bucket > last.t) {
-      var o = last.c;
-      r.push({ t: bucket, o: o, h: Math.max(o, px), l: Math.min(o, px), c: px, v: 0 });
-      if (r.length > MAX_ROWS) r.shift();
+    var nowTs = Date.now();
+    var symKey = normSym(S.sym);
+    // Update live candle pada TF aktif DAN semua TF lain yang sudah ter-cache (seperti MT5)
+    Object.keys(ROWS_CACHE).forEach(function (ck) {
+      if (ck.indexOf(symKey + '|') !== 0) return;
+      var tfPart = ck.split('|')[1];
+      var entry = ROWS_CACHE[ck];
+      if (entry && entry.rows) updateRowsWithTick(entry.rows, tfToMsByKey(tfPart), px, nowTs);
+    });
+    if (S.rows.length) {
+      var activeCk = cacheKey(S.sym, S.tf);
+      if (!ROWS_CACHE[activeCk] || ROWS_CACHE[activeCk].rows !== S.rows) {
+        updateRowsWithTick(S.rows, tfMs(), px, nowTs);
+      }
+      computeDerived();
     }
-    computeDerived();
     markDirty();
   }
+
+  window.addEventListener('alu:tick', function (ev) {
+    var d = ev && ev.detail;
+    if (!d || !d.symbol) return;
+    if (normSym(d.symbol) !== normSym(S.sym)) return;
+    var px = Number(d.price != null ? d.price : d.bid);
+    if (!(px > 0)) return;
+    lastPushAt = Date.now();
+    S.quote = px;
+    if (S.shown == null) S.shown = px;
+    applyLive(px);
+  });
 
   /* ---------- persistence ---------- */
   function saveState() {
@@ -10228,12 +10304,22 @@ if ('serviceWorker' in navigator) {
   function resetView() { S.n = 90; S.off = 0; S.yMan = null; }
   function setSym(sym) {
     S.sym = String(sym).toUpperCase();
-    S.rows = []; S.quote = null; S.shown = null; S.pending = null;
-    resetView(); saveState(); renderToolbar(); loadCandles(true); markDirty();
+    var cached = ROWS_CACHE[cacheKey(S.sym, S.tf)];
+    S.rows = (cached && cached.rows) ? cached.rows : [];
+    S.quote = null; S.shown = null; S.pending = null; S.err = '';
+    resetView(); saveState(); renderToolbar();
+    if (S.rows.length) computeDerived();
+    loadCandles(false);
+    markDirty();
   }
   function setTf(tf) {
-    S.tf = tf; S.rows = []; S.pending = null;
-    resetView(); saveState(); renderToolbar(); loadCandles(true); markDirty();
+    S.tf = tf; S.pending = null; S.err = '';
+    var cached = ROWS_CACHE[cacheKey(S.sym, S.tf)];
+    S.rows = (cached && cached.rows) ? cached.rows : [];
+    resetView(); saveState(); renderToolbar();
+    if (S.rows.length) computeDerived();
+    loadCandles(false);
+    markDirty();
   }
   function setType(t) { S.type = t; saveState(); renderToolbar(); markDirty(); }
   function toggleInd(k) { S.ind[k] = !S.ind[k]; saveState(); renderToolbar(); markDirty(); }
@@ -10679,7 +10765,7 @@ if ('serviceWorker' in navigator) {
     }, 500);
     loadPairs();
     loadCandles(true);
-    setInterval(tickLive, 2000);
+    setInterval(tickLive, 1000);
     setInterval(function () { if (!S.busy) loadCandles(false); }, 60000);
     requestAnimationFrame(loop);
   }
@@ -10957,7 +11043,8 @@ setInterval(function(){var sr=document.getElementById('signalResultCard');if(!sr
  box.classList.toggle('hidden',sr.classList.contains('hidden'));
  var tf=getLiveMapTf(activeTrade()),ms=tf==='5m'?3e5:tf==='1h'?36e5:6e4,left=Math.floor((ms-Date.now()%ms)/1000),p=function(v){return(v<10?'0':'')+v};
  box.querySelectorAll('span,button').forEach(function(e){if(!e.children.length&&/^(M1|M5|H1):\s*\d/.test(e.textContent.trim()))e.textContent=(tf==='5m'?'M5':tf==='1h'?'H1':'M1')+': '+p(Math.floor(left/60))+':'+p(left%60)});
- if(cv.offsetParent)draw()},400);
+ if(cv.offsetParent)draw()},1000);
+window.addEventListener('alu:tick',function(){if(!document.hidden&&cv.offsetParent)draw()});
 })();
 </script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/microsoft-signalr/8.0.7/signalr.min.js"></script>
