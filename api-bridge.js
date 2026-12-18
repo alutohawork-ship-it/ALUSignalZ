@@ -533,10 +533,10 @@
         ' SH=[' + st.swingHighs.join(',') + '] SL=[' + st.swingLows.join(',') + ']' +
         ' OB={' + obTxt + '} FVG={' + fvgTxt + '}' + (liqTxt ? ' LIQ={' + liqTxt.trim() + '}' : '')
       );
-      var cStr = st.recentCandles12.slice(-6).map(function (c) {
+      var cStr = st.recentCandles12.map(function (c) {
         return c.dir + '(' + c.o + '/' + c.h + '/' + c.l + '/' + c.c + ',B' + c.bodyPct + '%' + (c.patterns.length ? ',' + c.patterns.join('+') : '') + ')';
       }).join(' -> ');
-      lines.push('  ' + st.tf + ' Last6: ' + cStr);
+      lines.push('  ' + st.tf + ' Last12: ' + cStr);
     });
     return lines.join('\n');
   }
@@ -553,6 +553,21 @@
       ? ['h1', 'm15', 'm5', 'm1']
       : (stUp === 'SWING' ? ['d1', 'h4', 'h1'] : ['h4', 'h1', 'm15', 'm5']);
     var fetchTf = function (tf, fresh, lim) {
+      var targetLim = lim || 250;
+      var tfKey = String(tf || 'm15').toLowerCase();
+      var mem = CANDLE_MEM_CACHE[sym + '|' + tfKey];
+      var nowM = Date.now();
+      // Prioritas 1: Baca langsung candle live dari Chart-Z (update per detik, 0ms latency)
+      if (!fresh && window.__aluChartZBridge && typeof window.__aluChartZBridge.getRows === 'function') {
+        var czRows = window.__aluChartZBridge.getRows(sym, tfKey);
+        if (Array.isArray(czRows) && czRows.length >= Math.min(targetLim, 40)) {
+          return Promise.resolve({ ok: true, candles: czRows.slice(-targetLim), source: 'chartz-live' });
+        }
+      }
+      // Prioritas 2: Pakai cache memori segar (0ms) agar analisa & entry tidak delay basi!
+      if (!fresh && mem && mem.data && Array.isArray(mem.data.candles) && mem.data.candles.length >= Math.min(targetLim, 40) && (nowM - mem.at < Math.min(mem.ttl, 20000))) {
+        return Promise.resolve(mem.data);
+      }
       return fetchWithFailover('/api/candles', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -563,10 +578,15 @@
           allowAnySymbol: true,
           symbol: sym,
           tf: tf,
-          limit: lim || 250,
+          limit: targetLim,
           nocache: !!fresh
         })
-      }).then(function (r) { return r.json(); }).catch(function () { return null; });
+      }).then(function (r) { return r.json(); }).then(function (j) {
+        if (j && j.ok && Array.isArray(j.candles) && j.candles.length) {
+          CANDLE_MEM_CACHE[sym + '|' + tfKey] = { data: j, at: Date.now(), ttl: candleTtlOf(tfKey) };
+        }
+        return j;
+      }).catch(function () { return null; });
     };
     var fetchLive = liveRequest('/api/candles', {
       method: 'POST',
@@ -574,8 +594,9 @@
       body: JSON.stringify({ mode: 'live', email: email, value: email, symbols: [sym] })
     }, { mode: 'live', symbols: [sym] }).then(function (r) { return r.json(); }).catch(function () { return null; });
 
-    var reqs = tfs.map(function (tf) { return fetchTf(tf, tf !== 'd1' && tf !== 'h4', 250); });
-    if (stUp !== 'SWING') reqs.push(fetchTf('d1', false, 5));
+    // Ambil dari cache/Chart-Z bila segar; hanya paksa nocache untuk TF eksekusi utama jika belum ada cache
+    var reqs = tfs.map(function (tf) { return fetchTf(tf, false, 250); });
+    if (stUp !== 'SWING') reqs.push(fetchTf('d1', false, 60));
     reqs.push(fetchLive);
 
     var allWork = Promise.all(reqs).then(function (res) {
@@ -614,6 +635,7 @@
         consensus: consensus
       };
 
+      var _usedChartZ = res.slice(0, reqs.length - 1).some(function (r) { return r && r.source === 'chartz-live'; });
       var out = Object.assign({}, reqBody, {
         nocache: true,
         bypassCache: true,
@@ -624,8 +646,14 @@
         m1TriggerOnly: true,
         scalpingSlTf: 'm5',
         proTrendConsensus: consensus,
+        livePrice: livePx,
+        liveTimestamp: Date.now(),
+        fullCandles: true,
+        chartZDirect: _usedChartZ,
+        chartZLiveAt: _usedChartZ ? Date.now() : null,
         candleLimit: Math.max(Number(reqBody.candleLimit || 0), 250),
         limit: Math.max(Number(reqBody.limit || 0), 250),
+        candles: candlesByTf,
         mtfCandles: candlesByTf,
         detailedStructureData: {
           symbol: sym,
