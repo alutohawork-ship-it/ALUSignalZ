@@ -11131,17 +11131,24 @@ function draw(){
  btn.style.cssText='position:absolute;top:6px;right:66px;padding:4px;border-radius:6px;border:1px solid #2a2e39;color:#fff;background:'+(smc?'#2962ff':'#1e222d');
  if(key!==market){key=market;off=0}
  var t=activeTrade(),iv=getLiveMapTf(t),cz=window.__aluChartZBridge?window.__aluChartZBridge.getBidLineState(market,iv):null;
- var R=(cz&&cz.rows&&cz.rows.length)?cz.rows:(displayRows(market,iv)||[]),dec=market==='XAUUSD'?2:null;
- if(!R.length&&window.__aluChartZBridge&&window.__aluChartZBridge.ensureLoaded)window.__aluChartZBridge.ensureLoaded(market,iv);
+ var _srcR=(cz&&cz.rows&&cz.rows.length)?cz.rows:(displayRows(market,iv)||[]),dec=market==='XAUUSD'?2:null;
+ if(!_srcR.length&&window.__aluChartZBridge&&window.__aluChartZBridge.ensureLoaded)window.__aluChartZBridge.ensureLoaded(market,iv);
  cx.font='10px monospace';cx.fillStyle='#94a3b8';cx.fillText(market+' · '+iv,6,14);
- if(!R.length){if(typeof fetchSeries==='function')fetchSeries(market,iv);cx.fillText('Menunggu data...',6,H/2);return}
+ if(!_srcR.length){if(typeof fetchSeries==='function')fetchSeries(market,iv);cx.fillText('Menunggu data...',6,H/2);return}
+ var R=_srcR.slice(),P=prices[market],_liveBid=(cz&&cz.bid>0)?cz.bid:(P&&P.bid>0?P.bid:(P&&P.price>0?P.price:R[R.length-1].c));
+ if(_liveBid>0){
+  var _tfMs=(TF_MIN[iv]||1)*60000,_bt=Math.floor(Date.now()/_tfMs)*_tfMs,_last=R[R.length-1];
+  var _lt=Number(_last.t||_last.time||0);if(_lt>0&&_lt<1e12)_lt*=1000;
+  if(_lt>0&&_bt>_lt)R.push({t:_bt,o:_last.c,h:Math.max(_last.c,_liveBid),l:Math.min(_last.c,_liveBid),c:_liveBid});
+  else R[R.length-1]={t:_last.t,o:_last.o,h:Math.max(_last.h,_liveBid),l:Math.min(_last.l,_liveBid),c:_liveBid};
+ }
  off=Math.max(-n*.5,Math.min(off,R.length-5));
  var X=W-60,Y=H-4,T0=34,bw=X/n,iL=R.length-off-n+n*.08,i,vis=[];
  for(i=Math.max(0,Math.floor(iL));i<R.length&&i<iL+n;i++)vis.push(R[i]);if(!vis.length)return;
- var px=prices[market]?prices[market].price:R[R.length-1].c;
+ var px=_liveBid>0?_liveBid:R[R.length-1].c;
  if(dec==null)dec=px>=100?2:px>=10?3:5;
  var lv=[];if(t&&(t.status!=='CLOSED'||t.id===activeId))lv=[['ENTRY',t.entry,'#3b82f6','entry'],[slLabel(t),effSL(t),'#ef4444','sl'],['TP1',t.tp1,'#22c55e','tp1'],['TP2',t.tp2,'#22c55e','tp2'],['TP3',t.tp3,'#38bdf8','tp3']].filter(function(l){return Number.isFinite(l[1])});
- var vals=[];vis.forEach(function(c){vals.push(c.h,c.l)});if(off<5)lv.forEach(function(l){vals.push(l[1])});
+ var vals=[];vis.forEach(function(c){vals.push(c.h,c.l)});if(_liveBid>0&&off<5)vals.push(_liveBid);if(off<5)lv.forEach(function(l){vals.push(l[1])});
  var lo=Math.min.apply(0,vals),hi=Math.max.apply(0,vals),p=(hi-lo)*.05||1;lo-=p;hi+=p;
  function x(i){return(i-iL+.5)*bw} function y(v){return Y-(v-lo)/(hi-lo)*(Y-T0)}
  function line(a,b,c,e){cx.beginPath();cx.moveTo(a,b);cx.lineTo(c,e);cx.stroke()}
@@ -11155,7 +11162,7 @@ function draw(){
  lv.forEach(function(l){cx.strokeStyle=cx.fillStyle=l[2];cx.setLineDash(l[3]=='entry'?[]:[6,4]);line(0,y(l[1]),X,y(l[1]));cx.fillText(l[0]+(l[3]=='entry'?'':' '+Math.round(pipsOf(t,l[1]))+' pip')+(t.hits&&t.hits[l[3]]?' ✓':''),4,y(l[1])-3)});cx.setLineDash([]);cx.restore();
  function tag(v,c){cx.fillStyle=c;cx.fillRect(X+1,y(v)-7,58,14);cx.fillStyle='#fff';cx.fillText(v.toFixed(dec),X+4,y(v)+3)}
  lv.forEach(function(l){tag(l[1],l[2])});
- var P=prices[market],bid=(cz&&cz.bid>0)?cz.bid:(P&&P.bid>0?P.bid:px),by=Math.max(T0+7,Math.min(Y-21,y(bid)));
+ var bid=_liveBid>0?_liveBid:px,by=Math.max(T0+7,Math.min(Y-21,y(bid)));
  var lineCol=(cz&&cz.color)?cz.color:'#26a69a';
  cx.save();cx.strokeStyle=lineCol;cx.lineWidth=1.1;cx.setLineDash([5,3]);line(0,by,X,by);cx.restore();
  var cd=(cz&&cz.countdown)?cz.countdown:(function(){var ms=(TF_MIN[iv]||1)*60000,s=Math.max(0,Math.floor((ms-Date.now()%ms)/1000)),two=function(v){return(v<10?'0':'')+v};return(s>=3600?Math.floor(s/3600)+':':'')+two(Math.floor(s%3600/60))+':'+two(s%60)})();
