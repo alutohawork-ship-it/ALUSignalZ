@@ -5553,6 +5553,52 @@ function showValidationOverlay(show) {
 }
 
 let __thinkingCancel = null;
+let __lastChartZIntro = '';
+function buildLiveChartZSnapshotText(isEn) {
+  try {
+    const br = window.__aluChartZBridge;
+    const sym = (br && typeof br.getSym === 'function' ? br.getSym() : '') || (typeof market !== 'undefined' ? market : 'XAUUSD');
+    const tf = (br && typeof br.getTf === 'function' ? br.getTf() : '') || 'm5';
+    const q = br && typeof br.getQuote === 'function' ? br.getQuote(sym) : null;
+    const px = q && Number(q.bid) > 0 ? Number(q.bid) : (q && Number(q.price) > 0 ? Number(q.price) : null);
+    const wib = new Date(Date.now() + 7 * 3600000).toISOString().slice(11, 19) + ' WIB';
+    const cnts = [];
+    let barInfo = '';
+    if (br && typeof br.getRows === 'function') {
+      for (const k of ['d1', 'h4', 'h1', 'm15', 'm5', 'm1']) {
+        const rows = br.getRows(sym, k);
+        if (Array.isArray(rows) && rows.length) cnts.push(`${k.toUpperCase()}:${rows.length}`);
+      }
+      const curRows = br.getRows(sym, tf) || br.getRows(sym, 'm5') || br.getRows(sym, 'm15') || [];
+      if (Array.isArray(curRows) && curRows.length) {
+        const last = curRows[curRows.length - 1];
+        const o = Number(last.o), hi = Number(last.h), lo = Number(last.l), c = Number(last.c);
+        const sl = curRows.slice(-10);
+        let bull = 0, bear = 0;
+        for (const r of sl) {
+          if (Number(r.c) >= Number(r.o)) bull++; else bear++;
+        }
+        const press = bull > bear ? (isEn ? 'Bullish' : 'Bullish') : bear > bull ? 'Bearish' : (isEn ? 'Balanced' : 'Netral');
+        barInfo = isEn
+          ? `• Live ${tf.toUpperCase()}: O ${o} / H ${hi} / L ${lo} / C ${c}\n• Last ${sl.length} bars pressure: ${bull} bull / ${bear} bear (${press})`
+          : `• OHLC Live ${tf.toUpperCase()}: O ${o} / H ${hi} / L ${lo} / C ${c}\n• Tekanan ${sl.length} bar terakhir: ${bull} hijau / ${bear} merah (${press})`;
+      }
+    }
+    const hdr = isEn ? 'Hello Boss, let\'s find profit!' : 'Hallo Boss ayo kita cari profit!';
+    const liveLine = isEn
+      ? `[LIVE CHART-Z · ${sym} · ${tf.toUpperCase()}${px ? ' · Price ' + px : ''} @ ${wib}]`
+      : `[ANALISA LIVE CHART-Z · ${sym} · ${tf.toUpperCase()}${px ? ' · Harga ' + px : ''} @ ${wib}]`;
+    const cntLine = cnts.length
+      ? (isEn ? `• Candles loaded: ${cnts.join(' · ')}` : `• Candle terbaca: ${cnts.join(' · ')}`)
+      : (isEn ? '• Connecting to Chart-Z live candle cache...' : '• Membaca data candle live dari Chart-Z...');
+    return [hdr, '', liveLine, cntLine, barInfo].filter(v => v !== undefined && v !== null && !(barInfo === '' && v === barInfo)).join('\n');
+  } catch (_) {
+    return isEn
+      ? 'Hello Boss, let\'s find profit!\n\n[LIVE CHART-Z]\n• Reading live candles from Chart-Z...'
+      : 'Hallo Boss ayo kita cari profit!\n\n[ANALISA LIVE CHART-Z]\n• Membaca data candle live dari Chart-Z...';
+  }
+}
+
 function startThinkingWaiting() {
   if (__thinkingCancel) { __thinkingCancel(); __thinkingCancel = null; }
   showValidationOverlay(false);
@@ -5562,23 +5608,27 @@ function startThinkingWaiting() {
   if (ac) ac.classList.add('hidden');
   box.classList.remove('hidden');
 
+  const isEn = (typeof lang !== 'undefined' && lang === 'en');
   const titleEl = $('signalThinkingTitle');
-  if (titleEl) titleEl.textContent = (typeof lang !== 'undefined' && lang === 'en') ? 'AI CHECKING DATA · TECHNICAL & MACRO' : 'AI CHECKING DATA · TEKNIKAL & MAKRO';
-  const intro = (typeof lang !== 'undefined' && lang === 'en')
-    ? 'AI Checking Data...\n\nChecking active session, macro/fundamental data, geopolitical news & D1–M5 technical structure...'
-    : 'AI Checking Data...\n\nMemeriksa sesi berjalan, data fundamental/makro, berita geopolitik & struktur teknikal D1–M5...';
-  let i = 0, alive = true;
-  __thinkingCancel = () => { alive = false; };
-  body.innerHTML = '<span class="ai-cursor"></span>';
-  (function tick() {
+  if (titleEl) titleEl.textContent = isEn ? 'LIVE CHART-Z · AI THINKING' : 'ANALISA LIVE CHART-Z · AI THINKING';
+
+  let alive = true;
+  let timer = null;
+  __thinkingCancel = () => { alive = false; if (timer) clearInterval(timer); };
+
+  function renderLive() {
     if (!alive) return;
-    if (i < intro.length) {
-      i = Math.min(intro.length, i + 9);
-      body.innerHTML = esc(intro.slice(0, i)) + '<span class="ai-cursor"></span>';
-      body.scrollTop = body.scrollHeight;
-      setTimeout(tick, 5);
-    }
-  })();
+    const snap = buildLiveChartZSnapshotText(isEn);
+    __lastChartZIntro = snap;
+    const waitLine = isEn
+      ? '\n\n⏳ Analyzing macro, liquidity & full structure in depth...'
+      : '\n\n⏳ Menyiapkan penjabaran makro, likuiditas & struktur penuh...';
+    const full = snap + waitLine;
+    body.dataset.rawText = full;
+    body.textContent = full;
+  }
+  renderLive();
+  timer = setInterval(renderLive, 1000);
 }
 
 function playThinkingSteps(steps, onComplete) {
@@ -5605,8 +5655,11 @@ function playThinkingSteps(steps, onComplete) {
 
   let alive = true;
   __thinkingCancel = () => { alive = false; };
-  // NON-BLOCKING (0ms): tampilkan semua langkah secara instan dan langsung munculkan sinyal!
-  const fullTxt = list.map(s => String(s ?? '').trim()).filter(Boolean).join('\n\n');
+  // NON-BLOCKING (0ms): gabungkan header Live Chart-Z + penjabaran AI secara instan!
+  const _isEnPlay = (typeof lang !== 'undefined' && lang === 'en');
+  const _liveHdr = __lastChartZIntro || buildLiveChartZSnapshotText(_isEnPlay);
+  const _detailTxt = list.map(s => String(s ?? '').trim()).filter(Boolean).join('\n\n');
+  const fullTxt = _liveHdr + '\n\n' + (_isEnPlay ? '--- AI BREAKDOWN ---\n' : '--- PENJABARAN AI ---\n') + _detailTxt;
   body.dataset.rawText = fullTxt;
   body.textContent = fullTxt;
   body.scrollTop = 0;
