@@ -21,3 +21,14 @@ VISION_BASE_URL = "https://api.gutsverse.com/v1"
 AI_VISION_MODEL = "gpt-6-astra"
 QWEN_MANUAL_MODEL = "gpt-6-astra"
 QWEN_MODEL = "gpt-6-astra"
+
+[env.cadangan2]
+name = "alusignalz-cadangan2"
+keep_vars = true
+
+[env.cadangan2.vars]
+OPENAI_BASE_URL = "https://api.gutsverse.com/v1"
+VISION_BASE_URL = "https://api.gutsverse.com/v1"
+AI_VISION_MODEL = "gpt-6-astra"
+QWEN_MANUAL_MODEL = "gpt-6-astra"
+QWEN_MODEL = "gpt-6-astra"
