@@ -7,10 +7,24 @@ import { planScalping, planIntraday, planSwing } from '../lib/mtf-engine.js';
 export const config = { maxDuration: 60 };
 const VERSION = 'v252';
 
+// ── MODEL LOCK (pengaman utama → cadangan → cadangan2) ──
+// Semua Worker WAJIB memakai model yang sama. Env lama di dashboard (Cloudflare/Vercel)
+// atau Worker lain yang belum di-update TIDAK boleh menimpa model ini.
+// Nonaktifkan hanya bila perlu: set env MODEL_LOCK = "off".
+const LOCKED_MODEL = 'gpt-6.2-sol';
+const MODEL_LOCK_ON = String(process.env.MODEL_LOCK || 'on').trim().toLowerCase() !== 'off';
+const lockModel = (m) => (MODEL_LOCK_ON || !m) ? LOCKED_MODEL : String(m).trim();
+const MODEL_ENV_MISMATCH = ['QWEN_MANUAL_MODEL', 'QWEN_MODEL', 'AI_VISION_MODEL', 'AI_MODEL', 'QWEN_VISION_MODEL', 'OPENAI_VISION_MODEL']
+  .map(k => [k, String(process.env[k] || '').trim()])
+  .filter(([k, v]) => v && v !== LOCKED_MODEL)
+  .map(([k, v]) => k + '=' + v);
+if (MODEL_ENV_MISMATCH.length) { try { console.warn('[MODEL-LOCK] env model berbeda diabaikan: ' + MODEL_ENV_MISMATCH.join(', ')); } catch (e) {} }
+const modelInfo = () => ({ modelLock: MODEL_LOCK_ON, lockedModel: LOCKED_MODEL, aiModels: AI_MODELS, modelEnvMismatch: MODEL_ENV_MISMATCH });
+
 const AI_BASE = (process.env.QWEN_BASE_URL || process.env.OPENAI_BASE_URL || 'https://api.gutsverse.com/v1').replace(/\/+$/, '');
 const AI_KEYS = [process.env.QWEN_MANUAL_API_KEY, process.env.QWEN_API_KEY, process.env.QWEN_API_KEY_2, process.env.OPENAI_API_KEY].filter(Boolean);
-const AI_MODELS = [process.env.QWEN_MANUAL_MODEL || 'deepseek-v4.1-flash', process.env.QWEN_MODEL || 'deepseek-v4.1-flash'].filter((v, i, a) => v && a.indexOf(v) === i);
-const VISION_MODELS = [process.env.QWEN_VISION_MODEL, process.env.OPENAI_VISION_MODEL, ...AI_MODELS].filter((v, i, a) => v && a.indexOf(v) === i);
+const AI_MODELS = [lockModel(process.env.QWEN_MANUAL_MODEL), lockModel(process.env.QWEN_MODEL)].filter((v, i, a) => v && a.indexOf(v) === i);
+const VISION_MODELS = [lockModel(process.env.QWEN_VISION_MODEL), lockModel(process.env.OPENAI_VISION_MODEL), ...AI_MODELS].filter((v, i, a) => v && a.indexOf(v) === i);
 
 const DEC = {
   XAUUSD: 2, XAUUSDT: 2, XAGUSD: 3, USOIL: 2, UKOIL: 2,
@@ -209,7 +223,7 @@ async function aiJson(sys, obj, ms) {
           method: 'POST',
           headers: { Authorization: 'Bearer ' + k, 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            model: m,
+            model: lockModel(m),
             max_tokens: 2500,
             temperature: 0.1,
             messages: [
@@ -248,7 +262,7 @@ async function aiVisionJson(sys, userText, images, ms) {
           method: 'POST',
           headers: { Authorization: 'Bearer ' + k, 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            model: m,
+            model: lockModel(m),
             max_tokens: 2800,
             temperature: 0.1,
             messages: [
@@ -557,13 +571,13 @@ export default async function handler(req, res) {
   res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type, x-user-email');
   if (req.method === 'OPTIONS') return res.status(204).end();
-  if (req.method === 'GET') return res.status(200).json({ ok: true, version: VERSION });
+  if (req.method === 'GET') return res.status(200).json({ ok: true, version: VERSION, ...modelInfo() });
   if (req.method !== 'POST') return res.status(200).json({ ok: false, reason: 'Method not allowed' });
 
   try {
     let body = req.body || {};
     if (typeof body === 'string') body = JSON.parse(body);
-    if (body.probe) return res.status(200).json({ ok: true, version: VERSION });
+    if (body.probe) return res.status(200).json({ ok: true, version: VERSION, ...modelInfo() });
 
     const lang = body.lang === 'en' ? 'en' : 'id';
     const email = String(body.email || body.value || '').trim().toLowerCase();
