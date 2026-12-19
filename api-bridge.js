@@ -875,10 +875,10 @@
         return /^(EUR|GBP|AUD|NZD|USD|CAD|CHF|JPY){2}$/.test(String(s || ''));
       }
       var minPipFloor = style === 'SCALPING'
-        ? (sym === 'XAUUSD' ? 25 * pipVal : (sym === 'BTCUSD' ? 30 * pipVal : (sym === 'ETHUSD' ? 80 * pipVal : (isForexSym(sym) ? 10 * pipVal : 15 * pipVal))))
+        ? (sym === 'XAUUSD' ? 25 * pipVal : (sym === 'BTCUSD' ? 150 * pipVal : (sym === 'ETHUSD' ? 80 * pipVal : (isForexSym(sym) ? 10 * pipVal : 15 * pipVal))))
         : style === 'INTRADAY'
-          ? (sym === 'XAUUSD' ? 45 * pipVal : (sym === 'BTCUSD' ? 60 * pipVal : (sym === 'ETHUSD' ? 150 * pipVal : (isForexSym(sym) ? 16 * pipVal : 25 * pipVal))))
-          : (sym === 'XAUUSD' ? 80 * pipVal : (sym === 'BTCUSD' ? 120 * pipVal : (sym === 'ETHUSD' ? 300 * pipVal : 30 * pipVal)));
+          ? (sym === 'XAUUSD' ? 45 * pipVal : (sym === 'BTCUSD' ? 280 * pipVal : (sym === 'ETHUSD' ? 150 * pipVal : (isForexSym(sym) ? 16 * pipVal : 25 * pipVal))))
+          : (sym === 'XAUUSD' ? 80 * pipVal : (sym === 'BTCUSD' ? 500 * pipVal : (sym === 'ETHUSD' ? 300 * pipVal : 30 * pipVal)));
       var minBreathingSl = Math.max(minPipFloor, avgRng14 > 0 ? avgRng14 * (style === 'SCALPING' ? 0.70 : 1.05) : 0);
 
       function pickProTrendZone(targetDir, pxNow) {
