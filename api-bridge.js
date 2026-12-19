@@ -691,6 +691,26 @@
   }
 
   // ── Signal Z Double-Check (M1 Pemicu Entry + M5 SL Range Zone untuk Scalping) ──
+  // Audit AI: dipanggil saat guard mendeteksi arah melawan arus. Hasil AI dipakai apa adanya.
+  // Jika audit gagal, sinyal awal AI tetap tampil (tidak diubah rule) dengan status AUDIT_FALLBACK.
+  function auditWithAI(j, reqBody, info) {
+    var sg = j.signal;
+    var note = 'Guard: sinyal awal ' + sg.signal + ' melawan arus ' + info.consDir + ' (skor ' + info.score + ') tanpa CHoCH valid di M1/M15. Audit analisa kamu: sebut kesalahan awalmu, lalu tentukan keputusan akhir.';
+    var body = Object.assign({}, reqBody, { audit: { note: note, original: { signal: sg.signal, entry: sg.entry, sl: sg.sl, tp1: sg.tp1 } } });
+    return fetchWithFailover('/api/generate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+      .then(function (r) { return r.json(); })
+      .then(function (a) {
+        var ns = a && a.ok && a.signal ? a.signal : null;
+        if (ns && (ns.signal === 'BUY' || ns.signal === 'SELL') && Number(ns.entry) > 0 && Number(ns.sl) > 0) {
+          if (a.quota) j.quota = a.quota;
+          return { ok: true, mode: j.mode, version: j.version, signal: ns, quota: j.quota };
+        }
+        sg.audit = { status: 'AUDIT_FALLBACK', originalSignal: sg.signal, note: note };
+        return j;
+      })
+      .catch(function () { sg.audit = { status: 'AUDIT_FALLBACK', originalSignal: sg.signal, note: note }; return j; });
+  }
+
   function runSignalDoubleCheck(j, reqBody) {
     if (!j || !j.ok || !j.signal) return Promise.resolve(j);
     var sg = j.signal;
@@ -890,68 +910,8 @@
       var isInvalidCounter = cons && (cons.dir === 'BUY' || cons.dir === 'SELL') && dir !== cons.dir && !hasValidChoch && (cons.momDir === cons.dir || Math.abs(cons.score) >= 2.5);
 
       if (isInvalidCounter && livePx > 0) {
-        var newDir = cons.dir;
-        var isNewBuy = newDir === 'BUY';
-        var zPick = pickProTrendZone(newDir, livePx);
-        var refAvg = (zPick && zPick.avgR > 0) ? zPick.avgR : (avgRng14 > 0 ? avgRng14 : minPipFloor);
-        var newEntry = zPick
-          ? (isNewBuy ? zPick.zone.high : zPick.zone.low)
-          : (isNewBuy ? livePx - Math.max(pipVal * 5, refAvg * 0.45) : livePx + Math.max(pipVal * 5, refAvg * 0.45));
-        var rawInv = zPick ? (isNewBuy ? zPick.zone.low : zPick.zone.high) : (isNewBuy ? newEntry - minBreathingSl : newEntry + minBreathingSl);
-        var buf15 = Math.max(Math.abs(newEntry - rawInv) * 0.15, pipVal * 3);
-        var slDistNew = Math.max(minBreathingSl, Math.abs(newEntry - rawInv) + buf15);
-        var newSl = isNewBuy ? (newEntry - slDistNew) : (newEntry + slDistNew);
-        var newTp1 = isNewBuy ? (newEntry + slDistNew * 1.0) : (newEntry - slDistNew * 1.0);
-        var newTp2 = isNewBuy ? (newEntry + slDistNew * 1.5) : (newEntry - slDistNew * 1.5);
-        var newTp3 = isNewBuy ? (newEntry + slDistNew * 2.0) : (newEntry - slDistNew * 2.0);
-
-        var fmt = function (v) { return Number(Number(v).toFixed(dec)); };
-        entry = fmt(newEntry); sl = fmt(newSl); tp1 = fmt(newTp1);
-        sg.signal = newDir;
-        sg.orderType = 'LIMIT';
-        sg.fill = 'LIMIT';
-        sg.status = 'PENDING';
-        sg.state = 'LIMIT_PLACED';
-        sg.entryMode = 'PULLBACK';
-        sg.entry = entry;
-        sg.entryPrice = entry;
-        sg.sl = sl;
-        sg.tp1 = tp1;
-        sg.tp2 = fmt(newTp2);
-        sg.tp3 = fmt(newTp3);
-        sg.riskPips = Math.max(1, Math.round(slDistNew / pipVal));
-        if (sg.chart && typeof sg.chart === 'object') {
-          sg.chart.entry = entry; sg.chart.sl = sl; sg.chart.tp1 = sg.tp1; sg.chart.tp2 = sg.tp2; sg.chart.tp3 = sg.tp3;
-        }
-        var zDesc = zPick ? (zPick.zone.type + ' ' + zPick.tf + ' (' + zPick.zone.low + '-' + zPick.zone.high + ')') : ('Pullback Pro-Trend ' + checkTf.toUpperCase());
-        sg.setup = (style === 'SCALPING' ? 'Scalping M5/M1' : style) + ' · Anti-Lawan Arus Pro-Trend · ' + zDesc;
-        var fixNoteId = '[PLAYBOOK GUARD] Sinyal awal (' + dir + ') terdeteksi MELAWAN ARUS ' + cons.dir + ' (Skor ' + cons.score + ') tanpa CHoCH valid — otomatis dikoreksi ke ' + newDir + ' LIMIT @ ' + entry + ' (' + zDesc + '), SL struktural ' + sl + '.';
-        var fixNoteEn = '[PLAYBOOK GUARD] Initial ' + dir + ' was COUNTER-TREND against ' + cons.dir + ' flow without valid CHoCH — auto-aligned to ' + newDir + ' LIMIT @ ' + entry + ', structural SL ' + sl + '.';
-        sg.reason = fixNoteId + '\n\n' + (sg.reason || '');
-        sg.reasonEn = fixNoteEn + '\n\n' + (sg.reasonEn || '');
-        if (sg.reasons && typeof sg.reasons === 'object') {
-          sg.reasons.id = sg.reason;
-          sg.reasons.en = sg.reasonEn;
-        }
-        var syncStep4Id = '4. Re-Analis Korelasi & Playbook Guard (' + style + ' | Live ' + livePx.toFixed(dec) + '): Arah awal (' + dir + ') terdeteksi melawan arus ' + cons.dir + ' — dikoreksi ke ' + newDir + ' LIMIT @ ' + entry + ' (' + zDesc + ') agar selaras arus utama.';
-        var syncStep5Id = '5. Hasil & Kesimpulan: Keputusan final ' + newDir + ' LIMIT @ ' + entry + ' | SL ' + sl + ' | TP1 ' + sg.tp1 + ' | TP2 ' + sg.tp2 + ' | TP3 ' + sg.tp3 + ' (Pro-Trend).';
-        var syncStep4En = '4. Correlation & Playbook Guard (' + style + ' | Live ' + livePx.toFixed(dec) + '): Initial ' + dir + ' was counter-trend against ' + cons.dir + ' — aligned to ' + newDir + ' LIMIT @ ' + entry + '.';
-        var syncStep5En = '5. Result & Conclusion: Final ' + newDir + ' LIMIT @ ' + entry + ' | SL ' + sl + ' | TP1 ' + sg.tp1 + ' | TP2 ' + sg.tp2 + ' | TP3 ' + sg.tp3 + ' (Pro-Trend).';
-        if (Array.isArray(sg.thinking_steps) && sg.thinking_steps.length >= 2) {
-          sg.thinking_steps[sg.thinking_steps.length - 2] = syncStep4Id;
-          sg.thinking_steps[sg.thinking_steps.length - 1] = syncStep5Id;
-        }
-        if (sg.thinking_steps_i18n && Array.isArray(sg.thinking_steps_i18n.id) && sg.thinking_steps_i18n.id.length >= 2) {
-          sg.thinking_steps_i18n.id[sg.thinking_steps_i18n.id.length - 2] = syncStep4Id;
-          sg.thinking_steps_i18n.id[sg.thinking_steps_i18n.id.length - 1] = syncStep5Id;
-        }
-        if (sg.thinking_steps_i18n && Array.isArray(sg.thinking_steps_i18n.en) && sg.thinking_steps_i18n.en.length >= 2) {
-          sg.thinking_steps_i18n.en[sg.thinking_steps_i18n.en.length - 2] = syncStep4En;
-          sg.thinking_steps_i18n.en[sg.thinking_steps_i18n.en.length - 1] = syncStep5En;
-        }
-        warnsId = [fixNoteId];
-        warnsEn = [fixNoteEn];
-        dir = newDir; isBuy = isNewBuy; risk = slDistNew; rr1 = 1.0;
+        // AI yang mengaudit ulang analisanya sendiri. Guard tidak lagi membalik arah / entry / SL.
+        return auditWithAI(j, reqBody, { consDir: cons.dir, score: cons.score });
       } else if (minBreathingSl > 0 && risk > 0 && risk < minBreathingSl) {
         var widenedSl = Number((isBuy ? (entry - minBreathingSl) : (entry + minBreathingSl)).toFixed(dec));
         sl = widenedSl;
@@ -1161,8 +1121,8 @@
       });
     }
 
-    // Signal Z Double-Check sebelum hasil /api/generate dikembalikan ke UI
-    if (isApi && u.indexOf('/api/generate') === 0 && parsedBody && !parsedBody.probe) {
+    // Signal Z Double-Check sebelum hasil /api/generate dikembalikan ke UI (dilewati untuk request audit agar tidak loop)
+    if (isApi && u.indexOf('/api/generate') === 0 && parsedBody && !parsedBody.probe && !parsedBody.audit) {
       p = p.then(function (r) {
         if (!r || !r.ok) return r;
         return r.clone().json().then(function (j) {
