@@ -566,10 +566,13 @@ function setAdminTab(t) {
                 <span id="imaDot" class="w-2 h-2 rounded-full bg-emerald-400"></span>
                 <span>Intraday Macro Analyze</span>
               </div>
-              <span id="imaTime" class="text-[8.5px] font-mono text-gray-400">Standby</span>
+              <div class="flex items-center gap-1.5">
+                <span id="imaTime" class="text-[8.5px] font-mono text-gray-400">Standby</span>
+                <button type="button" onclick="window.__aluOpenMacroMap && window.__aluOpenMacroMap()" class="text-[8px] font-bold px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-300 border border-sky-500/35 hover:bg-sky-500/25">Macro Map</button>
+              </div>
             </div>
             <div id="imaAlertBar" class="hidden rounded-lg border border-amber-500/45 bg-amber-500/12 px-2 py-1.5 text-[9.5px] text-amber-200 leading-snug"></div>
-            <div id="imaList" class="flex flex-col gap-1.5 max-h-40 overflow-y-auto pr-0.5"></div>
+            <div id="imaList" class="flex flex-col gap-1.5 max-h-60 overflow-y-auto pr-0.5"></div>
           </div>
 
           <div class="flex justify-between items-center">
@@ -2510,6 +2513,13 @@ function syncMarket(tradeId) {
   $('smcPanel')?.classList.toggle('hidden', isVision);
   $('sessionPanel')?.classList.toggle('hidden', isVision);
   if (typeof window.__aluHideLiveChartsForVision === 'function') window.__aluHideLiveChartsForVision(isVision);
+  const _tcSwitch = $('signalThinkingCard');
+  const _prevVisMode = window.__aluLastModeIsVision;
+  if (_prevVisMode !== undefined && _prevVisMode !== isVision) {
+    if (_tcSwitch) _tcSwitch.classList.add('hidden');
+    if (typeof window.__aluSetAiLamp === 'function') window.__aluSetAiLamp({ ai_used: null });
+  }
+  window.__aluLastModeIsVision = isVision;
 
   const manualSignalCard = $('standbyView')?.parentElement;
   if (manualSignalCard) manualSignalCard.classList.toggle('hidden', isBot || isChatBot);
@@ -5718,11 +5728,21 @@ window.__aluSetAiLamp = function(meta) {
     }
   }
   if (box) {
-    box.style.border = isAi === true ? '1.5px solid #10b981' : (isAi === false ? '1.5px dashed #f59e0b' : '');
+    box.style.border = isAi === true
+      ? '1.5px solid #10b981'
+      : (isAi === false ? '1.5px dashed #f59e0b' : '1px solid rgba(168,85,247,0.45)');
   }
-  if (titleEl && (isAi === true || isAi === false)) {
-    titleEl.style.color = isAi ? '#34d399' : '#fbbf24';
-    titleEl.textContent = isAi ? ('FULL AI THINKING' + (m.ai_model_used ? ' · ' + m.ai_model_used : '')) : 'FALLBACK · RULE-BASED (AI OFF)';
+  if (titleEl) {
+    if (isAi === true) {
+      titleEl.style.color = '#34d399';
+      titleEl.textContent = 'FULL AI THINKING' + (m.ai_model_used ? ' · ' + m.ai_model_used : '');
+    } else if (isAi === false) {
+      titleEl.style.color = '#fbbf24';
+      titleEl.textContent = 'FALLBACK · RULE-BASED (AI OFF)';
+    } else {
+      titleEl.style.color = '#c084fc';
+      titleEl.textContent = 'AI SEDANG BERPIKIR';
+    }
   }
 };
 window.__aluShowAiLampDetail = function() {
@@ -5732,7 +5752,24 @@ window.__aluShowAiLampDetail = function() {
   if (a.ai_model_used) lines.push('Model: ' + a.ai_model_used);
   if (a.ai_status !== null && a.ai_status !== undefined) lines.push('HTTP: ' + a.ai_status);
   if (a.ai_error) lines.push('Detail: ' + a.ai_error);
+  if (a.ai_used === false) {
+    if (a.ai_status === 401) lines.push('Saran: Cek API Key di Cloudflare Worker (QWEN_API_KEY / VISION_API_KEY).');
+    else if (a.ai_status === 402) lines.push('Saran: Saldo/kredit provider AI habis.');
+    else if (a.ai_status === 404) lines.push('Saran: Nama model atau base URL tidak ditemukan di provider.');
+    else if (a.ai_status === 408 || a.ai_status === 0) lines.push('Saran: Koneksi/timeout ke provider AI atau gambar terlalu besar.');
+  }
   alert(lines.join('\n'));
+};
+window.__aluIsVisionActive = function() {
+  try {
+    const pv = document.getElementById('pane-vision');
+    if (pv && pv.classList.contains('active')) return true;
+    if (typeof window.__aluIsVisionNavTabActive === 'function' && window.__aluIsVisionNavTabActive()) return true;
+    const sel = document.getElementById('marketSelect');
+    if (sel && sel.value === 'VISION') return true;
+    if (typeof market !== 'undefined' && market === 'VISION') return true;
+  } catch (_) {}
+  return false;
 };
 window.__aluHideLiveChartsForVision = function(isVis) {
   ['aluLiveBox', 'smcPanel', 'chartPanel', 'xMapBox', 'liveMapBox'].forEach(function(id) {
@@ -5822,7 +5859,11 @@ window.__aluRenderIntradayMacro = function() {
       <p class="text-[9.5px] leading-snug mt-0.5 opacity-90">${esc(it.text)}</p>
     </button>`;
   }).join('');
-  if (timeEl) timeEl.textContent = new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' }) + ' WIB';
+  if (timeEl) {
+    const calmCount = items.length - impacted.length;
+    const hhmm = new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' }) + ' WIB';
+    timeEl.textContent = impacted.length ? `${impacted.length} Aktif · ${calmCount} Teknikal · ${hhmm}` : hhmm;
+  }
 };
 window.__aluUpdateIntradayMacro = function(pair, data) {
   const key = String(pair || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
@@ -5848,7 +5889,46 @@ window.__aluOpenImaDetail = function(pair) {
   alert(`${it.pair} · Intraday Macro Analyze\nStatus: ${it.hasImpact ? 'Ada macro/fundamental berdampak' : 'Tidak ada macro/fundamental berdampak'}\n${it.text}\nArahan: ${it.detail}${it.updatedAt ? '\nUpdate: ' + it.updatedAt + ' WIB' : ''}`);
 };
 setTimeout(() => { if (typeof window.__aluRenderIntradayMacro === 'function') window.__aluRenderIntradayMacro(); }, 500);
-// Sinkron otomatis dari /api/macro tiap 2 menit agar berita mendadak langsung muncul
+// Hubungkan langsung Intraday Macro Analyze dengan data Macro Map (/api/macro)
+window.__aluSyncImaFromMacroPayload = function(j) {
+  if (!j || typeof j !== 'object') return;
+  const evs = Array.isArray(j.highEvents) ? j.highEvents : [];
+  const geos = Array.isArray(j.geopolitics) ? j.geopolitics : [];
+  const geoHit = geos.length ? String(geos[0].title || geos[0].headline || '') : '';
+  const geoSrc = geos.length ? String(geos[0].source || 'Macro Map') : 'Macro Map';
+  const todayIso = new Date(Date.now() + 7 * 3600000).toISOString().slice(0, 10);
+  const regimeTxt = j.regime && j.regime.label ? ` · Regime Macro Map: ${j.regime.label}` : '';
+  IMA_PAIRS.forEach(p => {
+    const relEv = evs.find(e => {
+      const cur = String(e.currency || '').toUpperCase();
+      const sameDay = e.t ? new Date(Number(e.t) + 7 * 3600000).toISOString().slice(0, 10) === todayIso : false;
+      return sameDay && (cur === 'USD' || p.includes(cur));
+    });
+    if (relEv) {
+      const tWib = relEv.wib ? ` (${relEv.wib})` : '';
+      window.__aluUpdateIntradayMacro(p, {
+        hasImpact: true,
+        severity: 'high',
+        news: relEv.title,
+        text: `${relEv.currency} ${relEv.title}${tWib} → Berdampak ke setup`,
+        detail: `Sumber: Macro Map · Jadwal High-Impact hari ini.${regimeTxt} Sesuaikan bias & lot.`
+      });
+    } else if (geoHit && /XAU|XAG|BTC|ETH|USTEC|US30|US500|JPY/.test(p)) {
+      window.__aluUpdateIntradayMacro(p, {
+        hasImpact: true,
+        severity: 'medium',
+        news: geoHit,
+        text: `${geoHit.slice(0, 68)} → Berdampak ke setup`,
+        detail: `Sumber: ${geoSrc} (Macro Map).${regimeTxt} Waspadai spike & sapuan likuiditas.`
+      });
+    } else {
+      window.__aluUpdateIntradayMacro(p, {
+        hasImpact: false,
+        detail: `Sumber: Macro Map.${regimeTxt} Fokus struktur LTF, momentum 3–5 candle terakhir, dan FVG/OB fresh.`
+      });
+    }
+  });
+};
 (function pollIntradayMacroFeed() {
   async function sync() {
     if (document.hidden) return;
@@ -5856,36 +5936,8 @@ setTimeout(() => { if (typeof window.__aluRenderIntradayMacro === 'function') wi
       const r = await fetch('/api/macro');
       const j = await r.json();
       if (!j || !j.ok) return;
-      const evs = Array.isArray(j.highEvents) ? j.highEvents : [];
-      const geos = Array.isArray(j.geopolitics) ? j.geopolitics : [];
-      const geoHit = geos.length ? geos[0].title : '';
-      const todayIso = new Date(Date.now() + 7 * 3600000).toISOString().slice(0, 10);
-      IMA_PAIRS.forEach(p => {
-        const relEv = evs.find(e => {
-          const cur = String(e.currency || '').toUpperCase();
-          const sameDay = e.t ? new Date(Number(e.t) + 7 * 3600000).toISOString().slice(0, 10) === todayIso : false;
-          return sameDay && (cur === 'USD' || p.includes(cur));
-        });
-        if (relEv) {
-          window.__aluUpdateIntradayMacro(p, {
-            hasImpact: true,
-            severity: 'high',
-            news: relEv.title,
-            text: `${relEv.currency} ${relEv.title} → Berdampak ke setup`,
-            detail: 'Jadwal High-Impact hari ini. Sesuaikan bias & gunakan lot terukur.'
-          });
-        } else if (geoHit && /XAU|XAG|BTC|ETH|USTEC|US30|US500|JPY/.test(p)) {
-          window.__aluUpdateIntradayMacro(p, {
-            hasImpact: true,
-            severity: 'medium',
-            news: geoHit,
-            text: `${geoHit.slice(0, 68)} → Berdampak ke setup`,
-            detail: 'Katalis geopolitik mendadak terdeteksi. Waspadai spike & sapuan likuiditas.'
-          });
-        } else {
-          window.__aluUpdateIntradayMacro(p, { hasImpact: false });
-        }
-      });
+      window.__aluLastMacroPayload = j;
+      window.__aluSyncImaFromMacroPayload(j);
     } catch (_) {}
   }
   setTimeout(sync, 1800);
@@ -6980,6 +7032,7 @@ window.addEventListener('load', async () => {
     if (sv) sv.classList.add('hidden');
     if (ac) ac.classList.add('hidden');
     card.classList.remove('hidden');
+    if (typeof window.__aluSetAiLamp === 'function') window.__aluSetAiLamp({ ai_used: null });
 
     const intro = isVisionModeActive() ? T('thinkWaitVis') : T('thinkWaitSig');
     textEl.dataset.rawText = intro;
@@ -7865,12 +7918,14 @@ mountAluSignalZLogo('#aluHeaderLogo', { showText: false, width: 42 });
     } catch (_) {}
     return false;
   }
+  window.__aluIsVisionNavTabActive = isVisionNavTabActive;
   function ensureVisionZVisible() {
     const sel = document.getElementById('marketSelect');
     const paneVis = document.getElementById('pane-vision');
     const navVis = isVisionNavTabActive();
-    const paneVisActive = !!(paneVis && paneVis.classList.contains('active'));
-    const isVis = paneVis ? (navVis || paneVisActive) : ((sel && sel.value === 'VISION') || (typeof market !== 'undefined' && market === 'VISION'));
+    const isVis = typeof window.__aluIsVisionActive === 'function'
+      ? window.__aluIsVisionActive()
+      : (paneVis ? (navVis || paneVis.classList.contains('active')) : ((sel && sel.value === 'VISION') || (typeof market !== 'undefined' && market === 'VISION')));
     const vp = document.getElementById('visionPanel');
     if (!isVis) {
       if (vp) {
@@ -9499,7 +9554,10 @@ mountAluSignalZLogo('#aluHeaderLogo', { showText: false, width: 42 });
 
   try {
     const cached = JSON.parse(localStorage.getItem(CACHE_KEY) || 'null');
-    if (hasPayloadData(cached)) macroData = cached;
+    if (hasPayloadData(cached)) {
+      macroData = cached;
+      if (typeof window.__aluSyncImaFromMacroPayload === 'function') setTimeout(() => window.__aluSyncImaFromMacroPayload(cached), 600);
+    }
     else localStorage.removeItem(CACHE_KEY);
   } catch (_) {}
 
@@ -10138,6 +10196,7 @@ mountAluSignalZLogo('#aluHeaderLogo', { showText: false, width: 42 });
         if (hasPayloadData(j)) {
           macroData = j;
           try { localStorage.setItem(CACHE_KEY, JSON.stringify(j)); } catch (_) {}
+          if (typeof window.__aluSyncImaFromMacroPayload === 'function') window.__aluSyncImaFromMacroPayload(j);
         } else {
           macroErr = (j && j.error) || txt('Data makro sedang kosong — klik Muat Ulang.', 'Macro feed returned empty — click Reload.');
         }
@@ -10153,6 +10212,21 @@ mountAluSignalZLogo('#aluHeaderLogo', { showText: false, width: 42 });
     }
   }
   window.__aluReloadMacro = () => loadMacroData(true);
+  window.__aluOpenMacroMap = () => {
+    try {
+      const navNews = document.querySelector('[data-nav="news"], [data-pane="pane-news"], button[onclick*="news"]');
+      if (navNews && typeof navNews.click === 'function') navNews.click();
+      setTimeout(() => {
+        const subBtn = document.querySelector('#aluNewsMacroBar [data-sub="macro"], #aluNewsMacroBar button[data-sub="macro"]');
+        if (subBtn && typeof subBtn.click === 'function') subBtn.click();
+        else {
+          const cont = typeof findNewsContainer === 'function' ? findNewsContainer() : null;
+          if (cont && typeof applySubTab === 'function') applySubTab(cont, 'macro');
+        }
+        loadMacroData(false);
+      }, 150);
+    } catch (_) {}
+  };
 
   function hideStrayVisionPanels(hide) {
     const ids = ['visionPanel', 'styleContainer', 'signalBtn', 'signalResultCard', 'signalThinkingCard', 'visionHistoryWrap'];
@@ -11422,7 +11496,7 @@ function _hideStuckTimerBadge(scope){
 setInterval(function(){
  var _selM=document.getElementById('marketSelect');
  var _pv=document.getElementById('pane-vision');
- var _isVisNow=(typeof market!=='undefined'&&market==='VISION')||(_selM&&_selM.value==='VISION')||(_pv&&_pv.classList.contains('active'));
+ var _isVisNow=(typeof window.__aluIsVisionActive==='function')?window.__aluIsVisionActive():((typeof market!=='undefined'&&market==='VISION')||(_selM&&_selM.value==='VISION')||(_pv&&_pv.classList.contains('active')));
  if(_isVisNow){
   if(typeof window.__aluHideLiveChartsForVision==='function')window.__aluHideLiveChartsForVision(true);
   box.classList.add('hidden');
