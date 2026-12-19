@@ -648,6 +648,9 @@
     const fvgs = (s.fvgs || []).filter(z => inBand(z.bottom, z.top));
     const obs = (s.obs || []).filter(z => inBand(z.bottom, z.top));
     const pools = (s.liq && s.liq.pools ? s.liq.pools : []).filter(p => near(p.p));
+    // Indikator tambahan (sama dengan dasar analisa AI): support/resistance, sweep likuiditas
+    const srLines = (s.liq && s.liq.sr ? s.liq.sr : []).filter(p => near(p.p));
+    const sweepMarks = (s.liq && s.liq.sweeps ? s.liq.sweeps : []).filter(p => near(p.p));
     const ev = (s.ev || []).filter(e => near(e.p) && e.toT >= t0);
     const sess = (typeof sessionBoxes === 'function' ? sessionBoxes(rows, Date.now()) : []).filter(se => se.b > t0);
 
@@ -657,6 +660,8 @@
     if (live != null && smcView.panX < 3) grow(live);
     fvgs.concat(obs).forEach(z => { grow(z.bottom); grow(z.top); });
     pools.forEach(p => grow(p.p));
+    srLines.forEach(p => grow(p.p));
+    sweepMarks.forEach(p => grow(p.p));
     sess.forEach(se => { grow(se.hi); grow(se.lo); });
     if (!Number.isFinite(lo) || !Number.isFinite(hi)) { lo = 0; hi = 1; }
     if (!(hi - lo > 0)) {
@@ -731,8 +736,56 @@
       ctx.fillText(label, x0 + 3, y + 2);
       ctx.restore();
     };
-    fvgs.forEach(z => drawZone(z, z.dir > 0 ? 'FVG ▲' : 'FVG ▼', z.dir > 0 ? '59,130,246' : '168,85,247'));
-    obs.forEach(z => drawZone(z, z.dir > 0 ? 'Demand OB' : 'Supply OB', z.dir > 0 ? '16,185,129' : '239,68,68'));
+    fvgs.forEach(z => {
+      const kl = z.kind === 'IFVG' ? 'IFVG' : 'FVG';
+      drawZone(z, z.dir > 0 ? kl + ' ▲' : kl + ' ▼', z.dir > 0 ? '59,130,246' : '168,85,247');
+    });
+    obs.forEach(z => {
+      const lbl = z.kind === 'BREAKER' ? (z.dir > 0 ? 'Breaker ▲' : 'Breaker ▼') : (z.dir > 0 ? 'Demand OB' : 'Supply OB');
+      drawZone(z, lbl, z.dir > 0 ? '16,185,129' : '239,68,68');
+    });
+
+    // Support / Resistance (swing terakhir): garis solid tipis
+    srLines.forEach(p => {
+      const y = yOf(p.p);
+      const isSup = !!p.support;
+      const col = isSup ? '74,222,128' : '248,113,113';
+      ctx.save();
+      ctx.strokeStyle = `rgba(${col},.75)`;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(plotL, y);
+      ctx.lineTo(plotR, y);
+      ctx.stroke();
+      ctx.font = 'bold 8px ui-monospace, monospace';
+      ctx.fillStyle = `rgba(${col},1)`;
+      ctx.textAlign = 'left';
+      ctx.textBaseline = isSup ? 'top' : 'bottom';
+      ctx.fillText((isSup ? 'SUP ' : 'RES ') + fmt(p.p), plotL + 4, y + (isSup ? 2 : -2));
+      ctx.restore();
+    });
+
+    // Sweep likuiditas: tanda X di titik sweep, label BSL / SSL
+    sweepMarks.forEach(p => {
+      const x = xOfT(p.t);
+      if (!(x >= plotL && x <= plotR)) return;
+      const y = yOf(p.p);
+      const isBsl = p.side === 'high';
+      const col = isBsl ? '251,146,60' : '125,211,252';
+      ctx.save();
+      ctx.strokeStyle = `rgba(${col},1)`;
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(x - 4, y - 4); ctx.lineTo(x + 4, y + 4);
+      ctx.moveTo(x + 4, y - 4); ctx.lineTo(x - 4, y + 4);
+      ctx.stroke();
+      ctx.font = 'bold 8px ui-monospace, monospace';
+      ctx.fillStyle = `rgba(${col},1)`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = isBsl ? 'bottom' : 'top';
+      ctx.fillText(isBsl ? 'SWEEP BSL' : 'SWEEP SSL', x, y + (isBsl ? -6 : 6));
+      ctx.restore();
+    });
 
     pools.forEach(p => {
       const y = yOf(p.p);
