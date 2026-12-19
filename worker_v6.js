@@ -6393,25 +6393,63 @@ function standby(ctx, style, why, steps = []) {
   };
 }
 
+let lastAiAudit = { ai_used: false, ai_model_used: null, ai_status: null, ai_error: '', thinking_source: 'FALLBACK' };
+
 async function aiJson(sys, obj, ms) {
-  if (!AI_KEYS.length) return null;
+  lastAiAudit = { ai_used: false, ai_model_used: AI_MODELS[0] || 'deepseek-v4.1-flash', ai_status: null, ai_error: '', thinking_source: 'FALLBACK' };
+  if (!AI_KEYS.length) {
+    lastAiAudit.ai_status = 0;
+    lastAiAudit.ai_error = 'AI_KEY kosong';
+    return null;
+  }
   const end = Date.now() + ms;
   for (const m of AI_MODELS) {
     for (const k of AI_KEYS.slice(0, 2)) {
       const left = end - Date.now();
-      if (left < 2500) return null;
+      if (left < 2500) {
+        if (!lastAiAudit.ai_error) {
+          lastAiAudit.ai_status = 408;
+          lastAiAudit.ai_error = 'Timeout memanggil AI';
+        }
+        return null;
+      }
       try {
         const r = await httpJson(AI_BASE + '/chat/completions', {
           method: 'POST',
           headers: { Authorization: 'Bearer ' + k, 'Content-Type': 'application/json' },
           body: JSON.stringify({ model: m, max_tokens: 2500, temperature: 0, messages: [{ role: 'system', content: sys }, { role: 'user', content: JSON.stringify(obj) }] }),
-        }, Math.min(25000, left));
-        if (!r.ok) continue;
+        }, Math.min(20000, left));
+        if (!r || !r.ok) {
+          const st = r ? Number(r.status || 0) : 0;
+          lastAiAudit.ai_model_used = m;
+          lastAiAudit.ai_status = st;
+          lastAiAudit.ai_error = String((r && (r.text || r.err)) || ('HTTP ' + st)).slice(0, 200);
+          if (st === 401 || st === 402 || st === 404) return null;
+          continue;
+        }
         let txt = String(r.data?.choices?.[0]?.message?.content || '');
         txt = txt.replace(/```(?:json)?/gi, '').replace(/```/g, '');
         const a = txt.indexOf('{'), b = txt.lastIndexOf('}');
-        if (a >= 0 && b > a) { try { return JSON.parse(txt.slice(a, b + 1)); } catch {} }
-      } catch {}
+        if (a >= 0 && b > a) {
+          try {
+            const parsed = JSON.parse(txt.slice(a, b + 1));
+            lastAiAudit = { ai_used: true, ai_model_used: m, ai_status: r.status || 200, ai_error: '', thinking_source: 'AI' };
+            return parsed;
+          } catch (_) {
+            lastAiAudit.ai_model_used = m;
+            lastAiAudit.ai_status = r.status || 200;
+            lastAiAudit.ai_error = 'JSON AI tidak valid';
+          }
+        } else {
+          lastAiAudit.ai_model_used = m;
+          lastAiAudit.ai_status = r.status || 200;
+          lastAiAudit.ai_error = 'Respons AI tanpa JSON';
+        }
+      } catch (e) {
+        lastAiAudit.ai_model_used = m;
+        lastAiAudit.ai_status = 0;
+        lastAiAudit.ai_error = String((e && e.message) || e || 'network-error').slice(0, 200);
+      }
     }
   }
   return null;
@@ -7642,7 +7680,8 @@ function guardManualAI_v255(raw, ctx, style, smcMap, marketMapPayload = null, ex
 
   const calcPctBuf = (edgePx) => {
     const baseD = Math.abs(entry - edgePx);
-    return Math.max(baseD * 0.15, ctx.pip * 3);
+    const minPairBuf = ctx.symbol === 'XAUUSD' ? ctx.pip * 8 : (ctx.symbol === 'BTCUSD' ? ctx.pip * 40 : (ctx.symbol === 'ETHUSD' ? ctx.pip * 25 : ctx.pip * 5));
+    return Math.max(baseD * 0.25, atrVal * 0.20, minPairBuf);
   };
 
   if (entrySnapped) {
@@ -7653,7 +7692,11 @@ function guardManualAI_v255(raw, ctx, style, smcMap, marketMapPayload = null, ex
       const bufPx = calcPctBuf(zEdge);
       const zSl = dir === 1 ? (zEdge - bufPx) : (zEdge + bufPx);
       const zDist = Math.max(effMinSL, Math.min(maxReasonableSL * 1.25, Math.abs(entry - zSl)));
-      sl = f(entry - dir * zDist);
+      const aiRawSl = Number(raw.sl ?? raw.stopLoss ?? 0);
+      const aiSlValid = Number.isFinite(aiRawSl) && aiRawSl > 0 && (dir === 1 ? aiRawSl < entry : aiRawSl > entry);
+      const aiDist = aiSlValid ? Math.abs(entry - aiRawSl) : 0;
+      const useDist = (aiSlValid && aiDist > zDist && aiDist <= maxReasonableSL * 1.25) ? aiDist : zDist;
+      sl = f(entry - dir * useDist);
     } else if (Number.isFinite(nearSwing)) {
       invPoint = nearSwing;
       const bufPx = calcPctBuf(nearSwing);
@@ -9214,16 +9257,23 @@ async function newsPhaseFor(symbol, tzOffsetMin) {
         return !cur || cur === 'USD' || sym.includes(cur);
       })
       .map(c => ({ ...c, diffMin: (c.t - now) / 60000 }))
-      .filter(c => c.diffMin >= -60 && c.diffMin <= 120)
       .sort((a, b) => Math.abs(a.diffMin) - Math.abs(b.diffMin));
-    const ev = evs[0];
-    if (!ev) return { phase: 'NONE' };
+    const tzOffMs = (Number.isFinite(Number(tzOffsetMin)) ? Number(tzOffsetMin) : -420) * -60000;
+    const dayKeyOf = (ms) => new Date(ms + tzOffMs).toISOString().slice(0, 10);
+    const todayKey = dayKeyOf(now);
+    const sameDayEvs = evs.filter(c => dayKeyOf(c.t) === todayKey);
+    const nearEvs = evs.filter(c => c.diffMin >= -60 && c.diffMin <= 120);
+    const ev = nearEvs[0] || sameDayEvs[0];
+    if (!ev) return { phase: 'NONE', hasNewsToday: false };
     let phase = 'NONE';
     if (ev.diffMin > 30 && ev.diffMin <= 120) phase = 'WARN_2H';
     else if (ev.diffMin > 15 && ev.diffMin <= 30) phase = 'PRE_SETUP';
     else if (ev.diffMin <= 15 && ev.diffMin >= -60) phase = 'MACRO';
+    else if (sameDayEvs.length > 0) phase = 'SAME_DAY_NEWS';
     return {
       phase,
+      hasNewsToday: sameDayEvs.length > 0,
+      sameDayCount: sameDayEvs.length,
       title: String(ev.title || ev.name || 'High-Impact News'),
       currency: String(ev.country || ev.currency || 'USD').toUpperCase(),
       atMs: ev.t,
@@ -9329,13 +9379,24 @@ async function buildMacroReleases() {
   __macroRelCache = { exp: now + 30 * 60 * 1000, data };
   return data;
 }
-// Bias untuk arah trade: USD kuat = bearish emas/USD-quote, bullish USD-base (USDJPY, USDCHF, dst).
+function getPairMacroProfile(symbol) {
+  const sym = String(symbol || '').toUpperCase();
+  if (/XAU|GOLD/.test(sym)) return { group: 'GOLD', drivers: 'DXY, US10Y Yield, The Fed, Geopolitik/Safe-Haven', riskOffBias: 'BULLISH' };
+  if (/BTC|ETH|SOL|CRYPTO/.test(sym)) return { group: 'CRYPTO', drivers: 'Likuiditas USD, Risk-On/Off, Nasdaq/SPX, DXY', riskOffBias: 'BEARISH' };
+  if (/JPY$/.test(sym)) return { group: 'JPY_CROSS', drivers: 'US10Y Yield vs BoJ, Intervensi Yen, Safe-Haven JPY', riskOffBias: 'BEARISH' };
+  if (/USTEC|NAS100|US30|SPX|US500|NDX/.test(sym)) return { group: 'INDEX', drivers: 'US10Y Yield, The Fed, Sentimen Ekuitas AS', riskOffBias: 'BEARISH' };
+  if (/^EUR/.test(sym)) return { group: 'EUR', drivers: 'Selisih bunga ECB vs The Fed, DXY', riskOffBias: 'BEARISH' };
+  if (/^GBP/.test(sym)) return { group: 'GBP', drivers: 'Selisih bunga BoE vs The Fed, DXY', riskOffBias: 'BEARISH' };
+  if (/^AUD|^NZD/.test(sym)) return { group: 'COMM_FX', drivers: 'Risk-On/Off, China/Komoditas, RBA/RBNZ vs Fed', riskOffBias: 'BEARISH' };
+  return { group: 'FX', drivers: 'DXY, Selisih Suku Bunga, Data Ekonomi Utama', riskOffBias: 'NEUTRAL' };
+}
 function macroBiasFor(symbol, usdBias) {
   if (!usdBias || usdBias === 'MIXED') return 'NEUTRAL';
   const sym = String(symbol || '').toUpperCase();
-  const usdBase = /^USD/.test(sym);
   const strong = usdBias === 'USD_STRONG';
-  if (usdBase) return strong ? 'BULLISH' : 'BEARISH';
+  if (/^USD/.test(sym) && !/JPY$/.test(sym)) return strong ? 'BULLISH' : 'BEARISH';
+  if (sym === 'USDJPY') return strong ? 'BULLISH' : 'BEARISH';
+  if (/BTC|ETH|SOL|USTEC|NAS100|US30|SPX/.test(sym)) return strong ? 'BEARISH' : 'BULLISH';
   return strong ? 'BEARISH' : 'BULLISH';
 }
 // Satu-satunya sumber bias makro untuk setup news & payload AI (menggantikan DXY/US10Y bila data rilis tersedia)
@@ -9412,8 +9473,38 @@ async function runManual(ctx, d, style, forceFresh = false, reqBody = null) {
     M5: tfLim.M5 ? analyzeTfMap(d.m5, 'M5', ctx.price, f, tfLim.M5) : null,
     M1: tfLim.M1 ? analyzeTfMap(d.m1, 'M1', ctx.price, f, tfLim.M1) : null,
   };
-  const fundamentalCtx = await getWorkerFundamentalContext({ symbol: ctx.symbol, style }).catch(() => null);
-  if (fundamentalCtx && fundamentalCtx.preNews && fundamentalCtx.preNews.active) mCtx.preNewsActive = true;
+  const _rawFundCtx = await getWorkerFundamentalContext({ symbol: ctx.symbol, style }).catch(() => null);
+  const _pairProf = getPairMacroProfile(ctx.symbol);
+  const _hasGeoActive = !!(_rawFundCtx && (_rawFundCtx.highImpactWarning === true || /GEOPOLITIK|RISK_OFF|TIGHTENING/i.test(String(_rawFundCtx.regime || ''))));
+  const _hasMacroEventToday = !!(ctx.newsPhase && (ctx.newsPhase.hasNewsToday || newsSetupOn || ctx.newsPhase.phase === 'WARN_2H'));
+  const _isScalpStyle = String(style || '').toLowerCase() === 'scalping';
+  const _isIntraStyle = String(style || '').toLowerCase() === 'intraday';
+  const _macroHasImpact = _isScalpStyle
+    ? !!newsSetupOn
+    : (_isIntraStyle ? (_hasMacroEventToday || _hasGeoActive) : (_hasMacroEventToday || _hasGeoActive || !!(_rawFundCtx && /BULL|BEAR/i.test(String(_rawFundCtx.bias || '')))));
+  const _macroTitle = (ctx.newsPhase && ctx.newsPhase.title) || (_rawFundCtx && _rawFundCtx.regime) || 'Katalis Macro';
+  const _macroModeNote = !_macroHasImpact
+    ? 'Tidak ada macro/fundamental berdampak → Full Teknikal'
+    : (_isScalpStyle
+      ? `${_macroTitle} → Waspada volatilitas, Scalping tetap utamakan teknikal`
+      : `${_macroTitle} → Berdampak ke setup (${_pairProf.group} · sesuaikan bias & risiko)`);
+  const fundamentalCtx = _rawFundCtx ? {
+    ..._rawFundCtx,
+    pairProfile: _pairProf,
+    macroHasImpact: _macroHasImpact,
+    macroModeNote: _macroModeNote,
+    bias: (!_macroHasImpact || _isScalpStyle) ? 'NEUTRAL' : (_rawFundCtx.bias || 'NEUTRAL'),
+    promptText: `[MACRO: ${_macroModeNote}]` + (_macroHasImpact ? (' | ' + (_rawFundCtx.promptText || '')) : ' | Fokus penuh teknikal & 3–5 candle terakhir.'),
+    promptTextEn: (!_macroHasImpact ? '[MACRO: NO IMPACT -> Full Technical]' : `[MACRO: IMPACT (${_macroTitle}) -> Adjust setup bias & risk]`),
+  } : {
+    bias: 'NEUTRAL',
+    pairProfile: _pairProf,
+    macroHasImpact: false,
+    macroModeNote: _macroModeNote,
+    promptText: `[MACRO: ${_macroModeNote}]`,
+    promptTextEn: '[MACRO: NO IMPACT -> Full Technical]',
+  };
+  if (fundamentalCtx && fundamentalCtx.preNews && fundamentalCtx.preNews.active && _macroHasImpact) mCtx.preNewsActive = true;
   if (newsSetupOn) mCtx.preNewsActive = true;
   // Saat news (PRE_SETUP/MACRO) arah entry WAJIB mengikuti bias macro. 0 = macro netral -> ikut teknikal.
   const macroRegimeNow = await getMacroRegime(ctx.symbol); // satu sumber bias makro: data rilis (fallback DXY/US10Y)
@@ -10014,6 +10105,7 @@ FORMAT OUTPUT (HANYA JSON valid):
   const _sharedKey = `sig_shared_v1:${ctx.symbol}:${style}:${_sharedBucket}${newsSetupOn ? ':news' + forcedNewsDir : ''}`;
   let aiRes = null;
   const _skipShared = !!(forceFresh || (reqBody && (reqBody.bypassCache || reqBody.nocache)));
+  let _aiMeta = { ai_used: true, ai_model_used: AI_MODELS[0] || 'deepseek-v4.1-flash', ai_status: 200, ai_error: '', thinking_source: 'AI' };
   if (!_skipShared) {
     try {
       const _cachedSig = await kvGet(_sharedKey);
@@ -10023,17 +10115,26 @@ FORMAT OUTPUT (HANYA JSON valid):
         const _slHit = _cAi.signal === 'BUY' ? (_px <= _cAi.sl) : (_px >= _cAi.sl);
         const _tpHit = _cAi.signal === 'BUY' ? (_px >= _cAi.tp1) : (_px <= _cAi.tp1);
         const _drifted = Math.abs(_px - Number(_cAi.entry)) > atrRef * 1.5;
-        if (!_slHit && !_tpHit && !_drifted) aiRes = _cAi;
+        if (!_slHit && !_tpHit && !_drifted) {
+          aiRes = _cAi;
+          if (_cachedSig && _cachedSig.aiMeta) _aiMeta = { ..._cachedSig.aiMeta };
+        }
       }
     } catch {}
   }
   if (!aiRes) {
-    const aiRaw = await aiJson(SYS_PROMPT, payloadAI, 26000);
+    const aiRaw = await aiJson(SYS_PROMPT, payloadAI, 22000);
+    _aiMeta = { ...lastAiAudit };
     aiRes = guardManualAI_v255(aiRaw, mCtx, style, smcMap, marketMapPayload, { pdh, pdl, pivot_levels, poolsSummary, proTrendConsensus: reqBody && reqBody.proTrendConsensus });
+    if (!aiRaw || !aiRes) {
+      _aiMeta.ai_used = false;
+      _aiMeta.thinking_source = 'FALLBACK';
+      if (!_aiMeta.ai_error) _aiMeta.ai_error = 'Fallback SMC dipakai (AI tidak mengembalikan setup valid)';
+    }
     if (!aiRes) {
       aiRes = buildDeterministicTvSmc();
     }
-    try { await kvSet(_sharedKey, { aiRes, ts: Date.now() }, _sharedTtlSec); } catch {}
+    try { await kvSet(_sharedKey, { aiRes, aiMeta: _aiMeta, ts: Date.now() }, _sharedTtlSec); } catch {}
   }
 
   // ===== SETUP NEWS: entry wajib ada, arah mengikuti macro =====
@@ -10071,53 +10172,68 @@ FORMAT OUTPUT (HANYA JSON valid):
 
   const buildFallbackSteps = () => {
     const _srcLbl = (reqBody && reqBody.chartZDirect) ? 'Chart-Z Live' : 'Worker Feed';
+    const _whyOff = (_aiMeta.ai_status ? ('HTTP ' + _aiMeta.ai_status + ' · ') : '') + (_aiMeta.ai_error || 'AI tidak merespons');
     const out = [
-      `1. Sesi Berjalan (${sess ? sess.key : 'GLOBAL'} | Volatilitas ${volLabel} | Sumber ${_srcLbl}): Membaca candle OHLC live terbaru dan range sesi berjalan.`,
-      fundamentalCtx ? `2. Update Fundamental & Makro: ${fundamentalCtx.promptText}` : '2. Update Fundamental & Makro: Data makro netral/tidak tersedia; fokus penuh pada struktur harga.',
-      '3. Teknikal Top-Down (D1 -> M1 + Pivot/PDH-PDL):'
+      `[FALLBACK · RULE-BASED SMC] AI tidak aktif (${_whyOff}). Menggunakan kalkulasi struktur otomatis dari ${_srcLbl}.`,
+      `[MACRO] ${fundamentalCtx ? fundamentalCtx.macroModeNote : 'Tidak ada macro/fundamental berdampak → Full Teknikal'}`,
+      `[DATA] Sesi: ${sess ? sess.key : 'GLOBAL'} | Volatilitas: ${volLabel} | Harga: ${f(ctx.price)}`,
     ];
-    for (const tfKey of ['D1', 'H4', 'H1', 'M30', 'M15', 'M5', 'M1']) {
+    for (const tfKey of ['D1', 'H4', 'H1', 'M15', 'M5', 'M1']) {
       const m = smcMap[tfKey];
       if (!m) continue;
       const dOB = (m.internalDemandOB && m.internalDemandOB[0]) || (m.swingDemandOB && m.swingDemandOB[0]);
       const sOB = (m.internalSupplyOB && m.internalSupplyOB[0]) || (m.swingSupplyOB && m.swingSupplyOB[0]);
       const obTxt = aiRes.signal === 'BUY'
-        ? (dOB ? `Demand OB ${dOB.lo}–${dOB.hi}` : 'belum ada Demand OB fresh')
-        : (sOB ? `Supply OB ${sOB.lo}–${sOB.hi}` : 'belum ada Supply OB fresh');
-      out.push(`${tfKey}: Swing ${m.swingTrend} (${m.lastSwingEvent}) · Internal ${m.internalTrend} (${m.lastInternalEvent}) · ${m.priceZone} · ${obTxt}.`);
+        ? (dOB ? `OB ${dOB.lo}-${dOB.hi}` : 'no OB')
+        : (sOB ? `OB ${sOB.lo}-${sOB.hi}` : 'no OB');
+      out.push(`[TF ${tfKey}] Swing=${m.swingTrend} | Int=${m.internalTrend} | Zona=${m.priceZone} | ${obTxt}`);
     }
-    const _ifThen = aiRes.signal === 'BUY'
-      ? `Jika harga bertahan di atas ${aiRes.sl} dan reclaim ${aiRes.entry}, lanjut ke TP1 ${aiRes.tp1}; batal jika close menembus di bawah ${aiRes.sl}.`
-      : `Jika harga bertahan di bawah ${aiRes.sl} dan reject ${aiRes.entry}, lanjut ke TP1 ${aiRes.tp1}; batal jika close menembus di atas ${aiRes.sl}.`;
-    out.push(`4. Re-Analis Korelasi & /red-team (${style} vs HTF & Makro | Harga Running ${f(ctx.price)}): Bias makro ${fundamentalCtx ? fundamentalCtx.bias : 'NETRAL'}; zona pullback ${aiRes.signal} ${aiRes.orderType} dicek ulang terhadap momentum candle terbaru.`);
-    out.push(`5. Hasil & Kesimpulan: ${aiRes.signal} ${aiRes.orderType} @ ${aiRes.entry} | SL ${aiRes.sl} | TP1 ${aiRes.tp1} | TP2 ${aiRes.tp2} | TP3 ${aiRes.tp3}. ${_ifThen}`);
+    out.push(`[RULE OUTPUT] ${aiRes.signal} ${aiRes.orderType} @ ${aiRes.entry} | SL ${aiRes.sl} | TP1 ${aiRes.tp1} | TP2 ${aiRes.tp2} | TP3 ${aiRes.tp3}`);
     return out;
   };
-
   const buildFallbackStepsEn = () => {
+    const _whyOff = (_aiMeta.ai_status ? ('HTTP ' + _aiMeta.ai_status + ' · ') : '') + (_aiMeta.ai_error || 'AI unavailable');
     const out = [
-      `1. Active Session (${sess ? sess.key : 'GLOBAL'} | Volatility ${volLabel}): Checking session liquidity and candle range.`,
-      fundamentalCtx ? `2. Fundamental & Macro Update: ${fundamentalCtx.promptTextEn || fundamentalCtx.promptText}` : '2. Fundamental & Macro Update: Neutral macro backdrop; focusing on price structure.',
-      '3. Technical Top-Down (D1 -> M5 + Pivot/PDH-PDL):'
+      `[FALLBACK · RULE-BASED SMC] AI offline (${_whyOff}). Using automated structure calculation.`,
+      `[DATA] Session: ${sess ? sess.key : 'GLOBAL'} | Volatility: ${volLabel} | Price: ${f(ctx.price)}`,
     ];
     for (const tfKey of ['D1', 'H4', 'H1', 'M15', 'M5']) {
       const m = smcMap[tfKey];
       if (!m) continue;
-      out.push(`${tfKey}: Swing ${m.swingTrend} | Internal ${m.internalTrend} | ${m.priceZone}.`);
+      out.push(`[TF ${tfKey}] Swing=${m.swingTrend} | Int=${m.internalTrend} | Zone=${m.priceZone}`);
     }
-    out.push(`4. Correlation Re-Analysis (${style} vs HTF & Macro | Live ${f(ctx.price)}): Macro bias ${fundamentalCtx ? fundamentalCtx.bias : 'NEUTRAL'}; ${aiRes.signal} ${aiRes.orderType} aligned at key pullback zone.`);
-    out.push(`5. Result & Conclusion: ${aiRes.signal} ${aiRes.orderType} @ ${aiRes.entry} | SL ${aiRes.sl} | TP1 ${aiRes.tp1} | TP2 ${aiRes.tp2} | TP3 ${aiRes.tp3}.`);
+    out.push(`[RULE OUTPUT] ${aiRes.signal} ${aiRes.orderType} @ ${aiRes.entry} | SL ${aiRes.sl} | TP1 ${aiRes.tp1} | TP2 ${aiRes.tp2} | TP3 ${aiRes.tp3}`);
     return out;
   };
-  const thinkingStepsId = (Array.isArray(aiRes.thinking_steps) && aiRes.thinking_steps.length >= 4)
+  const thinkingStepsId = (_aiMeta.ai_used && Array.isArray(aiRes.thinking_steps) && aiRes.thinking_steps.length >= 4)
     ? aiRes.thinking_steps
     : buildFallbackSteps();
-  const thinkingStepsEn = (Array.isArray(aiRes.thinking_steps_en) && aiRes.thinking_steps_en.length >= 4)
+  const thinkingStepsEn = (_aiMeta.ai_used && Array.isArray(aiRes.thinking_steps_en) && aiRes.thinking_steps_en.length >= 4)
     ? aiRes.thinking_steps_en
     : buildFallbackStepsEn();
   const _chartZSource = (reqBody && reqBody.chartZDirect) ? 'CHARTZ_LIVE_BRIDGE' : 'WORKER_FEED';
   const thinkingSteps = ctx.lang === 'en' ? thinkingStepsEn : thinkingStepsId;
 
+  if (aiRes.orderType === 'LIMIT' && Number.isFinite(ctx.price) && ctx.price > 0) {
+    const _dirChk = aiRes.signal === 'BUY' ? 1 : -1;
+    const _badSide = _dirChk === 1 ? (aiRes.entry >= ctx.price) : (aiRes.entry <= ctx.price);
+    if (_badSide) {
+      const _riskTmp = Math.max(ctx.pip * (ctx.symbol === 'BTCUSD' ? 150 : ctx.symbol === 'XAUUSD' ? 25 : 10), Math.abs(aiRes.entry - aiRes.sl) || atrRef);
+      const _gapTmp = Math.max(ctx.pip * 5, atrRef * 0.35);
+      aiRes.entry = f(ctx.price - _dirChk * _gapTmp);
+      aiRes.sl = f(aiRes.entry - _dirChk * _riskTmp);
+      aiRes.tp1 = f(aiRes.entry + _dirChk * _riskTmp * 1);
+      aiRes.tp2 = f(aiRes.entry + _dirChk * _riskTmp * 1.5);
+      aiRes.tp3 = f(aiRes.entry + _dirChk * _riskTmp * 2);
+      aiRes.reason = `[SIDE GUARD] Entry lama tidak valid terhadap harga live ${f(ctx.price)}; dikoreksi ke ${aiRes.signal} LIMIT @ ${aiRes.entry}.`;
+      aiRes.reasonEn = `[SIDE GUARD] Stale entry invalid vs live ${f(ctx.price)}; adjusted to ${aiRes.signal} LIMIT @ ${aiRes.entry}.`;
+    }
+  }
+  if (aiRes.reason && /\[PLAYBOOK GUARD\]/i.test(aiRes.reason) && aiRes.signal === 'BUY') {
+    aiRes.reason = aiRes.reason.replace(/SELL\s+LIMIT\s+[0-9.,]+[\s\S]*?(?=\[DOUBLE CHECK LIVE\]|$)/i, '').trim();
+  } else if (aiRes.reason && /\[PLAYBOOK GUARD\]/i.test(aiRes.reason) && aiRes.signal === 'SELL') {
+    aiRes.reason = aiRes.reason.replace(/BUY\s+LIMIT\s+[0-9.,]+[\s\S]*?(?=\[DOUBLE CHECK LIVE\]|$)/i, '').trim();
+  }
   const riskDist = Math.abs(aiRes.entry - aiRes.sl);
   const riskPips = Math.max(1, Math.round((riskDist / ctx.pip) * ctx.pipScale));
   const prob = estimateProbability(aiRes.conviction);
@@ -10192,8 +10308,15 @@ FORMAT OUTPUT (HANYA JSON valid):
       m5: Array.isArray(d.m5) ? d.m5.length : 0,
       m1: Array.isArray(d.m1) ? d.m1.length : 0,
     },
-    reasonSource: 'AI_SMC_MAP',
-    aiReasoning: true,
+    reasonSource: _aiMeta.ai_used ? 'AI_SMC_MAP' : 'FALLBACK_SMC_MAP',
+    aiReasoning: !!_aiMeta.ai_used,
+    ai_used: !!_aiMeta.ai_used,
+    ai_model_used: _aiMeta.ai_model_used || null,
+    ai_status: _aiMeta.ai_status ?? null,
+    ai_error: _aiMeta.ai_error || '',
+    thinking_source: _aiMeta.thinking_source || (_aiMeta.ai_used ? 'AI' : 'FALLBACK'),
+    macro_has_impact: !!(fundamentalCtx && fundamentalCtx.macroHasImpact),
+    macro_verdict: fundamentalCtx ? fundamentalCtx.macroModeNote : 'Tidak ada macro/fundamental berdampak → Full Teknikal',
     createdAt: Date.now(),
     lastTickAt: Date.now(),
     filledAt: aiRes.orderType === 'MARKET' ? Date.now() : null,
@@ -10400,10 +10523,12 @@ async function handleVision(body, lang, res) {
       { type: 'text', text: modeRoleGuide + '. ' + panelNote + (vPrice > 0 ? ' HARGA TERAKHIR (live): ' + vPrice + '.' : '') + ' Fokus 100% teknikal murni dari gambar chart (tanpa analisis fundamental). WAJIB baca nama PAIR/instrumen dari pojok kiri atas/header/tab/watermark chart (baik TradingView, MT5, MT4, cTrader, Exness, XM, Octa, dll, mis. XAUUSD, BTCUSD, EURUSD, GBPJPY, USTEC/NAS100, US30, JP225) dan isi di field pair secara akurat (jangan asal tulis XAUUSD jika pair berbeda). Jalankan Pipeline 7 Tahap secara ringkas & cepat, WAJIB keluarkan keputusan BUY atau SELL (DILARANG WAIT/NO_TRADE) dalam format JSON Playbook.' },
       ...imgs.flatMap((u, i) => [{ type: 'text', text: (imgs.length > 1 ? 'Gambar ' + (i + 1) + ':' : 'Chart:') }, { type: 'image_url', image_url: { url: u, detail: 'auto' } }]),
     ];
-    const tokLim = panelCount >= 2 ? 2200 : 1800;
-    const visTimeout = 45000;
-    const tryModels = [...VIS_MODELS, ...(typeof AI_MODELS !== 'undefined' ? AI_MODELS.filter(m => !VIS_MODELS.includes(m)).slice(0, 2) : [])];
+    const tokLim = panelCount >= 2 ? 1400 : 1100;
+    const visDeadline = Date.now() + 25000;
+    const tryModels = [...VIS_MODELS, ...(typeof AI_MODELS !== 'undefined' ? AI_MODELS.filter(m => !VIS_MODELS.includes(m)).slice(0, 1) : [])];
     const SYS_VIS_FAST = `Kamu analis market structure chart (1-3 gambar HTF->LTF). WAJIB baca nama pair dari header/pojok kiri atas chart (TradingView/MT5/MT4/cTrader/dll) dan isi di field "pair" sesuai gambar. Jalankan 7 tahap Playbook secara ringkas, WAJIB keluarkan BUY atau SELL (LIMIT default; 2 gambar dilarang MARKET; DILARANG WAIT/NO_TRADE) dengan SL balik sweep/zona + 0.15x ATR, TP1 1:1, TP2 1:1.5, TP3 1:2. Balas HANYA JSON valid: {"mode":"intraday","pair":"XAUUSD","decimals":2,"hasil_validasi":"LAYAK","bias":{"arah":"bullish|bearish","kekuatan":"kuat|sedang","alasan":"..."},"peta_area":{"poi_utama":{"jenis":"OB|FVG","gambar":1,"zona":[0,0],"skor":4,"keyakinan":"JELAS"},"dealing_range":{"high":0,"low":0,"posisi_harga":"discount|premium"}},"keputusan":"BUY_LIMIT|SELL_LIMIT","signal":"BUY|SELL","orderType":"LIMIT|MARKET","entry":0,"sl":0,"tp1":0,"tp2":0,"tp3":0,"skor":70,"bukti":["Gambar 1: ..."],"perImageAnalyses":["..."],"reason":"Ringkasan singkat ID","reasonEn":"Short summary EN"}`;
+    let visHttpStatus = 0;
+    let visModelUsed = VIS_MODELS[0] || 'deepseek-v4.1-flash';
     const runVisReq = async (sysPrompt, model, key, maxTok, timeoutMs) => {
       return await httpJson(VIS_BASE + '/chat/completions', {
         method: 'POST',
@@ -10412,7 +10537,10 @@ async function handleVision(body, lang, res) {
       }, timeoutMs);
     };
     const parseVisResp = (r, model) => {
-      if (!(r && r.ok)) return { ok: false, err: 'HTTP ' + (r ? r.status : 'gagal') + ' ' + String((r && (r.text || '')) || '').slice(0, 160) + ' [model ' + model + ']' };
+      if (!(r && r.ok)) {
+        const st = r ? Number(r.status || 0) : 0;
+        return { ok: false, status: st, err: 'HTTP ' + (st || 'gagal') + ' ' + String((r && (r.text || r.err || '')) || '').slice(0, 180) + ' [model ' + model + ']' };
+      }
       const txt = String(r.data?.choices?.[0]?.message?.content || '').replace(/```(?:json)?/gi, '').replace(/```/g, '');
       const a = txt.indexOf('{'), bb = txt.lastIndexOf('}');
       let parsed = null;
@@ -10456,49 +10584,41 @@ async function handleVision(body, lang, res) {
       return { ok: false, err: 'JSON AI Vision tidak lengkap [model ' + model + ']' };
     };
     outer: for (const model of tryModels) {
-      for (const key of VIS_KEYS.slice(0, 1)) {
-        try {
-          const r = await runVisReq(SYS_VIS, model, key, tokLim, visTimeout);
-          const pr = parseVisResp(r, model);
-          if (pr.ok) { j = pr.parsed; break outer; }
-          visErr = pr.err;
-        } catch (e) {
-          visErr = String((e && e.message) || e || 'timeout').slice(0, 160);
+      visModelUsed = model;
+      for (const key of VIS_KEYS.slice(0, 2)) {
+        const rem = visDeadline - Date.now();
+        if (rem < 3000) {
+          if (!visErr) visErr = 'Timeout Vision AI (>25 dtk). Coba kirim gambar lebih ringan.';
+          break outer;
         }
         try {
-          const rFast = await runVisReq(SYS_VIS_FAST, model, key, 1100, 25000);
+          const rFast = await runVisReq(SYS_VIS_FAST, model, key, tokLim, Math.min(20000, rem));
           const prFast = parseVisResp(rFast, model);
-          if (prFast.ok) { j = prFast.parsed; break outer; }
+          if (prFast.ok) {
+            j = prFast.parsed;
+            visHttpStatus = (rFast && rFast.status) || 200;
+            break outer;
+          }
+          visHttpStatus = prFast.status || 0;
           visErr = prFast.err;
+          if (visHttpStatus === 401 || visHttpStatus === 402 || visHttpStatus === 404) break outer;
         } catch (e2) {
-          visErr = String((e2 && e2.message) || e2 || 'timeout').slice(0, 160);
+          visHttpStatus = 0;
+          visErr = String((e2 && e2.message) || e2 || 'timeout').slice(0, 180);
         }
       }
     }
-  }
-
-  if (!j && vPrice > 0) {
-    const symFb = hintSym === 'VISION' ? 'XAUUSD' : hintSym;
-    const decFb = DEC[symFb] ?? 2;
-    const pipFb = pipOf(symFb, decFb);
-    j = {
-      signal: 'SELL',
-      orderType: 'LIMIT',
-      entry: vPrice + 10 * pipFb,
-      sl: vPrice + 45 * pipFb,
-      pair: symFb,
-      decimals: decFb,
-      conviction: 50,
-      _model: VIS_MODELS[0] || 'deepseek-v4.1-flash',
-      perImageAnalyses: ['Struktur harga di sekitar ' + vPrice.toFixed(decFb) + ' terkalibrasi otomatis.'],
-      perImageAnalysesEn: ['Price structure around ' + vPrice.toFixed(decFb) + ' auto-calibrated.'],
-      reason: 'Kalibrasi struktur aktif: LIMIT di area supply terdekat dengan SL terukur.',
-      reasonEn: 'Active structure calibration: LIMIT at nearest supply with calibrated SL.',
-    };
+    var _visAiMeta = j
+      ? { ai_used: true, ai_model_used: j._model || visModelUsed, ai_status: visHttpStatus || 200, ai_error: '', thinking_source: 'AI' }
+      : { ai_used: false, ai_model_used: visModelUsed, ai_status: visHttpStatus || 0, ai_error: visErr || 'Balasan AI Vision tidak valid', thinking_source: 'FALLBACK' };
+  } else {
+    var _visAiMeta = { ai_used: false, ai_model_used: null, ai_status: 0, ai_error: 'VISION_API_KEY kosong', thinking_source: 'FALLBACK' };
   }
   if (!j) {
-    const why = !VIS_KEYS.length ? 'Kunci AI vision belum diisi di Worker (VISION_API_KEY).' : ('Model: ' + (VIS_MODELS[0] || '-') + '. Base: ' + VIS_BASE + '. ' + (visErr || 'Balasan AI tidak bisa dibaca sebagai sinyal valid.'));
-    return res.status(200).json({ ok: false, reason: 'AI Vision tidak merespons. ' + why });
+    const why = !VIS_KEYS.length
+      ? 'Kunci AI vision belum diisi di Worker (VISION_API_KEY).'
+      : ('Model: ' + (_visAiMeta.ai_model_used || '-') + ' · HTTP ' + (_visAiMeta.ai_status || 'timeout') + ' · ' + (_visAiMeta.ai_error || 'Balasan AI tidak bisa dibaca sebagai sinyal valid.'));
+    return res.status(200).json({ ok: false, ..._visAiMeta, reason: 'AI Vision gagal: ' + why });
   }
 
   const kepRaw = String(j.keputusan || j.signal || '').toUpperCase();
@@ -10642,13 +10762,13 @@ async function handleVision(body, lang, res) {
     card: { reason: lang === 'en' ? ren : rid, reasons: { id: rid, en: ren } },
     thinking_steps: visionSteps,
     thinking_steps_i18n: { id: visionStepsId, en: visionStepsEn },
-    reasonSource: 'VISION_AI', aiReasoning: true, visionModel: j._model || 'deepseek-v4.1-flash',
+    reasonSource: 'VISION_AI', aiReasoning: !!_visAiMeta.ai_used, ..._visAiMeta, visionModel: j._model || 'deepseek-v4.1-flash',
     createdAt: Date.now(), lastTickAt: Date.now(), filledAt: isLimit ? null : Date.now(),
     expiresAt: Date.now() + (EXPMS[style] || 18e5), source: 'VISION_AI',
   });
   out.chart = buildChart(out, pip, v => Math.round(v), f, style);
   await saveSignal(out);
-  return res.status(200).json({ ok: true, mode: 'vision', symbol: sym, pair: sym, dec, pip, price: livePx > 0 ? f(livePx) : entry, chartTf: visChartTf.toUpperCase(), candles: visCandles, style, signal: out, diag: { version: VERSION, source: 'VISION_AI', visionModel: out.visionModel } });
+  return res.status(200).json({ ok: true, mode: 'vision', symbol: sym, pair: sym, dec, pip, price: livePx > 0 ? f(livePx) : entry, chartTf: visChartTf.toUpperCase(), candles: visCandles, style, ..._visAiMeta, signal: out, diag: { version: VERSION, source: 'VISION_AI', visionModel: out.visionModel, ai_used: !!_visAiMeta.ai_used, thinking_source: _visAiMeta.thinking_source } });
 }
 
 function normStyle(raw) {
@@ -10742,14 +10862,14 @@ async function handleCandles(body, lang, res, isBot, email) {
   if (life && life.dead && String(life.out).startsWith('TP') && life.patch && life.patch.finished) {
     const fin = norm3TP(repairTPs({ ...life.prev, ...life.patch, sticky: true, finished: true }, ctx.f, ctx.pip));
     if (!fin.reason && fin.reasons) fin.reason = lang === 'en' ? (fin.reasons.en || fin.reasons.id) : (fin.reasons.id || fin.reasons.en);
-    return res.status(200).json({ ok: true, mode: isBot ? 'bot' : 'candles', symbol, style, price, signal: fin, diag: { version: VERSION, lifecycle: life.out, store: kvOn ? 'KV' : 'MEM' } });
+    return res.status(200).json({ ok: true, mode: isBot ? 'bot' : 'candles', symbol, style, price, ai_used: fin ? !!fin.ai_used : false, ai_model_used: fin ? (fin.ai_model_used || null) : null, ai_status: fin ? (fin.ai_status ?? null) : null, ai_error: fin ? (fin.ai_error || '') : '', thinking_source: fin ? (fin.thinking_source || 'FALLBACK') : 'FALLBACK', macro_has_impact: fin ? !!fin.macro_has_impact : false, macro_verdict: fin ? (fin.macro_verdict || '') : '', signal: fin, diag: { version: VERSION, lifecycle: life.out, store: kvOn ? 'KV' : 'MEM', ai_used: fin ? !!fin.ai_used : false, thinking_source: fin ? (fin.thinking_source || 'FALLBACK') : 'FALLBACK' } });
   }
   if (life && !life.dead && !body.forceNew) {
     const managed = norm3TP(repairTPs({ ...life.prev, ...life.patch, sticky: true }, ctx.f, ctx.pip));
     if (isValidStoredSig(managed)) {
       await saveSignal(managed);
       if (!managed.reason && managed.reasons) managed.reason = lang === 'en' ? (managed.reasons.en || managed.reasons.id) : (managed.reasons.id || managed.reasons.en);
-      return res.status(200).json({ ok: true, mode: isBot ? 'bot' : 'candles', symbol, style, price, signal: managed, diag: { version: VERSION, lifecycle: managed.state, tpHits: managed.tpHits, sticky: true, restored, store: kvOn ? 'KV' : 'MEM', vision: managed.visionStatus || 'sticky', visionModel: managed.visionModel || null } });
+      return res.status(200).json({ ok: true, mode: isBot ? 'bot' : 'candles', symbol, style, price, ai_used: !!managed.ai_used, ai_model_used: managed.ai_model_used || null, ai_status: managed.ai_status ?? null, ai_error: managed.ai_error || '', thinking_source: managed.thinking_source || (managed.ai_used ? 'AI' : 'FALLBACK'), macro_has_impact: !!managed.macro_has_impact, macro_verdict: managed.macro_verdict || '', signal: managed, diag: { version: VERSION, lifecycle: managed.state, tpHits: managed.tpHits, sticky: true, restored, store: kvOn ? 'KV' : 'MEM', vision: managed.visionStatus || 'sticky', visionModel: managed.visionModel || null } });
     }
   }
 
