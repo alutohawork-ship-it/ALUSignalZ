@@ -317,8 +317,44 @@
          if (!r || !r.ok) return r;
          return r.clone().json().then(function (j) {
 --- a/Alu_Signal_Z.html
-+++ b/Alu_Signal_Z_v8.html
-@@ -5636,7 +5636,8 @@
++++ b/Alu_Signal_Z_v9.html
+@@ -160,6 +160,8 @@
+ html,body{overflow-x:clip;overflow-y:auto;max-width:100%;height:auto;-webkit-tap-highlight-color:transparent;-webkit-overflow-scrolling:touch;}
+ button,a,[role="button"],select{touch-action:manipulation;}
+ #homeUnifiedTickerWrap,#userActivityWrap,#visionHistoryWrap,#aluMacroDashboard{contain:layout style;}
++.alu-hg{display:inline-block;transform-origin:50% 50%;animation:aluHG 2.4s ease-in-out infinite;}
++@keyframes aluHG{0%{transform:rotate(0deg)}45%{transform:rotate(180deg)}100%{transform:rotate(180deg)}}
+ .no-scrollbar::-webkit-scrollbar{display:none;}
+ .no-scrollbar{-ms-overflow-style:none;scrollbar-width:none;}
+ @media (max-width: 1023px){
+@@ -1309,7 +1311,7 @@
+   tickerUnlim: 'Kuota Unlimited ∞', tickerSync: 'Menunggu sinkronisasi kuota server',
+   tickerLife: 'Akses Selamanya ∞', tickerActive: 'Aktif:',
+   thinkWaitVis: 'Hallo Boss, ayo kita analisa gambar chart kamu.\n\nMembaca struktur candle, zona S&D, dan setup dari screenshot...',
+-  thinkWaitSig: 'Hallo Boss ayo kita cari profit.\n\nMemindai struktur market D1 → M1, likuiditas, dan zona setup...'
++  thinkWaitSig: 'Hallo Boss ayo kita cari profit.\n\nScanning Structure Live SMC Chart...'
+ });
+ Object.assign(I18N.en, {
+   botPairLbl: 'Bot Pair', botExecLbl: 'Execution', botCycleLbl: 'Cycle Mode',
+@@ -1333,7 +1335,7 @@
+     ['Hallo Boss ayo kita cari profit.', 'Hello Boss, let\'s find profit.'],
+     ['Hallo Boss, ayo kita analisa gambar chart kamu.', 'Hello Boss, let\'s analyze your chart image.'],
+     ['Membaca struktur candle, zona S&D, dan setup dari screenshot...', 'Reading candle structure, S&D zones, and setups from your screenshot...'],
+-    ['Memindai struktur market D1 → M1, likuiditas, dan zona setup...', 'Scanning D1 → M1 market structure, liquidity, and setup zones...'],
++    ['Scanning Structure Live SMC Chart...', 'Scanning Structure Live SMC Chart...'],
+     ['Setup valid terdeteksi berdasarkan konfluensi struktur SMC/ICT.', 'Valid setup detected based on SMC/ICT structure confluence.'],
+     ['Setup valid terdeteksi.', 'Valid setup detected.'],
+     ['Setup & Struktur:', 'Setup & Structure:'],
+@@ -1424,7 +1426,7 @@
+     ['Konfirmasi -CISD @', '-CISD confirmation @'],
+     ['Struktur masih netral/konsolidasi, belum ada arah BOS/CHoCH dominan.', 'Structure is still neutral/consolidating, no dominant BOS/CHoCH direction yet.'],
+     ['Scanner Bot aktif', 'Scanner Bot active'],
+-    ['Memindai struktur SMC M15/M5/M1...', 'Scanning SMC M15/M5/M1 structure...'],
++    ['Scanning Structure Live SMC Chart M15/M5/M1...', 'Scanning Structure Live SMC Chart M15/M5/M1...'],
+     ['Di luar sesi London/NY (07-21 UTC). Scanner bot menunggu...', 'Outside London/NY session (07-21 UTC). Scanner bot waiting...'],
+     ['Menunggu harga live', 'Waiting for live price'],
+     ['Menunggu candle M1 baru', 'Waiting for new M1 candle'],
+@@ -5636,8 +5638,22 @@
  
    const isEn = (typeof lang !== 'undefined' && lang === 'en');
    const titleEl = $('signalThinkingTitle');
@@ -326,9 +362,23 @@
 +  const __scanLbl = ' · ' + (typeof market !== 'undefined' ? market : '') + ' · ' + (typeof getLiveMapTf === 'function' ? getLiveMapTf(activeTrade()) : '') + ' · SMC';
 +  if (titleEl) titleEl.textContent = (isEn ? 'LIVE CHART-Z · AI THINKING' : 'ANALISA LIVE CHART-Z · AI THINKING') + __scanLbl;
    if (typeof window.__aluSetAiLamp === 'function') window.__aluSetAiLamp({ ai_used: null });
++  // Mode scanning: kartu hijau + jam pasir berputar (menggantikan status FALLBACK dari analisa sebelumnya)
++  if (box) { box.style.border = '1.5px solid #10b981'; box.style.boxShadow = '0 0 14px rgba(16,185,129,.35)'; }
++  if (titleEl) {
++    titleEl.style.color = '#34d399';
++    titleEl.textContent = '';
++    const __hg = document.createElement('span');
++    __hg.className = 'alu-hg';
++    __hg.textContent = '⌛';
++    titleEl.appendChild(__hg);
++    titleEl.appendChild(document.createTextNode(' SCANNING STRUCTURE LIVE SMC CHART' + __scanLbl));
++  }
++  const __dot = document.getElementById('aiStatusDot');
++  if (__dot) { __dot.style.background = '#10b981'; __dot.style.boxShadow = '0 0 8px rgba(16,185,129,.9)'; __dot.classList.add('animate-pulse'); }
  
    let alive = true;
-@@ -6095,7 +6096,10 @@
+   let timer = null;
+@@ -6095,7 +6111,10 @@
        },
        lang: lang,
        forceNew: !activeTrade(),
