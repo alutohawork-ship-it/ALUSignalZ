@@ -875,10 +875,10 @@
         return /^(EUR|GBP|AUD|NZD|USD|CAD|CHF|JPY){2}$/.test(String(s || ''));
       }
       var minPipFloor = style === 'SCALPING'
-        ? (sym === 'XAUUSD' ? 25 * pipVal : (sym === 'BTCUSD' ? 150 * pipVal : (sym === 'ETHUSD' ? 80 * pipVal : (isForexSym(sym) ? 10 * pipVal : 15 * pipVal))))
+        ? (sym === 'XAUUSD' ? 25 * pipVal : (sym === 'BTCUSD' ? 30 * pipVal : (sym === 'ETHUSD' ? 80 * pipVal : (isForexSym(sym) ? 10 * pipVal : 15 * pipVal))))
         : style === 'INTRADAY'
-          ? (sym === 'XAUUSD' ? 45 * pipVal : (sym === 'BTCUSD' ? 280 * pipVal : (sym === 'ETHUSD' ? 150 * pipVal : (isForexSym(sym) ? 16 * pipVal : 25 * pipVal))))
-          : (sym === 'XAUUSD' ? 80 * pipVal : (sym === 'BTCUSD' ? 500 * pipVal : (sym === 'ETHUSD' ? 300 * pipVal : 30 * pipVal)));
+          ? (sym === 'XAUUSD' ? 45 * pipVal : (sym === 'BTCUSD' ? 60 * pipVal : (sym === 'ETHUSD' ? 150 * pipVal : (isForexSym(sym) ? 16 * pipVal : 25 * pipVal))))
+          : (sym === 'XAUUSD' ? 80 * pipVal : (sym === 'BTCUSD' ? 120 * pipVal : (sym === 'ETHUSD' ? 300 * pipVal : 30 * pipVal)));
       var minBreathingSl = Math.max(minPipFloor, avgRng14 > 0 ? avgRng14 * (style === 'SCALPING' ? 0.70 : 1.05) : 0);
 
       function pickProTrendZone(targetDir, pxNow) {
@@ -1579,6 +1579,13 @@
     var h = Object.assign({ tp1: false, tp2: false, tp3: false, sl: false }, it.hits || {}, st.hits || {});
     var px = livePriceOf(it.symbol);
     var changed = false;
+    // Jurnal: catat waktu pertama dilihat & gerak terbesar searah/melawan (pip) untuk alasan SL/TP.
+    if (!st.firstSeen) st.firstSeen = Date.now();
+    if (px && Number.isFinite(entry) && entry > 0 && pip > 0) {
+      var favPip = (px - entry) * dir / pip;
+      st.mfePip = Math.max(Number(st.mfePip || 0), favPip);
+      st.maePip = Math.min(Number(st.maePip || 0), favPip);
+    }
 
     if (px && Number.isFinite(entry) && entry > 0 && !h.tp3 && !h.sl && !st.trailHit) {
       if (!h.tp1 && tp1 > 0 && (dir === 1 ? px >= tp1 - buf : px <= tp1 + buf)) { h.tp1 = true; changed = true; }
@@ -1637,7 +1644,8 @@
       trailHit: !!st.trailHit,
       pnlPip: pnlPip,
       hasLivePx: !!(px && px > 0),
-      changed: changed
+      changed: changed,
+      pip: pip
     };
   }
 
@@ -1661,6 +1669,7 @@
     if (!strip || !uaItems.length) return;
 
     var evaluated = uaItems.map(evaluateItem);
+    try { if (window.__aluJournal) evaluated.forEach(function (ev) { window.__aluJournal.observe(ev, localState[ev.raw.id]); }); } catch (_) {}
     var syncUpdates = [];
     var winCnt = 0, loseCnt = 0, runCnt = 0, netPip = 0;
     var userStats = {};
