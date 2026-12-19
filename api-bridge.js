@@ -1580,13 +1580,6 @@
     var h = Object.assign({ tp1: false, tp2: false, tp3: false, sl: false }, it.hits || {}, st.hits || {});
     var px = livePriceOf(it.symbol);
     var changed = false;
-    // Jurnal: catat waktu pertama dilihat & gerak terbesar searah/melawan (pip) untuk alasan SL/TP.
-    if (!st.firstSeen) st.firstSeen = Date.now();
-    if (px && Number.isFinite(entry) && entry > 0 && pip > 0) {
-      var favPip = (px - entry) * dir / pip;
-      st.mfePip = Math.max(Number(st.mfePip || 0), favPip);
-      st.maePip = Math.min(Number(st.maePip || 0), favPip);
-    }
 
     if (px && Number.isFinite(entry) && entry > 0 && !h.tp3 && !h.sl && !st.trailHit) {
       if (!h.tp1 && tp1 > 0 && (dir === 1 ? px >= tp1 - buf : px <= tp1 + buf)) { h.tp1 = true; changed = true; }
@@ -1645,8 +1638,7 @@
       trailHit: !!st.trailHit,
       pnlPip: pnlPip,
       hasLivePx: !!(px && px > 0),
-      changed: changed,
-      pip: pip
+      changed: changed
     };
   }
 
@@ -1670,7 +1662,6 @@
     if (!strip || !uaItems.length) return;
 
     var evaluated = uaItems.map(evaluateItem);
-    try { if (window.__aluJournal) evaluated.forEach(function (ev) { window.__aluJournal.observe(ev, localState[ev.raw.id]); }); } catch (_) {}
     var syncUpdates = [];
     var winCnt = 0, loseCnt = 0, runCnt = 0, netPip = 0;
     var userStats = {};
