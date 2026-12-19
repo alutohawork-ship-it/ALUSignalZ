@@ -1487,6 +1487,7 @@
   var UA_CACHE_KEY = 'alu_ua_pro_state_v1';
   var uaItems = [];
   var uaFilter = 'all';
+  var uaOnline = null;
   var rendering = false;
   var localState = {};
   try { localState = JSON.parse(localStorage.getItem(UA_CACHE_KEY) || '{}') || {}; } catch (_) { localState = {}; }
@@ -1705,7 +1706,7 @@
     var winRate = closedTotal > 0 ? Math.round((winCnt / closedTotal) * 100) : 0;
 
     if (cnt) {
-      cnt.textContent = uaItems.length + ' Log · ' + winCnt + ' TP Hit';
+      cnt.textContent = uaItems.length + ' Log · ' + winCnt + ' TP Hit' + (uaOnline != null ? ' · ' + uaOnline + ' online' : '');
     }
 
     var bar = ensureSummaryBar();
@@ -1827,6 +1828,7 @@
       p.then(function (r) { return r.clone().json(); }).then(function (j) {
         if (j && j.ok && Array.isArray(j.items)) {
           uaItems = j.items;
+          if (typeof j.online === 'number') uaOnline = j.online;
           setTimeout(renderProUa, 40);
         }
       }).catch(function () {});
@@ -1860,6 +1862,20 @@
     if (uaItems.length) renderProUa();
   }, 4000);
   window.addEventListener('load', function () { setTimeout(bindUaPro, 600); });
+
+  // Presence: kirim heartbeat tiap 60 dtk saat user login dan tab aktif (dipakai untuk hitung "online").
+  function sendPresence() {
+    if (document.hidden) return;
+    var em = '';
+    try { em = localStorage.getItem('alu_user_email') || ''; } catch (_) {}
+    if (!em) return;
+    fetch('/api/presence', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email: em }) })
+      .then(function (r) { return r.json(); })
+      .then(function (j) { if (j && typeof j.online === 'number') { uaOnline = j.online; if (uaItems.length) renderProUa(); } })
+      .catch(function () {});
+  }
+  sendPresence();
+  setInterval(sendPresence, 60000);
 })();
 
 /* ── Thinking Speed Boost ── */
