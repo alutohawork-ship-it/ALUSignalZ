@@ -7,9 +7,11 @@ keep_vars = true
 [vars]
 OPENAI_BASE_URL = "https://api.gutsverse.com/v1"
 VISION_BASE_URL = "https://api.gutsverse.com/v1"
-AI_VISION_MODEL = "gpt-6-astra"
-QWEN_MANUAL_MODEL = "gpt-6-astra"
-QWEN_MODEL = "gpt-6-astra"
+AI_VISION_MODEL = "gpt-6.2-sol"
+QWEN_MANUAL_MODEL = "gpt-6.2-sol"
+QWEN_MODEL = "gpt-6.2-sol"
+AI_MODEL = "gpt-6.2-sol"
+MODEL_LOCK = "on"
 
 [env.cadangan]
 name = "alusignalz-cadangan"
@@ -18,9 +20,11 @@ keep_vars = true
 [env.cadangan.vars]
 OPENAI_BASE_URL = "https://api.gutsverse.com/v1"
 VISION_BASE_URL = "https://api.gutsverse.com/v1"
-AI_VISION_MODEL = "gpt-6-astra"
-QWEN_MANUAL_MODEL = "gpt-6-astra"
-QWEN_MODEL = "gpt-6-astra"
+AI_VISION_MODEL = "gpt-6.2-sol"
+QWEN_MANUAL_MODEL = "gpt-6.2-sol"
+QWEN_MODEL = "gpt-6.2-sol"
+AI_MODEL = "gpt-6.2-sol"
+MODEL_LOCK = "on"
 
 [env.cadangan2]
 name = "alusignalz-cadangan2"
@@ -29,6 +33,8 @@ keep_vars = true
 [env.cadangan2.vars]
 OPENAI_BASE_URL = "https://api.gutsverse.com/v1"
 VISION_BASE_URL = "https://api.gutsverse.com/v1"
-AI_VISION_MODEL = "gpt-6-astra"
-QWEN_MANUAL_MODEL = "gpt-6-astra"
-QWEN_MODEL = "gpt-6-astra"
+AI_VISION_MODEL = "gpt-6.2-sol"
+QWEN_MANUAL_MODEL = "gpt-6.2-sol"
+QWEN_MODEL = "gpt-6.2-sol"
+AI_MODEL = "gpt-6.2-sol"
+MODEL_LOCK = "on"
