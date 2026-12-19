@@ -143,6 +143,7 @@
 
   function build() {
     box = document.createElement('div');
+    box.id = 'szLiveSmcBox';
     box.style.cssText = 'flex-shrink:0;border:1px solid #2a2e39;border-radius:12px;padding:8px;background:#0b0e14';
     box.innerHTML = '<div style="display:flex;flex-wrap:wrap;gap:4px;align-items:center;margin-bottom:6px"><b style="font-size:10px;color:#cbd5e1;margin-right:4px">LIVE MAP ANALISA · SMC</b></div><canvas style="width:100%;height:340px;display:block;touch-action:none"></canvas>';
     Object.keys(SEC).forEach(function (v) {
@@ -330,6 +331,11 @@
   /* 4. Posisi: desktop ke kolom kanan, Android di bawah map entry */
   setInterval(function () {
     var sr = document.getElementById('signalResultCard');
+    // Tab Vision: live map ini tidak dipakai. Sembunyikan dan hentikan semua pemindahan DOM/request candle (penyebab kedip).
+    if (window.__aluIsVisionActive && window.__aluIsVisionActive()) {
+      if (box) box.style.display = 'none';
+      return;
+    }
     if (!sr) return;
     if (!box) build();
     var old = document.getElementById('xMapBox');
