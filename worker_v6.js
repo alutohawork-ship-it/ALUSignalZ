@@ -12740,12 +12740,23 @@ async function __xTelegramInviteHandler(req, res) {
       return res.status(200).json({ ok: false, msg: 'Channel VIP Telegram belum dikonfigurasi oleh admin.' });
     }
 
-    // Buat link baru mode Join Request (tanpa member_limit agar tidak hangus oleh preview browser), berlaku 1 jam
-    const expireSec = Math.floor(Date.now() / 1000) + 3600;
+    const LINK_TTL_SEC = 7 * 86400; // 7 hari (mencegah link cepat kedaluwarsa)
+    const userInvKey = 'tg_user_inv:' + userKey;
+
+    // 1) Pakai ulang link aktif milik user jika belum kedaluwarsa (mencegah penumpukan link)
+    const cached = await __tgKvGet(userInvKey);
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (cached && cached.inviteUrl && cached.expSec && cached.expSec > nowSec + 300) {
+      await __tgKvSet('tg_inv_map:' + cached.inviteUrl, { email: userKey, status: userStatus, expires_at: userExpiresAt }, LINK_TTL_SEC);
+      return res.status(200).json({ ok: true, inviteUrl: cached.inviteUrl, expiresInSec: cached.expSec - nowSec, reused: true });
+    }
+
+    // 2) Buat link baru langsung masuk (tanpa perlu persetujuan admin)
+    const expireSec = nowSec + LINK_TTL_SEC;
     const tg = await __tgApi(token, 'createChatInviteLink', {
       chat_id: chatId,
       name: ('VIP:' + userKey).slice(0, 32),
-      creates_join_request: true,
+      creates_join_request: false,
       expire_date: expireSec,
     });
     if (!tg || !tg.ok || !tg.result || !tg.result.invite_link) {
@@ -12754,12 +12765,13 @@ async function __xTelegramInviteHandler(req, res) {
     }
 
     const inviteUrl = tg.result.invite_link;
-    const mapSaved = await __tgKvSet('tg_inv_map:' + inviteUrl, { email: userKey, status: userStatus, expires_at: userExpiresAt }, 3600);
-    await __tgLog('invite_created', { saved: !!mapSaved, tier: userStatus });
+    const mapSaved = await __tgKvSet('tg_inv_map:' + inviteUrl, { email: userKey, status: userStatus, expires_at: userExpiresAt }, LINK_TTL_SEC);
     if (!mapSaved) {
       return res.status(200).json({ ok: false, msg: 'Server belum bisa menyimpan data undangan (KV). Hubungi admin.' + (globalThis.__tgKvLastErr ? ' [' + String(globalThis.__tgKvLastErr).slice(0, 60) + ']' : '') });
     }
-    return res.status(200).json({ ok: true, inviteUrl, expiresInSec: 3600 });
+    await __tgKvSet(userInvKey, { inviteUrl, expSec: expireSec }, LINK_TTL_SEC);
+    await __tgLog('invite_created', { saved: true, tier: userStatus, ttlSec: LINK_TTL_SEC });
+    return res.status(200).json({ ok: true, inviteUrl, expiresInSec: LINK_TTL_SEC });
   } catch (e) {
     return res.status(200).json({ ok: false, msg: 'Error Telegram invite: ' + (e?.message || 'unknown') });
   }
@@ -12770,7 +12782,7 @@ async function __xTelegramWebhookHandler(req, res) {
   try {
     const update = typeof req.body === 'string' ? JSON.parse(req.body) : (req.body || {});
 
-    // Penjaga: siapa pun yang masuk sendiri lewat link di luar tombol aplikasi dikeluarkan.
+    // Penjaga & pencatat otomatis untuk user yang masuk langsung lewat link resmi aplikasi.
     const cm = update && update.chat_member;
     if (cm && cm.new_chat_member && cm.new_chat_member.user && cm.chat) {
       const gToken = (process.env.TELEGRAM_BOT_TOKEN || '').trim();
@@ -12788,10 +12800,55 @@ async function __xTelegramWebhookHandler(req, res) {
           const ml = await __tgKvGet(__TG_MEMBERS_KEY);
           allowed = Array.isArray(ml) && ml.some(m => m && String(m.tgUserId) === String(u.id));
         }
+
+        // Validasi link undangan resmi aplikasi sebelum penjaga kick berjalan
+        const invUrlCm = cm.invite_link && cm.invite_link.invite_link;
+        if (!allowed && invUrlCm) {
+          const meta = await __tgKvGet('tg_inv_map:' + invUrlCm);
+          if (meta && meta.email) {
+            const t = await __tgResolveTier(meta.email);
+            if (t) {
+              const claimKey = 'tg_inv_claim:' + invUrlCm;
+              const claim = await __tgKvGet(claimKey);
+              const claimedByOther = claim && claim.tgUserId && String(claim.tgUserId) !== String(u.id);
+              let trialExpired = false;
+              let tgExp = t.exp;
+              if (t.tier === 'trial') {
+                const prev = await __tgKvGet('tg_trial_used:' + meta.email);
+                if (prev && prev.exp && Date.now() > Number(prev.exp)) trialExpired = true;
+                else {
+                  tgExp = prev && prev.exp ? Number(prev.exp) : __tgCalcTrialExpiryMs(Date.now());
+                  await __tgKvSet('tg_trial_used:' + meta.email, { exp: tgExp, tgUserId: u.id }, 35 * 86400);
+                }
+              }
+              if (!claimedByOther && !trialExpired) {
+                if (!claim) await __tgKvSet(claimKey, { tgUserId: u.id }, 7 * 86400);
+                let members = await __tgKvGet(__TG_MEMBERS_KEY);
+                if (!Array.isArray(members)) members = [];
+                if (meta.email !== 'admin') {
+                  const olds = members.filter(m => m && m.email === meta.email && String(m.tgUserId) !== String(u.id));
+                  for (const o of olds) {
+                    await __tgApi(gToken, 'banChatMember', { chat_id: gChat, user_id: o.tgUserId });
+                    await __tgApi(gToken, 'unbanChatMember', { chat_id: gChat, user_id: o.tgUserId, only_if_banned: true });
+                  }
+                  if (olds.length) await __tgLog('old_account_replaced', { count: olds.length });
+                  members = members.filter(m => !(m && m.email === meta.email && String(m.tgUserId) !== String(u.id)));
+                }
+                members = members.filter(m => m && m.tgUserId !== u.id);
+                members.push({ tgUserId: u.id, email: meta.email, status: t.tier, tgExp, joinedAt: Date.now() });
+                await __tgKvSet(__TG_MEMBERS_KEY, members, 90 * 86400);
+                await __tgKvSet('tg_ok_join:' + u.id, 1, 600);
+                await __tgLog('direct_join_ok', { tier: t.tier });
+                allowed = true;
+              }
+            }
+          }
+        }
+
         if (!allowed) {
           await __tgApi(gToken, 'banChatMember', { chat_id: gChat, user_id: u.id });
           await __tgApi(gToken, 'unbanChatMember', { chat_id: gChat, user_id: u.id, only_if_banned: true });
-          await __tgLog('outside_join_kicked', { via: cm.invite_link ? 'link' : 'unknown' });
+          await __tgLog('outside_join_kicked', { via: invUrlCm ? 'link' : 'unknown' });
         }
       }
       return res.status(200).json({ ok: true });
@@ -12838,7 +12895,7 @@ async function __xTelegramWebhookHandler(req, res) {
     const claimKey = 'tg_inv_claim:' + invUrl;
     const claim = await __tgKvGet(claimKey);
     if (claim && claim.tgUserId && String(claim.tgUserId) !== String(tgUserId)) return await decline('link_used_by_other');
-    if (!claim) await __tgKvSet(claimKey, { tgUserId }, 3600);
+    if (!claim) await __tgKvSet(claimKey, { tgUserId }, 7 * 86400);
 
     let tgExp = t.exp; // lifetime = null, monthly = expires_at
     if (t.tier === 'trial') {
