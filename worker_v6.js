@@ -13365,7 +13365,12 @@ function makeRes(out) {
   return res;
 }
 __exp.default = {
-  async fetch(request) {
+  async fetch(request, env) {
+    if (env && typeof env === 'object') {
+      for (const k of ['TELEGRAM_BOT_TOKEN', 'TELEGRAM_CHAT_ID', 'TELEGRAM_INVITE_URL', 'TELEGRAM_ADMIN_IDS', 'KV_REST_API_URL', 'KV_REST_API_TOKEN', 'UPSTASH_REDIS_REST_URL', 'UPSTASH_REDIS_REST_TOKEN', 'ADMIN_CODE']) {
+        if (typeof env[k] === 'string' && env[k]) process.env[k] = env[k];
+      }
+    }
     const url = new URL(request.url);
     if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: CORS });
     const handler = ROUTES[url.pathname];
