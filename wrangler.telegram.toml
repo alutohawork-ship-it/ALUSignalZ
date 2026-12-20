@@ -1,0 +1,50 @@
+name = "alusignalz-telegram"
+main = "worker_v6.js"
+compatibility_date = "2025-04-01"
+compatibility_flags = ["nodejs_compat", "nodejs_compat_populate_process_env"]
+keep_vars = true
+
+# Cron auto-signal Telegram di SEMUA worker. Lock KV (tg_run_lock_v1) memastikan hanya satu yang kirim.
+[triggers]
+crons = ["*/15 * * * *"]
+
+[vars]
+OPENAI_BASE_URL = "https://api.gutsverse.com/v1"
+VISION_BASE_URL = "https://api.gutsverse.com/v1"
+AI_VISION_MODEL = "gpt-6.2-sol"
+QWEN_MANUAL_MODEL = "gpt-6.2-sol"
+QWEN_MODEL = "gpt-6.2-sol"
+AI_MODEL = "gpt-6.2-sol"
+MODEL_LOCK = "on"
+
+[env.cadangan]
+name = "alusignalz-cadangan"
+keep_vars = true
+
+[env.cadangan.triggers]
+crons = ["*/15 * * * *"]
+
+[env.cadangan.vars]
+OPENAI_BASE_URL = "https://api.gutsverse.com/v1"
+VISION_BASE_URL = "https://api.gutsverse.com/v1"
+AI_VISION_MODEL = "gpt-6.2-sol"
+QWEN_MANUAL_MODEL = "gpt-6.2-sol"
+QWEN_MODEL = "gpt-6.2-sol"
+AI_MODEL = "gpt-6.2-sol"
+MODEL_LOCK = "on"
+
+[env.cadangan2]
+name = "alusignalz-cadangan2"
+keep_vars = true
+
+[env.cadangan2.triggers]
+crons = ["*/15 * * * *"]
+
+[env.cadangan2.vars]
+OPENAI_BASE_URL = "https://api.gutsverse.com/v1"
+VISION_BASE_URL = "https://api.gutsverse.com/v1"
+AI_VISION_MODEL = "gpt-6.2-sol"
+QWEN_MANUAL_MODEL = "gpt-6.2-sol"
+QWEN_MODEL = "gpt-6.2-sol"
+AI_MODEL = "gpt-6.2-sol"
+MODEL_LOCK = "on"
