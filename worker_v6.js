@@ -11704,12 +11704,16 @@ __exp.default = async function handler(req, res) {
       const qVal = Number(body.quota);
       if (!Number.isFinite(qVal) || qVal < 0) return res.status(200).json({ ok: false, msg: 'Kuota tidak valid.' });
       const mode = body.mode === 'add' ? 'add' : 'reset';
+      let newCfg = null;
       if (mode === 'add') {
-        await topupQuotaCfg(email, qVal);
-        // Reset masa aktif 30 hari mulai dari hari pertama lagi saat top-up
-        await db.query('update clients set expires_at = $1 where email = $2', [expiryFor('regular'), email]);
+        newCfg = await topupQuotaCfg(email, qVal);
       } else {
-        await resetQuotaCfg(email, qVal);
+        newCfg = await resetQuotaCfg(email, qVal);
+      }
+      // Masa akun 30 hari hanya diperbarui saat saldo mencapai paket sebulan (>= 9000).
+      // Top-up trial (di bawah 9000) tidak memperpanjang masa akun.
+      if (newCfg && Number(newCfg.limit) >= 9000) {
+        await db.query('update clients set expires_at = $1 where email = $2', [expiryFor('regular'), email]);
       }
       return res.status(200).json({ ok: true });
     }
@@ -12561,19 +12565,42 @@ function __tgSessionInfo(nowMs = Date.now()) {
   return { session, wibDate, isWeekend, utcDay, symbol };
 }
 
+// Trial 2 hari perdagangan (Senin-Jumat, WIB). Sabtu/Minggu tidak dihitung.
+// Daftar Sabtu/Minggu dianggap mulai Senin. Berakhir 23:59:59 WIB hari perdagangan ke-2.
 function __tgCalcTrialExpiryMs(nowMs = Date.now()) {
-  // Hitung berdasarkan hari WIB saat daftar/masuk:
-  // - Sabtu (6) / Minggu (0) -> berakhir Senin 23:59:59 WIB
-  // - Senin-Jumat -> +48 jam (2 hari)
-  const wib = new Date(nowMs + __TG_WIB_MS);
-  const wibDay = wib.getUTCDay(); // 0=Min .. 6=Sab
-  if (wibDay === 6 || wibDay === 0) {
-    const daysToMon = wibDay === 6 ? 2 : 1;
-    const monMidnightUtc = Date.UTC(wib.getUTCFullYear(), wib.getUTCMonth(), wib.getUTCDate() + daysToMon, 23, 59, 59) - __TG_WIB_MS;
-    return monMidnightUtc;
+  const w = new Date(nowMs + __TG_WIB_MS);
+  const dow = w.getUTCDay(); // 0=Min, 6=Sab (WIB)
+  let d = w.getUTCDate();
+  if (dow === 6) d += 2;      // Sabtu -> Senin
+  else if (dow === 0) d += 1; // Minggu -> Senin
+  let cur = new Date(Date.UTC(w.getUTCFullYear(), w.getUTCMonth(), d)); // hari ke-1 (hari kerja)
+  let counted = 1;
+  while (counted < 2) {
+    cur = new Date(cur.getTime() + 86400000);
+    const cd = cur.getUTCDay();
+    if (cd !== 0 && cd !== 6) counted++; // lewati Sabtu & Minggu
   }
-  return nowMs + 2 * 86400 * 1000;
+  return Date.UTC(cur.getUTCFullYear(), cur.getUTCMonth(), cur.getUTCDate(), 23, 59, 59) - __TG_WIB_MS;
 }
+
+// Tier Telegram dari status akun dan saldo (quota_cfg.limit):
+// lifetime -> selamanya | regular/trial dengan saldo >= 9000 -> monthly | saldo < 9000 -> trial
+// Status legacy 'monthly' tetap dianggap paket sebulan.
+async function __tgResolveTier(email) {
+  const { getClient } = __m['lib/access.js'];
+  const { getQuotaCfg } = __m['lib/quota.js'];
+  const c = await getClient(String(email || '').trim().toLowerCase());
+  if (!c) return null;
+  const st = String(c.status || '').toLowerCase();
+  if (st === 'lifetime' || st === 'admin') return { tier: 'lifetime', exp: null };
+  const accExp = c.expires_at ? new Date(c.expires_at).getTime() : null;
+  if (st === 'monthly') return { tier: 'monthly', exp: accExp };
+  const cfg = await getQuotaCfg(c.email);
+  const limit = cfg ? Number(cfg.limit) || 0 : 0;
+  if (limit >= 9000) return { tier: 'monthly', exp: accExp };
+  return { tier: 'trial', exp: null }; // exp dihitung dari join pertama
+}
+
 
 function __tgFmtPrice(v, sym) {
   const n = Number(v);
@@ -12615,7 +12642,8 @@ async function __xTelegramInviteHandler(req, res) {
         return res.status(200).json({ ok: false, msg: 'Masa aktif akun sudah berakhir. Silakan perpanjang akses.' });
       }
       userKey = c.email;
-      userStatus = String(c.status || 'trial').toLowerCase();
+      const tierInfo = await __tgResolveTier(userKey);
+      userStatus = tierInfo ? tierInfo.tier : 'trial';
       userExpiresAt = c.expires_at || null;
 
       if (userStatus === 'trial') {
@@ -12678,8 +12706,14 @@ async function __xTelegramWebhookHandler(req, res) {
       return res.status(200).json({ ok: true });
     }
 
-    let tgExp = null; // null = lifetime
-    if (meta.status === 'trial') {
+    const t = await __tgResolveTier(meta.email);
+    if (!t) {
+      await __tgApi(token, 'declineChatJoinRequest', { chat_id: chatId, user_id: tgUserId });
+      return res.status(200).json({ ok: true });
+    }
+    let tgExp = t.exp; // lifetime = null, monthly = expires_at
+    if (t.tier === 'trial') {
+      // Trial: 2 hari dari JOIN PERTAMA (Senin-Jumat), tidak diperpanjang oleh top-up
       const prev = await __tgKvGet('tg_trial_used:' + meta.email);
       if (prev && prev.exp && Date.now() > Number(prev.exp)) {
         await __tgApi(token, 'declineChatJoinRequest', { chat_id: chatId, user_id: tgUserId });
@@ -12687,8 +12721,6 @@ async function __xTelegramWebhookHandler(req, res) {
       }
       tgExp = prev && prev.exp ? Number(prev.exp) : __tgCalcTrialExpiryMs(Date.now());
       await __tgKvSet('tg_trial_used:' + meta.email, { exp: tgExp, tgUserId }, 35 * 86400);
-    } else if (meta.status === 'monthly' && meta.expires_at) {
-      tgExp = new Date(meta.expires_at).getTime();
     }
 
     await __tgApi(token, 'approveChatJoinRequest', { chat_id: chatId, user_id: tgUserId });
@@ -12696,7 +12728,7 @@ async function __xTelegramWebhookHandler(req, res) {
     let members = await __tgKvGet(__TG_MEMBERS_KEY);
     if (!Array.isArray(members)) members = [];
     members = members.filter(m => m && m.tgUserId !== tgUserId);
-    members.push({ tgUserId, email: meta.email, status: meta.status, tgExp, joinedAt: Date.now() });
+    members.push({ tgUserId, email: meta.email, status: t.tier, tgExp, joinedAt: Date.now() });
     await __tgKvSet(__TG_MEMBERS_KEY, members, 90 * 86400);
     return res.status(200).json({ ok: true });
   } catch {
@@ -12819,34 +12851,34 @@ async function __tgRunScheduled(env) {
   const gotLock = await __tgKvSetNX('tg_run_lock_v1', `${process.env.CF_WORKER_NAME || 'worker'}:${nowMs}`, 600);
   if (!gotLock) return;
 
-  // 0. Auto-Kick member Trial / Monthly yang sudah habis masa aktifnya
+  // 0. Auto-Kick member yang masa aktifnya habis (trial 2 hari Senin-Jumat, monthly 30 hari)
   try {
     let members = await __tgKvGet(__TG_MEMBERS_KEY);
     if (Array.isArray(members) && members.length) {
       const kept = [];
       let mChanged = false;
-      const { getClient } = __m['lib/access.js'];
       for (const m of members) {
         if (!m || !m.tgUserId) continue;
-        if (m.tgExp && Date.now() > Number(m.tgExp)) {
-          let upgraded = false;
-          if (m.email && m.email !== 'admin') {
-            try {
-              const c = await getClient(m.email);
-              if (c && (c.status === 'lifetime' || (c.status === 'monthly' && (!c.expires_at || new Date(c.expires_at).getTime() > Date.now())))) {
-                upgraded = true;
-                m.status = c.status;
-                m.tgExp = c.status === 'lifetime' ? null : new Date(c.expires_at).getTime();
+        let effExp = m.tgExp; // trial: tetap dari saat join
+        if (m.email && m.email !== 'admin') {
+          try {
+            const t = await __tgResolveTier(m.email);
+            if (t) {
+              const newExp = t.tier === 'trial' ? m.tgExp : t.exp;
+              if (m.status !== t.tier || m.tgExp !== newExp) {
+                m.status = t.tier;
+                m.tgExp = newExp;
                 mChanged = true;
               }
-            } catch {}
-          }
-          if (!upgraded) {
-            await __tgApi(token, 'banChatMember', { chat_id: chatId, user_id: m.tgUserId });
-            await __tgApi(token, 'unbanChatMember', { chat_id: chatId, user_id: m.tgUserId, only_if_banned: true });
-            mChanged = true;
-            continue;
-          }
+              effExp = newExp;
+            }
+          } catch {}
+        }
+        if (effExp && Date.now() > Number(effExp)) {
+          await __tgApi(token, 'banChatMember', { chat_id: chatId, user_id: m.tgUserId });
+          await __tgApi(token, 'unbanChatMember', { chat_id: chatId, user_id: m.tgUserId, only_if_banned: true });
+          mChanged = true;
+          continue;
         }
         kept.push(m);
       }
