@@ -1,6 +1,0 @@
-name = "alusignalz-telegram"
-main = "telegram-vip-worker.js"
-compatibility_date = "2024-11-01"
-
-[triggers]
-crons = ["*/15 * * * *"]
