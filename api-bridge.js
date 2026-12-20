@@ -994,7 +994,9 @@
     activeBaseIdx = idx;
     API_BASE = API_BASES[idx];
     var isLiveOrCandle = typeof u === 'string' && u.indexOf('/api/candles') === 0;
-    var timeoutMs = isLiveOrCandle ? 3000 : 25000;
+    // /api/generate & Chart-Z AI menunggu AI (model baru lebih lambat): beri waktu lebih panjang dari Worker
+    var isAiCall = typeof u === 'string' && (u.indexOf('/api/generate') === 0 || u.indexOf('/api/chart-indicator-ai') === 0);
+    var timeoutMs = isLiveOrCandle ? 3000 : (isAiCall ? 90000 : 25000);
     return fetchWithTimeout(API_BASE + u, o, timeoutMs).then(function (r) {
       var failStatus = r && (r.status === 429 || r.status === 502 || r.status === 503 || r.status === 504);
       if (failStatus && n > 1 && attempt + 1 < n) {
