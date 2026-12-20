@@ -1383,6 +1383,11 @@
 
 /* ── Tombol Header: Connect Telegram VIP (anti popup-blocker HP) ── */
 (function () {
+  // Link https://t.me/+KODE -> tg://join?invite=KODE (langsung ke aplikasi Telegram, tanpa halaman browser t.me)
+  function tgAppUrl(u) {
+    var m = /^https:\/\/t\.me\/\+([A-Za-z0-9_-]+)/.exec(String(u || ''));
+    return m ? 'tg://join?invite=' + m[1] : u;
+  }
   function showTgModal(title, bodyHtml, linkUrl) {
     var old = document.getElementById('aluTgVipModal');
     if (old) old.remove();
@@ -1394,7 +1399,8 @@
         '<div class="w-11 h-11 mx-auto rounded-full bg-sky-500/15 border border-sky-500/40 text-sky-400 flex items-center justify-center text-xl"><i class="fa-brands fa-telegram"></i></div>' +
         '<h3 class="text-sm font-black text-white">' + title + '</h3>' +
         '<p class="text-[11px] text-gray-300 leading-relaxed">' + bodyHtml + '</p>' +
-        (linkUrl ? '<a href="' + linkUrl + '" target="_blank" rel="noopener noreferrer" onclick="setTimeout(function(){var m=document.getElementById(\'aluTgVipModal\');if(m)m.remove();},400)" class="block w-full bg-sky-500 hover:bg-sky-400 text-slate-950 font-black text-xs py-2.5 rounded-xl shadow-lg">Buka Grup VIP Telegram</a>' : '') +
+        (linkUrl ? '<a href="' + tgAppUrl(linkUrl) + '" class="block w-full bg-sky-500 hover:bg-sky-400 text-slate-950 font-black text-xs py-2.5 rounded-xl shadow-lg">Buka Grup VIP Telegram</a>' +
+          '<p class="text-[10px] text-gray-400 leading-snug">Pastikan aplikasi Telegram sudah terpasang di HP.</p>' : '') +
         '<button type="button" onclick="var m=document.getElementById(\'aluTgVipModal\');if(m)m.remove();" class="w-full py-2 rounded-xl border border-gray-700 text-gray-300 text-[11px] font-bold">Tutup</button>' +
       '</div>';
     wrap.addEventListener('click', function (e) { if (e.target === wrap) wrap.remove(); });
@@ -1455,7 +1461,6 @@
           'Link berlaku 1 jam. Klik tombol di bawah untuk bergabung ke grup <b>A-SIGNAL Z VIP</b>.',
           j.inviteUrl
         );
-        try { window.open(j.inviteUrl, '_blank', 'noopener,noreferrer'); } catch (_) {}
       } else {
         showTgModal(
           'Connect Telegram VIP',
