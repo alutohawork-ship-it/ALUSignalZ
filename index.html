@@ -12039,7 +12039,7 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
   .dl-col{display:flex;flex-direction:column;gap:10px;min-width:0;min-height:0;overflow-y:auto;padding-right:2px}
   .dl-col>*{width:100%!important;max-width:100%!important;margin:0!important;flex:0 0 auto!important}
   #dlShell #smcPanel{height:440px;min-height:440px!important}
-  body.dz-on #mainApp>main{display:none!important}
+  body.dz-on #mainApp>main,body.dz-on .dz-hide,body.dz-on #szBottomHistoryWrap{display:none!important}
   #dz{width:100%;max-width:1700px;margin:0 auto;padding:8px 16px}
   #dzTop{display:grid;grid-template-columns:minmax(0,4fr) minmax(0,8fr);gap:12px}
   #dzLeft,#dzRight{display:flex;flex-direction:column;gap:10px;min-height:0;overflow-y:auto}
@@ -12069,6 +12069,7 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
     if(sr) extra.reverse().forEach(function(e){ sr.after(e); });
     if($('dz')){ $('dz').remove(); window.__aluDesk = false; }
     document.body.classList.remove('dz-on');
+    document.querySelectorAll('.dz-hide').forEach(function(e){ e.classList.remove('dz-hide'); });
     if(shell) window.__aluDesk = oldDesk;
     if(shell){ shell.remove(); shell = null; }
     document.querySelectorAll('.dl-narrow').forEach(function(e){ e.classList.remove('dl-narrow'); });
@@ -12112,14 +12113,13 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
     var main = document.querySelector('#mainApp > main'), news = $('intradayMacroCard');
     if(!main || !news) return;
     var control = news.parentElement;
-    var rekap = card(/REKAP HARIAN \(TODAY\)/i), ticker = card(/RUNNING SIGNAL Z/i);
     var dz = document.createElement('div'); dz.id = 'dz';
     dz.innerHTML = '<div id="dzTop"><div id="dzLeft"></div><div id="dzRight"><div id="dzCharts"></div></div></div>'
       + '<div id="dzTabs"><button type="button" data-t="dzNews" class="on">Katalis</button><button type="button" data-t="dzPnl">PnL</button></div>'
       + '<div id="dzNews" class="dzPane"></div><div id="dzPnl" class="dzPane" hidden></div>';
     main.before(dz);
     put($('dzNews'), [news]);
-    put($('dzPnl'), [rekap, ticker, $('szBottomHistoryWrap')]);
+    put($('dzPnl'), [$('szHistoryPanel')]);
     put($('dzLeft'), [control, $('styleContainer'), btn, $('signalThinkingCard'), $('signalResultCard'), $('szActiveSignalsPanel')]);
     var bias = $('biasPanel');
     if(bias){ put($('dzRight'), [bias]); $('dzRight').prepend(bias); }
@@ -12151,8 +12151,13 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
     setTimeout(function(){ internal = true; window.dispatchEvent(new Event('resize')); internal = false; }, 60);
   }
 
-  // skrip lama menyembunyikan rekap/ticker lewat style inline; tampilkan lagi di tab PnL
-  setInterval(function(){ var p = $("dzPnl"); if(p) Array.prototype.forEach.call(p.children, function(e){ e.style.removeProperty("display"); }); }, 500);
+  // rekap dan ticker lama disembunyikan selama layout Signal Z aktif (angkanya sudah ada di History)
+  setInterval(function(){
+    if(!$('dz')) return;
+    [/REKAP HARIAN \(TODAY\)/i, /RUNNING SIGNAL Z/i].forEach(function(re){
+      var e = card(re); if(e && !$('dz').contains(e)) e.classList.add('dz-hide');
+    });
+  }, 300);
 
   var internal = false;
   function later(ms){ clearTimeout(timer); timer = setTimeout(apply, ms); }
@@ -12161,7 +12166,8 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
     var b = ev.target.closest && ev.target.closest('button,a');
     if(b && /^\s*(home|news|chart|signal z|vision|bot|history)/i.test(b.textContent)){ restore(); later(350); }
   }, true);
-  window.addEventListener('resize', function(){ if(!internal) later(250); });
+  var size = window.innerWidth + 'x' + window.innerHeight;
+  window.addEventListener('resize', function(){ var n = window.innerWidth + 'x' + window.innerHeight; if(n !== size){ size = n; later(250); } });
   window.addEventListener('load', function(){ later(800); });
   // Jika aplikasi dibuka setelah login, susun saat panel sudah tampil
   setInterval(function(){ if(!shell && !$('dz') && !document.querySelector('.dl-narrow')) apply(); }, 2000);
