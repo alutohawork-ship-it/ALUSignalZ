@@ -12039,6 +12039,20 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
   .dl-col{display:flex;flex-direction:column;gap:10px;min-width:0;min-height:0;overflow-y:auto;padding-right:2px}
   .dl-col>*{width:100%!important;max-width:100%!important;margin:0!important;flex:0 0 auto!important}
   #dlShell #smcPanel{height:440px;min-height:440px!important}
+  body.dz-on #mainApp>main{display:none!important}
+  #dz{width:100%;max-width:1700px;margin:0 auto;padding:8px 16px}
+  #dzTop{display:grid;grid-template-columns:minmax(0,4fr) minmax(0,8fr);gap:12px}
+  #dzLeft,#dzRight{display:flex;flex-direction:column;gap:10px;min-height:0;overflow-y:auto}
+  #dzLeft>*,#dzRight>*{flex:0 0 auto!important;width:100%;margin:0!important}
+  #dzCharts{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;align-content:start}
+  #dzCharts>*{margin:0!important;min-width:0}
+  #dz #biasGrid{grid-template-columns:repeat(6,minmax(0,1fr))!important}
+  #dzTabs{display:flex;gap:8px;margin:14px 0 10px}
+  #dzTabs button{flex:1;padding:8px;border-radius:8px;border:1px solid #2a2f3d;color:#9ca3af;font-size:12px;font-weight:700}
+  #dzTabs button.on{background:#2962ff;color:#fff;border-color:#2962ff}
+  .dzPane>*{display:block!important;width:100%;max-width:100%!important;margin:0 0 10px!important;padding-left:10px}
+  .dzPane[hidden]{display:none!important}
+  #dzNews #imaList{max-height:none}
   .dl-narrow{width:100%!important;max-width:560px!important;margin-left:auto!important;margin-right:auto!important;align-self:center!important;justify-self:center!important;grid-column:1/-1!important}
 }
 </style>
@@ -12049,8 +12063,12 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
   var seen = function(el){ return !!(el && el.getClientRects().length); };
 
   function restore(){
+    var sr = $('signalResultCard'), ch = $('dzCharts'), extra = ch ? Array.prototype.slice.call(ch.children) : [];
     moved.reverse().forEach(function(m){ if(m.mark.parentNode) m.mark.replaceWith(m.el); });
     moved = [];
+    if(sr) extra.reverse().forEach(function(e){ sr.after(e); });
+    if($('dz')){ $('dz').remove(); window.__aluDesk = false; }
+    document.body.classList.remove('dz-on');
     if(shell) window.__aluDesk = oldDesk;
     if(shell){ shell.remove(); shell = null; }
     document.querySelectorAll('.dl-narrow').forEach(function(e){ e.classList.remove('dl-narrow'); });
@@ -12078,6 +12096,44 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
     shell.style.height = Math.max(440, window.innerHeight - Math.min(top,200) - nav) + 'px';
   }
 
+  function card(re){
+    return Array.prototype.find.call(document.querySelectorAll('[class*="rounded-xl"],[class*="rounded-2xl"]'), function(e){
+      var t = (e.textContent || '').trim(); return t.length < 900 && re.test(t);
+    });
+  }
+  function put(box, list){
+    list = list.filter(function(e,i){ return e && list.indexOf(e) === i && !list.some(function(o){ return o && o !== e && o.contains(e); }); });
+    list.forEach(function(el){
+      var mark = document.createComment('dz'); el.before(mark);
+      moved.push({el:el, mark:mark}); box.appendChild(el);
+    });
+  }
+  function signal(btn){
+    var main = document.querySelector('#mainApp > main'), news = $('intradayMacroCard');
+    if(!main || !news) return;
+    var control = news.parentElement;
+    var rekap = card(/REKAP HARIAN \(TODAY\)/i), ticker = card(/RUNNING SIGNAL Z/i);
+    var dz = document.createElement('div'); dz.id = 'dz';
+    dz.innerHTML = '<div id="dzTop"><div id="dzLeft"></div><div id="dzRight"><div id="dzCharts"></div></div></div>'
+      + '<div id="dzTabs"><button type="button" data-t="dzNews" class="on">Katalis</button><button type="button" data-t="dzPnl">PnL</button></div>'
+      + '<div id="dzNews" class="dzPane"></div><div id="dzPnl" class="dzPane" hidden></div>';
+    main.before(dz);
+    put($('dzNews'), [news]);
+    put($('dzPnl'), [rekap, ticker, $('szBottomHistoryWrap')]);
+    put($('dzLeft'), [control, $('styleContainer'), btn, $('signalThinkingCard'), $('signalResultCard'), $('szActiveSignalsPanel')]);
+    var bias = $('biasPanel');
+    if(bias){ put($('dzRight'), [bias]); $('dzRight').prepend(bias); }
+    document.body.classList.add('dz-on');
+    window.__aluDesk = true;
+    dz.querySelector('#dzTabs').onclick = function(ev){
+      var t = ev.target.dataset.t; if(!t) return;
+      dz.querySelectorAll('#dzTabs button').forEach(function(x){ x.classList.toggle('on', x === ev.target); });
+      dz.querySelectorAll('.dzPane').forEach(function(x){ x.hidden = x.id !== t; });
+    };
+    var top = $('dzTop');
+    top.style.height = Math.max(520, window.innerHeight - Math.min(top.getBoundingClientRect().top + window.scrollY, 160) - 78) + 'px';
+  }
+
   function apply(){
     restore();
     if(!mq.matches) return;
@@ -12086,14 +12142,17 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
       ['visionPanel','styleContainer','signalBtn','signalThinkingCard','signalResultCard','visionHistoryWrap']
         .forEach(function(id){ if($(id)) $(id).classList.add('dl-narrow'); });
     } else if(seen(btn)){
-      return; // Signal Z diatur oleh signalz-live.js
+      signal(btn);
     } else if(tab && seen(tab.parentElement)){
       if(!seen(cal)) return;
       build('history', [[cal], [$('recapCard'), tab.parentElement]]);
     }
-    if(!shell && !document.querySelector('.dl-narrow')) return;
+    if(!shell && !$('dz') && !document.querySelector('.dl-narrow')) return;
     setTimeout(function(){ internal = true; window.dispatchEvent(new Event('resize')); internal = false; }, 60);
   }
+
+  // skrip lama menyembunyikan rekap/ticker lewat style inline; tampilkan lagi di tab PnL
+  setInterval(function(){ var p = $("dzPnl"); if(p) Array.prototype.forEach.call(p.children, function(e){ e.style.removeProperty("display"); }); }, 500);
 
   var internal = false;
   function later(ms){ clearTimeout(timer); timer = setTimeout(apply, ms); }
@@ -12105,7 +12164,7 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
   window.addEventListener('resize', function(){ if(!internal) later(250); });
   window.addEventListener('load', function(){ later(800); });
   // Jika aplikasi dibuka setelah login, susun saat panel sudah tampil
-  setInterval(function(){ if(!shell && !document.querySelector('.dl-narrow')) apply(); }, 2000);
+  setInterval(function(){ if(!shell && !$('dz') && !document.querySelector('.dl-narrow')) apply(); }, 2000);
 })();
 </script>
 </body>
