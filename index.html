@@ -12030,5 +12030,90 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
 <script src="https://cdnjs.cloudflare.com/ajax/libs/microsoft-signalr/8.0.7/signalr.min.js"></script>
 <script src="./biquote-stable.js"></script>
 <script src="./signalz-live.js"></script>
+<!-- Tata letak desktop: Signal Z, Vision Z, History -->
+<style>
+@media (min-width:1024px){
+  #dlShell{display:grid;gap:12px;width:100%;max-width:1700px;margin:0 auto;grid-column:1/-1;min-height:0}
+  #dlShell[data-v="signal"]{grid-template-columns:minmax(0,4fr) minmax(0,5fr) minmax(0,3fr)}
+  #dlShell[data-v="history"]{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .dl-col{display:flex;flex-direction:column;gap:10px;min-width:0;min-height:0;overflow-y:auto;padding-right:2px}
+  .dl-col>*{width:100%!important;max-width:100%!important;margin:0!important;flex:0 0 auto!important}
+  .dl-narrow{width:100%!important;max-width:560px!important;margin-left:auto!important;margin-right:auto!important;align-self:center!important;justify-self:center!important;grid-column:1/-1!important}
+}
+</style>
+<script>
+(function(){
+  var mq = window.matchMedia('(min-width:1024px)'), moved = [], shell = null, timer;
+  var $ = function(id){ return document.getElementById(id); };
+  var seen = function(el){ return !!(el && el.getClientRects().length); };
+
+  function restore(){
+    moved.reverse().forEach(function(m){ if(m.mark.parentNode) m.mark.replaceWith(m.el); });
+    moved = [];
+    if(shell){ shell.remove(); shell = null; }
+    document.querySelectorAll('.dl-narrow').forEach(function(e){ e.classList.remove('dl-narrow'); });
+  }
+
+  function build(view, cols){
+    cols = cols.map(function(c){ return c.filter(function(e,i){ return e && c.indexOf(e)===i; }); });
+    var all = [].concat.apply([], cols).filter(seen);
+    if(all.length < 2) return;
+    var root = all[0].parentElement;
+    while(root && !all.every(function(e){ return root.contains(e); })) root = root.parentElement;
+    if(!root) return;
+    var anchor = all[0];
+    while(anchor.parentElement !== root) anchor = anchor.parentElement;
+    shell = document.createElement('div'); shell.id = 'dlShell'; shell.dataset.v = view;
+    root.insertBefore(shell, anchor);
+    cols.forEach(function(list){
+      var col = document.createElement('div'); col.className = 'dl-col'; shell.appendChild(col);
+      list.forEach(function(el){
+        var mark = document.createComment('dl'); el.before(mark);
+        moved.push({el:el, mark:mark}); col.appendChild(el);
+      });
+    });
+    var nav = 80, top = shell.getBoundingClientRect().top + window.scrollY;
+    shell.style.height = Math.max(440, window.innerHeight - Math.min(top,200) - nav) + 'px';
+  }
+
+  function apply(){
+    restore();
+    if(!mq.matches) return;
+    var vp = $('visionPanel'), btn = $('signalBtn'), cal = $('calCard'), tab = $('histTabBar');
+    if(seen(vp)){
+      ['visionPanel','styleContainer','signalBtn','signalThinkingCard','signalResultCard','visionHistoryWrap']
+        .forEach(function(id){ if($(id)) $(id).classList.add('dl-narrow'); });
+    } else if(seen(btn)){
+      var left = [$('biasPanel')], mid = [], right = [$('szActiveSignalsPanel'), $('szHistoryPanel')];
+      Array.prototype.forEach.call(btn.parentElement.children, function(el){
+        if(el === vp || right.indexOf(el) > -1) return;
+        var chart = el.id !== 'signalResultCard' && el.id !== 'biasPanel' && (el.querySelector('canvas') || el.id === 'smcPanel');
+        (chart ? mid : left).push(el);
+      });
+      ['chartPanel','smcPanel','sessionPanel'].forEach(function(id){
+        var el = $(id); if(el && left.indexOf(el) < 0 && mid.indexOf(el) < 0) mid.push(el);
+      });
+      build('signal', [left, mid, right]);
+    } else if(tab && seen(tab.parentElement)){
+      if(!seen(cal)) return;
+      build('history', [[cal], [$('recapCard'), tab.parentElement]]);
+    }
+    if(!shell && !document.querySelector('.dl-narrow')) return;
+    setTimeout(function(){ internal = true; window.dispatchEvent(new Event('resize')); internal = false; }, 60);
+  }
+
+  var internal = false;
+  function later(ms){ clearTimeout(timer); timer = setTimeout(apply, ms); }
+  // Kembalikan susunan asli sebelum menu pindah, lalu susun ulang
+  document.addEventListener('click', function(ev){
+    var b = ev.target.closest && ev.target.closest('button,a');
+    if(b && /^\s*(home|news|chart|signal z|vision|bot|history)/i.test(b.textContent)){ restore(); later(350); }
+  }, true);
+  window.addEventListener('resize', function(){ if(!internal) later(250); });
+  window.addEventListener('load', function(){ later(800); });
+  // Jika aplikasi dibuka setelah login, susun saat panel sudah tampil
+  setInterval(function(){ if(!shell && !document.querySelector('.dl-narrow')) apply(); }, 2000);
+})();
+</script>
 </body>
 </html>
