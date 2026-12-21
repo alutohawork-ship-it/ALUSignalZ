@@ -12038,18 +12038,20 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
   #dlShell[data-v="history"]{grid-template-columns:repeat(2,minmax(0,1fr))}
   .dl-col{display:flex;flex-direction:column;gap:10px;min-width:0;min-height:0;overflow-y:auto;padding-right:2px}
   .dl-col>*{width:100%!important;max-width:100%!important;margin:0!important;flex:0 0 auto!important}
+  #dlShell #smcPanel{height:440px;min-height:440px!important}
   .dl-narrow{width:100%!important;max-width:560px!important;margin-left:auto!important;margin-right:auto!important;align-self:center!important;justify-self:center!important;grid-column:1/-1!important}
 }
 </style>
 <script>
 (function(){
-  var mq = window.matchMedia('(min-width:1024px)'), moved = [], shell = null, timer;
+  var mq = window.matchMedia('(min-width:1024px)'), moved = [], shell = null, timer, oldDesk = window.__aluDesk;
   var $ = function(id){ return document.getElementById(id); };
   var seen = function(el){ return !!(el && el.getClientRects().length); };
 
   function restore(){
     moved.reverse().forEach(function(m){ if(m.mark.parentNode) m.mark.replaceWith(m.el); });
     moved = [];
+    if(shell) window.__aluDesk = oldDesk;
     if(shell){ shell.remove(); shell = null; }
     document.querySelectorAll('.dl-narrow').forEach(function(e){ e.classList.remove('dl-narrow'); });
   }
@@ -12084,15 +12086,14 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
       ['visionPanel','styleContainer','signalBtn','signalThinkingCard','signalResultCard','visionHistoryWrap']
         .forEach(function(id){ if($(id)) $(id).classList.add('dl-narrow'); });
     } else if(seen(btn)){
-      var left = [$('biasPanel')], mid = [], right = [$('szActiveSignalsPanel'), $('szHistoryPanel')];
+      var live = $('aluLiveBox'), smc = $('smcPanel');
+      var mid = [live, smc, live ? null : $('chartPanel')];
+      var right = [$('szActiveSignalsPanel'), $('szHistoryPanel'), $('sessionPanel')];
+      var left = [$('biasPanel'), $('styleContainer'), btn, $('signalThinkingCard'), $('signalResultCard')];
       Array.prototype.forEach.call(btn.parentElement.children, function(el){
-        if(el === vp || right.indexOf(el) > -1) return;
-        var chart = el.id !== 'signalResultCard' && el.id !== 'biasPanel' && (el.querySelector('canvas') || el.id === 'smcPanel');
-        (chart ? mid : left).push(el);
+        if(el !== vp && el.id !== 'chartPanel' && mid.indexOf(el) < 0 && right.indexOf(el) < 0) left.push(el);
       });
-      ['chartPanel','smcPanel','sessionPanel'].forEach(function(id){
-        var el = $(id); if(el && left.indexOf(el) < 0 && mid.indexOf(el) < 0) mid.push(el);
-      });
+      window.__aluDesk = true;  // cegah skrip lama memindahkan chart live entry
       build('signal', [left, mid, right]);
     } else if(tab && seen(tab.parentElement)){
       if(!seen(cal)) return;
@@ -12101,6 +12102,15 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
     if(!shell && !document.querySelector('.dl-narrow')) return;
     setTimeout(function(){ internal = true; window.dispatchEvent(new Event('resize')); internal = false; }, 60);
   }
+
+  // Chart live entry dan SMC harus tetap tampil selama di Signal Z
+  setInterval(function(){
+    if(!shell || shell.dataset.v !== 'signal') return;
+    ['aluLiveBox','smcPanel'].forEach(function(id){
+      var el = $(id); if(!el || !shell.contains(el)) return;
+      if(!seen(el)){ el.classList.remove('hidden'); el.style.removeProperty('display'); window.dispatchEvent(new CustomEvent('dl:chart')); }
+    });
+  }, 700);
 
   var internal = false;
   function later(ms){ clearTimeout(timer); timer = setTimeout(apply, ms); }
