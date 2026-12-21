@@ -328,12 +328,41 @@
     }, 300);
   }
 
+  /* Desktop: kontrol di kiri, dua chart berdampingan di kanan, tinggi 1 layar */
+  function deskCss() {
+    if (document.getElementById('szDeskCss')) return;
+    var st = document.createElement('style');
+    st.id = 'szDeskCss';
+    st.textContent = '@media (min-width:1024px){'
+      + '.sz-desk>*{display:none!important}'
+      + '.sz-desk>.sz-left{display:flex!important;grid-column:1/span 4!important;height:100%;min-height:0;overflow-y:auto}'
+      + '.sz-desk>#szRight{display:grid!important;grid-column:5/-1!important;order:3;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;align-content:start;min-height:0;overflow-y:auto}'
+      + '#szRight>*{margin:0!important;min-width:0}}';
+    document.head.appendChild(st);
+  }
+  function deskOff(sr) {
+    var r = document.getElementById('szRight');
+    if (!r) return;
+    var list = Array.prototype.slice.call(r.children);
+    for (var i = list.length - 1; i >= 0; i--) sr.after(list[i]);
+    r.remove();
+    Array.prototype.forEach.call(document.querySelectorAll('.sz-desk,.sz-left'), function (e) { e.classList.remove('sz-desk', 'sz-left'); });
+  }
+  /* kembalikan susunan sebelum pindah menu */
+  document.addEventListener('click', function (e) {
+    var b = e.target.closest && e.target.closest('button,a');
+    var sr = document.getElementById('signalResultCard');
+    if (sr && b && /^\s*(home|news|chart|vision|bot|history)/i.test(b.textContent)) deskOff(sr);
+  }, true);
+
   /* 4. Posisi: desktop ke kolom kanan, Android di bawah map entry */
   setInterval(function () {
     var sr = document.getElementById('signalResultCard');
     // Tab Vision: live map ini tidak dipakai. Sembunyikan dan hentikan semua pemindahan DOM/request candle (penyebab kedip).
     if (window.__aluIsVisionActive && window.__aluIsVisionActive()) {
       if (box) box.style.display = 'none';
+      if (sr) deskOff(sr);
+      window.__aluDesk = false;
       return;
     }
     if (!sr) return;
@@ -342,21 +371,24 @@
     if (old) old.style.setProperty('display', 'none', 'important');
     var live = document.getElementById('aluLiveBox'), left = sr.parentElement;
     while (left.parentElement && !/(^|\s)lg:grid-cols-12(\s|$)/.test(left.parentElement.className)) left = left.parentElement;
+    var grid = left.parentElement;
     var right = null;
-    if (innerWidth >= 1024 && sr.offsetParent && left.parentElement) {
-      Array.prototype.forEach.call(left.parentElement.children, function (el) {
-        if (el !== left && el.offsetWidth && el.getBoundingClientRect().left > left.getBoundingClientRect().left) right = el;
-      });
-    }
-    window.__aluDesk = !!right;
-    if (right) {
-      right.style.overflowY = 'auto';
-      if (live && live.parentElement !== right) right.appendChild(live);
+    if (innerWidth >= 1024 && sr.offsetParent && grid) {
+      deskCss();
+      right = document.getElementById('szRight');
+      if (right && right.parentElement !== grid) { sr.after(right.firstChild || box); right.remove(); right = null; }
+      if (!right) { right = document.createElement('div'); right.id = 'szRight'; grid.appendChild(right); }
+      grid.classList.add('sz-desk');
+      left.classList.add('sz-left');
+      if (live && live.parentElement !== right) right.insertBefore(live, right.firstChild);
       if (box.parentElement !== right) right.appendChild(box);
     } else {
+      deskOff(sr);
+      live = document.getElementById('aluLiveBox');
       var anchor = live && live.previousElementSibling === sr ? live : sr;
       if (anchor.nextElementSibling !== box) anchor.after(box);
     }
+    window.__aluDesk = !!right;
     var show = !!(right ? sr.offsetParent : box.parentElement.offsetParent);
     box.style.display = show ? '' : 'none';
     if (!show) return;
