@@ -1,18 +1,21 @@
-/* api-bridge.js (v6.0, Style-Scoped TFs + Crypto BTC/ETH Calibration + Optimized Zero-Duplicate Double-Check + Synced Thinking Steps + Hard Anti-Counter-Trend Playbook Guard + Anti-SL-Sempit + Anti-Delay/Anti-Stack + Full Biquote + M1 Entry Trigger + M5 SL Range Zone + Pivot R1-R3/S1-S3):
+/* api-bridge.js (v6.1, Auth Timeout 25s + Max 1 Failover Backup + Style-Scoped TFs + Crypto BTC/ETH Calibration + Optimized Zero-Duplicate Double-Check + Synced Thinking Steps + Hard Anti-Counter-Trend Playbook Guard + Anti-SL-Sempit + Anti-Delay/Anti-Stack + Full Biquote + M1 Entry Trigger + M5 SL Range Zone + Pivot R1-R3/S1-S3):
    Semua polling harga live (api-bridge, biquote-feed, Chart-Z)
    digabung jadi SATU request ke server per ~0.8-1 dtk lewat cache di browser; tab tersembunyi memakai cache 60 dtk.
+   (v6.1):
+- Menaikkan timeout /api/login & /api/user-info dari 12 dtk ke 25 dtk agar aman saat DB cold start / jaringan lambat.
+- Membatasi failover /api/login & /api/user-info maksimal 2 Worker (utama + 1 cadangan) agar tidak menggantung terlalu lama.
    (v5.6):
-   - Mengarahkan semua request live & candle ke Biquote (provider: 'biquote').
+- Mengarahkan semua request live & candle ke Biquote (provider: 'biquote').
    (v5.4):
-   - Menambahkan M1 (250 bar, nocache: true) khusus sebagai PEMICU ENTRY (BOS/CHoCH/rejection/momentum M1) di /api/generate & Double-Check.
-   - Penentuan SL Range Zone untuk Scalping TETAP menggunakan M5 (avgRange14 M5), Intraday tetap M15, Swing tetap H1.
+- Menambahkan M1 (250 bar, nocache: true) khusus sebagai PEMICU ENTRY (BOS/CHoCH/rejection/momentum M1) di /api/generate & Double-Check.
+- Penentuan SL Range Zone untuk Scalping TETAP menggunakan M5 (avgRange14 M5), Intraday tetap M15, Swing tetap H1.
    (v5.3):
-   - Tegas tanpa indikator (hapus EMA/RSI dari map AI); analisa AI murni menggunakan Struktur Candle (HH/HL/LH/LL, BOS/CHoCH, OB, FVG, Liquidity EQH/EQL, Anatomi Candle) & Map Pivot Lengkap (Pivot PP, Resisten R1/R2/R3, Support S1/S2/S3, PDH/PDL, Sesi Asia/London/NY).
+- Tegas tanpa indikator (hapus EMA/RSI dari map AI); analisa AI murni menggunakan Struktur Candle (HH/HL/LH/LL, BOS/CHoCH, OB, FVG, Liquidity EQH/EQL, Anatomi Candle) & Map Pivot Lengkap (Pivot PP, Resisten R1/R2/R3, Support S1/S2/S3, PDH/PDL, Sesi Asia/London/NY).
    (v5.2):
-   - Unrestricted Full MTF Candle Structure untuk AI (/api/generate): tanpa pemotongan candle (hingga 250 bar per TF: D1, H4, H1, M15, M5, M1).
-   - Double-Check diperkuat dengan 120 candle & validasi rasio SL terhadap rata-rata range candle murni.
+- Unrestricted Full MTF Candle Structure untuk AI (/api/generate): tanpa pemotongan candle (hingga 250 bar per TF: D1, H4, H1, M15, M5, M1).
+- Double-Check diperkuat dengan 120 candle & validasi rasio SL terhadap rata-rata range candle murni.
    (v5.1):
-   - LIVE_TTL 800ms + poll() 1000ms (dengan in-flight guard) agar speed candle & harga live mulus tiap 1 detik seperti MT5. */
+- LIVE_TTL 800ms + poll() 1000ms (dengan in-flight guard) agar speed candle & harga live mulus tiap 1 detik seperti MT5. */
 (function () {
   window.SIG_PAIRS = ['XAUUSD', 'BTCUSD', 'USDJPY', 'GBPUSD', 'EURUSD', 'ETHUSD', 'GBPJPY', 'XAGUSD', 'USTEC', 'US30', 'US500', 'DE30', 'UK100', 'JP225'];
   var TELEGRAM_WORKER_URL = 'https://alusignalz-telegram.aliyudintoha1.workers.dev';
@@ -997,10 +1000,11 @@
     // /api/generate & Chart-Z AI menunggu AI (model baru lebih lambat): beri waktu lebih panjang dari Worker
     var isAiCall = typeof u === 'string' && (u.indexOf('/api/generate') === 0 || u.indexOf('/api/chart-indicator-ai') === 0);
     var isAuthCall = typeof u === 'string' && (u.indexOf('/api/login') === 0 || u.indexOf('/api/user-info') === 0);
-    var timeoutMs = isLiveOrCandle ? 3000 : (isAiCall ? 90000 : (isAuthCall ? 12000 : 25000));
+    var maxAttempts = isAuthCall ? Math.min(2, n) : n;
+    var timeoutMs = isLiveOrCandle ? 3000 : (isAiCall ? 90000 : (isAuthCall ? 25000 : 25000));
     return fetchWithTimeout(API_BASE + u, o, timeoutMs).then(function (r) {
       var failStatus = r && (r.status === 429 || r.status === 502 || r.status === 503 || r.status === 504);
-      if (failStatus && n > 1 && attempt + 1 < n) {
+      if (failStatus && maxAttempts > 1 && attempt + 1 < maxAttempts) {
         workerCooldownUntil[API_BASE] = Date.now() + 20000;
         var nextIdx = pickHealthyBaseIdx((idx + 1) % n);
         if (nextIdx !== -1 && nextIdx !== idx) {
@@ -1015,7 +1019,7 @@
       }
       return r;
     }, function (err) {
-      if (n > 1 && attempt + 1 < n) {
+      if (maxAttempts > 1 && attempt + 1 < maxAttempts) {
         workerCooldownUntil[API_BASE] = Date.now() + 15000;
         var nextIdx = pickHealthyBaseIdx((idx + 1) % n);
         if (nextIdx !== -1 && nextIdx !== idx) {
