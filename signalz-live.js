@@ -348,8 +348,9 @@
         if (el !== left && el.offsetWidth && el.getBoundingClientRect().left > left.getBoundingClientRect().left) right = el;
       });
     }
-    var dz = document.getElementById('dzCharts');
-    if (dz) right = dz;
+    // desktop: chart live entry + SMC masuk ke kolom kanan Signal Z
+    var sc = document.getElementById('sigCharts');
+    if (sc && innerWidth >= 1024 && sr.offsetParent) right = sc;
     window.__aluDesk = !!right;
     if (right) {
       right.style.overflowY = 'auto';
