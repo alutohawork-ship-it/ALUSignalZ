@@ -12053,6 +12053,17 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
   .dzPane>*{display:block!important;width:100%;max-width:100%!important;margin:0 0 10px!important;padding-left:10px}
   .dzPane[hidden]{display:none!important}
   #dzNews #imaList{max-height:none}
+  #dzRight #szActiveSignalsPanel{display:block!important;padding:12px}
+  #dzRight #szActiveSignalsList{display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:8px;max-height:200px;overflow-y:auto}
+  #dzRun{display:flex;flex-direction:column;gap:10px}
+  .dzBox{border:1px solid #2a2f3d;border-radius:12px;padding:10px 12px;font-size:11px;color:#cbd5e1;background:#11151d}
+  .dzBox b{display:block;color:#38bdf8;margin-bottom:6px;text-transform:uppercase}
+  #dzAct{display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:8px;max-height:220px;overflow-y:auto}
+  .dzMq{overflow:hidden;white-space:nowrap}
+  #dzTick{display:inline-flex;gap:12px;padding-left:100%;animation:dzRoll 40s linear infinite}
+  #dzTick span{border:1px solid #2a2f3d;border-radius:8px;padding:4px 10px}
+  #dzTick:hover{animation-play-state:paused}
+  @keyframes dzRoll{to{transform:translateX(-100%)}}
   .dl-narrow{width:100%!important;max-width:560px!important;margin-left:auto!important;margin-right:auto!important;align-self:center!important;justify-self:center!important;grid-column:1/-1!important}
 }
 </style>
@@ -12120,7 +12131,12 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
     main.before(dz);
     put($('dzNews'), [news]);
     put($('dzPnl'), [$('szHistoryPanel')]);
-    put($('dzLeft'), [control, $('styleContainer'), btn, $('signalThinkingCard'), $('signalResultCard'), $('szActiveSignalsPanel')]);
+    put($('dzLeft'), [control, $('styleContainer'), btn, $('signalThinkingCard'), $('signalResultCard')]);
+    var run = document.createElement('div'); run.id = 'dzRun';
+    run.innerHTML = '<div class="dzBox"><b>Active Signals</b><div id="dzSum"></div><div id="dzAct"></div></div>'
+      + '<div class="dzBox"><b>Running Signal Z · Live Ticker</b><div class="dzMq"><div id="dzTick"></div></div></div>';
+    $('dzRight').appendChild(run);
+    mirror();
     var bias = $('biasPanel');
     if(bias){ put($('dzRight'), [bias]); $('dzRight').prepend(bias); }
     document.body.classList.add('dz-on');
@@ -12131,8 +12147,26 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
       dz.querySelectorAll('.dzPane').forEach(function(x){ x.hidden = x.id !== t; });
     };
     var top = $('dzTop');
-    top.style.height = Math.max(520, window.innerHeight - Math.min(top.getBoundingClientRect().top + window.scrollY, 160) - 78) + 'px';
+    top.style.minHeight = Math.max(520, window.innerHeight - Math.min(top.getBoundingClientRect().top + window.scrollY, 160) - 78) + 'px';
   }
+
+  // Salinan baca dari panel asli (tidak memindahkan apa pun), diperbarui hanya jika berubah
+  function set(el, html){ if(el && el._h !== html){ el._h = html; el.innerHTML = html; } }
+  function mirror(){
+    if(!$('dzRun')) return;
+    var sum = $('szActiveSummaryLine'), act = $('szActiveSignalsList'), hist = $('szHistoryList');
+    set($('dzSum'), sum ? sum.innerHTML : '');
+    set($('dzAct'), act && act.children.length ? act.innerHTML : '<p>Belum ada sinyal aktif.</p>');
+    var items = [];
+    [act, hist].forEach(function(src){
+      if(src) Array.prototype.slice.call(src.children, 0, 8).forEach(function(c){
+        var t = c.textContent.replace(/\s+/g, ' ').trim().replace(/&/g, '&amp;').replace(/</g, '&lt;');
+        if(t) items.push('<span>' + t + '</span>');
+      });
+    });
+    set($('dzTick'), items.length ? items.join('') : '<span>Belum ada sinyal.</span>');
+  }
+  setInterval(mirror, 1000);
 
   function apply(){
     restore();
