@@ -265,6 +265,21 @@
           gap: 12px;
         }
 
+        /* DESKTOP: Signal Z kiri kontrol, kanan bias + chart; Vision Z potret */
+        @media (min-width: 1024px) {
+          #pane-signal.active { grid-template-columns: minmax(320px, 34%) minmax(0, 1fr); }
+          #sigCharts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; align-items: start; }
+          #sigCharts > * { margin: 0 !important; min-width: 0; }
+          #sigRightCol #biasGrid { grid-template-columns: repeat(6, minmax(0, 1fr)) !important; }
+          #sigBottom { grid-column: 1 / -1; }
+          #sigTabs { display: flex; gap: 8px; margin-bottom: 10px; }
+          #sigTabs button { flex: 1; padding: 8px; border-radius: 8px; border: 1px solid #2a2f3d; color: #9ca3af; font-size: 12px; font-weight: 700; }
+          #sigTabs button.on { background: #2962ff; border-color: #2962ff; color: #fff; }
+          .sigTab > * { margin-bottom: 10px; }
+          .sigTab[hidden] { display: none !important; }
+          #pane-vision.active { grid-template-columns: minmax(0, 560px); justify-content: center; }
+        }
+
         /* HISTORY: Split 2 Kolom */
         #pane-history.active {
           display: grid !important;
@@ -673,9 +688,11 @@
     if (historyCard) histRightCol.appendChild(historyCard);
     panes.history.appendChild(histRightCol);
 
+    const activePanel = document.getElementById('szActiveSignalsPanel');
     mainEl.innerHTML = '';
     Object.values(panes).forEach(p => mainEl.appendChild(p));
     mainEl.appendChild(hiddenStore);
+    arrangeSignalDesktop(activePanel);
 
     const nav = document.createElement('nav');
     nav.id = 'luxBottomNav';
@@ -704,6 +721,42 @@
     if (window.__aluChartTab && typeof window.__aluChartTab.mount === 'function') {
       window.__aluChartTab.mount();
     }
+  }
+
+  // ── DESKTOP (>=1024px): Signal Z 1 layar ──
+  function arrangeSignalDesktop(activePanel) {
+    const $ = id => document.getElementById(id);
+    const pane = $('pane-signal'), right = $('sigRightCol');
+    if (window.innerWidth < 1024 || !pane || !right || $('sigCharts')) return;
+
+    const charts = document.createElement('div');
+    charts.id = 'sigCharts';
+    const bottom = document.createElement('div');
+    bottom.id = 'sigBottom';
+    bottom.innerHTML = '<div id="sigTabs"><button type="button" data-t="sigKatalis" class="on">Katalis</button>'
+      + '<button type="button" data-t="sigPnl">PnL</button></div>'
+      + '<div id="sigKatalis" class="sigTab"></div><div id="sigPnl" class="sigTab" hidden></div>';
+    pane.appendChild(bottom);
+
+    // kanan: bias, chart, entry aktif, running ticker
+    const ticker = $('signalRunningMarqueeBox');
+    [$('biasPanel'), charts, activePanel || $('szActiveSignalsPanel'), ticker].forEach(el => { if (el) right.appendChild(el); });
+
+    // bawah: katalis | rekap harian + history
+    const news = $('intradayMacroCard');
+    if (news) $('sigKatalis').appendChild(news);
+    Array.from(right.children).forEach(el => {
+      if (![$('biasPanel'), charts, $('szActiveSignalsPanel'), ticker].includes(el)) $('sigPnl').appendChild(el);
+    });
+    const hist = $('szHistoryPanel');
+    if (hist) $('sigPnl').appendChild(hist);
+
+    $('sigTabs').addEventListener('click', e => {
+      const t = e.target.dataset.t;
+      if (!t) return;
+      bottom.querySelectorAll('#sigTabs button').forEach(b => b.classList.toggle('on', b === e.target));
+      bottom.querySelectorAll('.sigTab').forEach(p => { p.hidden = p.id !== t; });
+    });
   }
 
   function switchTab(tab) {
@@ -736,7 +789,8 @@
     } else if (tab === 'signal') {
       if (marketCard && styleContainer) marketCard.appendChild(styleContainer);
       const biasPanel = document.getElementById('biasPanel');
-      if (signalBtn && biasPanel) biasPanel.after(signalBtn);
+      // desktop: bias ada di kolom kanan, tombol Analisa tetap di kiri
+      if (signalBtn && biasPanel && !document.getElementById('sigCharts')) biasPanel.after(signalBtn);
       if (signalCard && signalBtn) signalBtn.after(signalCard);
 
       const savedPair = normalizePair(document.getElementById('pairSearchInput')?.dataset.val) || 'XAUUSD';
