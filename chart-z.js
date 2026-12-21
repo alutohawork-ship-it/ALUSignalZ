@@ -86,11 +86,7 @@
       requiresApiKey: false,
       keyless: true
     }, extra || {});
-    return fetch('/api/candles', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body)
-    }).then(function (r) { return r.json(); }).catch(function () { return null; });
+
   }
 
   function normRows(arr) {
