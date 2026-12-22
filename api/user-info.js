@@ -21,10 +21,12 @@ export default async function handler(req, res) {
     let quota = null;
     try {
       const q = await quotaStatus(c, c.email);
-      if (q && typeof q === 'object') {
+      // Jangan kirim saldo bila tidak diketahui (KV gagal/timeout): browser mempertahankan saldo terakhir
+      if (q && typeof q === 'object' && !q.unknown && q.used !== undefined) {
         quota = {
           used: Number(q.used) || 0,
-          limit: Number(q.limit) || 0,
+          // null = unlimited (lifetime/admin). Jangan diubah jadi 0, karena 0 terbaca sebagai saldo habis.
+          limit: q.limit === null ? null : (Number(q.limit) || 0),
           ok: q.ok !== false,
         };
       }
