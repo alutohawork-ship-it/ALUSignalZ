@@ -9,9 +9,9 @@ keep_vars = true
 #   wrangler secret put KV_REST_API_TOKEN --env cadangan
 #   wrangler secret put KV_REST_API_TOKEN --env cadangan2
 
-# Cron auto-signal Telegram di SEMUA worker. Lock KV (tg_run_lock_v1) memastikan hanya satu yang kirim.
+# Cron auto-signal Telegram NONAKTIF sementara.
 [triggers]
-crons = ["*/15 * * * *"]
+crons = []
 
 [vars]
 KV_REST_API_URL = "https://flowing-labrador-94674.upstash.io"
@@ -27,8 +27,9 @@ MODEL_LOCK = "on"
 name = "alusignalz-cadangan"
 keep_vars = true
 
+# Cron dimatikan (Telegram nonaktif sementara).
 [env.cadangan.triggers]
-crons = ["*/15 * * * *"]
+crons = []
 
 [env.cadangan.vars]
 KV_REST_API_URL = "https://flowing-labrador-94674.upstash.io"
@@ -45,7 +46,7 @@ name = "alusignalz-cadangan2"
 keep_vars = true
 
 [env.cadangan2.triggers]
-crons = ["*/15 * * * *"]
+crons = []
 
 [env.cadangan2.vars]
 KV_REST_API_URL = "https://flowing-labrador-94674.upstash.io"
