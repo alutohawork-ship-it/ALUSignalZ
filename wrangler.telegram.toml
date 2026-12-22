@@ -4,13 +4,12 @@ compatibility_date = "2025-04-01"
 compatibility_flags = ["nodejs_compat", "nodejs_compat_populate_process_env"]
 keep_vars = true
 
-# Cron auto-kick member kedaluwarsa (tiap 15 menit)
+# Cron auto-kick NONAKTIF sementara (Telegram off)
 [triggers]
-crons = ["*/15 * * * *"]
+crons = []
 
 [vars]
 KV_REST_API_URL = "https://flowing-labrador-94674.upstash.io"
-TELEGRAM_WEBHOOK_SECRET = "iITNuF9aLm3Im6mcKil5GDw-LmWKqtz1mdORzqKf"
 
 # Simpan sebagai SECRET (jangan ditulis di file ini):
 #   wrangler secret put TELEGRAM_BOT_TOKEN   --config wrangler-telegram.toml
@@ -19,3 +18,4 @@ TELEGRAM_WEBHOOK_SECRET = "iITNuF9aLm3Im6mcKil5GDw-LmWKqtz1mdORzqKf"
 #   wrangler secret put KV_REST_API_TOKEN    --config wrangler-telegram.toml
 #   wrangler secret put DATABASE_URL         --config wrangler-telegram.toml
 #   wrangler secret put ADMIN_CODE           --config wrangler-telegram.toml
+#   wrangler secret put TELEGRAM_WEBHOOK_SECRET --config wrangler-telegram.toml
