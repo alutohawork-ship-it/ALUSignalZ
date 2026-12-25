@@ -746,7 +746,7 @@ function setAdminTab(t) {
                   <div class="absolute bottom-1.5 left-2 text-[8px] font-mono text-slate-400 bg-black/65 px-2 py-0.5 rounded pointer-events-none">Geser (drag/swipe) · Scroll / +/- zoom</div>
                 </div>
                 <div class="flex flex-wrap justify-center gap-2.5 pt-1 text-[8px] font-mono text-gray-400 border-t border-panelborder/60">
-                  <span><span class="text-emerald-400">■</span> OB/FVG BUY</span>
+                  <span><span class="text-emerald-400">■</span> DEMAND/FVG</span><span><span class="text-rose-400">■</span> SUPPLY</span><span><span class="text-sky-400">■</span> OB</span><span><span class="text-violet-400">┄</span> CISD</span><span><span class="text-emerald-400">┄</span> BOS/CHoCH</span>
                   <span><span class="text-rose-400">■</span> OB/FVG SELL</span>
                   <span><span class="text-amber-400">●</span> SWEEP</span>
                   <span><span class="text-sky-400">┄</span> ENTRY 50%</span>
@@ -12901,6 +12901,106 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
     } catch (_) {}
   };
 
+
+  function detectLocalSmcDrawings(slice, sym, tfLabel) {
+    var drawings = { zones: [], lines: [], events: [] };
+    if (!Array.isArray(slice) || slice.length < 18) return drawings;
+    var pip = sym === 'BTCUSD' ? 1.0 : 0.1;
+    var minGap = pip * (sym === 'BTCUSD' ? 12 : 3);
+    var n = slice.length;
+
+    // 1. Fractal Swings (2 left, 2 right)
+    var hs = [], ls = [];
+    for (var i = 2; i < n - 2; i++) {
+      var c = slice[i];
+      if (c.h > slice[i - 1].h && c.h > slice[i - 2].h && c.h >= slice[i + 1].h && c.h >= slice[i + 2].h) hs.push({ i: i, p: c.h, t: c.t });
+      if (c.l < slice[i - 1].l && c.l < slice[i - 2].l && c.l <= slice[i + 1].l && c.l <= slice[i + 2].l) ls.push({ i: i, p: c.l, t: c.t });
+    }
+
+    // 2. Supply & Demand dari swing ekstrem terbaru
+    if (hs.length) {
+      var sh = hs[hs.length - 1];
+      var sH = sh.p, sL = Math.max(slice[sh.i].o, slice[sh.i].c);
+      if (sH - sL < pip * 3) sL = sH - pip * (sym === 'BTCUSD' ? 25 : 8);
+      drawings.zones.push({ kind: 'SUPPLY', tf: tfLabel, dir: 'SELL', iStart: sh.i, high: sH, low: sL });
+    }
+    if (ls.length) {
+      var sl = ls[ls.length - 1];
+      var dL = sl.p, dH = Math.min(slice[sl.i].o, slice[sl.i].c);
+      if (dH - dL < pip * 3) dH = dL + pip * (sym === 'BTCUSD' ? 25 : 8);
+      drawings.zones.push({ kind: 'DEMAND', tf: tfLabel, dir: 'BUY', iStart: sl.i, high: dH, low: dL });
+    }
+
+    // 3. FVG terbaru (max 1 BUY + 1 SELL)
+    var fvgBuy = null, fvgSell = null;
+    for (var k = n - 1; k >= 2; k--) {
+      var c1 = slice[k - 2], c2 = slice[k - 1], c3 = slice[k];
+      if (!fvgBuy && c3.l - c1.h >= minGap && c2.c > c2.o) fvgBuy = { kind: 'FVG', tf: tfLabel, dir: 'BUY', iStart: k - 2, low: c1.h, high: c3.l };
+      if (!fvgSell && c1.l - c3.h >= minGap && c2.c < c2.o) fvgSell = { kind: 'FVG', tf: tfLabel, dir: 'SELL', iStart: k - 2, low: c3.h, high: c1.l };
+      if (fvgBuy && fvgSell) break;
+    }
+    if (fvgBuy) drawings.zones.push(fvgBuy);
+    if (fvgSell) drawings.zones.push(fvgSell);
+
+    // 4. OB terbaru (last opposite candle before displacement)
+    var obBuy = null, obSell = null;
+    var dispMin = pip * (sym === 'BTCUSD' ? 35 : 8);
+    for (var m = n - 2; m >= 1; m--) {
+      var cur = slice[m], nxt = slice[m + 1];
+      var body = Math.abs(nxt.c - nxt.o);
+      if (!obBuy && cur.c < cur.o && nxt.c > nxt.o && body >= dispMin) obBuy = { kind: 'OB', tf: tfLabel, dir: 'BUY', iStart: m, low: cur.l, high: Math.max(cur.o, cur.c) };
+      if (!obSell && cur.c > cur.o && nxt.c < nxt.o && body >= dispMin) obSell = { kind: 'OB', tf: tfLabel, dir: 'SELL', iStart: m, low: Math.min(cur.o, cur.c), high: cur.h };
+      if (obBuy && obSell) break;
+    }
+    if (obBuy) drawings.zones.push(obBuy);
+    if (obSell) drawings.zones.push(obSell);
+
+    // 5. BOS / CHoCH / CISD lines (broken swing levels)
+    var trend = 0;
+    if (hs.length >= 2 && ls.length >= 2) {
+      if (hs[hs.length - 1].p > hs[hs.length - 2].p && ls[ls.length - 1].p > ls[ls.length - 2].p) trend = 1;
+      else if (hs[hs.length - 1].p < hs[hs.length - 2].p && ls[ls.length - 1].p < ls[ls.length - 2].p) trend = -1;
+    }
+    for (var a = Math.max(0, hs.length - 2); a < hs.length; a++) {
+      var refH = hs[a];
+      for (var b = refH.i + 1; b < n; b++) {
+        if (slice[b].c > refH.p) {
+          drawings.lines.push({ i1: refH.i, i2: b, p: refH.p, dir: 'BUY', label: trend === -1 ? 'CHoCH' : 'BOS' });
+          break;
+        }
+        if (slice[b].h > refH.p && slice[b].c < refH.p) {
+          drawings.lines.push({ i1: refH.i, i2: b, p: refH.p, dir: 'SWEEP', label: 'SWEEP' });
+          break;
+        }
+      }
+    }
+    for (var d = Math.max(0, ls.length - 2); d < ls.length; d++) {
+      var refL = ls[d];
+      for (var e = refL.i + 1; e < n; e++) {
+        if (slice[e].c < refL.p) {
+          drawings.lines.push({ i1: refL.i, i2: e, p: refL.p, dir: 'SELL', label: trend === 1 ? 'CHoCH' : 'BOS' });
+          break;
+        }
+        if (slice[e].l < refL.p && slice[e].c > refL.p) {
+          drawings.lines.push({ i1: refL.i, i2: e, p: refL.p, dir: 'SWEEP', label: 'SWEEP' });
+          break;
+        }
+      }
+    }
+    // 6. CISD (Change in State of Delivery) dari 5 candle terakhir
+    if (n >= 7) {
+      var cLast = slice[n - 1];
+      var cRefBull = Math.max(slice[n - 4].o, slice[n - 4].c, slice[n - 3].o, slice[n - 3].c);
+      var cRefBear = Math.min(slice[n - 4].o, slice[n - 4].c, slice[n - 3].o, slice[n - 3].c);
+      if (cLast.c > cRefBull && slice[n - 2].c <= cRefBull) {
+        drawings.lines.push({ i1: n - 4, i2: n - 1, p: cRefBull, dir: 'BUY', label: 'CISD' });
+      } else if (cLast.c < cRefBear && slice[n - 2].c >= cRefBear) {
+        drawings.lines.push({ i1: n - 4, i2: n - 1, p: cRefBear, dir: 'SELL', label: 'CISD' });
+      }
+    }
+    return drawings;
+  }
+
   window.__drawInlineSmcBotChart = function () {
     var cv = document.getElementById('botCanvas');
     if (!cv) return;
@@ -12931,32 +13031,66 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
     }
     var padP = (maxP - minP) * 0.12 || 1;
     minP -= padP; maxP += padP;
-    var padR = 64, padT = 14, padB = 22;
+    var padR = 70, padT = 14, padB = 22;
     var cw = w - padR, ch = h - padT - padB;
     function yOf(p) { return padT + (1 - (p - minP) / (maxP - minP)) * ch; }
-    var step = cw / slice.length;
+    var rightSpace = Math.max(28, cw * 0.14); // ruang kosong kanan ala TradingView/Chart-Z
+    var plotW = cw - rightSpace;
+    var denom = Math.max(slice.length, 24); // cegah candle raksasa saat bar masih sedikit
+    var step = plotW / denom;
+    var livePxPre = getLivePrice(ibPair);
+    var lyPre = livePxPre != null ? yOf(livePxPre) : -999;
 
-    // Grid bersih
+    // Grid bersih (sembunyikan label angka yang bertabrakan dengan harga live)
     ctx.strokeStyle = 'rgba(148,163,184,0.10)'; ctx.lineWidth = 1;
     ctx.font = '9.5px monospace'; ctx.fillStyle = '#94a3b8';
     for (var g = 0; g <= 5; g++) {
       var gp = minP + (maxP - minP) * (g / 5), gy = yOf(gp);
       ctx.beginPath(); ctx.moveTo(0, gy); ctx.lineTo(cw, gy); ctx.stroke();
-      ctx.fillText(gp.toFixed(2), cw + 4, gy + 3);
+      if (Math.abs(gy - lyPre) >= 15) ctx.fillText(gp.toFixed(2), cw + 6, gy + 3);
     }
 
-    // Maksimal 3 zona paling relevan agar tidak penuh bertumpuk
-    var zList = (ibData && Array.isArray(ibData.zones)) ? ibData.zones.slice(-3) : [];
-    zList.forEach(function (z) {
+    // Visual SMC/ICT lokal real-time (Supply/Demand, OB, FVG, BOS, CHoCH, CISD, SWEEP)
+    var smcD = detectLocalSmcDrawings(slice, ibPair, ctf.toUpperCase());
+    smcD.zones.forEach(function (z) {
+      var xStart = Math.max(0, (z.iStart || 0) * step);
       var y1 = yOf(z.high), y2 = yOf(z.low);
-      var isBuy = z.dir === 'BUY';
-      ctx.fillStyle = isBuy ? 'rgba(16,185,129,0.12)' : 'rgba(244,63,94,0.12)';
-      ctx.strokeStyle = isBuy ? 'rgba(16,185,129,0.40)' : 'rgba(244,63,94,0.40)';
-      ctx.fillRect(0, Math.min(y1, y2), cw, Math.max(2, Math.abs(y2 - y1)));
-      ctx.strokeRect(0, Math.min(y1, y2), cw, Math.max(2, Math.abs(y2 - y1)));
-      ctx.fillStyle = isBuy ? '#6ee7b7' : '#fda4af';
-      ctx.fillText((z.tf || '') + ' ' + (z.kind || ''), 6, Math.min(y1, y2) + 10);
+      var top = Math.min(y1, y2), bh = Math.max(4, Math.abs(y2 - y1));
+      var colFill = z.kind === 'SUPPLY' ? 'rgba(244,63,94,0.13)'
+                  : z.kind === 'DEMAND' ? 'rgba(16,185,129,0.13)'
+                  : z.kind === 'OB'     ? (z.dir === 'BUY' ? 'rgba(56,189,248,0.16)' : 'rgba(251,146,60,0.16)')
+                  :                       (z.dir === 'BUY' ? 'rgba(16,185,129,0.10)' : 'rgba(244,63,94,0.10)');
+      var colStr  = z.kind === 'SUPPLY' ? 'rgba(244,63,94,0.55)'
+                  : z.kind === 'DEMAND' ? 'rgba(16,185,129,0.55)'
+                  : z.kind === 'OB'     ? (z.dir === 'BUY' ? 'rgba(56,189,248,0.65)' : 'rgba(251,146,60,0.65)')
+                  :                       (z.dir === 'BUY' ? 'rgba(16,185,129,0.45)' : 'rgba(244,63,94,0.45)');
+      ctx.fillStyle = colFill; ctx.strokeStyle = colStr; ctx.lineWidth = 1;
+      ctx.fillRect(xStart, top, plotW - xStart, bh);
+      ctx.strokeRect(xStart, top, plotW - xStart, bh);
+      ctx.fillStyle = colStr.replace(/0\.\d+\)/, '0.95)');
+      ctx.font = 'bold 8.5px monospace';
+      ctx.fillText(z.tf + ' ' + z.kind, xStart + 4, Math.max(padT + 9, top + 9));
     });
+
+    // Garis BOS / CHoCH / CISD / SWEEP
+    smcD.lines.forEach(function (ln) {
+      var x1 = ln.i1 * step + step * 0.5;
+      var x2 = ln.i2 * step + step * 0.5;
+      var y = yOf(ln.p);
+      var col = ln.label === 'SWEEP' ? '#facc15' : ln.label === 'CISD' ? '#a78bfa' : ln.dir === 'BUY' ? '#34d399' : '#fb7185';
+      ctx.save();
+      ctx.strokeStyle = col; ctx.lineWidth = 1.25;
+      ctx.setLineDash(ln.label === 'SWEEP' ? [3, 3] : [5, 2]);
+      ctx.beginPath(); ctx.moveTo(x1, y); ctx.lineTo(x2, y); ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.fillStyle = col;
+      ctx.font = 'bold 8.5px monospace';
+      var mx = (x1 + x2) / 2 - 14;
+      ctx.fillText(ln.label, Math.max(2, mx), y - 4);
+      ctx.restore();
+    });
+    // Reset font for axis
+    ctx.font = '9.5px monospace';
 
     // Garis harga live + countdown di sumbu kanan
     var livePx = getLivePrice(ibPair);
@@ -12965,9 +13099,9 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
       ctx.save();
       ctx.strokeStyle = 'rgba(248,250,252,0.45)'; ctx.setLineDash([2, 3]); ctx.lineWidth = 1;
       ctx.beginPath(); ctx.moveTo(0, ly); ctx.lineTo(cw, ly); ctx.stroke();
-      ctx.fillStyle = '#0f172a'; ctx.strokeStyle = '#94a3b8';
-      ctx.fillRect(cw + 1, ly - 8, padR - 2, 16); ctx.strokeRect(cw + 1, ly - 8, padR - 2, 16);
-      ctx.fillStyle = '#f8fafc'; ctx.fillText(livePx.toFixed(2), cw + 4, ly + 3);
+      ctx.fillStyle = '#1e293b'; ctx.strokeStyle = '#e2e8f0';
+      ctx.fillRect(cw + 2, ly - 8.5, padR - 4, 17); ctx.strokeRect(cw + 2, ly - 8.5, padR - 4, 17);
+      ctx.fillStyle = '#f8fafc'; ctx.fillText(livePx.toFixed(2), cw + 6, ly + 3.5);
       ctx.restore();
     }
 
@@ -12991,7 +13125,7 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
     }
 
     // Candles
-    var bw = Math.max(2.2, step * 0.64);
+    var bw = Math.min(11, Math.max(2.2, step * 0.62));
     slice.forEach(function (c, idx) {
       var x = idx * step + step * 0.5;
       var col = c.c >= c.o ? '#10b981' : '#f43f5e';
