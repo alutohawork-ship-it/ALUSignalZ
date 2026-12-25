@@ -646,105 +646,90 @@ function setAdminTab(t) {
             <option value="VISION">Vision Chart (Upload)</option>
           </select>
 
-          <!-- PANEL AUTOBOT XAUUSD (PURE SMC/ICT SCALPER M1) -->
+          <!-- PANEL AUTOBOT SMC v2 (DUAL MODE: SCALPING M15->M1 & INTRADAY M15+H1->M5) -->
           <div id="botPanel" class="hidden bg-darkbg border border-panelborder rounded-xl p-2.5 lg:p-3 space-y-2.5">
             <div class="flex flex-wrap justify-between items-center gap-2 border-b border-panelborder pb-2">
-              <div class="flex items-center gap-2">
-                <span class="text-[10px] font-extrabold text-white flex items-center gap-1.5 tracking-wide"><i class="fa-solid fa-robot text-accentblue"></i> AUTOBOT · <span id="botPairTitle" class="text-amber-300">XAUUSD</span></span>
-                <span class="text-[8px] font-mono font-bold px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-400 border border-sky-500/30">DYNAMIC PENDING M1</span>
+              <div class="flex items-center gap-2 flex-wrap">
+                <span class="text-[10px] font-extrabold text-white flex items-center gap-1.5 tracking-wide"><i class="fa-solid fa-robot text-sky-400"></i> AUTOBOT SMC · <span id="botPairTitle" class="text-amber-300">XAUUSD</span></span>
+                <span id="botModePill" class="text-[8px] font-mono font-bold px-1.5 py-0.5 rounded bg-sky-500/20 text-sky-300 border border-sky-500/40">M15 → M1</span>
+                <span id="botTrendPill" class="text-[8px] font-mono font-bold px-1.5 py-0.5 rounded bg-slate-800 text-gray-300 border border-slate-700">LOADING...</span>
               </div>
-              <span id="botBadge" class="text-[8px] font-mono font-bold px-2 py-0.5 rounded border">OFF</span>
+              <button id="botInlineAutoBtn" onclick="toggleAutoSignalNotif()" class="text-[9px] font-mono font-bold px-2.5 py-0.5 rounded border bg-red-500/20 text-red-300 border-red-500/40">NOTIF: OFF</button>
             </div>
 
             <div class="lg:grid lg:grid-cols-12 lg:gap-3 space-y-2.5 lg:space-y-0 lg:items-start">
-              <!-- KIRI (DESKTOP 5 KOLOM): KONTROL, INFORMASI BOT & RIWAYAT -->
+              <!-- KIRI: KONTROL DUAL MODE, ANALISA BOT & RIWAYAT -->
               <div class="lg:col-span-5 space-y-2.5 min-w-0">
-                <div class="grid grid-cols-2 gap-1.5">
-                  <div>
-                    <label data-i18n="botPairLbl" class="block text-[8px] font-bold text-gray-500 uppercase mb-0.5">Pair Bot</label>
-                    <select id="botPair" class="w-full bg-cardbg border border-panelborder text-[10px] font-bold text-amber-300 p-1.5 rounded-lg focus:outline-none focus:border-accentblue">
-                      <option value="XAUUSD">XAUUSD / Gold</option>
-                      <option value="BTCUSD">BTCUSD / Bitcoin</option>
-                    </select>
-                  </div>
-                  <div>
-                    <label data-i18n="botExecLbl" class="block text-[8px] font-bold text-gray-500 uppercase mb-0.5">Eksekusi</label>
-                    <select id="botExecMode" disabled class="w-full bg-cardbg border border-panelborder text-[10px] font-bold text-gray-400 p-1.5 rounded-lg opacity-75 cursor-not-allowed">
-                      <option value="NOW" selected>Pending STOP (EA)</option>
-                    </select>
-                  </div>
-                  
-                  <div>
-                    <label data-i18n="botCycleLbl" class="block text-[8px] font-bold text-gray-500 uppercase mb-0.5">Mode Siklus</label>
-                    <select id="botMode" class="w-full bg-cardbg border border-panelborder text-[10px] font-bold text-white p-1.5 rounded-lg focus:outline-none focus:border-accentblue">
-                      <option value="loop" data-i18n="botOptLoop">Auto-loop</option>
-                      <option value="once" data-i18n="botOptOnce">Sekali (lanjut manual)</option>
-                    </select>
-                  </div>
+                <!-- Toggle Pair (XAUUSD / BTCUSD) -->
+                <div class="grid grid-cols-2 gap-1.5 bg-cardbg/70 p-1 rounded-xl border border-panelborder">
+                  <button id="botPairXau" onclick="setInlineBotPair('XAUUSD')" class="text-[9.5px] font-mono font-extrabold py-1.5 rounded-lg bg-amber-500/25 text-amber-300 border border-amber-500/50">XAUUSD · GOLD</button>
+                  <button id="botPairBtc" onclick="setInlineBotPair('BTCUSD')" class="text-[9.5px] font-mono font-extrabold py-1.5 rounded-lg text-gray-300 border border-transparent hover:bg-slate-800">BTCUSD · BITCOIN</button>
                 </div>
 
-                
-
-                <div class="flex flex-wrap items-center justify-between gap-2">
-                  <label class="flex items-center gap-1.5 text-[9px] text-gray-400 cursor-pointer"><input type="checkbox" id="botSess" class="rounded bg-cardbg border-panelborder"> <span data-i18n="botSessLbl">Hanya sesi London/NY (07–21 UTC)</span></label>
-                  <span id="botCloseTimer" class="text-[9px] font-mono font-bold text-amber-300"></span>
+                <!-- Toggle Dual Mode -->
+                <div class="grid grid-cols-2 gap-1.5 bg-cardbg/70 p-1 rounded-xl border border-panelborder">
+                  <button id="botTabScalp" onclick="setInlineBotMode('scalping')" class="text-[9.5px] font-mono font-extrabold py-1.5 rounded-lg bg-sky-600 text-white shadow">SCALPING<br><span class="text-[8px] font-normal opacity-90">Zona M15 → M1</span></button>
+                  <button id="botTabIntra" onclick="setInlineBotMode('intraday')" class="text-[9.5px] font-mono font-extrabold py-1.5 rounded-lg text-gray-300 hover:bg-slate-800">INTRADAY<br><span class="text-[8px] font-normal opacity-80">Zona M15+H1 → M5</span></button>
                 </div>
 
-                <button id="botBtn" onclick="toggleBot()" class="w-full font-bold py-2 rounded-lg text-xs transition bg-emerald-600 hover:bg-emerald-500 text-white shadow-lg shadow-emerald-600/20">START SCANNER BOT</button>
+                <!-- Skenario Aktif -->
+                <div class="flex flex-wrap gap-1 text-[8px] font-mono">
+                  <span class="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">Reversal</span>
+                  <span class="px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-300 border border-sky-500/30">Continuation</span>
+                  <span class="px-1.5 py-0.5 rounded bg-violet-500/15 text-violet-300 border border-violet-500/30">Retracement</span>
+                  <span class="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30">Pullback</span>
+                  <span class="px-1.5 py-0.5 rounded bg-slate-700/60 text-gray-300 border border-slate-600">Sideways/Ranging</span>
+                </div>
 
-                <!-- 1 TAB LEBAR KHUSUS INFORMASI BOT (TANPA AI) -->
+                <!-- Hidden legacy selects to keep old handlers error-free -->
+                <select id="botPair" class="hidden"><option value="XAUUSD" selected>XAUUSD</option></select>
+                <select id="botExecMode" class="hidden"><option value="LIMIT" selected>LIMIT</option></select>
+                <select id="botMode" class="hidden"><option value="loop" selected>loop</option></select>
+                <input type="checkbox" id="botSess" class="hidden">
+
+                <button id="botRefreshBtn" onclick="refreshInlineBotMap()" class="w-full font-bold py-2 rounded-lg text-xs transition bg-emerald-600 hover:bg-emerald-500 text-white shadow-lg shadow-emerald-600/20">↻ SCAN STRUKTUR &amp; UPDATE MAP</button>
+
+                <!-- Card Informasi & Analisa Bot SMC -->
                 <div class="bg-cardbg border border-panelborder rounded-xl p-2.5 space-y-2 min-w-0">
                   <div class="flex items-center justify-between border-b border-panelborder/70 pb-1.5">
-                    <p class="text-[9px] font-extrabold text-accentblue uppercase tracking-wider flex items-center gap-1.5"><i class="fa-solid fa-satellite-dish"></i> <span data-i18n="botInfoTitle">Informasi &amp; Analisa Bot</span></p>
-                    <span id="botStats" class="text-[8px] font-mono text-gray-400">Total: 0 | Win: 0 | Loss: 0</span>
+                    <p class="text-[9px] font-extrabold text-sky-300 uppercase tracking-wider flex items-center gap-1.5"><i class="fa-solid fa-satellite-dish"></i> Analisa Struktur Bot SMC</p>
+                    <span id="botInlinePd" class="text-[8px] font-mono text-amber-300">PD: --%</span>
                   </div>
-                  <div id="botStructBadges" class="flex flex-wrap gap-1 text-[8px] font-mono">
-                    <span class="px-1.5 py-0.5 rounded bg-darkbg border border-panelborder text-emerald-400">DYNAMIC PENDING M1</span>
-                    <span class="px-1.5 py-0.5 rounded bg-darkbg border border-panelborder text-gray-400">ATR(14): --</span>
-                    <span class="px-1.5 py-0.5 rounded bg-darkbg border border-panelborder text-gray-400">SL 1.5 ATR | TP 2.5 ATR</span>
-                  </div>
-                  <p id="botMsg" class="text-[9.5px] font-mono text-gray-200 min-h-[44px] break-words leading-relaxed whitespace-pre-line">EA Dynamic Pending M1 siap memindai XAUUSD...</p>
-                  <div id="botAiReason" class="text-[9px] font-mono text-gray-400 bg-darkbg/70 border border-panelborder/60 rounded-lg p-2 min-h-[44px] max-h-[140px] overflow-y-auto break-words leading-relaxed whitespace-pre-line">Menunggu sinyal M1 sesuai aturan EA Dynamic Pending...</div>
+                  <div id="botInlineSetupBox" class="text-[9.5px] font-mono text-gray-200 leading-relaxed whitespace-pre-line">Memuat struktur zona &amp; konfirmasi SMC...</div>
+                  <div id="botInlineEvents" class="flex flex-wrap gap-1 text-[8px] font-mono"></div>
                 </div>
 
+                <!-- Signal Aktif & Riwayat Server (/api/bot-signals) -->
                 <div class="bg-cardbg/50 border border-panelborder rounded-xl p-2 space-y-1.5">
                   <div class="flex items-center justify-between">
-                    <p data-i18n="botActiveTitle" class="text-[8px] font-bold text-emerald-400 tracking-wider uppercase">Signal Aktif Bot</p>
-                    <span id="botActiveCount" class="text-[8px] font-mono text-gray-400">0</span>
+                    <p class="text-[8.5px] font-bold text-emerald-400 tracking-wider uppercase">Signal Auto Bot (Server)</p>
+                    <span id="botSrvCount" class="text-[8px] font-mono text-gray-400">0</span>
                   </div>
-                  <div id="botActiveSignalsBox" class="space-y-1"></div>
-                </div>
-
-                <div class="bg-cardbg/50 border border-panelborder rounded-xl p-2 space-y-1.5">
-                  <div class="flex items-center justify-between gap-1">
-                    <p data-i18n="botHistTitle" class="text-[8px] font-bold text-gray-400 tracking-wider uppercase">Riwayat Scanner</p>
-                    <div class="flex items-center gap-1.5">
-                      <span id="botHistRecap" class="text-[8px] font-mono text-sky-400">0W / 0L · 0%</span>
-                      <button onclick="clearHistoryTab('botz', 'all')" title="Hapus semua riwayat Scanner Bot" class="text-[9px] text-gray-500 hover:text-red-400 px-1 py-0.5 flex items-center gap-1"><i class="fa-solid fa-trash"></i><span>Hapus</span></button>
-                    </div>
-                  </div>
-                  <div id="botHistory" class="space-y-1 max-h-[160px] lg:max-h-[210px] overflow-y-auto pr-1"></div>
+                  <div id="botSrvList" class="space-y-1 max-h-[200px] overflow-y-auto pr-1 text-[9px] font-mono text-gray-400">Belum ada sinyal server aktif.</div>
                 </div>
               </div>
 
-              <!-- KANAN (DESKTOP 7 KOLOM): SCANNER SMC LIVE MAP -->
+              <!-- KANAN: LIVE MAP CHART SMC/ICT DINAMIS (PAN & ZOOM) -->
               <div class="lg:col-span-7 bg-cardbg/40 border border-panelborder rounded-xl p-2.5 space-y-1.5 min-w-0">
-                <div class="flex justify-between items-center">
-                  <span class="text-[9px] font-bold text-gray-300 flex items-center gap-1.5"><i class="fa-solid fa-chart-line text-accentblue"></i> DYNAMIC PENDING M1 MAP</span>
-                  <span id="botTradeStatus" class="hidden text-[8px] font-mono font-bold px-2 py-0.5 rounded border bg-blue-500/20 text-blue-400 border-blue-500/40 whitespace-nowrap">RUNNING</span>
+                <div class="flex flex-wrap justify-between items-center gap-1.5">
+                  <span id="botMapTitle" class="text-[9px] font-extrabold text-sky-300 flex items-center gap-1.5"><i class="fa-solid fa-chart-line"></i> LIVE MAP SMC · M1 (ZONA M15)</span>
+                  <div class="flex items-center gap-1">
+                    <button onclick="inlineBotZoom(1.25)" class="text-[9px] font-mono px-2 py-0.5 rounded bg-slate-800 text-gray-200 hover:bg-slate-700">+</button>
+                    <button onclick="inlineBotZoom(0.8)" class="text-[9px] font-mono px-2 py-0.5 rounded bg-slate-800 text-gray-200 hover:bg-slate-700">−</button>
+                    <button onclick="inlineBotReset()" class="text-[9px] font-mono px-2 py-0.5 rounded bg-slate-800 text-gray-200 hover:bg-slate-700">Reset</button>
+                  </div>
                 </div>
-                <div class="flex flex-wrap items-center justify-between gap-2">
-                  <p id="botPnl" class="text-[10px] font-mono font-bold text-gray-400"></p>
-                  <p id="botLive" class="text-[8px] font-mono text-gray-400"></p>
+                <div class="relative w-full h-[300px] sm:h-[340px] lg:h-[440px] bg-[#080d14] rounded-lg overflow-hidden border border-slate-800">
+                  <canvas id="botCanvas" class="w-full h-full block cursor-grab active:cursor-grabbing touch-none"></canvas>
+                  <div class="absolute bottom-1.5 left-2 text-[8px] font-mono text-slate-400 bg-black/65 px-2 py-0.5 rounded pointer-events-none">Geser (drag/swipe) · Scroll / +/- zoom</div>
                 </div>
-                <div id="botLevels" class="text-[8.5px] font-mono text-gray-300 break-words"></div>
-                <div class="relative w-full h-[270px] sm:h-[320px] lg:h-[430px]">
-                  <canvas id="botCanvas" class="absolute inset-0 w-full h-full"></canvas>
-                </div>
-                <div class="flex flex-wrap justify-center gap-3 pt-1 text-[8px] font-mono text-gray-400 border-t border-panelborder/60">
-                  
-                  
-                  <span><span class="text-amber-400">┈</span> SWEEP</span>
+                <div class="flex flex-wrap justify-center gap-2.5 pt-1 text-[8px] font-mono text-gray-400 border-t border-panelborder/60">
+                  <span><span class="text-emerald-400">■</span> OB/FVG BUY</span>
+                  <span><span class="text-rose-400">■</span> OB/FVG SELL</span>
+                  <span><span class="text-amber-400">●</span> SWEEP</span>
+                  <span><span class="text-sky-400">┄</span> ENTRY 50%</span>
+                  <span><span class="text-emerald-400">┄</span> TP1/TP2</span>
+                  <span><span class="text-yellow-400">┄</span> MAX TP</span>
                 </div>
               </div>
             </div>
@@ -5099,7 +5084,7 @@ function botPair() {
   return ($('botPair') && $('botPair').value === 'BTCUSD') ? 'BTCUSD' : 'XAUUSD';
 }
 
-function drawBotChart() {
+function drawBotChart() { if (typeof window.__drawInlineSmcBotChart === 'function') return window.__drawInlineSmcBotChart();
   if (!isBotView()) return;
   const liveB = botLiveTrade();
   const expB = window.__botExplicitViewId ? botTrades().find(x => x.id === window.__botExplicitViewId) : null;
@@ -12605,6 +12590,256 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
   window.addEventListener('resize', function () { if (!document.getElementById('autoMapModal').classList.contains('hidden')) drawAutoMap(); });
   setTimeout(function () { paintAutoBtn(); bindCanvas(); pollAutoNotifs(); }, 2500);
   setInterval(function () { if (!document.hidden) pollAutoNotifs(); }, 30000);
+})();
+</script>
+
+
+<script>
+(function () {
+  var ibPair = 'XAUUSD';
+  var ibMode = 'scalping';
+  var ibData = null;
+  var ibOffset = 0;
+  var ibVisible = 55;
+  var ibDragging = false, ibDragX = 0, ibStartOffset = 0;
+  var ibTimer = null;
+
+  function syncInlineAutoBtn() {
+    var on = localStorage.getItem('aluAutoSigNotif_v2') === '1';
+    var b = document.getElementById('botInlineAutoBtn');
+    if (!b) return;
+    b.textContent = on ? 'NOTIF: ON' : 'NOTIF: OFF';
+    b.className = on
+      ? 'text-[9px] font-mono font-bold px-2.5 py-0.5 rounded border bg-emerald-500/20 text-emerald-300 border-emerald-500/50'
+      : 'text-[9px] font-mono font-bold px-2.5 py-0.5 rounded border bg-red-500/20 text-red-300 border-red-500/40';
+  }
+
+  window.setInlineBotPair = function (sym) {
+    ibPair = sym === 'BTCUSD' ? 'BTCUSD' : 'XAUUSD';
+    ibOffset = 0;
+    var pt = document.getElementById('botPairTitle');
+    if (pt) pt.textContent = ibPair;
+    var xBtn = document.getElementById('botPairXau');
+    var bBtn = document.getElementById('botPairBtc');
+    if (xBtn) xBtn.className = ibPair === 'XAUUSD'
+      ? 'text-[9.5px] font-mono font-extrabold py-1.5 rounded-lg bg-amber-500/25 text-amber-300 border border-amber-500/50'
+      : 'text-[9.5px] font-mono font-extrabold py-1.5 rounded-lg text-gray-300 border border-transparent hover:bg-slate-800';
+    if (bBtn) bBtn.className = ibPair === 'BTCUSD'
+      ? 'text-[9.5px] font-mono font-extrabold py-1.5 rounded-lg bg-orange-500/25 text-orange-300 border border-orange-500/50'
+      : 'text-[9.5px] font-mono font-extrabold py-1.5 rounded-lg text-gray-300 border border-transparent hover:bg-slate-800';
+    window.refreshInlineBotMap();
+  };
+
+  window.setInlineBotMode = function (mode) {
+    ibMode = mode === 'intraday' ? 'intraday' : 'scalping';
+    ibOffset = 0;
+    var sBtn = document.getElementById('botTabScalp');
+    var iBtn = document.getElementById('botTabIntra');
+    var pill = document.getElementById('botModePill');
+    var title = document.getElementById('botMapTitle');
+    if (sBtn) sBtn.className = ibMode === 'scalping'
+      ? 'text-[9.5px] font-mono font-extrabold py-1.5 rounded-lg bg-sky-600 text-white shadow'
+      : 'text-[9.5px] font-mono font-extrabold py-1.5 rounded-lg text-gray-300 hover:bg-slate-800';
+    if (iBtn) iBtn.className = ibMode === 'intraday'
+      ? 'text-[9.5px] font-mono font-extrabold py-1.5 rounded-lg bg-sky-600 text-white shadow'
+      : 'text-[9.5px] font-mono font-extrabold py-1.5 rounded-lg text-gray-300 hover:bg-slate-800';
+    if (pill) pill.textContent = ibMode === 'intraday' ? 'M15+H1 → M5' : 'M15 → M1';
+    if (title) title.innerHTML = ibMode === 'intraday'
+      ? '<i class="fa-solid fa-chart-line"></i> LIVE MAP SMC · M5 (ZONA M15+H1)'
+      : '<i class="fa-solid fa-chart-line"></i> LIVE MAP SMC · M1 (ZONA M15)';
+    window.refreshInlineBotMap();
+  };
+
+  window.inlineBotZoom = function (factor) {
+    ibVisible = Math.max(18, Math.min(90, Math.round(ibVisible / factor)));
+    window.__drawInlineSmcBotChart();
+  };
+  window.inlineBotReset = function () {
+    ibOffset = 0; ibVisible = 55;
+    window.__drawInlineSmcBotChart();
+  };
+
+  window.refreshInlineBotMap = async function () {
+    syncInlineAutoBtn();
+    try {
+      var r = typeof window.api === 'function' ? await window.api('/api/auto-signal/map?symbol=' + ibPair + '&mode=' + ibMode) : null;
+      if (r && r.ok && r.data && r.data.ok) {
+        ibData = r.data;
+        var tp = document.getElementById('botTrendPill');
+        if (tp) tp.textContent = (ibData.htfTrend || '--');
+        var pd = document.getElementById('botInlinePd');
+        if (pd) pd.textContent = 'PD: ' + (ibData.pdPos != null ? ibData.pdPos + '%' : '--%');
+        var box = document.getElementById('botInlineSetupBox');
+        var plan = ibData.activeSignal || ibData.setup;
+        if (box) {
+          if (plan) {
+            box.innerHTML =
+              '<span class="text-sky-300 font-bold">[' + (plan.scenario || 'SETUP') + ']</span> <b>' + (plan.orderLabel || plan.signal) + '</b> @ <span class="text-white">' + plan.entry + '</span>\n' +
+              '<span class="text-rose-400">SL ' + plan.sl + '</span> · <span class="text-emerald-400">TP1 ' + plan.tp1 + '</span> · TP2 ' + plan.tp2 + ' · <span class="text-yellow-300">Max ' + plan.tp3 + '</span>\n' +
+              '<span class="text-gray-400">' + (plan.reason || '') + '</span>';
+          } else {
+            box.textContent = 'Mode ' + ibData.zoneTf + ' → ' + ibData.confirmTf + ' · Memantau setup valid (Reversal / Continuation / Retracement / Pullback / Sideways)...';
+          }
+        }
+        var evBox = document.getElementById('botInlineEvents');
+        if (evBox) {
+          evBox.innerHTML = (ibData.events || []).map(function (ev) {
+            var cls = ev.type === 'SWEEP' ? 'text-amber-300 border-amber-500/40 bg-amber-500/10' : ev.dir === 'BUY' ? 'text-emerald-300 border-emerald-500/40 bg-emerald-500/10' : 'text-rose-300 border-rose-500/40 bg-rose-500/10';
+            return '<span class="px-1.5 py-0.5 rounded border ' + cls + '">' + (ev.label || ev.type) + '</span>';
+          }).join('');
+        }
+        window.__drawInlineSmcBotChart();
+      }
+    } catch (_) {}
+
+    // Muat daftar sinyal server (/api/bot-signals)
+    try {
+      var sr = typeof window.api === 'function' ? await window.api('/api/bot-signals') : null;
+      var listEl = document.getElementById('botSrvList');
+      var cntEl = document.getElementById('botSrvCount');
+      if (sr && sr.ok && sr.data && Array.isArray(sr.data.signals) && listEl) {
+        var arr = sr.data.signals.slice(0, 12);
+        if (cntEl) cntEl.textContent = String(arr.length);
+        if (!arr.length) {
+          listEl.textContent = 'Belum ada sinyal server aktif.';
+        } else {
+          listEl.innerHTML = arr.map(function (s) {
+            var col = s.signal === 'BUY' ? 'text-emerald-400' : 'text-rose-400';
+            var stCol = s.status === 'RUNNING' ? 'bg-sky-500/20 text-sky-300' : s.status === 'PENDING' ? 'bg-amber-500/20 text-amber-300' : 'bg-slate-800 text-gray-300';
+            var resTxt = s.pips != null && s.status === 'CLOSED' ? (' · ' + (s.pips >= 0 ? '+' : '') + s.pips + 'p') : '';
+            return '<div class="bg-darkbg border border-panelborder rounded-lg p-1.5 flex flex-col gap-0.5">' +
+              '<div class="flex justify-between items-center"><span class="font-bold ' + col + '">' + (s.symbol || '') + ' ' + (s.orderLabel || s.signal) + ' · ' + (s.style || '') + '</span><span class="px-1.5 py-0.5 rounded text-[7.5px] ' + stCol + '">' + (s.reason && s.status === 'CLOSED' ? s.reason : s.status) + resTxt + '</span></div>' +
+              '<div class="text-[8px] text-gray-400">E ' + s.entry + ' | SL ' + s.sl + ' | TP1 ' + s.tp1 + ' | Max ' + s.tp3 + '</div>' +
+              '</div>';
+          }).join('');
+        }
+      }
+    } catch (_) {}
+  };
+
+  window.__drawInlineSmcBotChart = function () {
+    var cv = document.getElementById('botCanvas');
+    if (!cv || !ibData || !Array.isArray(ibData.candles) || !ibData.candles.length) return;
+    var rect = cv.getBoundingClientRect();
+    var w = Math.floor(rect.width), h = Math.floor(rect.height);
+    if (w < 80 || h < 80) return;
+    var dpr = window.devicePixelRatio || 1;
+    cv.width = w * dpr; cv.height = h * dpr;
+    var ctx = cv.getContext('2d');
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.fillStyle = '#080d14'; ctx.fillRect(0, 0, w, h);
+
+    var all = ibData.candles;
+    var end = Math.max(Math.min(ibVisible, all.length), all.length - Math.round(ibOffset));
+    var start = Math.max(0, end - ibVisible);
+    var slice = all.slice(start, end);
+    if (!slice.length) return;
+
+    var minP = Infinity, maxP = -Infinity;
+    slice.forEach(function (c) { if (c.l < minP) minP = c.l; if (c.h > maxP) maxP = c.h; });
+    var plan = ibData.activeSignal || ibData.setup;
+    if (plan) {
+      [plan.entry, plan.sl, plan.tp1, plan.tp2].forEach(function (p) { if (isFinite(p)) { if (p < minP) minP = p; if (p > maxP) maxP = p; } });
+    }
+    var padP = (maxP - minP) * 0.12 || 1;
+    minP -= padP; maxP += padP;
+    var padR = 58, padT = 14, padB = 22;
+    var cw = w - padR, ch = h - padT - padB;
+    function yOf(p) { return padT + (1 - (p - minP) / (maxP - minP)) * ch; }
+    var step = cw / slice.length;
+
+    // Grid
+    ctx.strokeStyle = 'rgba(148,163,184,0.12)'; ctx.lineWidth = 1;
+    ctx.font = '9.5px monospace'; ctx.fillStyle = '#94a3b8';
+    for (var g = 0; g <= 5; g++) {
+      var gp = minP + (maxP - minP) * (g / 5), gy = yOf(gp);
+      ctx.beginPath(); ctx.moveTo(0, gy); ctx.lineTo(cw, gy); ctx.stroke();
+      ctx.fillText(gp.toFixed(2), cw + 4, gy + 3);
+    }
+
+    // Zones
+    (ibData.zones || []).forEach(function (z) {
+      var y1 = yOf(z.high), y2 = yOf(z.low);
+      var isBuy = z.dir === 'BUY';
+      ctx.fillStyle = isBuy ? 'rgba(16,185,129,0.14)' : 'rgba(244,63,94,0.14)';
+      ctx.strokeStyle = isBuy ? 'rgba(16,185,129,0.45)' : 'rgba(244,63,94,0.45)';
+      ctx.fillRect(0, Math.min(y1, y2), cw, Math.max(2, Math.abs(y2 - y1)));
+      ctx.strokeRect(0, Math.min(y1, y2), cw, Math.max(2, Math.abs(y2 - y1)));
+      ctx.fillStyle = isBuy ? '#6ee7b7' : '#fda4af';
+      ctx.fillText((z.tf || '') + ' ' + (z.kind || ''), 5, Math.min(y1, y2) + 10);
+    });
+
+    // Levels
+    function hLine(p, color, lbl, dash) {
+      if (!isFinite(p)) return;
+      var y = yOf(p);
+      ctx.save(); ctx.strokeStyle = color; ctx.lineWidth = 1.2;
+      if (dash) ctx.setLineDash([4, 4]);
+      ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(cw, y); ctx.stroke();
+      ctx.fillStyle = color; ctx.fillRect(cw + 1, y - 6.5, padR - 2, 13);
+      ctx.fillStyle = '#080d14'; ctx.fillText(lbl, cw + 4, y + 3);
+      ctx.restore();
+    }
+    if (plan) {
+      hLine(plan.entry, '#38bdf8', 'E ' + Number(plan.entry).toFixed(0), true);
+      hLine(plan.sl, '#fb7185', 'SL', false);
+      hLine(plan.tp1, '#34d399', 'TP1', true);
+      hLine(plan.tp2, '#22c55e', 'TP2', true);
+      hLine(plan.tp3, '#facc15', 'MAX', true);
+    }
+
+    // Candles
+    var bw = Math.max(2, step * 0.62);
+    slice.forEach(function (c, idx) {
+      var x = idx * step + step * 0.5;
+      var col = c.c >= c.o ? '#10b981' : '#f43f5e';
+      ctx.strokeStyle = col; ctx.fillStyle = col; ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.moveTo(x, yOf(c.h)); ctx.lineTo(x, yOf(c.l)); ctx.stroke();
+      var yo = yOf(c.o), yc = yOf(c.c);
+      ctx.fillRect(x - bw / 2, Math.min(yo, yc), bw, Math.max(1.5, Math.abs(yc - yo)));
+    });
+
+    // Events
+    (ibData.events || []).forEach(function (ev) {
+      var idx = slice.findIndex(function (c) { return c.t === ev.t; });
+      if (idx < 0) return;
+      var x = idx * step + step * 0.5, y = yOf(ev.p);
+      ctx.fillStyle = ev.type === 'SWEEP' ? '#facc15' : ev.dir === 'BUY' ? '#34d399' : '#fb7185';
+      ctx.beginPath(); ctx.arc(x, y, 4, 0, Math.PI * 2); ctx.fill();
+      ctx.fillText(ev.label || ev.type, Math.max(2, x - 20), ev.dir === 'BUY' ? y + 13 : y - 7);
+    });
+  };
+
+  function bindInlineCanvas() {
+    var cv = document.getElementById('botCanvas');
+    if (!cv || cv._ibBound) return;
+    cv._ibBound = true;
+    cv.addEventListener('pointerdown', function (e) { ibDragging = true; ibDragX = e.clientX; ibStartOffset = ibOffset; try { cv.setPointerCapture(e.pointerId); } catch (_) {} });
+    cv.addEventListener('pointermove', function (e) {
+      if (!ibDragging || !ibData) return;
+      var maxOff = Math.max(0, ibData.candles.length - ibVisible);
+      ibOffset = Math.max(0, Math.min(maxOff, ibStartOffset + (e.clientX - ibDragX) / 8));
+      window.__drawInlineSmcBotChart();
+    });
+    cv.addEventListener('pointerup', function () { ibDragging = false; });
+    cv.addEventListener('wheel', function (e) { e.preventDefault(); window.inlineBotZoom(e.deltaY < 0 ? 1.15 : 0.87); }, { passive: false });
+  }
+
+  // Pantau saat tab Bot dibuka
+  var _origToggle = window.toggleAutoSignalNotif;
+  window.toggleAutoSignalNotif = async function () {
+    if (typeof _origToggle === 'function') await _origToggle();
+    syncInlineAutoBtn();
+  };
+
+  document.addEventListener('DOMContentLoaded', function () { bindInlineCanvas(); syncInlineAutoBtn(); });
+  window.addEventListener('load', function () { bindInlineCanvas(); syncInlineAutoBtn(); window.refreshInlineBotMap(); });
+  window.addEventListener('resize', function () { window.__drawInlineSmcBotChart(); });
+  ibTimer = setInterval(function () {
+    var bp = document.getElementById('botPanel');
+    if (bp && !bp.classList.contains('hidden')) window.refreshInlineBotMap();
+    syncInlineAutoBtn();
+  }, 15000);
 })();
 </script>
 
