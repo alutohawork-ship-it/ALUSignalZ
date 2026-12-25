@@ -654,7 +654,7 @@ function setAdminTab(t) {
                 <span id="botModePill" class="text-[8px] font-mono font-bold px-1.5 py-0.5 rounded bg-sky-500/20 text-sky-300 border border-sky-500/40">M15 → M1</span>
                 <span id="botTrendPill" class="text-[8px] font-mono font-bold px-1.5 py-0.5 rounded bg-slate-800 text-gray-300 border border-slate-700">LOADING...</span>
               </div>
-              <button id="botInlineAutoBtn" onclick="toggleAutoSignalNotif()" class="text-[9px] font-mono font-bold px-2.5 py-0.5 rounded border bg-red-500/20 text-red-300 border-red-500/40">NOTIF: OFF</button>
+              <button id="botInlineAutoBtn" onclick="toggleBotNotifBadge()" class="text-[9px] font-mono font-bold px-2.5 py-0.5 rounded border bg-red-500/20 text-red-300 border-red-500/40">🔕 NOTIF: OFF</button>
             </div>
 
             <div class="lg:grid lg:grid-cols-12 lg:gap-3 space-y-2.5 lg:space-y-0 lg:items-start">
@@ -12711,8 +12711,9 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
         : 'w-full font-bold py-2 rounded-lg text-xs transition bg-emerald-600 hover:bg-emerald-500 text-white shadow-lg shadow-emerald-600/20';
     }
     if (nb) {
-      nb.textContent = ibRunning ? 'RUNNING' : 'OFF';
-      nb.className = ibRunning
+      var notifOn = localStorage.getItem('aluAutoNotif_v2') === '1';
+      nb.textContent = notifOn ? '🔔 NOTIF: ON' : '🔕 NOTIF: OFF';
+      nb.className = notifOn
         ? 'text-[9px] font-mono font-bold px-2.5 py-0.5 rounded border bg-emerald-500/20 text-emerald-300 border-emerald-500/50'
         : 'text-[9px] font-mono font-bold px-2.5 py-0.5 rounded border bg-red-500/20 text-red-300 border-red-500/40';
     }
@@ -12766,23 +12767,240 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
     scheduleDraw();
   };
 
+  function calcEaAtr(rows, period) {
+    if (!Array.isArray(rows) || rows.length < period + 2) return 0;
+    var sum = 0;
+    for (var i = rows.length - period; i < rows.length; i++) {
+      var c = rows[i], p = rows[i - 1];
+      var tr = Math.max(c.h - c.l, Math.abs(c.h - p.c), Math.abs(c.l - p.c));
+      sum += tr;
+    }
+    return sum / period;
+  }
+
+  function analyzeSmcEaLocal(pair, mode) {
+    var isIntra = mode === 'intraday';
+    var areaTf = isIntra ? '1h' : '15m';
+    var entryTf = isIntra ? '5m' : '1m';
+    var areaRows = readChartZCandles(pair, areaTf);
+    var entryRows = readChartZCandles(pair, entryTf);
+    if (!areaRows.length && typeof fetchSeries === 'function') fetchSeries(pair, areaTf);
+    if (!entryRows.length && typeof fetchSeries === 'function') fetchSeries(pair, entryTf);
+    if (areaRows.length < 12) areaRows = entryRows.length >= 12 ? entryRows : [];
+    if (entryRows.length < 12) entryRows = areaRows;
+    if (areaRows.length < 10) return null;
+
+    var InpSwingLookback = 10, InpOBSearchRange = 20, InpFVGLookback = 15, InpLiqLookback = 20;
+    var InpFVGMinPips = 3.0, InpATRPeriod = 14, InpATRMultSL = 2.0, InpRR = 2.0;
+    var pip = pair === 'BTCUSD' ? 1.0 : 0.1;
+    var lastEntry = entryRows[entryRows.length - 1];
+    var price = lastEntry.c;
+    var atr = calcEaAtr(entryRows, InpATRPeriod) || calcEaAtr(areaRows, InpATRPeriod) || (pip * 15);
+
+    // 1. UpdateSwingPoints (fractal-like, fallback lb=3 jika bar sedikit)
+    var lb = areaRows.length >= InpSwingLookback * 2 + 6 ? InpSwingLookback : (areaRows.length >= 12 ? 3 : 2);
+    var swings = [];
+    for (var i = lb; i < areaRows.length - lb; i++) {
+      var h = areaRows[i].h, l = areaRows[i].l, isH = true, isL = true;
+      for (var j = 1; j <= lb; j++) {
+        if (areaRows[i - j].h >= h || areaRows[i + j].h >= h) isH = false;
+        if (areaRows[i - j].l <= l || areaRows[i + j].l <= l) isL = false;
+      }
+      if (isH) swings.push({ time: areaRows[i].t, price: h, isHigh: true, idx: i });
+      if (isL) swings.push({ time: areaRows[i].t, price: l, isHigh: false, idx: i });
+    }
+
+    // 2. DetectBOS_CHoCH (scan swing & close break untuk BOS vs CHoCH akurat)
+    var swH = swings.filter(function (s) { return s.isHigh; });
+    var swL = swings.filter(function (s) { return !s.isHigh; });
+    var lastH = swH.length ? swH[swH.length - 1] : null;
+    var lastL = swL.length ? swL[swL.length - 1] : null;
+    var prevH = swH.length >= 2 ? swH[swH.length - 2] : null;
+    var prevL = swL.length >= 2 ? swL[swL.length - 2] : null;
+    var trendDir = 0;
+    if (lastH && prevH && lastL && prevL) {
+      if (lastH.price > prevH.price && lastL.price > prevL.price) trendDir = 1;
+      else if (lastH.price < prevH.price && lastL.price < prevL.price) trendDir = -1;
+    }
+    var swByIdx = {};
+    for (var si = 0; si < swings.length; si++) swByIdx[swings[si].idx] = swings[si];
+    var activeH = null, activeL = null, brokenH = false, brokenL = false;
+    var curTrend = trendDir;
+    var structEvents = [];
+    for (var bi = 0; bi < areaRows.length; bi++) {
+      var swp = swByIdx[bi];
+      if (swp) {
+        if (swp.isHigh) { activeH = swp; brokenH = false; }
+        else { activeL = swp; brokenL = false; }
+      }
+      var bar = areaRows[bi];
+      if (activeH && !brokenH && bar.c > activeH.price) {
+        var evT = curTrend === -1 ? 'CHoCH' : 'BOS';
+        structEvents.push({ type: evT, dir: 'BUY', t: bar.t, p: activeH.price, label: evT + ' ↑ ' + fmtPx(activeH.price, pair) });
+        curTrend = 1; brokenH = true;
+      } else if (activeL && !brokenL && bar.c < activeL.price) {
+        var evT2 = curTrend === 1 ? 'CHoCH' : 'BOS';
+        structEvents.push({ type: evT2, dir: 'SELL', t: bar.t, p: activeL.price, label: evT2 + ' ↓ ' + fmtPx(activeL.price, pair) });
+        curTrend = -1; brokenL = true;
+      }
+    }
+    var events = [];
+    var bosDir = 0, lastEventType = 'NONE', lastBreakPrice = null;
+    if (structEvents.length) {
+      var recentStruct = structEvents.slice(-3).reverse();
+      bosDir = recentStruct[0].dir === 'BUY' ? 1 : -1;
+      lastEventType = recentStruct[0].type;
+      lastBreakPrice = recentStruct[0].p;
+      if (trendDir === 0) trendDir = curTrend;
+      events = events.concat(recentStruct);
+    }
+
+    // 3. DetectOrderBlocks
+    var obs = [];
+    var obStart = Math.max(1, areaRows.length - InpOBSearchRange - 1);
+    for (var oi = areaRows.length - 2; oi >= obStart; oi--) {
+      var c1 = areaRows[oi], c2 = areaRows[oi + 1];
+      if (c1.o > c1.c && c2.c > c2.o && c2.c > c1.h) {
+        var mitB = areaRows.slice(oi + 2).some(function (r) { return r.l < c1.l; });
+        obs.push({ tf: areaTf.toUpperCase(), kind: 'OB', dir: 'BUY', low: c1.l, high: c1.h, mitigated: mitB });
+      }
+      if (c1.o < c1.c && c2.c < c2.o && c2.c < c1.l) {
+        var mitS = areaRows.slice(oi + 2).some(function (r) { return r.h > c1.h; });
+        obs.push({ tf: areaTf.toUpperCase(), kind: 'OB', dir: 'SELL', low: c1.l, high: c1.h, mitigated: mitS });
+      }
+    }
+    var freshObs = obs.filter(function (z) { return !z.mitigated; });
+
+    // 4. DetectFVG
+    var fvgs = [];
+    var fvgMinGap = InpFVGMinPips * pip;
+    var fvgStart = Math.max(2, areaRows.length - InpFVGLookback);
+    for (var fi = areaRows.length - 1; fi >= fvgStart; fi--) {
+      var a1 = areaRows[fi - 2], a3 = areaRows[fi];
+      if (a3.l > a1.h && (a3.l - a1.h) >= fvgMinGap) fvgs.push({ tf: areaTf.toUpperCase(), kind: 'FVG', dir: 'BUY', low: a1.h, high: a3.l });
+      if (a3.h < a1.l && (a1.l - a3.h) >= fvgMinGap) fvgs.push({ tf: areaTf.toUpperCase(), kind: 'FVG', dir: 'SELL', low: a3.h, high: a1.l });
+    }
+
+    // 5. DetectLiquiditySweep
+    var sweeps = [];
+    var swStart = Math.max(1, areaRows.length - InpLiqLookback);
+    for (var li = areaRows.length - 1; li >= swStart; li--) {
+      var pv = areaRows[li - 1], cr = areaRows[li];
+      if (cr.l < pv.l && cr.c > pv.l) {
+        sweeps.push({ time: cr.t, level: pv.l, bullishSweep: true });
+        if (sweeps.length <= 2) events.push({ type: 'SWEEP', dir: 'BUY', t: cr.t, p: cr.l, label: 'Sweep Low' });
+      }
+      if (cr.h > pv.h && cr.c < pv.h) {
+        sweeps.push({ time: cr.t, level: pv.h, bullishSweep: false });
+        if (sweeps.length <= 2) events.push({ type: 'SWEEP', dir: 'SELL', t: cr.t, p: cr.h, label: 'Sweep High' });
+      }
+    }
+
+    // 6. DetermineScenario + TryEntry
+    var allZones = freshObs.slice(0, 4).concat(fvgs.slice(0, 4));
+    var hasChoch = events.some(function (e) { return e.type === 'CHoCH'; });
+    var hasBos = events.some(function (e) { return e.type === 'BOS'; });
+    var scenario = 'NONE';
+    if (sweeps.length > 0 && freshObs.length > 0 && hasChoch) scenario = 'REVERSAL';
+    else if (sweeps.length > 0 && freshObs.length > 0) scenario = 'REVERSAL';
+    else if (hasBos && allZones.length > 0) scenario = 'CONTINUATION';
+    else if (allZones.length > 0) scenario = 'PULLBACK';
+    else if (trendDir === 0) scenario = 'SIDEWAYS';
+
+    var hitZone = allZones.find(function (z) { return price >= z.low && price <= z.high; }) || null;
+    var setup = null;
+    if (hitZone && scenario !== 'NONE') {
+      var dir = hitZone.dir, risk = atr * InpATRMultSL;
+      var sl = dir === 'BUY' ? price - risk : price + risk;
+      var tp1 = dir === 'BUY' ? price + risk * 1.0 : price - risk * 1.0;
+      var tp2 = dir === 'BUY' ? price + risk * 1.5 : price - risk * 1.5;
+      var tp3 = dir === 'BUY' ? price + risk * InpRR : price - risk * InpRR;
+      setup = {
+        signal: dir, scenario: scenario, orderLabel: dir + ' ' + hitZone.kind + ' (' + hitZone.tf + ')',
+        entry: price, sl: sl, tp1: tp1, tp2: tp2, tp3: tp3,
+        reason: 'SMC_ICT_EA [' + scenario + '] · ' + hitZone.tf + ' ' + hitZone.kind + ' (' + fmtPx(hitZone.low, pair) + '–' + fmtPx(hitZone.high, pair) + ') · SL 2×ATR · RR 1:' + InpRR
+      };
+    }
+
+    var refSlice = areaRows.slice(-40);
+    var rHi = Math.max.apply(null, refSlice.map(function (c) { return c.h; }));
+    var rLo = Math.min.apply(null, refSlice.map(function (c) { return c.l; }));
+    var pdPos = rHi > rLo ? ((price - rLo) / (rHi - rLo)) * 100 : 50;
+
+    return {
+      ok: true, source: 'LOCAL', symbol: pair, mode: mode,
+      zoneTf: areaTf.toUpperCase(), confirmTf: entryTf.toUpperCase(),
+      htfTrend: trendDir === 1 ? 'BULLISH' : trendDir === -1 ? 'BEARISH' : 'SIDEWAYS',
+      pdPos: Number(pdPos.toFixed(1)),
+      scenario: scenario,
+      stats: {
+        swings: swings.length, obs: freshObs.length, fvgs: fvgs.length, sweeps: sweeps.length,
+        bos: hasBos, choch: hasChoch, lastEvent: lastEventType, lastBreakPrice: lastBreakPrice,
+        atr: atr, rr: InpRR, atrMultSl: InpATRMultSL
+      },
+      events: events,
+      setup: setup,
+      candidatesCount: setup ? 1 : 0,
+      status: setup ? 'SETUP' : (scenario !== 'NONE' ? 'FORMING' : 'SCANNING'),
+      scenarios: [
+        { name: 'Reversal', dir: sweeps[0] ? (sweeps[0].bullishSweep ? 'BUY' : 'SELL') : 'ALL', state: scenario === 'REVERSAL' ? 'READY' : ((sweeps.length || hasChoch) ? 'FORMING' : 'SCAN'), passed: (sweeps.length > 0 ? 1 : 0) + (hasChoch ? 1 : 0) + (freshObs.length > 0 ? 1 : 0), total: 3, missing: [].concat(sweeps.length ? [] : ['Sweep'], hasChoch ? [] : ['CHoCH'], freshObs.length ? [] : ['OB']) },
+        { name: 'Continuation', dir: bosDir === 1 ? 'BUY' : bosDir === -1 ? 'SELL' : 'ALL', state: scenario === 'CONTINUATION' ? 'READY' : (hasBos ? 'FORMING' : 'SCAN'), passed: (hasBos ? 1 : 0) + (allZones.length > 0 ? 1 : 0), total: 2, missing: [].concat(hasBos ? [] : ['BOS'], allZones.length ? [] : ['OB/FVG']) },
+        { name: 'Pullback', dir: hitZone ? hitZone.dir : 'ALL', state: scenario === 'PULLBACK' ? 'READY' : (allZones.length > 0 ? 'FORMING' : 'SCAN'), passed: allZones.length > 0 ? 1 : 0, total: 1, missing: allZones.length ? [] : ['OB/FVG Retest'] },
+        { name: 'Sideways', dir: 'ALL', state: trendDir === 0 ? 'FORMING' : 'SCAN', passed: trendDir === 0 ? 1 : 0, total: 1, missing: trendDir === 0 ? [] : ['Range Market'] }
+      ]
+    };
+  }
+
   function renderBotScenarios(d) {
     var box = document.getElementById('botInlineSetupBox');
     var panel = document.getElementById('botScenarioPanel');
-    var tfTxt = ibMode === 'intraday' ? 'Zona M15+H1 → M5' : 'Zona M15 → M1';
+    var evBox = document.getElementById('botInlineEvents');
+    var tp = document.getElementById('botTrendPill');
+    var pd = document.getElementById('botInlinePd');
+    var tfTxt = ibMode === 'intraday' ? 'H1 → M5' : 'M15 → M1';
     if (!ibRunning) return;
     if (!d || !Array.isArray(d.scenarios)) {
-      if (box) box.textContent = 'Bot aktif memantau ' + ibPair + ' (' + tfTxt + '). Menunggu analisa server...';
+      d = analyzeSmcEaLocal(ibPair, ibMode);
+    }
+    if (!d) {
+      if (box) box.textContent = 'Bot aktif memantau ' + ibPair + ' (' + tfTxt + '). Memuat candle Chart-Z...';
       if (panel) panel.innerHTML = '';
       return;
     }
     var st = d.status || 'SCANNING';
     var stCls = st === 'SETUP' ? 'text-emerald-300' : st === 'FORMING' ? 'text-amber-300' : 'text-sky-300';
     var stTxt = st === 'SETUP' ? 'SETUP VALID' : st === 'FORMING' ? 'SETUP TERBENTUK' : 'SCANNING';
-    if (box) box.innerHTML = '<span class="' + stCls + ' font-bold">' + stTxt + '</span> · ' + ibPair + ' (' + tfTxt + ')<br>HTF ' + (d.htfTrend || '-') + ' · PD ' + (d.pdPos != null ? d.pdPos + '%' : '--%') + ' · ' + (d.candidatesCount || 0) + ' setup lolos skor';
+    var srcTag = d.source === 'LOCAL' ? '<span class="text-[8px] px-1 py-0.5 rounded bg-sky-500/20 text-sky-300 border border-sky-500/30">LIVE LOKAL</span>' : '<span class="text-[8px] px-1 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">SERVER SYNC</span>';
+    var stats = d.stats || {};
+    var lastEv = (stats.lastEvent && stats.lastEvent !== 'NONE')
+      ? (stats.lastEvent + (stats.lastBreakPrice != null ? ' @ ' + fmtPx(stats.lastBreakPrice, ibPair) : ''))
+      : 'Belum ada break';
+    var atrTxt = stats.atr != null ? fmtPx(stats.atr, ibPair) : '--';
+    if (tp) tp.textContent = d.htfTrend || 'LIVE';
+    if (pd) pd.textContent = 'PD: ' + (d.pdPos != null ? d.pdPos + '%' : '--%');
+    if (box) {
+      box.innerHTML =
+        '<div class="flex items-center justify-between mb-1"><span class="' + stCls + ' font-bold">' + stTxt + ' · ' + ibPair + ' (' + tfTxt + ')</span>' + srcTag + '</div>' +
+        '<div class="grid grid-cols-2 gap-x-2 gap-y-0.5 text-[9px] text-gray-300">' +
+        '<div>Trend: <b class="text-white">' + (d.htfTrend || '-') + '</b></div>' +
+        '<div>BOS/CHoCH: <b class="' + (stats.choch ? 'text-amber-300' : stats.bos ? 'text-emerald-300' : 'text-gray-400') + '">' + lastEv + '</b></div>' +
+        '<div>Swing Points: <b class="text-white">' + (stats.swings != null ? stats.swings : 0) + '</b></div>' +
+        '<div>Order Blocks: <b class="text-sky-300">' + (stats.obs != null ? stats.obs : 0) + '</b></div>' +
+        '<div>FVG Imbalance: <b class="text-emerald-300">' + (stats.fvgs != null ? stats.fvgs : 0) + '</b></div>' +
+        '<div>Liq Sweep: <b class="text-amber-300">' + (stats.sweeps != null ? stats.sweeps : 0) + '</b></div>' +
+        '<div>ATR(14): <b class="text-white">' + atrTxt + '</b></div>' +
+        '<div>Risk: <b class="text-gray-200">SL ' + (stats.atrMultSl || 2.0) + '×ATR · RR 1:' + (stats.rr || 2.0) + '</b></div>' +
+        '</div>';
+    }
+    if (evBox && Array.isArray(d.events)) {
+      evBox.innerHTML = d.events.length ? d.events.map(function (ev) {
+        var cls = ev.type === 'SWEEP' ? 'text-amber-300 border-amber-500/40 bg-amber-500/10' : ev.type === 'CHoCH' ? 'text-purple-300 border-purple-500/40 bg-purple-500/10' : ev.dir === 'BUY' ? 'text-emerald-300 border-emerald-500/40 bg-emerald-500/10' : 'text-rose-300 border-rose-500/40 bg-rose-500/10';
+        return '<span class="px-1.5 py-0.5 rounded border ' + cls + '">' + (ev.label || ev.type) + '</span>';
+      }).join('') : '<span class="text-gray-500">Menunggu BOS / CHoCH / Sweep baru...</span>';
+    }
     if (panel) panel.innerHTML = d.scenarios.map(function (s) {
       var cls = s.state === 'READY' ? 'border-emerald-500/40 text-emerald-300' : s.state === 'FORMING' ? 'border-amber-500/40 text-amber-300' : 'border-slate-700 text-slate-400';
-      var miss = s.state === 'READY' ? 'semua kondisi terpenuhi' : (s.missing && s.missing.length ? 'belum: ' + s.missing.join(', ') : 'skor belum cukup');
+      var miss = s.state === 'READY' ? 'semua kondisi terpenuhi' : (s.missing && s.missing.length ? 'belum: ' + s.missing.join(', ') : 'menunggu konfirmasi');
       return '<div class="border rounded px-1.5 py-1 ' + cls + '"><div class="flex justify-between text-[9px] font-bold"><span>' + s.name + ' ' + s.dir + '</span><span class="text-[8px]">' + s.passed + '/' + s.total + ' · ' + s.state + '</span></div><div class="text-[8px] text-gray-500">' + miss + '</div></div>';
     }).join('');
   }
@@ -12817,7 +13035,7 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
     ibOffset = 0;
     ibData = null; // reset agar tidak freeze data pair lama
     paintControls();
-    var ctf = ibMode === 'intraday' ? '5m' : '1m';
+    var ctf = ibChartTf || (ibMode === 'intraday' ? '5m' : '1m');
     var local = readChartZCandles(ibPair, ctf);
     if (local.length) {
       ibData = { ok: true, symbol: ibPair, mode: ibMode, confirmTf: ctf.toUpperCase(), htfTrend: 'LIVE', pdPos: null, candles: local, zones: [], events: [], setup: null };
@@ -12833,7 +13051,7 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
     ibOffset = 0;
     ibData = null;
     paintControls();
-    var ctf = ibMode === 'intraday' ? '5m' : '1m';
+    var ctf = ibChartTf || (ibMode === 'intraday' ? '5m' : '1m');
     var local = readChartZCandles(ibPair, ctf);
     if (local.length) {
       ibData = { ok: true, symbol: ibPair, mode: ibMode, confirmTf: ctf.toUpperCase(), htfTrend: 'LIVE', pdPos: null, candles: local, zones: [], events: [], setup: null };
@@ -12885,7 +13103,7 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
     var seq = ++ibReqSeq;
     var reqPair = ibPair;
     var reqMode = ibMode;
-    var ctf = reqMode === 'intraday' ? '5m' : '1m';
+    var ctf = ibChartTf || (reqMode === 'intraday' ? '5m' : '1m');
     paintControls();
 
     // 1. Segera gambar candle live dari Chart-Z (tidak pernah freeze!)
@@ -12897,6 +13115,10 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
         ibData.candles = local;
       }
       scheduleDraw();
+    }
+    if (ibRunning && (!ibData || !Array.isArray(ibData.scenarios))) {
+      var localEa = analyzeSmcEaLocal(reqPair, reqMode);
+      if (localEa) renderBotScenarios(localEa);
     }
 
     // 2. Ambil analisa server (zona SMC, event, & sinyal valid resmi bot)
@@ -13052,12 +13274,36 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
     return drawings;
   }
 
+  window.toggleBotNotifBadge = async function () {
+    var next = localStorage.getItem('aluAutoNotif_v2') !== '1';
+    localStorage.setItem('aluAutoNotif_v2', next ? '1' : '0');
+    paintControls();
+    if (typeof window.toggleAutoSignalNotif === 'function') {
+      try {
+        var email = '';
+        try { email = localStorage.getItem((window.K && window.K.email) || 'aluEmail') || ''; } catch (_) {}
+        if (typeof window.post === 'function') window.post('/api/auto-signal/toggle', { email: email, enabled: next, mode: 'both' });
+      } catch (_) {}
+    }
+    if (next && 'Notification' in window && Notification.permission === 'default') {
+      try { await Notification.requestPermission(); } catch (_) {}
+    }
+    if (window.OneSignalDeferred && window.ONESIGNAL_APP_ID) {
+      window.OneSignalDeferred.push(async function (OneSignal) {
+        try {
+          if (next) { await OneSignal.Notifications.requestPermission(); await OneSignal.User.PushSubscription.optIn(); }
+          else { await OneSignal.User.PushSubscription.optOut(); }
+        } catch (_) {}
+      });
+    }
+  };
+
   window.__drawInlineSmcBotChart = function () {
     var cv = document.getElementById('botCanvas');
     if (!cv || typeof drawLiveMap !== 'function') return;
-    var tf = ibMode === 'intraday' ? '5m' : '1m';
+    var tf = ibChartTf || (ibMode === 'intraday' ? '5m' : '1m');
     var view = function (all) {
-      var end = Math.max(0, all.length - ibOffset);
+      var end = Math.max(0, all.length - Math.round(ibOffset));
       var start = Math.max(0, end - ibVisible);
       return all.slice(start, end);
     };
@@ -13093,11 +13339,11 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
     scheduleDraw();
   }, 1000);
 
-  // Sync analisa server setiap 15 detik
+  // Real-time scanning & sync analisa setiap 3 detik saat bot ON
   setInterval(function () {
     var bp = document.getElementById('botPanel');
-    if (bp && !bp.classList.contains('hidden')) window.refreshInlineBotMap();
-  }, 15000);
+    if (bp && !bp.classList.contains('hidden') && ibRunning) window.refreshInlineBotMap();
+  }, 3000);
 })();
 </script>
 
