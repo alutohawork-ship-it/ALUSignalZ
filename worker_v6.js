@@ -14473,242 +14473,202 @@ function __autoTrendDir(sw) {
   return 0;
 }
 
-// Engine analisa Dual Mode selaras etos kerja Signal Z
+// Engine analisa Dual Mode — PORT 1:1 dari SMC_ICT_EA.mq5
+// PLAN_SCALPING: TF_Area = M15, TF_Entry = M1
+// PLAN_INTRADAY: TF_Area = H1,  TF_Entry = M5
+// Risk: ATR(14) * 2.0 (SL), RR 2.0 (TP1 1.0R, TP2 1.5R, TP3 2.0R)
+function __eaAtr(rows, period = 14) {
+  if (!Array.isArray(rows) || rows.length < period + 2) return 0;
+  let sum = 0;
+  for (let i = rows.length - period; i < rows.length; i++) {
+    const c = rows[i], p = rows[i - 1];
+    sum += Math.max(c.h - c.l, Math.abs(c.h - p.c), Math.abs(c.l - p.c));
+  }
+  return sum / period;
+}
+
 async function __autoAnalyzeDualMode(symbol, mode) {
   const isIntra = String(mode || 'scalping').toLowerCase() === 'intraday';
-  const confirmTf = isIntra ? '5m' : '1m';
+  const areaTf = isIntra ? '1h' : '15m';
+  const entryTf = isIntra ? '5m' : '1m';
   const pip = __autoPipSize(symbol);
-  const MIN_SCORE = 60;
 
-  const [ltf, m15, h1] = await Promise.all([
-    __autoFetchCandles(symbol, confirmTf, 100),
-    __autoFetchCandles(symbol, '15m', 80),
-    isIntra ? __autoFetchCandles(symbol, '1h', 60) : Promise.resolve([]),
+  const InpSwingLookback = 10;
+  const InpOBSearchRange = 20;
+  const InpFVGLookback = 15;
+  const InpLiqLookback = 20;
+  const InpFVGMinPips = 3.0;
+  const InpATRPeriod = 14;
+  const InpATRMultSL = 2.0;
+  const InpRR = 2.0;
+
+  const [areaRows, entryRows] = await Promise.all([
+    __autoFetchCandles(symbol, areaTf, 100),
+    __autoFetchCandles(symbol, entryTf, 100),
   ]);
-  if (ltf.length < 25 || m15.length < 20) return null;
+  if (entryRows.length < 20 || areaRows.length < 20) return null;
 
-  const last = ltf[ltf.length - 1];
-  const price = last.c;
-  const swM15 = __autoSwings(m15);
-  const swH1 = isIntra && h1.length >= 20 ? __autoSwings(h1) : { hs: [], ls: [] };
-  const swLtf = __autoSwings(ltf);
+  const lastEntry = entryRows[entryRows.length - 1];
+  const price = lastEntry.c;
+  const atrEntry = __eaAtr(entryRows, InpATRPeriod) || __eaAtr(areaRows, InpATRPeriod) || pip * 15;
 
-  const htfDir = isIntra && h1.length >= 20 ? __autoTrendDir(swH1) : __autoTrendDir(swM15);
-  const m15Dir = __autoTrendDir(swM15);
+  // 1. UpdateSwingPoints (fractal-like, fallback lb=3 jika bar sedikit)
+  const lb = areaRows.length >= InpSwingLookback * 2 + 10 ? InpSwingLookback : 3;
+  const swings = [];
+  for (let i = lb; i < areaRows.length - lb; i++) {
+    const h = areaRows[i].h, l = areaRows[i].l;
+    let isH = true, isL = true;
+    for (let j = 1; j <= lb; j++) {
+      if (areaRows[i - j].h >= h || areaRows[i + j].h >= h) isH = false;
+      if (areaRows[i - j].l <= l || areaRows[i + j].l <= l) isL = false;
+    }
+    if (isH) swings.push({ time: areaRows[i].t, price: h, isHigh: true, idx: i });
+    if (isL) swings.push({ time: areaRows[i].t, price: l, isHigh: false, idx: i });
+  }
 
-  // Zona M15 (+ H1 untuk Intraday) dan zona LTF
-  const zones = [
-    ...__autoExtractZones(m15, 'M15', pip),
-    ...(isIntra && h1.length >= 20 ? __autoExtractZones(h1, 'H1', pip) : []),
-  ];
-  const ltfZones = __autoExtractZones(ltf, confirmTf.toUpperCase(), pip);
-
-  // Premium/Discount range dari 50 candle M15
-  const m15Slice = m15.slice(-50);
-  const rangeHigh = Math.max(...m15Slice.map(c => c.h));
-  const rangeLow = Math.min(...m15Slice.map(c => c.l));
-  const rangeEq = (rangeHigh + rangeLow) / 2;
-  const pdPos = rangeHigh > rangeLow ? (price - rangeLow) / (rangeHigh - rangeLow) : 0.5;
-  const isDiscount = pdPos <= 0.45;
-  const isPremium = pdPos >= 0.55;
-  const inOteBuy = pdPos >= 0.214 && pdPos <= 0.382;
-  const inOteSell = pdPos >= 0.618 && pdPos <= 0.786;
-
-  // ATR sederhana (14 candle LTF) untuk penilaian lebar SL
-  const atrSrc = ltf.slice(-15);
-  const trs = atrSrc.slice(1).map((c, i) => Math.max(c.h - c.l, Math.abs(c.h - atrSrc[i].c), Math.abs(c.l - atrSrc[i].c)));
-  const atr = trs.length ? trs.reduce((s, v) => s + v, 0) / trs.length : 0;
-
-  // Swing struktur sebelum 6 candle terakhir
-  const priorHs = swLtf.hs.filter(s => s.i < ltf.length - 6);
-  const priorLs = swLtf.ls.filter(s => s.i < ltf.length - 6);
-  const prevH = priorHs.length ? priorHs[priorHs.length - 1] : (swLtf.hs.length ? swLtf.hs[swLtf.hs.length - 1] : null);
-  const prevL = priorLs.length ? priorLs[priorLs.length - 1] : (swLtf.ls.length ? swLtf.ls[swLtf.ls.length - 1] : null);
-
-  // Sweep dicari di 8 candle terakhir; shift & CISD dicari di 5 candle terakhir
-  const recent = ltf.slice(-8);
-  const confirmWin = ltf.slice(-5);
-
-  const bullSweepC = prevL ? recent.find(c => c.l < prevL.p && c.c > prevL.p) : null;
-  const bearSweepC = prevH ? recent.find(c => c.h > prevH.p && c.c < prevH.p) : null;
-  const bullSweep = !!bullSweepC;
-  const bearSweep = !!bearSweepC;
-
-  const cisdBullLvl = Math.max(...ltf.slice(-6, -2).map(c => Math.max(c.o, c.c)));
-  const cisdBearLvl = Math.min(...ltf.slice(-6, -2).map(c => Math.min(c.o, c.c)));
-  const bullShiftC = prevH ? confirmWin.find(c => c.c > prevH.p) : null;
-  const bearShiftC = prevL ? confirmWin.find(c => c.c < prevL.p) : null;
-  const bullCisdC = confirmWin.find(c => c.c > cisdBullLvl) || null;
-  const bearCisdC = confirmWin.find(c => c.c < cisdBearLvl) || null;
-  const hasBullShift = !!bullShiftC;
-  const hasBearShift = !!bearShiftC;
-  const hasBullCisd = !!bullCisdC;
-  const hasBearCisd = !!bearCisdC;
-  const confirmBuy = hasBullShift || hasBullCisd;
-  const confirmSell = hasBearShift || hasBearCisd;
-
-  // Event dicatat semua (tidak lagi else-if), supaya CISD tetap tampil saat ada BOS
+  // 2. DetectBOS_CHoCH (close terakhir menembus swing high/low terakhir)
+  const swH = swings.filter(s => s.isHigh);
+  const swL = swings.filter(s => !s.isHigh);
+  const lastH = swH.length ? swH[swH.length - 1] : null;
+  const lastL = swL.length ? swL[swL.length - 1] : null;
+  const prevH = swH.length >= 2 ? swH[swH.length - 2] : null;
+  const prevL = swL.length >= 2 ? swL[swL.length - 2] : null;
+  let trendDir = 0;
+  if (lastH && prevH && lastL && prevL) {
+    if (lastH.price > prevH.price && lastL.price > prevL.price) trendDir = 1;
+    else if (lastH.price < prevH.price && lastL.price < prevL.price) trendDir = -1;
+  }
+  const areaLast = areaRows[areaRows.length - 1];
   const events = [];
-  if (bullSweepC) events.push({ type: 'SWEEP', dir: 'BUY', t: bullSweepC.t, p: bullSweepC.l, label: 'Sweep Low' });
-  if (bearSweepC) events.push({ type: 'SWEEP', dir: 'SELL', t: bearSweepC.t, p: bearSweepC.h, label: 'Sweep High' });
-  if (hasBullShift) events.push({ type: htfDir === -1 ? 'CHOCH/MSS' : 'BOS', dir: 'BUY', t: bullShiftC.t, p: prevH.p, label: htfDir === -1 ? 'CHoCH/MSS' : 'BOS' });
-  if (hasBearShift) events.push({ type: htfDir === 1 ? 'CHOCH/MSS' : 'BOS', dir: 'SELL', t: bearShiftC.t, p: prevL.p, label: htfDir === 1 ? 'CHoCH/MSS' : 'BOS' });
-  if (hasBullCisd) events.push({ type: 'CISD', dir: 'BUY', t: bullCisdC.t, p: cisdBullLvl, label: 'CISD' });
-  if (hasBearCisd) events.push({ type: 'CISD', dir: 'SELL', t: bearCisdC.t, p: cisdBearLvl, label: 'CISD' });
+  let bosDir = 0, lastEventType = 'NONE';
+  if (lastH && areaLast.c > lastH.price) {
+    bosDir = 1;
+    lastEventType = trendDir === -1 ? 'CHoCH' : 'BOS';
+    events.push({ type: lastEventType, dir: 'BUY', t: areaLast.t, p: lastH.price, label: lastEventType + ' ↑' });
+  } else if (lastL && areaLast.c < lastL.price) {
+    bosDir = -1;
+    lastEventType = trendDir === 1 ? 'CHoCH' : 'BOS';
+    events.push({ type: lastEventType, dir: 'SELL', t: areaLast.t, p: lastL.price, label: lastEventType + ' ↓' });
+  }
 
-  // Zona HTF harus sudah disentuh harga dalam 10 candle LTF terakhir (pullback nyata)
-  const touchedRecent = (z) => ltf.slice(-10).some(c => c.l <= z.high && c.h >= z.low);
+  // 3. DetectOrderBlocks (candle berlawanan sebelum displacement)
+  const obs = [];
+  const obStart = Math.max(1, areaRows.length - InpOBSearchRange - 1);
+  for (let i = areaRows.length - 2; i >= obStart; i--) {
+    const c1 = areaRows[i], c2 = areaRows[i + 1];
+    // Bullish OB: c1 bearish, c2 bullish close di atas high c1
+    if (c1.o > c1.c && c2.c > c2.o && c2.c > c1.h) {
+      const mitigated = areaRows.slice(i + 2).some(r => r.l < c1.l);
+      obs.push({ tf: areaTf.toUpperCase(), kind: 'OB', dir: 'BUY', low: c1.l, high: c1.h, mid: (c1.l + c1.h) / 2, time: c1.t, mitigated });
+    }
+    // Bearish OB: c1 bullish, c2 bearish close di bawah low c1
+    if (c1.o < c1.c && c2.c < c2.o && c2.c < c1.l) {
+      const mitigated = areaRows.slice(i + 2).some(r => r.h > c1.h);
+      obs.push({ tf: areaTf.toUpperCase(), kind: 'OB', dir: 'SELL', low: c1.l, high: c1.h, mid: (c1.l + c1.h) / 2, time: c1.t, mitigated });
+    }
+  }
 
-  const buyFvg = ltfZones.slice().reverse().find(z => z.dir === 'BUY' && z.kind === 'FVG');
-  const sellFvg = ltfZones.slice().reverse().find(z => z.dir === 'SELL' && z.kind === 'FVG');
-  const buyHtfZone = zones.slice().reverse().find(z => z.dir === 'BUY');
-  const sellHtfZone = zones.slice().reverse().find(z => z.dir === 'SELL');
+  // 4. DetectFVG (3-candle imbalance >= InpFVGMinPips)
+  const fvgs = [];
+  const fvgMinGap = InpFVGMinPips * pip;
+  const fvgStart = Math.max(2, areaRows.length - InpFVGLookback);
+  for (let i = areaRows.length - 1; i >= fvgStart; i--) {
+    const c1 = areaRows[i - 2], c3 = areaRows[i];
+    if (c3.l > c1.h && (c3.l - c1.h) >= fvgMinGap) {
+      fvgs.push({ tf: areaTf.toUpperCase(), kind: 'FVG', dir: 'BUY', low: c1.h, high: c3.l, mid: (c1.h + c3.l) / 2, time: areaRows[i - 1].t, mitigated: false });
+    }
+    if (c3.h < c1.l && (c1.l - c3.h) >= fvgMinGap) {
+      fvgs.push({ tf: areaTf.toUpperCase(), kind: 'FVG', dir: 'SELL', low: c3.h, high: c1.l, mid: (c3.h + c1.l) / 2, time: areaRows[i - 1].t, mitigated: false });
+    }
+  }
 
-  const reasonTf = isIntra ? 'Zona M15+H1 → M5' : 'Zona M15 → M1';
+  // 5. DetectLiquiditySweep
+  const sweeps = [];
+  const swStart = Math.max(1, areaRows.length - InpLiqLookback);
+  for (let i = areaRows.length - 1; i >= swStart; i--) {
+    const prev = areaRows[i - 1], curr = areaRows[i];
+    if (curr.l < prev.l && curr.c > prev.l) {
+      sweeps.push({ time: curr.t, level: prev.l, bullishSweep: true });
+      if (sweeps.length <= 2) events.push({ type: 'SWEEP', dir: 'BUY', t: curr.t, p: curr.l, label: 'Sweep Low' });
+    }
+    if (curr.h > prev.h && curr.c < prev.h) {
+      sweeps.push({ time: curr.t, level: prev.h, bullishSweep: false });
+      if (sweeps.length <= 2) events.push({ type: 'SWEEP', dir: 'SELL', t: curr.t, p: curr.h, label: 'Sweep High' });
+    }
+  }
 
-  function makePlan(dir, scenario, shiftTag, zone, reason, slAnchor) {
-    const entry = Number(zone.mid.toFixed(2));
-    const slBuf = pip * (isIntra ? 8 : 5);
-    const slRaw = dir === 'BUY' ? Math.min(slAnchor, zone.low) - slBuf : Math.max(slAnchor, zone.high) + slBuf;
-    const sl = Number(slRaw.toFixed(2));
-    const risk = Math.abs(entry - sl);
-    if (risk < pip * 6 || risk > pip * (isIntra ? 350 : 200)) return null;
-    const tp1 = Number((dir === 'BUY' ? entry + risk * 1.5 : entry - risk * 1.5).toFixed(2));
-    const tp2 = Number((dir === 'BUY' ? entry + risk * 2.5 : entry - risk * 2.5).toFixed(2));
-    const tp3 = Number((dir === 'BUY' ? Math.max(entry + risk * 3.5, rangeHigh) : Math.min(entry - risk * 3.5, rangeLow)).toFixed(2));
-    return {
-      symbol, mode: isIntra ? 'intraday' : 'scalping',
+  // 6. DetermineScenario (persis SMC_ICT_EA.mq5)
+  const freshObs = obs.filter(z => !z.mitigated);
+  const allZones = [...freshObs.slice(0, 4), ...fvgs.slice(0, 4)];
+  let scenario = 'NONE';
+  if (sweeps.length > 0 && freshObs.length > 0) scenario = 'REVERSAL';
+  else if (bosDir !== 0 && allZones.length > 0) scenario = 'CONTINUATION';
+  else if (freshObs.length > 0 || fvgs.length > 0) scenario = 'PULLBACK';
+  else if (trendDir === 0) scenario = 'SIDEWAYS';
+
+  // 7. TryEntry (cek apakah harga berada di dalam OB/FVG belum termitigasi)
+  let setup = null;
+  const hitZone = allZones.find(z => price >= z.low && price <= z.high) || null;
+  if (scenario !== 'NONE' && hitZone) {
+    const dir = hitZone.dir;
+    const risk = atrEntry * InpATRMultSL;
+    const entry = Number(price.toFixed(2));
+    const sl = Number((dir === 'BUY' ? entry - risk : entry + risk).toFixed(2));
+    const tp1 = Number((dir === 'BUY' ? entry + risk * 1.0 : entry - risk * 1.0).toFixed(2));
+    const tp2 = Number((dir === 'BUY' ? entry + risk * 1.5 : entry - risk * 1.5).toFixed(2));
+    const tp3 = Number((dir === 'BUY' ? entry + risk * InpRR : entry - risk * InpRR).toFixed(2));
+    setup = {
+      symbol,
+      mode: isIntra ? 'intraday' : 'scalping',
       style: isIntra ? 'Intraday' : 'Scalping',
-      zoneTf: isIntra ? 'M15+H1' : 'M15',
-      confirmTf: confirmTf.toUpperCase(),
-      scenario, shiftTag, signal: dir,
-      orderType: 'LIMIT', orderLabel: `${dir} LIMIT`,
+      zoneTf: areaTf.toUpperCase(),
+      confirmTf: entryTf.toUpperCase(),
+      scenario,
+      shiftTag: lastEventType,
+      signal: dir,
+      orderType: 'LIMIT',
+      orderLabel: `${dir} ${hitZone.kind}`,
       entry, sl, origSl: sl, tp1, tp2, tp3,
-      zoneLow: Number(zone.low.toFixed(2)), zoneHigh: Number(zone.high.toFixed(2)),
-      zoneLabel: `${zone.tf} ${zone.kind}`,
-      reason,
+      zoneLow: Number(hitZone.low.toFixed(2)),
+      zoneHigh: Number(hitZone.high.toFixed(2)),
+      zoneLabel: `${hitZone.tf} ${hitZone.kind}`,
+      reason: `SMC_ICT_EA [${scenario}]: ${hitZone.tf} ${hitZone.kind} (${__autoFmtPrice(hitZone.low, symbol)}–${__autoFmtPrice(hitZone.high, symbol)}) | Swings: ${swings.length} | OB: ${freshObs.length} | FVG: ${fvgs.length} | Sweep: ${sweeps.length} | SL 2×ATR (${__autoFmtPrice(risk, symbol)}) RR 1:${InpRR}.`,
     };
   }
 
-  // Semua skenario dievaluasi independen, lalu diberi skor. Tidak ada lagi "first match wins".
-  const candidates = [];
-  function addCand(plan, base, bonuses) {
-    if (!plan) return;
-    let score = base;
-    for (const [ok, pts] of bonuses) if (ok) score += pts;
-    if (atr > 0 && Math.abs(plan.entry - plan.sl) > atr * (isIntra ? 6 : 4)) score -= 10;
-    if (score >= MIN_SCORE) candidates.push({ ...plan, score });
-  }
+  const refSlice = areaRows.slice(-40);
+  const rangeHigh = Math.max(...refSlice.map(c => c.h));
+  const rangeLow = Math.min(...refSlice.map(c => c.l));
+  const rangeEq = (rangeHigh + rangeLow) / 2;
+  const pdPos = rangeHigh > rangeLow ? ((price - rangeLow) / (rangeHigh - rangeLow)) * 100 : 50;
 
-  // 1. REVERSAL: sweep + shift/CISD berlawanan + FVG
-  if (bullSweepC && confirmBuy && buyFvg) {
-    addCand(makePlan('BUY', 'REVERSAL', hasBullShift ? 'CHoCH/MSS' : 'CISD', buyFvg,
-      `Reversal [${reasonTf}]: Sweep Low + ${hasBullShift ? 'CHoCH/MSS' : 'CISD'} + FVG valid. Limit FVG 50%.`,
-      bullSweepC.l), 60, [[hasBullShift, 10], [hasBullCisd, 5], [htfDir === -1, 10]]);
-  }
-  if (bearSweepC && confirmSell && sellFvg) {
-    addCand(makePlan('SELL', 'REVERSAL', hasBearShift ? 'CHoCH/MSS' : 'CISD', sellFvg,
-      `Reversal [${reasonTf}]: Sweep High + ${hasBearShift ? 'CHoCH/MSS' : 'CISD'} + FVG valid. Limit FVG 50%.`,
-      bearSweepC.h), 60, [[hasBearShift, 10], [hasBearCisd, 5], [htfDir === 1, 10]]);
-  }
-
-  // 2. CONTINUATION: searah HTF + BOS + FVG
-  if (htfDir === 1 && hasBullShift && buyFvg) {
-    addCand(makePlan('BUY', 'CONTINUATION', 'BOS', buyFvg,
-      `Kontinuitas Bullish: HTF naik + BOS ${confirmTf.toUpperCase()} + FVG fresh. Limit entry FVG 50%.`,
-      prevL ? prevL.p : buyFvg.low), 65, [[bullSweep, 8], [hasBullCisd, 5]]);
-  }
-  if (htfDir === -1 && hasBearShift && sellFvg) {
-    addCand(makePlan('SELL', 'CONTINUATION', 'BOS', sellFvg,
-      `Kontinuitas Bearish: HTF turun + BOS ${confirmTf.toUpperCase()} + FVG fresh. Limit entry FVG 50%.`,
-      prevH ? prevH.p : sellFvg.high), 65, [[bearSweep, 8], [hasBearCisd, 5]]);
-  }
-
-  // 3. RETRACEMENT: OTE / Discount-Premium + zona HTF yang sudah disentuh + konfirmasi LTF
-  if ((inOteBuy || isDiscount) && htfDir === 1 && buyHtfZone && confirmBuy && touchedRecent(buyHtfZone)) {
-    addCand(makePlan('BUY', 'RETRACEMENT', 'OTE', buyHtfZone,
-      `Retracement OTE/Discount (${(pdPos * 100).toFixed(0)}%) di zona ${buyHtfZone.tf} ${buyHtfZone.kind}. Limit 50%.`,
-      buyHtfZone.low), 60, [[inOteBuy, 10], [hasBullShift, 5], [hasBullCisd, 5]]);
-  }
-  if ((inOteSell || isPremium) && htfDir === -1 && sellHtfZone && confirmSell && touchedRecent(sellHtfZone)) {
-    addCand(makePlan('SELL', 'RETRACEMENT', 'OTE', sellHtfZone,
-      `Retracement OTE/Premium (${(pdPos * 100).toFixed(0)}%) di zona ${sellHtfZone.tf} ${sellHtfZone.kind}. Limit 50%.`,
-      sellHtfZone.high), 60, [[inOteSell, 10], [hasBearShift, 5], [hasBearCisd, 5]]);
-  }
-
-  // 4. PULLBACK: retest OB searah M15 + konfirmasi LTF + zona sudah disentuh
-  if (m15Dir === 1 && buyHtfZone && buyHtfZone.kind === 'OB' && confirmBuy && touchedRecent(buyHtfZone)) {
-    addCand(makePlan('BUY', 'PULLBACK', 'OB_RETEST', buyHtfZone,
-      `Pullback retest ${buyHtfZone.tf} OB searah struktur M15 bullish.`,
-      buyHtfZone.low), 58, [[hasBullShift, 8], [hasBullCisd, 5], [htfDir === 1, 5]]);
-  }
-  if (m15Dir === -1 && sellHtfZone && sellHtfZone.kind === 'OB' && confirmSell && touchedRecent(sellHtfZone)) {
-    addCand(makePlan('SELL', 'PULLBACK', 'OB_RETEST', sellHtfZone,
-      `Pullback retest ${sellHtfZone.tf} OB searah struktur M15 bearish.`,
-      sellHtfZone.high), 58, [[hasBearShift, 8], [hasBearCisd, 5], [htfDir === -1, 5]]);
-  }
-
-  // 5. SIDEWAYS / RANGING: sweep tepi range + konfirmasi, menuju EQ
-  if (htfDir === 0 && buyHtfZone && bullSweep && confirmBuy) {
-    addCand(makePlan('BUY', 'SIDEWAYS/RANGING', 'RANGE_SWEEP',
-      { ...buyHtfZone, low: rangeLow, high: rangeLow + (rangeEq - rangeLow) * 0.25, mid: rangeLow + (rangeEq - rangeLow) * 0.12 },
-      `Sideways/Ranging: Sweep Range Low (${__autoFmtPrice(rangeLow, symbol)}) menuju EQ (${__autoFmtPrice(rangeEq, symbol)}).`,
-      rangeLow), 55, [[hasBullShift, 10], [hasBullCisd, 5]]);
-  }
-  if (htfDir === 0 && sellHtfZone && bearSweep && confirmSell) {
-    addCand(makePlan('SELL', 'SIDEWAYS/RANGING', 'RANGE_SWEEP',
-      { ...sellHtfZone, low: rangeHigh - (rangeHigh - rangeEq) * 0.25, high: rangeHigh, mid: rangeHigh - (rangeHigh - rangeEq) * 0.12 },
-      `Sideways/Ranging: Sweep Range High (${__autoFmtPrice(rangeHigh, symbol)}) menuju EQ (${__autoFmtPrice(rangeEq, symbol)}).`,
-      rangeHigh), 55, [[hasBearShift, 10], [hasBearCisd, 5]]);
-  }
-
-  // Status tiap skenario: READY (lolos skor), FORMING (sebagian kondisi terpenuhi), SCAN (belum ada)
-  const SCN_DEF = [
-    { name: 'Reversal', scenario: 'REVERSAL', dir: 'BUY', checks: [[bullSweep, 'Sweep Low'], [confirmBuy, 'CHoCH/MSS atau CISD'], [!!buyFvg, 'FVG valid']] },
-    { name: 'Reversal', scenario: 'REVERSAL', dir: 'SELL', checks: [[bearSweep, 'Sweep High'], [confirmSell, 'CHoCH/MSS atau CISD'], [!!sellFvg, 'FVG valid']] },
-    { name: 'Continuation', scenario: 'CONTINUATION', dir: 'BUY', checks: [[htfDir === 1, 'HTF bullish'], [hasBullShift, 'BOS ' + confirmTf.toUpperCase()], [!!buyFvg, 'FVG fresh']] },
-    { name: 'Continuation', scenario: 'CONTINUATION', dir: 'SELL', checks: [[htfDir === -1, 'HTF bearish'], [hasBearShift, 'BOS ' + confirmTf.toUpperCase()], [!!sellFvg, 'FVG fresh']] },
-    { name: 'Retracement', scenario: 'RETRACEMENT', dir: 'BUY', checks: [[htfDir === 1, 'HTF bullish'], [!!(inOteBuy || isDiscount), 'harga discount/OTE'], [!!buyHtfZone && confirmBuy, 'konfirmasi LTF'], [!!buyHtfZone && touchedRecent(buyHtfZone), 'zona HTF disentuh']] },
-    { name: 'Retracement', scenario: 'RETRACEMENT', dir: 'SELL', checks: [[htfDir === -1, 'HTF bearish'], [!!(inOteSell || isPremium), 'harga premium/OTE'], [!!sellHtfZone && confirmSell, 'konfirmasi LTF'], [!!sellHtfZone && touchedRecent(sellHtfZone), 'zona HTF disentuh']] },
-    { name: 'Pullback', scenario: 'PULLBACK', dir: 'BUY', checks: [[m15Dir === 1, 'M15 bullish'], [!!(buyHtfZone && buyHtfZone.kind === 'OB'), 'OB HTF'], [!!buyHtfZone && confirmBuy, 'konfirmasi LTF'], [!!buyHtfZone && touchedRecent(buyHtfZone), 'zona disentuh']] },
-    { name: 'Pullback', scenario: 'PULLBACK', dir: 'SELL', checks: [[m15Dir === -1, 'M15 bearish'], [!!(sellHtfZone && sellHtfZone.kind === 'OB'), 'OB HTF'], [!!sellHtfZone && confirmSell, 'konfirmasi LTF'], [!!sellHtfZone && touchedRecent(sellHtfZone), 'zona disentuh']] },
-    { name: 'Sideways/Ranging', scenario: 'SIDEWAYS/RANGING', dir: 'BUY', checks: [[htfDir === 0, 'market ranging'], [bullSweep, 'Sweep Range Low'], [confirmBuy, 'konfirmasi LTF']] },
-    { name: 'Sideways/Ranging', scenario: 'SIDEWAYS/RANGING', dir: 'SELL', checks: [[htfDir === 0, 'market ranging'], [bearSweep, 'Sweep Range High'], [confirmSell, 'konfirmasi LTF']] },
+  const scenarios = [
+    { name: 'Reversal', dir: sweeps[0] ? (sweeps[0].bullishSweep ? 'BUY' : 'SELL') : 'ALL', scenario: 'REVERSAL', state: scenario === 'REVERSAL' ? 'READY' : (sweeps.length > 0 ? 'FORMING' : 'SCAN'), passed: (sweeps.length > 0 ? 1 : 0) + (freshObs.length > 0 ? 1 : 0), total: 2, missing: [...(sweeps.length ? [] : ['Liquidity Sweep']), ...(freshObs.length ? [] : ['Fresh OB'])] },
+    { name: 'Continuation', dir: bosDir === 1 ? 'BUY' : bosDir === -1 ? 'SELL' : 'ALL', scenario: 'CONTINUATION', state: scenario === 'CONTINUATION' ? 'READY' : (bosDir !== 0 ? 'FORMING' : 'SCAN'), passed: (bosDir !== 0 ? 1 : 0) + (allZones.length > 0 ? 1 : 0), total: 2, missing: [...(bosDir !== 0 ? [] : ['BOS']), ...(allZones.length ? [] : ['OB/FVG'])] },
+    { name: 'Pullback', dir: hitZone ? hitZone.dir : 'ALL', scenario: 'PULLBACK', state: scenario === 'PULLBACK' ? 'READY' : (allZones.length > 0 ? 'FORMING' : 'SCAN'), passed: allZones.length > 0 ? 1 : 0, total: 1, missing: allZones.length ? [] : ['OB/FVG Retest'] },
+    { name: 'Sideways', dir: 'ALL', scenario: 'SIDEWAYS', state: trendDir === 0 ? 'FORMING' : 'SCAN', passed: trendDir === 0 ? 1 : 0, total: 1, missing: trendDir === 0 ? [] : ['Range Market'] },
   ];
-  const scenarios = SCN_DEF.map(d => {
-    const ready = candidates.some(c => c.scenario === d.scenario && c.signal === d.dir);
-    const passed = d.checks.filter(c => c[0]).length;
-    return {
-      name: d.name, dir: d.dir, scenario: d.scenario,
-      state: ready ? 'READY' : (passed > 0 ? 'FORMING' : 'SCAN'),
-      passed, total: d.checks.length,
-      missing: d.checks.filter(c => !c[0]).map(c => c[1]),
-    };
-  });
-  const status = candidates.length ? 'SETUP' : (scenarios.some(s => s.state === 'FORMING') ? 'FORMING' : 'SCANNING');
-
-  candidates.sort((a, b) => b.score - a.score);
-  const setup = candidates[0] || null;
 
   return {
     ok: true,
     symbol,
     mode: isIntra ? 'intraday' : 'scalping',
-    zoneTf: isIntra ? 'M15+H1' : 'M15',
-    confirmTf: confirmTf.toUpperCase(),
-    htfTrend: htfDir === 1 ? 'BULLISH' : htfDir === -1 ? 'BEARISH' : 'SIDEWAYS/RANGING',
-    pdPos: Number((pdPos * 100).toFixed(1)),
+    zoneTf: areaTf.toUpperCase(),
+    confirmTf: entryTf.toUpperCase(),
+    htfTrend: trendDir === 1 ? 'BULLISH' : trendDir === -1 ? 'BEARISH' : 'SIDEWAYS',
+    pdPos: Number(pdPos.toFixed(1)),
     rangeHigh: Number(rangeHigh.toFixed(2)),
     rangeLow: Number(rangeLow.toFixed(2)),
     rangeEq: Number(rangeEq.toFixed(2)),
-    candles: ltf.slice(-90),
-    zones: [...zones.slice(-6), ...ltfZones.slice(-4)],
+    stats: { swings: swings.length, obs: freshObs.length, fvgs: fvgs.length, sweeps: sweeps.length, atr: Number(atrEntry.toFixed(2)) },
+    candles: entryRows.slice(-90),
+    zones: allZones,
     events,
     setup,
-    setups: candidates.slice(0, 3),
-    candidatesCount: candidates.length,
+    setups: setup ? [setup] : [],
+    candidatesCount: setup ? 1 : 0,
     scenarios,
-    status,
+    status: setup ? 'SETUP' : (scenario !== 'NONE' ? 'FORMING' : 'SCANNING'),
     updatedAt: Date.now(),
   };
 }
