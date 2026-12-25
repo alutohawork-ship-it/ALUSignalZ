@@ -695,7 +695,29 @@ function setAdminTab(t) {
                     <p class="text-[9px] font-extrabold text-sky-300 uppercase tracking-wider flex items-center gap-1.5"><i class="fa-solid fa-satellite-dish"></i> Analisa Struktur Bot SMC</p>
                     <span id="botInlinePd" class="text-[8px] font-mono text-amber-300">PD: --%</span>
                   </div>
-                  <div id="botInlineSetupBox" class="text-[9.5px] font-mono text-gray-200 leading-relaxed whitespace-pre-line">Memuat struktur zona &amp; konfirmasi SMC...</div>
+                  <div id="botSigZCards" class="hidden grid grid-cols-2 gap-1.5 text-[9px] font-mono">
+                    <div class="col-span-2 bg-darkbg border border-sky-500/40 rounded-lg px-2 py-1.5 flex items-center justify-between">
+                      <span id="bzOrderTag" class="font-extrabold text-sky-300">--</span>
+                      <span id="bzEntryVal" class="font-bold text-white">--</span>
+                    </div>
+                    <div class="bg-rose-500/10 border border-rose-500/40 rounded-lg px-2 py-1 flex items-center justify-between">
+                      <span class="text-rose-400 font-bold">SL</span>
+                      <span id="bzSlVal" class="text-rose-300 font-bold">--</span>
+                    </div>
+                    <div class="bg-emerald-500/10 border border-emerald-500/40 rounded-lg px-2 py-1 flex items-center justify-between">
+                      <span class="text-emerald-400 font-bold">TP1</span>
+                      <span id="bzTp1Val" class="text-emerald-300 font-bold">--</span>
+                    </div>
+                    <div class="bg-emerald-500/10 border border-emerald-500/40 rounded-lg px-2 py-1 flex items-center justify-between">
+                      <span class="text-emerald-400 font-bold">TP2</span>
+                      <span id="bzTp2Val" class="text-emerald-300 font-bold">--</span>
+                    </div>
+                    <div class="bg-yellow-500/10 border border-yellow-500/40 rounded-lg px-2 py-1 flex items-center justify-between">
+                      <span class="text-yellow-300 font-bold">MAX TP</span>
+                      <span id="bzTp3Val" class="text-yellow-200 font-bold">--</span>
+                    </div>
+                  </div>
+                  <div id="botInlineSetupBox" class="text-[9.5px] font-mono text-gray-300 leading-relaxed whitespace-pre-line">Scanner bot nonaktif. Tekan START SCANNER BOT untuk mulai analisa.</div>
                   <div id="botInlineEvents" class="flex flex-wrap gap-1 text-[8px] font-mono"></div>
                 </div>
 
@@ -712,7 +734,7 @@ function setAdminTab(t) {
               <!-- KANAN: LIVE MAP CHART SMC/ICT DINAMIS (PAN & ZOOM) -->
               <div class="lg:col-span-7 bg-cardbg/40 border border-panelborder rounded-xl p-2.5 space-y-1.5 min-w-0">
                 <div class="flex flex-wrap justify-between items-center gap-1.5">
-                  <span id="botMapTitle" class="text-[9px] font-extrabold text-sky-300 flex items-center gap-1.5"><i class="fa-solid fa-chart-line"></i> LIVE MAP SMC · M1 (ZONA M15)</span>
+                  <div class="flex items-center gap-1.5 flex-wrap"><span id="botMapTitle" class="text-[9px] font-extrabold text-sky-300 flex items-center gap-1.5"><i class="fa-solid fa-chart-line"></i> LIVE CHART · M1 (ZONA M15)</span><span id="botCountdown" class="text-[8.5px] font-mono font-bold px-1.5 py-0.5 rounded bg-slate-800 text-amber-300 border border-amber-500/30">--:--</span><span id="botLivePxPill" class="text-[8.5px] font-mono font-bold px-1.5 py-0.5 rounded bg-slate-900 text-white border border-slate-700">--</span></div>
                   <div class="flex items-center gap-1">
                     <button onclick="inlineBotZoom(1.25)" class="text-[9px] font-mono px-2 py-0.5 rounded bg-slate-800 text-gray-200 hover:bg-slate-700">+</button>
                     <button onclick="inlineBotZoom(0.8)" class="text-[9px] font-mono px-2 py-0.5 rounded bg-slate-800 text-gray-200 hover:bg-slate-700">−</button>
@@ -12598,93 +12620,85 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
 (function () {
   var ibPair = 'XAUUSD';
   var ibMode = 'scalping';
+  var ibRunning = localStorage.getItem('aluAutoSigNotif_v2') === '1';
   var ibData = null;
   var ibOffset = 0;
-  var ibVisible = 55;
+  var ibVisible = 56;
   var ibDragging = false, ibDragX = 0, ibStartOffset = 0;
-  var ibTimer = null;
+  var ibReqSeq = 0;
+  var ibLastSpokenId = localStorage.getItem('aluBotSpokenId_v1') || '';
+  var ibRaf = null;
 
-  function syncInlineAutoBtn() {
-    var on = localStorage.getItem('aluAutoSigNotif_v2') === '1';
-    var b = document.getElementById('botInlineAutoBtn');
-    if (!b) return;
-    b.textContent = on ? 'NOTIF: ON' : 'NOTIF: OFF';
-    b.className = on
-      ? 'text-[9px] font-mono font-bold px-2.5 py-0.5 rounded border bg-emerald-500/20 text-emerald-300 border-emerald-500/50'
-      : 'text-[9px] font-mono font-bold px-2.5 py-0.5 rounded border bg-red-500/20 text-red-300 border-red-500/40';
+  function speakReadySignal(dir, sigId) {
+    if (!sigId || sigId === ibLastSpokenId) return;
+    ibLastSpokenId = String(sigId);
+    try { localStorage.setItem('aluBotSpokenId_v1', ibLastSpokenId); } catch (_) {}
+    var phrase = dir === 'BUY' ? 'Ready Signal Buy' : 'Ready Signal Sell';
+    try {
+      if (typeof window.__aluBotSpeak === 'function') {
+        window.__aluBotSpeak(phrase);
+      } else if ('speechSynthesis' in window) {
+        window.speechSynthesis.cancel();
+        var u = new SpeechSynthesisUtterance(phrase);
+        u.lang = 'en-US'; u.rate = 0.98; u.pitch = 1.05; u.volume = 1.0;
+        window.speechSynthesis.speak(u);
+      }
+    } catch (_) {}
   }
 
-  window.setInlineBotPair = function (sym) {
-    ibPair = sym === 'BTCUSD' ? 'BTCUSD' : 'XAUUSD';
-    ibOffset = 0;
-    var pt = document.getElementById('botPairTitle');
-    if (pt) pt.textContent = ibPair;
-    var xBtn = document.getElementById('botPairXau');
-    var bBtn = document.getElementById('botPairBtc');
-    if (xBtn) xBtn.className = ibPair === 'XAUUSD'
-      ? 'text-[9.5px] font-mono font-extrabold py-1.5 rounded-lg bg-amber-500/25 text-amber-300 border border-amber-500/50'
-      : 'text-[9.5px] font-mono font-extrabold py-1.5 rounded-lg text-gray-300 border border-transparent hover:bg-slate-800';
-    if (bBtn) bBtn.className = ibPair === 'BTCUSD'
-      ? 'text-[9.5px] font-mono font-extrabold py-1.5 rounded-lg bg-orange-500/25 text-orange-300 border border-orange-500/50'
-      : 'text-[9.5px] font-mono font-extrabold py-1.5 rounded-lg text-gray-300 border border-transparent hover:bg-slate-800';
-    window.refreshInlineBotMap();
-  };
-
-  window.setInlineBotMode = function (mode) {
-    ibMode = mode === 'intraday' ? 'intraday' : 'scalping';
-    ibOffset = 0;
-    var sBtn = document.getElementById('botTabScalp');
-    var iBtn = document.getElementById('botTabIntra');
-    var pill = document.getElementById('botModePill');
-    var title = document.getElementById('botMapTitle');
-    if (sBtn) sBtn.className = ibMode === 'scalping'
-      ? 'text-[9.5px] font-mono font-extrabold py-1.5 rounded-lg bg-sky-600 text-white shadow'
-      : 'text-[9.5px] font-mono font-extrabold py-1.5 rounded-lg text-gray-300 hover:bg-slate-800';
-    if (iBtn) iBtn.className = ibMode === 'intraday'
-      ? 'text-[9.5px] font-mono font-extrabold py-1.5 rounded-lg bg-sky-600 text-white shadow'
-      : 'text-[9.5px] font-mono font-extrabold py-1.5 rounded-lg text-gray-300 hover:bg-slate-800';
-    if (pill) pill.textContent = ibMode === 'intraday' ? 'M15+H1 → M5' : 'M15 → M1';
-    if (title) title.innerHTML = ibMode === 'intraday'
-      ? '<i class="fa-solid fa-chart-line"></i> LIVE MAP SMC · M5 (ZONA M15+H1)'
-      : '<i class="fa-solid fa-chart-line"></i> LIVE MAP SMC · M1 (ZONA M15)';
-    window.refreshInlineBotMap();
-  };
-
-  window.inlineBotZoom = function (factor) {
-    ibVisible = Math.max(18, Math.min(90, Math.round(ibVisible / factor)));
-    window.__drawInlineSmcBotChart();
-  };
-  window.inlineBotReset = function () {
-    ibOffset = 0; ibVisible = 55;
-    window.__drawInlineSmcBotChart();
-  };
-
-  var ibRunning = localStorage.getItem('aluAutoSigNotif_v2') === '1';
-
-  window.toggleInlineBotScanner = async function () {
-    ibRunning = !ibRunning;
-    localStorage.setItem('aluAutoSigNotif_v2', ibRunning ? '1' : '0');
-    paintScannerBtn();
-    if (typeof window.toggleAutoSignalNotif === 'function') {
-      // sync state cleanly without flipping twice
-      try {
-        var email = '';
-        try { email = localStorage.getItem((window.K && window.K.email) || 'aluEmail') || ''; } catch (_) {}
-        if (typeof window.post === 'function') window.post('/api/auto-signal/toggle', { email: email, enabled: ibRunning, mode: 'both' });
-      } catch (_) {}
-    }
-    if (ibRunning) {
-      if ('Notification' in window && Notification.permission === 'default') {
-        try { await Notification.requestPermission(); } catch (_) {}
+  function unlockAudio() {
+    try {
+      if (typeof window.__aluUnlockSpeech === 'function') window.__aluUnlockSpeech();
+      else if ('speechSynthesis' in window) {
+        var u = new SpeechSynthesisUtterance(''); u.volume = 0; window.speechSynthesis.speak(u);
       }
-      window.refreshInlineBotMap();
-    } else {
-      var box = document.getElementById('botInlineSetupBox');
-      if (box) box.textContent = 'Scanner bot nonaktif.';
-    }
-  };
+    } catch (_) {}
+  }
 
-  function paintScannerBtn() {
+  function fmtPx(n, sym) {
+    var v = Number(n);
+    if (!isFinite(v)) return '--';
+    return sym === 'BTCUSD' ? v.toFixed(2) : v.toFixed(2);
+  }
+
+  function updateCountdown() {
+    var el = document.getElementById('botCountdown');
+    if (!el) return;
+    var tfSec = ibMode === 'intraday' ? 300 : 60;
+    var nowSec = Math.floor(Date.now() / 1000);
+    var rem = tfSec - (nowSec % tfSec);
+    var mm = Math.floor(rem / 60);
+    var ss = rem % 60;
+    el.textContent = (mm < 10 ? '0' : '') + mm + ':' + (ss < 10 ? '0' : '') + ss;
+    var lp = document.getElementById('botLivePxPill');
+    if (lp) {
+      var px = getLivePrice(ibPair);
+      if (px) lp.textContent = fmtPx(px, ibPair);
+    }
+  }
+
+  function getLivePrice(sym) {
+    try {
+      if (typeof window.prices !== 'undefined' && window.prices[sym] && isFinite(Number(window.prices[sym].price))) {
+        return Number(window.prices[sym].price);
+      }
+    } catch (_) {}
+    if (ibData && Array.isArray(ibData.candles) && ibData.candles.length) {
+      return Number(ibData.candles[ibData.candles.length - 1].c);
+    }
+    return null;
+  }
+
+  function readChartZCandles(sym, tf) {
+    if (typeof window.seriesRows !== 'function') return [];
+    var rows = window.seriesRows(sym, tf);
+    if (!Array.isArray(rows) || !rows.length) return [];
+    return rows.slice(-110).map(function (c) {
+      return { t: Number(c.t || 0), o: Number(c.o), h: Number(c.h), l: Number(c.l), c: Number(c.c) };
+    }).filter(function (c) { return isFinite(c.o) && isFinite(c.h) && isFinite(c.l) && isFinite(c.c); });
+  }
+
+  function paintControls() {
     var btn = document.getElementById('botBtn');
     var nb = document.getElementById('botInlineAutoBtn');
     if (btn) {
@@ -12699,149 +12713,202 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
         ? 'text-[9px] font-mono font-bold px-2.5 py-0.5 rounded border bg-emerald-500/20 text-emerald-300 border-emerald-500/50'
         : 'text-[9px] font-mono font-bold px-2.5 py-0.5 rounded border bg-red-500/20 text-red-300 border-red-500/40';
     }
+    var pt = document.getElementById('botPairTitle');
+    if (pt) pt.textContent = ibPair;
+    var xBtn = document.getElementById('botPairXau');
+    var bBtn = document.getElementById('botPairBtc');
+    if (xBtn) xBtn.className = ibPair === 'XAUUSD'
+      ? 'text-[9.5px] font-mono font-extrabold py-1.5 rounded-lg bg-amber-500/25 text-amber-300 border border-amber-500/50'
+      : 'text-[9.5px] font-mono font-extrabold py-1.5 rounded-lg text-gray-300 border border-transparent hover:bg-slate-800';
+    if (bBtn) bBtn.className = ibPair === 'BTCUSD'
+      ? 'text-[9.5px] font-mono font-extrabold py-1.5 rounded-lg bg-orange-500/25 text-orange-300 border border-orange-500/50'
+      : 'text-[9.5px] font-mono font-extrabold py-1.5 rounded-lg text-gray-300 border border-transparent hover:bg-slate-800';
+    var sBtn = document.getElementById('botTabScalp');
+    var iBtn = document.getElementById('botTabIntra');
+    var pill = document.getElementById('botModePill');
+    var title = document.getElementById('botMapTitle');
+    if (sBtn) sBtn.className = ibMode === 'scalping'
+      ? 'text-[9.5px] font-mono font-extrabold py-1.5 rounded-lg bg-sky-600 text-white shadow'
+      : 'text-[9.5px] font-mono font-extrabold py-1.5 rounded-lg text-gray-300 hover:bg-slate-800';
+    if (iBtn) iBtn.className = ibMode === 'intraday'
+      ? 'text-[9.5px] font-mono font-extrabold py-1.5 rounded-lg bg-sky-600 text-white shadow'
+      : 'text-[9.5px] font-mono font-extrabold py-1.5 rounded-lg text-gray-300 hover:bg-slate-800';
+    if (pill) pill.textContent = ibMode === 'intraday' ? 'M15+H1 → M5' : 'M15 → M1';
+    if (title) title.innerHTML = ibMode === 'intraday'
+      ? '<i class="fa-solid fa-chart-line"></i> LIVE CHART · M5 (ZONA M15+H1)'
+      : '<i class="fa-solid fa-chart-line"></i> LIVE CHART · M1 (ZONA M15)';
   }
 
-  // Fallback lokal dari seriesRows() / Biquote WebSocket agar chart SELALU muncul real-time
-  function buildLocalSmcMap(sym, mode) {
-    if (typeof window.seriesRows !== 'function') return null;
-    var isIntra = mode === 'intraday';
-    var confirmTf = isIntra ? '5m' : '1m';
-    var mapArr = function (arr) {
-      if (!Array.isArray(arr)) return [];
-      return arr.slice(-95).map(function (c) {
-        return { t: Number(c.t || 0), o: Number(c.o), h: Number(c.h), l: Number(c.l), c: Number(c.c) };
-      }).filter(function (c) { return isFinite(c.o) && isFinite(c.h) && isFinite(c.l) && isFinite(c.c); });
-    };
-    var ltf = mapArr(window.seriesRows(sym, confirmTf));
-    var m15 = mapArr(window.seriesRows(sym, '15m'));
-    var h1 = isIntra ? mapArr(window.seriesRows(sym, '1h')) : [];
-    if (ltf.length < 10) return null;
+  function renderSignalZCards(plan) {
+    var wrap = document.getElementById('botSigZCards');
+    var box = document.getElementById('botInlineSetupBox');
+    if (!wrap || !box) return;
+    if (!ibRunning) {
+      wrap.classList.add('hidden');
+      box.textContent = 'Scanner bot nonaktif. Tekan START SCANNER BOT untuk memindai ' + ibPair + ' (' + (ibMode === 'intraday' ? 'M15+H1 → M5' : 'M15 → M1') + ').';
+      return;
+    }
+    if (!plan) {
+      wrap.classList.add('hidden');
+      box.textContent = 'Bot aktif memantau ' + ibPair + ' (' + (ibMode === 'intraday' ? 'Zona M15+H1 → M5' : 'Zona M15 → M1') + '). Menunggu setup valid (Sweep + CISD/CHoCH/MSS + FVG/OB)...';
+      return;
+    }
+    wrap.classList.remove('hidden');
+    document.getElementById('bzOrderTag').textContent = (plan.scenario ? plan.scenario + ' · ' : '') + (plan.orderLabel || plan.signal);
+    document.getElementById('bzEntryVal').textContent = fmtPx(plan.entry, ibPair);
+    document.getElementById('bzSlVal').textContent = fmtPx(plan.sl, ibPair);
+    document.getElementById('bzTp1Val').textContent = fmtPx(plan.tp1, ibPair);
+    document.getElementById('bzTp2Val').textContent = fmtPx(plan.tp2, ibPair);
+    document.getElementById('bzTp3Val').textContent = fmtPx(plan.tp3, ibPair);
+    box.textContent = plan.reason || 'Setup valid terdeteksi.';
+  }
 
-    var pip = sym === 'BTCUSD' ? 1.0 : 0.1;
-    var zones = [];
-    var addZones = function (rows, tf) {
-      var minGap = pip * 3;
-      for (var i = Math.max(2, rows.length - 40); i < rows.length; i++) {
-        var c1 = rows[i - 2], c2 = rows[i - 1], c3 = rows[i];
-        if (!c1 || !c2 || !c3) continue;
-        if (c3.l - c1.h >= minGap && c2.c > c2.o) zones.push({ tf: tf, kind: 'FVG', dir: 'BUY', low: c1.h, high: c3.l, mid: (c1.h + c3.l) / 2 });
-        else if (c1.l - c3.h >= minGap && c2.c < c2.o) zones.push({ tf: tf, kind: 'FVG', dir: 'SELL', low: c3.h, high: c1.l, mid: (c3.h + c1.l) / 2 });
+  window.setInlineBotPair = function (sym) {
+    ibPair = sym === 'BTCUSD' ? 'BTCUSD' : 'XAUUSD';
+    ibOffset = 0;
+    ibData = null; // reset agar tidak freeze data pair lama
+    paintControls();
+    var ctf = ibMode === 'intraday' ? '5m' : '1m';
+    var local = readChartZCandles(ibPair, ctf);
+    if (local.length) {
+      ibData = { ok: true, symbol: ibPair, mode: ibMode, confirmTf: ctf.toUpperCase(), htfTrend: 'LIVE', pdPos: null, candles: local, zones: [], events: [], setup: null };
+      scheduleDraw();
+    }
+    renderSignalZCards(null);
+    window.refreshInlineBotMap();
+  };
+
+  window.setInlineBotMode = function (mode) {
+    ibMode = mode === 'intraday' ? 'intraday' : 'scalping';
+    ibOffset = 0;
+    ibData = null;
+    paintControls();
+    var ctf = ibMode === 'intraday' ? '5m' : '1m';
+    var local = readChartZCandles(ibPair, ctf);
+    if (local.length) {
+      ibData = { ok: true, symbol: ibPair, mode: ibMode, confirmTf: ctf.toUpperCase(), htfTrend: 'LIVE', pdPos: null, candles: local, zones: [], events: [], setup: null };
+      scheduleDraw();
+    }
+    renderSignalZCards(null);
+    window.refreshInlineBotMap();
+  };
+
+  window.toggleInlineBotScanner = async function () {
+    unlockAudio();
+    ibRunning = !ibRunning;
+    localStorage.setItem('aluAutoSigNotif_v2', ibRunning ? '1' : '0');
+    paintControls();
+    try {
+      var email = '';
+      try { email = localStorage.getItem((window.K && window.K.email) || 'aluEmail') || ''; } catch (_) {}
+      if (typeof window.post === 'function') window.post('/api/auto-signal/toggle', { email: email, enabled: ibRunning, mode: 'both' });
+    } catch (_) {}
+    if (ibRunning) {
+      if ('Notification' in window && Notification.permission === 'default') {
+        try { await Notification.requestPermission(); } catch (_) {}
       }
-    };
-    if (m15.length >= 10) addZones(m15, 'M15');
-    if (h1.length >= 10) addZones(h1, 'H1');
-    addZones(ltf, confirmTf.toUpperCase());
-
-    var ref = m15.length >= 15 ? m15.slice(-50) : ltf.slice(-50);
-    var rh = Math.max.apply(null, ref.map(function (c) { return c.h; }));
-    var rl = Math.min.apply(null, ref.map(function (c) { return c.l; }));
-    var lastC = ltf[ltf.length - 1].c;
-    var pdPos = rh > rl ? ((lastC - rl) / (rh - rl)) * 100 : 50;
-    var midStart = ltf[Math.max(0, ltf.length - 20)].c;
-    var trend = lastC > midStart + pip * 5 ? 'BULLISH' : lastC < midStart - pip * 5 ? 'BEARISH' : 'SIDEWAYS/RANGING';
-
-    var events = [];
-    var prior = ltf.slice(-30, -5);
-    if (prior.length >= 5) {
-      var pH = Math.max.apply(null, prior.map(function (c) { return c.h; }));
-      var pL = Math.min.apply(null, prior.map(function (c) { return c.l; }));
-      ltf.slice(-6).forEach(function (c) {
-        if (c.l < pL && c.c > pL) events.push({ type: 'SWEEP', dir: 'BUY', t: c.t, p: c.l, label: 'Sweep Low' });
-        if (c.h > pH && c.c < pH) events.push({ type: 'SWEEP', dir: 'SELL', t: c.t, p: c.h, label: 'Sweep High' });
-      });
+      window.refreshInlineBotMap();
+    } else {
+      renderSignalZCards(null);
+      scheduleDraw();
     }
+  };
 
-    var latestZ = zones.length ? zones[zones.length - 1] : null;
-    var setup = null;
-    if (latestZ) {
-      var dir = latestZ.dir;
-      var risk = Math.max(pip * 12, Math.abs(latestZ.high - latestZ.low) * 1.6);
-      var entry = Number(latestZ.mid.toFixed(2));
-      var sl = Number((dir === 'BUY' ? entry - risk : entry + risk).toFixed(2));
-      setup = {
-        symbol: sym, mode: mode, style: isIntra ? 'Intraday' : 'Scalping',
-        zoneTf: isIntra ? 'M15+H1' : 'M15', confirmTf: confirmTf.toUpperCase(),
-        scenario: trend === 'SIDEWAYS/RANGING' ? 'SIDEWAYS/RANGING' : (events.length ? 'REVERSAL' : 'CONTINUATION'),
-        signal: dir, orderLabel: dir + ' LIMIT',
-        entry: entry, sl: sl,
-        tp1: Number((dir === 'BUY' ? entry + risk * 1.5 : entry - risk * 1.5).toFixed(2)),
-        tp2: Number((dir === 'BUY' ? entry + risk * 2.5 : entry - risk * 2.5).toFixed(2)),
-        tp3: Number((dir === 'BUY' ? entry + risk * 3.5 : entry - risk * 3.5).toFixed(2)),
-        reason: 'Live feed ' + sym + ' ' + confirmTf.toUpperCase() + ' (' + latestZ.tf + ' ' + latestZ.kind + ' 50%)'
-      };
-    }
+  window.inlineBotZoom = function (factor) {
+    ibVisible = Math.max(18, Math.min(95, Math.round(ibVisible / factor)));
+    scheduleDraw();
+  };
+  window.inlineBotReset = function () {
+    ibOffset = 0; ibVisible = 56;
+    scheduleDraw();
+  };
 
-    return {
-      ok: true, source: 'LIVE_LOCAL', symbol: sym, mode: mode,
-      zoneTf: isIntra ? 'M15+H1' : 'M15', confirmTf: confirmTf.toUpperCase(),
-      htfTrend: trend, pdPos: Number(pdPos.toFixed(1)),
-      candles: ltf, zones: zones.slice(-8), events: events, setup: setup
-    };
+  function scheduleDraw() {
+    if (ibRaf) return;
+    ibRaf = requestAnimationFrame(function () {
+      ibRaf = null;
+      window.__drawInlineSmcBotChart();
+    });
   }
 
   window.refreshInlineBotMap = async function () {
-    paintScannerBtn(); syncInlineAutoBtn();
+    var seq = ++ibReqSeq;
+    var reqPair = ibPair;
+    var reqMode = ibMode;
+    var ctf = reqMode === 'intraday' ? '5m' : '1m';
+    paintControls();
+
+    // 1. Segera gambar candle live dari Chart-Z (tidak pernah freeze!)
+    var local = readChartZCandles(reqPair, ctf);
+    if (local.length && seq === ibReqSeq) {
+      if (!ibData || ibData.symbol !== reqPair || ibData.mode !== reqMode) {
+        ibData = { ok: true, symbol: reqPair, mode: reqMode, confirmTf: ctf.toUpperCase(), htfTrend: 'LIVE', pdPos: null, candles: local, zones: [], events: [], setup: null };
+      } else {
+        ibData.candles = local;
+      }
+      scheduleDraw();
+    }
+
+    // 2. Ambil analisa server (zona SMC, event, & sinyal valid resmi bot)
     try {
-      var r = null;
-      try { r = typeof window.api === 'function' ? await window.api('/api/auto-signal/map?symbol=' + ibPair + '&mode=' + ibMode) : null; } catch (_) {}
-      var nextData = (r && r.ok && r.data && r.data.ok && Array.isArray(r.data.candles) && r.data.candles.length) ? r.data : buildLocalSmcMap(ibPair, ibMode);
-      if (nextData) {
-        ibData = nextData;
+      var r = typeof window.api === 'function' ? await window.api('/api/auto-signal/map?symbol=' + reqPair + '&mode=' + reqMode) : null;
+      if (seq !== ibReqSeq) return; // abaikan respon usang jika user sudah pindah pair/mode!
+      if (r && r.ok && r.data && r.data.ok) {
+        var srv = r.data;
+        if (local.length) srv.candles = local; // selalu utamakan candle live Chart-Z!
+        ibData = srv;
         var tp = document.getElementById('botTrendPill');
-        if (tp) tp.textContent = (ibData.htfTrend || '--');
+        if (tp) tp.textContent = srv.htfTrend || 'LIVE';
         var pd = document.getElementById('botInlinePd');
-        if (pd) pd.textContent = 'PD: ' + (ibData.pdPos != null ? ibData.pdPos + '%' : '--%');
-        var box = document.getElementById('botInlineSetupBox');
-        var plan = ibData.activeSignal || ibData.setup;
-        if (box) {
-          if (plan) {
-            box.innerHTML =
-              '<span class="text-sky-300 font-bold">[' + (plan.scenario || 'SETUP') + ']</span> <b>' + (plan.orderLabel || plan.signal) + '</b> @ <span class="text-white">' + plan.entry + '</span>\n' +
-              '<span class="text-rose-400">SL ' + plan.sl + '</span> · <span class="text-emerald-400">TP1 ' + plan.tp1 + '</span> · TP2 ' + plan.tp2 + ' · <span class="text-yellow-300">Max ' + plan.tp3 + '</span>\n' +
-              '<span class="text-gray-400">' + (plan.reason || '') + '</span>';
-          } else {
-            box.textContent = 'Mode ' + ibData.zoneTf + ' → ' + ibData.confirmTf + ' · Memantau setup valid (Reversal / Continuation / Retracement / Pullback / Sideways)...';
-          }
-        }
+        if (pd) pd.textContent = 'PD: ' + (srv.pdPos != null ? srv.pdPos + '%' : '--%');
         var evBox = document.getElementById('botInlineEvents');
         if (evBox) {
-          evBox.innerHTML = (ibData.events || []).map(function (ev) {
+          evBox.innerHTML = (srv.events || []).map(function (ev) {
             var cls = ev.type === 'SWEEP' ? 'text-amber-300 border-amber-500/40 bg-amber-500/10' : ev.dir === 'BUY' ? 'text-emerald-300 border-emerald-500/40 bg-emerald-500/10' : 'text-rose-300 border-rose-500/40 bg-rose-500/10';
             return '<span class="px-1.5 py-0.5 rounded border ' + cls + '">' + (ev.label || ev.type) + '</span>';
           }).join('');
         }
-        window.__drawInlineSmcBotChart();
+        // Hanya tampilkan Entry/SL/TP saat BOT RUNNING & ADA SETUP RESMI DARI ANALISA BOT
+        var validPlan = ibRunning ? (srv.activeSignal || srv.setup || null) : null;
+        renderSignalZCards(validPlan);
+        if (validPlan) speakReadySignal(validPlan.signal, validPlan.id || (validPlan.symbol + '_' + validPlan.entry));
+        scheduleDraw();
+      } else {
+        renderSignalZCards(null);
       }
-    } catch (_) {}
+    } catch (_) {
+      if (seq === ibReqSeq) renderSignalZCards(null);
+    }
 
-    // Muat daftar sinyal server (/api/bot-signals)
+    // 3. Riwayat sinyal server
     try {
       var sr = typeof window.api === 'function' ? await window.api('/api/bot-signals') : null;
+      if (seq !== ibReqSeq) return;
       var listEl = document.getElementById('botSrvList');
       var cntEl = document.getElementById('botSrvCount');
       if (sr && sr.ok && sr.data && Array.isArray(sr.data.signals) && listEl) {
         var arr = sr.data.signals.slice(0, 12);
         if (cntEl) cntEl.textContent = String(arr.length);
-        if (!arr.length) {
-          listEl.textContent = 'Belum ada sinyal server aktif.';
-        } else {
-          listEl.innerHTML = arr.map(function (s) {
-            var col = s.signal === 'BUY' ? 'text-emerald-400' : 'text-rose-400';
-            var stCol = s.status === 'RUNNING' ? 'bg-sky-500/20 text-sky-300' : s.status === 'PENDING' ? 'bg-amber-500/20 text-amber-300' : 'bg-slate-800 text-gray-300';
-            var resTxt = s.pips != null && s.status === 'CLOSED' ? (' · ' + (s.pips >= 0 ? '+' : '') + s.pips + 'p') : '';
-            return '<div class="bg-darkbg border border-panelborder rounded-lg p-1.5 flex flex-col gap-0.5">' +
-              '<div class="flex justify-between items-center"><span class="font-bold ' + col + '">' + (s.symbol || '') + ' ' + (s.orderLabel || s.signal) + ' · ' + (s.style || '') + '</span><span class="px-1.5 py-0.5 rounded text-[7.5px] ' + stCol + '">' + (s.reason && s.status === 'CLOSED' ? s.reason : s.status) + resTxt + '</span></div>' +
-              '<div class="text-[8px] text-gray-400">E ' + s.entry + ' | SL ' + s.sl + ' | TP1 ' + s.tp1 + ' | Max ' + s.tp3 + '</div>' +
-              '</div>';
-          }).join('');
-        }
+        listEl.innerHTML = arr.length ? arr.map(function (s) {
+          var col = s.signal === 'BUY' ? 'text-emerald-400' : 'text-rose-400';
+          var stCol = s.status === 'RUNNING' ? 'bg-sky-500/20 text-sky-300' : s.status === 'PENDING' ? 'bg-amber-500/20 text-amber-300' : 'bg-slate-800 text-gray-300';
+          var resTxt = s.pips != null && s.status === 'CLOSED' ? (' · ' + (s.pips >= 0 ? '+' : '') + s.pips + 'p') : '';
+          return '<div class="bg-darkbg border border-panelborder rounded-lg p-1.5 flex flex-col gap-0.5">' +
+            '<div class="flex justify-between items-center"><span class="font-bold ' + col + '">' + (s.symbol || '') + ' ' + (s.orderLabel || s.signal) + ' · ' + (s.style || '') + '</span><span class="px-1.5 py-0.5 rounded text-[7.5px] ' + stCol + '">' + (s.reason && s.status === 'CLOSED' ? s.reason : s.status) + resTxt + '</span></div>' +
+            '<div class="text-[8px] text-gray-400">E ' + s.entry + ' | SL ' + s.sl + ' | TP1 ' + s.tp1 + ' | Max ' + s.tp3 + '</div></div>';
+        }).join('') : 'Belum ada sinyal server aktif.';
       }
     } catch (_) {}
   };
 
   window.__drawInlineSmcBotChart = function () {
     var cv = document.getElementById('botCanvas');
-    if (!cv || !ibData || !Array.isArray(ibData.candles) || !ibData.candles.length) return;
+    if (!cv) return;
+    var ctf = ibMode === 'intraday' ? '5m' : '1m';
+    var liveCandles = readChartZCandles(ibPair, ctf);
+    var all = liveCandles.length ? liveCandles : (ibData && Array.isArray(ibData.candles) ? ibData.candles : []);
+    if (!all.length) return;
+
     var rect = cv.getBoundingClientRect();
     var w = Math.floor(rect.width), h = Math.floor(rect.height);
     if (w < 80 || h < 80) return;
@@ -12851,7 +12918,6 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.fillStyle = '#080d14'; ctx.fillRect(0, 0, w, h);
 
-    var all = ibData.candles;
     var end = Math.max(Math.min(ibVisible, all.length), all.length - Math.round(ibOffset));
     var start = Math.max(0, end - ibVisible);
     var slice = all.slice(start, end);
@@ -12859,19 +12925,19 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
 
     var minP = Infinity, maxP = -Infinity;
     slice.forEach(function (c) { if (c.l < minP) minP = c.l; if (c.h > maxP) maxP = c.h; });
-    var plan = ibData.activeSignal || ibData.setup;
+    var plan = (ibRunning && ibData) ? (ibData.activeSignal || ibData.setup || null) : null;
     if (plan) {
       [plan.entry, plan.sl, plan.tp1, plan.tp2].forEach(function (p) { if (isFinite(p)) { if (p < minP) minP = p; if (p > maxP) maxP = p; } });
     }
     var padP = (maxP - minP) * 0.12 || 1;
     minP -= padP; maxP += padP;
-    var padR = 58, padT = 14, padB = 22;
+    var padR = 64, padT = 14, padB = 22;
     var cw = w - padR, ch = h - padT - padB;
     function yOf(p) { return padT + (1 - (p - minP) / (maxP - minP)) * ch; }
     var step = cw / slice.length;
 
-    // Grid
-    ctx.strokeStyle = 'rgba(148,163,184,0.12)'; ctx.lineWidth = 1;
+    // Grid bersih
+    ctx.strokeStyle = 'rgba(148,163,184,0.10)'; ctx.lineWidth = 1;
     ctx.font = '9.5px monospace'; ctx.fillStyle = '#94a3b8';
     for (var g = 0; g <= 5; g++) {
       var gp = minP + (maxP - minP) * (g / 5), gy = yOf(gp);
@@ -12879,23 +12945,37 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
       ctx.fillText(gp.toFixed(2), cw + 4, gy + 3);
     }
 
-    // Zones
-    (ibData.zones || []).forEach(function (z) {
+    // Maksimal 3 zona paling relevan agar tidak penuh bertumpuk
+    var zList = (ibData && Array.isArray(ibData.zones)) ? ibData.zones.slice(-3) : [];
+    zList.forEach(function (z) {
       var y1 = yOf(z.high), y2 = yOf(z.low);
       var isBuy = z.dir === 'BUY';
-      ctx.fillStyle = isBuy ? 'rgba(16,185,129,0.14)' : 'rgba(244,63,94,0.14)';
-      ctx.strokeStyle = isBuy ? 'rgba(16,185,129,0.45)' : 'rgba(244,63,94,0.45)';
+      ctx.fillStyle = isBuy ? 'rgba(16,185,129,0.12)' : 'rgba(244,63,94,0.12)';
+      ctx.strokeStyle = isBuy ? 'rgba(16,185,129,0.40)' : 'rgba(244,63,94,0.40)';
       ctx.fillRect(0, Math.min(y1, y2), cw, Math.max(2, Math.abs(y2 - y1)));
       ctx.strokeRect(0, Math.min(y1, y2), cw, Math.max(2, Math.abs(y2 - y1)));
       ctx.fillStyle = isBuy ? '#6ee7b7' : '#fda4af';
-      ctx.fillText((z.tf || '') + ' ' + (z.kind || ''), 5, Math.min(y1, y2) + 10);
+      ctx.fillText((z.tf || '') + ' ' + (z.kind || ''), 6, Math.min(y1, y2) + 10);
     });
 
-    // Levels
+    // Garis harga live + countdown di sumbu kanan
+    var livePx = getLivePrice(ibPair);
+    if (livePx != null) {
+      var ly = yOf(livePx);
+      ctx.save();
+      ctx.strokeStyle = 'rgba(248,250,252,0.45)'; ctx.setLineDash([2, 3]); ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.moveTo(0, ly); ctx.lineTo(cw, ly); ctx.stroke();
+      ctx.fillStyle = '#0f172a'; ctx.strokeStyle = '#94a3b8';
+      ctx.fillRect(cw + 1, ly - 8, padR - 2, 16); ctx.strokeRect(cw + 1, ly - 8, padR - 2, 16);
+      ctx.fillStyle = '#f8fafc'; ctx.fillText(livePx.toFixed(2), cw + 4, ly + 3);
+      ctx.restore();
+    }
+
+    // Garis Entry / SL / TP HANYA saat bot RUNNING & setup valid
     function hLine(p, color, lbl, dash) {
       if (!isFinite(p)) return;
       var y = yOf(p);
-      ctx.save(); ctx.strokeStyle = color; ctx.lineWidth = 1.2;
+      ctx.save(); ctx.strokeStyle = color; ctx.lineWidth = 1.25;
       if (dash) ctx.setLineDash([4, 4]);
       ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(cw, y); ctx.stroke();
       ctx.fillStyle = color; ctx.fillRect(cw + 1, y - 6.5, padR - 2, 13);
@@ -12903,7 +12983,7 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
       ctx.restore();
     }
     if (plan) {
-      hLine(plan.entry, '#38bdf8', 'E ' + Number(plan.entry).toFixed(0), true);
+      hLine(plan.entry, '#38bdf8', 'ENTRY', true);
       hLine(plan.sl, '#fb7185', 'SL', false);
       hLine(plan.tp1, '#34d399', 'TP1', true);
       hLine(plan.tp2, '#22c55e', 'TP2', true);
@@ -12911,18 +12991,18 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
     }
 
     // Candles
-    var bw = Math.max(2, step * 0.62);
+    var bw = Math.max(2.2, step * 0.64);
     slice.forEach(function (c, idx) {
       var x = idx * step + step * 0.5;
       var col = c.c >= c.o ? '#10b981' : '#f43f5e';
-      ctx.strokeStyle = col; ctx.fillStyle = col; ctx.lineWidth = 1;
+      ctx.strokeStyle = col; ctx.fillStyle = col; ctx.lineWidth = 1.1;
       ctx.beginPath(); ctx.moveTo(x, yOf(c.h)); ctx.lineTo(x, yOf(c.l)); ctx.stroke();
       var yo = yOf(c.o), yc = yOf(c.c);
       ctx.fillRect(x - bw / 2, Math.min(yo, yc), bw, Math.max(1.5, Math.abs(yc - yo)));
     });
 
-    // Events
-    (ibData.events || []).forEach(function (ev) {
+    // Events (Sweep, CISD, CHoCH/MSS, BOS)
+    ((ibData && ibData.events) || []).forEach(function (ev) {
       var idx = slice.findIndex(function (c) { return c.t === ev.t; });
       if (idx < 0) return;
       var x = idx * step + step * 0.5, y = yOf(ev.p);
@@ -12938,29 +13018,33 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
     cv._ibBound = true;
     cv.addEventListener('pointerdown', function (e) { ibDragging = true; ibDragX = e.clientX; ibStartOffset = ibOffset; try { cv.setPointerCapture(e.pointerId); } catch (_) {} });
     cv.addEventListener('pointermove', function (e) {
-      if (!ibDragging || !ibData) return;
-      var maxOff = Math.max(0, ibData.candles.length - ibVisible);
-      ibOffset = Math.max(0, Math.min(maxOff, ibStartOffset + (e.clientX - ibDragX) / 8));
-      window.__drawInlineSmcBotChart();
+      if (!ibDragging) return;
+      var ctf = ibMode === 'intraday' ? '5m' : '1m';
+      var total = readChartZCandles(ibPair, ctf).length || ((ibData && ibData.candles && ibData.candles.length) || 60);
+      var maxOff = Math.max(0, total - ibVisible);
+      ibOffset = Math.max(0, Math.min(maxOff, ibStartOffset + (e.clientX - ibDragX) / 7));
+      scheduleDraw();
     });
     cv.addEventListener('pointerup', function () { ibDragging = false; });
     cv.addEventListener('wheel', function (e) { e.preventDefault(); window.inlineBotZoom(e.deltaY < 0 ? 1.15 : 0.87); }, { passive: false });
   }
 
-  // Pantau saat tab Bot dibuka
-  var _origToggle = window.toggleAutoSignalNotif;
-  window.toggleAutoSignalNotif = async function () {
-    if (typeof _origToggle === 'function') await _origToggle();
-    paintScannerBtn(); syncInlineAutoBtn();
-  };
+  document.addEventListener('DOMContentLoaded', function () { bindInlineCanvas(); paintControls(); updateCountdown(); });
+  window.addEventListener('load', function () { bindInlineCanvas(); paintControls(); window.refreshInlineBotMap(); });
+  window.addEventListener('resize', function () { scheduleDraw(); });
 
-  document.addEventListener('DOMContentLoaded', function () { bindInlineCanvas(); paintScannerBtn(); syncInlineAutoBtn(); });
-  window.addEventListener('load', function () { bindInlineCanvas(); paintScannerBtn(); syncInlineAutoBtn(); window.refreshInlineBotMap(); });
-  window.addEventListener('resize', function () { window.__drawInlineSmcBotChart(); });
-  ibTimer = setInterval(function () {
+  // Live ticker 1 detik: update countdown + candle real-time Chart-Z tanpa freeze
+  setInterval(function () {
+    var bp = document.getElementById('botPanel');
+    if (!bp || bp.classList.contains('hidden')) return;
+    updateCountdown();
+    scheduleDraw();
+  }, 1000);
+
+  // Sync analisa server setiap 15 detik
+  setInterval(function () {
     var bp = document.getElementById('botPanel');
     if (bp && !bp.classList.contains('hidden')) window.refreshInlineBotMap();
-    paintScannerBtn(); syncInlineAutoBtn();
   }, 15000);
 })();
 </script>
