@@ -14327,6 +14327,507 @@ const candlesHandler = __m['api/candles.js'].default;
 const loginHandler = __m['api/login.js'].default;
 const userInfoHandler = __m['api/user-info.js'].default;
 const generateHandler = __m['api/generate.js'].default;
+
+// ===========================================================================
+// AUTO SIGNAL Z BOT ENGINE v2 (DUAL MODE: SCALPING & INTRADAY)
+// Scalping : Zona M15, Konfirmasi Structure M1 (Live Map M1)
+// Intraday : Zona M15+H1, Konfirmasi Structure M5 (Live Map M5)
+// Skenario : REVERSAL, CONTINUATION, RETRACEMENT, PULLBACK, SIDEWAYS_RANGING
+// Etos     : Selaras dengan validasi Signal Z (Sweep, CISD/CHoCH/MSS, BOS,
+//            PD OTE 0.618-0.786, IFVG/FVG 50%, SL Struktural + TP1/TP2/Max TP)
+// ===========================================================================
+const __AUTO_ACTIVE_KEY = 'auto_bot_signals_v2';
+const __AUTO_NOTIFS_KEY = 'auto_bot_notifs_v2';
+const __AUTO_LOCK_KEY = 'auto_bot_run_lock_v2';
+const __AUTO_ATTEMPT_KEY = 'auto_bot_last_attempt_v2';
+const __AUTO_GLOBAL_CFG_KEY = 'auto_bot_global_cfg_v2';
+const __AUTO_PENDING_EXPIRE_MS = 4 * 60 * 60 * 1000;
+const __AUTO_MIN_GAP_MS = 8 * 60 * 1000;
+const __AUTO_SYMBOL = 'XAUUSD';
+
+async function __autoKvGet(key) {
+  try {
+    const r = await __xKv(['GET', key]);
+    if (r == null || r === '') return null;
+    if (typeof r === 'string') { try { return JSON.parse(r); } catch { return r; } }
+    return r;
+  } catch { return null; }
+}
+async function __autoKvSet(key, val, ttlSec) {
+  const s = typeof val === 'string' ? val : JSON.stringify(val);
+  try {
+    if (ttlSec) await __xKv(['SET', key, s, 'EX', String(ttlSec)]);
+    else await __xKv(['SET', key, s]);
+    return true;
+  } catch { return false; }
+}
+async function __autoKvSetNX(key, val, ttlSec) {
+  const s = typeof val === 'string' ? val : JSON.stringify(val);
+  try {
+    const r = await __xKv(['SET', key, s, 'EX', String(ttlSec || 180), 'NX']);
+    return r === 'OK';
+  } catch { return null; }
+}
+function __autoPipSize(sym) {
+  const u = String(sym || '').toUpperCase();
+  if (u.includes('XAU')) return 0.1;
+  if (u.includes('XAG')) return 0.01;
+  if (u.includes('JPY')) return 0.01;
+  if (u.includes('BTC') || u.includes('ETH') || u.includes('US30') || u.includes('USTEC')) return 1.0;
+  return 0.0001;
+}
+function __autoFmtPrice(px, sym) {
+  const u = String(sym || '').toUpperCase();
+  const n = Number(px);
+  if (!Number.isFinite(n)) return '-';
+  if (u.includes('XAU') || u.includes('JPY') || u.includes('BTC') || u.includes('US')) return n.toFixed(2);
+  return n.toFixed(5);
+}
+function __autoCalcPips(sig, exitPrice) {
+  const ps = __autoPipSize(sig.symbol);
+  const diff = sig.signal === 'BUY' ? (Number(exitPrice) - Number(sig.entry)) : (Number(sig.entry) - Number(exitPrice));
+  return Math.round((diff / ps) * 10) / 10;
+}
+function __autoFmtPips(p) {
+  const n = Number(p);
+  if (!Number.isFinite(n)) return '0 pip';
+  return (n >= 0 ? '+' : '') + n.toFixed(1) + ' pip';
+}
+function __autoBeSlPrice(sig) {
+  const ps = __autoPipSize(sig.symbol);
+  const plus = ps * 3;
+  return sig.signal === 'BUY' ? Number(sig.entry) + plus : Number(sig.entry) - plus;
+}
+
+async function __autoFetchCandles(symbol, interval, limit) {
+  try {
+    const ch = __m['api/candles.js'] && __m['api/candles.js'].default;
+    if (typeof ch !== 'function') return [];
+    let out = null;
+    const req = { method: 'GET', headers: {}, query: { symbol, interval, limit: String(limit || 90) } };
+    const res = {
+      status() { return res; }, setHeader() { return res; },
+      json(o) { out = o; return res; },
+      send(o) { try { out = typeof o === 'string' ? JSON.parse(o) : o; } catch { out = null; } return res; },
+      end() { return res; },
+    };
+    await ch(req, res);
+    const arr = (out && (out.candles || out.data || out.values)) || [];
+    if (!Array.isArray(arr)) return [];
+    return arr.map(c => ({
+      t: Number(c.t || c.time || c.timestamp || 0),
+      o: Number(c.o != null ? c.o : c.open),
+      h: Number(c.h != null ? c.h : c.high),
+      l: Number(c.l != null ? c.l : c.low),
+      c: Number(c.c != null ? c.c : c.close),
+    })).filter(c => Number.isFinite(c.o) && Number.isFinite(c.h) && Number.isFinite(c.l) && Number.isFinite(c.c));
+  } catch { return []; }
+}
+
+function __autoSwings(candles, left = 2, right = 2) {
+  const hs = [], ls = [];
+  for (let i = left; i < candles.length - right; i++) {
+    const cur = candles[i];
+    let isH = true, isL = true;
+    for (let j = 1; j <= left; j++) { if (cur.h <= candles[i - j].h) isH = false; if (cur.l >= candles[i - j].l) isL = false; }
+    for (let j = 1; j <= right; j++) { if (cur.h < candles[i + j].h) isH = false; if (cur.l > candles[i + j].l) isL = false; }
+    if (isH) hs.push({ i, t: cur.t, p: cur.h });
+    if (isL) ls.push({ i, t: cur.t, p: cur.l });
+  }
+  return { hs, ls };
+}
+
+function __autoExtractZones(candles, tfLabel, pip) {
+  const zones = [];
+  const n = candles.length;
+  const minGap = pip * 3;
+  // FVGs
+  for (let i = Math.max(2, n - 45); i < n; i++) {
+    const c1 = candles[i - 2], c2 = candles[i - 1], c3 = candles[i];
+    if (c3.l - c1.h >= minGap && c2.c > c2.o) {
+      zones.push({ tf: tfLabel, kind: 'FVG', dir: 'BUY', low: c1.h, high: c3.l, mid: (c1.h + c3.l) / 2, i, fresh: true });
+    } else if (c1.l - c3.h >= minGap && c2.c < c2.o) {
+      zones.push({ tf: tfLabel, kind: 'FVG', dir: 'SELL', low: c3.h, high: c1.l, mid: (c3.h + c1.l) / 2, i, fresh: true });
+    }
+  }
+  // Order Blocks sederhana (last opposite candle before displacement)
+  for (let i = Math.max(2, n - 45); i < n - 1; i++) {
+    const cur = candles[i], nxt = candles[i + 1];
+    const body = Math.abs(nxt.c - nxt.o);
+    if (cur.c < cur.o && nxt.c > nxt.o && body >= pip * 8) {
+      zones.push({ tf: tfLabel, kind: 'OB', dir: 'BUY', low: cur.l, high: Math.max(cur.o, cur.c), mid: (cur.l + Math.max(cur.o, cur.c)) / 2, i, fresh: true });
+    } else if (cur.c > cur.o && nxt.c < nxt.o && body >= pip * 8) {
+      zones.push({ tf: tfLabel, kind: 'OB', dir: 'SELL', low: Math.min(cur.o, cur.c), high: cur.h, mid: (Math.min(cur.o, cur.c) + cur.h) / 2, i, fresh: true });
+    }
+  }
+  return zones.slice(-12);
+}
+
+function __autoTrendDir(sw) {
+  if (sw.hs.length < 2 || sw.ls.length < 2) return 0;
+  const h1 = sw.hs[sw.hs.length - 2].p, h2 = sw.hs[sw.hs.length - 1].p;
+  const l1 = sw.ls[sw.ls.length - 2].p, l2 = sw.ls[sw.ls.length - 1].p;
+  if (h2 > h1 && l2 > l1) return 1;
+  if (h2 < h1 && l2 < l1) return -1;
+  return 0;
+}
+
+// Engine analisa Dual Mode selaras etos kerja Signal Z
+async function __autoAnalyzeDualMode(symbol, mode) {
+  const isIntra = String(mode || 'scalping').toLowerCase() === 'intraday';
+  const confirmTf = isIntra ? '5m' : '1m';
+  const pip = __autoPipSize(symbol);
+
+  const [ltf, m15, h1] = await Promise.all([
+    __autoFetchCandles(symbol, confirmTf, 100),
+    __autoFetchCandles(symbol, '15m', 80),
+    isIntra ? __autoFetchCandles(symbol, '1h', 60) : Promise.resolve([]),
+  ]);
+  if (ltf.length < 25 || m15.length < 20) return null;
+
+  const last = ltf[ltf.length - 1];
+  const price = last.c;
+  const swM15 = __autoSwings(m15);
+  const swH1 = isIntra && h1.length >= 20 ? __autoSwings(h1) : { hs: [], ls: [] };
+  const swLtf = __autoSwings(ltf);
+
+  const htfDir = isIntra && h1.length >= 20 ? __autoTrendDir(swH1) : __autoTrendDir(swM15);
+  const m15Dir = __autoTrendDir(swM15);
+
+  // Kumpulkan zona M15 (+ H1 untuk Intraday)
+  const zones = [
+    ...__autoExtractZones(m15, 'M15', pip),
+    ...(isIntra && h1.length >= 20 ? __autoExtractZones(h1, 'H1', pip) : []),
+  ];
+  const ltfZones = __autoExtractZones(ltf, confirmTf.toUpperCase(), pip);
+
+  // Premium/Discount range dari 50 candle zona M15
+  const m15Slice = m15.slice(-50);
+  const rangeHigh = Math.max(...m15Slice.map(c => c.h));
+  const rangeLow = Math.min(...m15Slice.map(c => c.l));
+  const rangeEq = (rangeHigh + rangeLow) / 2;
+  const pdPos = rangeHigh > rangeLow ? (price - rangeLow) / (rangeHigh - rangeLow) : 0.5;
+  const isDiscount = pdPos <= 0.45;
+  const isPremium = pdPos >= 0.55;
+  const inOteBuy = pdPos >= 0.214 && pdPos <= 0.382;
+  const inOteSell = pdPos >= 0.618 && pdPos <= 0.786;
+
+  // Event struktur LTF (Sweep, CISD, CHoCH/MSS, BOS) untuk chart & validasi
+  const events = [];
+  const priorHs = swLtf.hs.filter(s => s.i < ltf.length - 6);
+  const priorLs = swLtf.ls.filter(s => s.i < ltf.length - 6);
+  const prevH = priorHs.length ? priorHs[priorHs.length - 1] : (swLtf.hs.length ? swLtf.hs[swLtf.hs.length - 1] : null);
+  const prevL = priorLs.length ? priorLs[priorLs.length - 1] : (swLtf.ls.length ? swLtf.ls[swLtf.ls.length - 1] : null);
+  const recent = ltf.slice(-8);
+
+  const bullSweep = prevL ? recent.find(c => c.l < prevL.p && c.c > prevL.p) : null;
+  const bearSweep = prevH ? recent.find(c => c.h > prevH.p && c.c < prevH.p) : null;
+  if (bullSweep) events.push({ type: 'SWEEP', dir: 'BUY', t: bullSweep.t, p: bullSweep.l, label: 'Sweep Low' });
+  if (bearSweep) events.push({ type: 'SWEEP', dir: 'SELL', t: bearSweep.t, p: bearSweep.h, label: 'Sweep High' });
+
+  const cisdBullLvl = Math.max(...ltf.slice(-6, -2).map(c => Math.max(c.o, c.c)));
+  const cisdBearLvl = Math.min(...ltf.slice(-6, -2).map(c => Math.min(c.o, c.c)));
+  const hasBullShift = prevH && last.c > prevH.p;
+  const hasBearShift = prevL && last.c < prevL.p;
+  const hasBullCisd = last.c > cisdBullLvl;
+  const hasBearCisd = last.c < cisdBearLvl;
+  if (hasBullShift) events.push({ type: htfDir === -1 ? 'CHOCH/MSS' : 'BOS', dir: 'BUY', t: last.t, p: prevH.p, label: htfDir === -1 ? 'CHoCH/MSS' : 'BOS' });
+  else if (hasBullCisd) events.push({ type: 'CISD', dir: 'BUY', t: last.t, p: cisdBullLvl, label: 'CISD' });
+  if (hasBearShift) events.push({ type: htfDir === 1 ? 'CHOCH/MSS' : 'BOS', dir: 'SELL', t: last.t, p: prevL.p, label: htfDir === 1 ? 'CHoCH/MSS' : 'BOS' });
+  else if (hasBearCisd) events.push({ type: 'CISD', dir: 'SELL', t: last.t, p: cisdBearLvl, label: 'CISD' });
+
+  // Klasifikasi skenario (6 skenario: REVERSAL, CONTINUATION, RETRACEMENT, PULLBACK, SIDEWAYS, RANGING)
+  let setup = null;
+  function makePlan(dir, scenario, shiftTag, zone, reason, slAnchor) {
+    const entry = Number(zone.mid.toFixed(2));
+    const slBuf = pip * (isIntra ? 8 : 5);
+    const slRaw = dir === 'BUY' ? Math.min(slAnchor, zone.low) - slBuf : Math.max(slAnchor, zone.high) + slBuf;
+    const sl = Number(slRaw.toFixed(2));
+    const risk = Math.abs(entry - sl);
+    if (risk < pip * 6 || risk > pip * (isIntra ? 350 : 200)) return null;
+    const tp1 = Number((dir === 'BUY' ? entry + risk * 1.5 : entry - risk * 1.5).toFixed(2));
+    const tp2 = Number((dir === 'BUY' ? entry + risk * 2.5 : entry - risk * 2.5).toFixed(2));
+    const tp3 = Number((dir === 'BUY' ? Math.max(entry + risk * 3.5, rangeHigh) : Math.min(entry - risk * 3.5, rangeLow)).toFixed(2));
+    return {
+      symbol, mode: isIntra ? 'intraday' : 'scalping',
+      style: isIntra ? 'Intraday' : 'Scalping',
+      zoneTf: isIntra ? 'M15+H1' : 'M15',
+      confirmTf: confirmTf.toUpperCase(),
+      scenario, shiftTag, signal: dir,
+      orderType: 'LIMIT', orderLabel: `${dir} LIMIT`,
+      entry, sl, origSl: sl, tp1, tp2, tp3,
+      zoneLow: Number(zone.low.toFixed(2)), zoneHigh: Number(zone.high.toFixed(2)),
+      zoneLabel: `${zone.tf} ${zone.kind}`,
+      reason,
+    };
+  }
+
+  const buyFvg = ltfZones.slice().reverse().find(z => z.dir === 'BUY' && z.kind === 'FVG');
+  const sellFvg = ltfZones.slice().reverse().find(z => z.dir === 'SELL' && z.kind === 'FVG');
+  const buyHtfZone = zones.slice().reverse().find(z => z.dir === 'BUY');
+  const sellHtfZone = zones.slice().reverse().find(z => z.dir === 'SELL');
+
+  // 1. REVERSAL: Sweep + CISD/CHoCH/MSS berlawanan + IFVG/FVG 50%
+  if (!setup && bullSweep && (hasBullShift || hasBullCisd) && buyFvg) {
+    setup = makePlan('BUY', 'REVERSAL', hasBullShift ? 'CHoCH/MSS' : 'CISD', buyFvg,
+      `Reversal [${isIntra ? 'Zona M15+H1 → M5' : 'Zona M15 → M1'}]: Sweep Low + ${hasBullShift ? 'CHoCH/MSS' : 'CISD'} + IFVG/FVG valid. Limit FVG 50%.`,
+      bullSweep.l);
+  }
+  if (!setup && bearSweep && (hasBearShift || hasBearCisd) && sellFvg) {
+    setup = makePlan('SELL', 'REVERSAL', hasBearShift ? 'CHoCH/MSS' : 'CISD', sellFvg,
+      `Reversal [${isIntra ? 'Zona M15+H1 → M5' : 'Zona M15 → M1'}]: Sweep High + ${hasBearShift ? 'CHoCH/MSS' : 'CISD'} + IFVG/FVG valid. Limit FVG 50%.`,
+      bearSweep.h);
+  }
+  // 2. CONTINUATION: searah trend + BOS + FVG pullback
+  if (!setup && htfDir === 1 && hasBullShift && buyFvg) {
+    setup = makePlan('BUY', 'CONTINUATION', 'BOS', buyFvg,
+      `Kontinuitas Bullish: HTF naik + BOS ${confirmTf.toUpperCase()} + FVG fresh. Limit entry FVG 50%.`,
+      prevL ? prevL.p : buyFvg.low);
+  }
+  if (!setup && htfDir === -1 && hasBearShift && sellFvg) {
+    setup = makePlan('SELL', 'CONTINUATION', 'BOS', sellFvg,
+      `Kontinuitas Bearish: HTF turun + BOS ${confirmTf.toUpperCase()} + FVG fresh. Limit entry FVG 50%.`,
+      prevH ? prevH.p : sellFvg.high);
+  }
+  // 3. RETRACEMENT: OTE 0.618–0.786 / Discount-Premium + zona HTF
+  if (!setup && (inOteBuy || isDiscount) && htfDir === 1 && buyHtfZone) {
+    setup = makePlan('BUY', 'RETRACEMENT', 'OTE', buyHtfZone,
+      `Retracement OTE/Discount (${(pdPos * 100).toFixed(0)}%) di zona ${buyHtfZone.tf} ${buyHtfZone.kind}. Limit 50%.`,
+      buyHtfZone.low);
+  }
+  if (!setup && (inOteSell || isPremium) && htfDir === -1 && sellHtfZone) {
+    setup = makePlan('SELL', 'RETRACEMENT', 'OTE', sellHtfZone,
+      `Retracement OTE/Premium (${(pdPos * 100).toFixed(0)}%) di zona ${sellHtfZone.tf} ${sellHtfZone.kind}. Limit 50%.`,
+      sellHtfZone.high);
+  }
+  // 4. PULLBACK: retest OB searah M15
+  if (!setup && m15Dir === 1 && buyHtfZone && buyHtfZone.kind === 'OB') {
+    setup = makePlan('BUY', 'PULLBACK', 'OB_RETEST', buyHtfZone,
+      `Pullback retest ${buyHtfZone.tf} OB searah struktur M15 bullish.`,
+      buyHtfZone.low);
+  }
+  if (!setup && m15Dir === -1 && sellHtfZone && sellHtfZone.kind === 'OB') {
+    setup = makePlan('SELL', 'PULLBACK', 'OB_RETEST', sellHtfZone,
+      `Pullback retest ${sellHtfZone.tf} OB searah struktur M15 bearish.`,
+      sellHtfZone.high);
+  }
+  // 5. SIDEWAYS / RANGING: tidak ada trend jelas, sweep tepi range kembali ke EQ
+  if (!setup && htfDir === 0) {
+    if (bullSweep && buyHtfZone) {
+      setup = makePlan('BUY', 'SIDEWAYS/RANGING', 'RANGE_SWEEP', { ...buyHtfZone, low: rangeLow, high: rangeLow + (rangeEq - rangeLow) * 0.25, mid: rangeLow + (rangeEq - rangeLow) * 0.12 },
+        `Sideways/Ranging: Sweep Range Low (${__autoFmtPrice(rangeLow, symbol)}) menuju EQ (${__autoFmtPrice(rangeEq, symbol)}).`,
+        rangeLow);
+    } else if (bearSweep && sellHtfZone) {
+      setup = makePlan('SELL', 'SIDEWAYS/RANGING', 'RANGE_SWEEP', { ...sellHtfZone, low: rangeHigh - (rangeHigh - rangeEq) * 0.25, high: rangeHigh, mid: rangeHigh - (rangeHigh - rangeEq) * 0.12 },
+        `Sideways/Ranging: Sweep Range High (${__autoFmtPrice(rangeHigh, symbol)}) menuju EQ (${__autoFmtPrice(rangeEq, symbol)}).`,
+        rangeHigh);
+    }
+  }
+
+  return {
+    ok: true,
+    symbol,
+    mode: isIntra ? 'intraday' : 'scalping',
+    zoneTf: isIntra ? 'M15+H1' : 'M15',
+    confirmTf: confirmTf.toUpperCase(),
+    htfTrend: htfDir === 1 ? 'BULLISH' : htfDir === -1 ? 'BEARISH' : 'SIDEWAYS/RANGING',
+    pdPos: Number((pdPos * 100).toFixed(1)),
+    rangeHigh: Number(rangeHigh.toFixed(2)),
+    rangeLow: Number(rangeLow.toFixed(2)),
+    rangeEq: Number(rangeEq.toFixed(2)),
+    candles: ltf.slice(-90),
+    zones: [...zones.slice(-6), ...ltfZones.slice(-4)],
+    events,
+    setup,
+    updatedAt: Date.now(),
+  };
+}
+
+async function __autoSendExternalPush(title, body, data) {
+  const appId = (process.env.ONESIGNAL_APP_ID || '').trim();
+  const restKey = (process.env.ONESIGNAL_REST_KEY || '').trim();
+  if (!appId || !restKey) return { ok: false, skipped: true, msg: 'ONESIGNAL_APP_ID / ONESIGNAL_REST_KEY belum diisi.' };
+  const isV2 = restKey.startsWith('os_v2_');
+  const authHeader = (isV2 ? 'Key ' : 'Basic ') + restKey;
+  const endpoint = isV2 ? 'https://api.onesignal.com/notifications?c=push' : 'https://onesignal.com/api/v1/notifications';
+  try {
+    const r = await fetch(endpoint, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json; charset=utf-8', authorization: authHeader },
+      body: JSON.stringify({
+        app_id: appId,
+        target_channel: 'push',
+        included_segments: ['Subscribed Users'],
+        headings: { en: title, id: title },
+        contents: { en: body, id: body },
+        data: data || {},
+      }),
+    });
+    const text = await r.text();
+    let json = null; try { json = JSON.parse(text); } catch {}
+    return { ok: r.ok, status: r.status, response: json || text.slice(0, 300) };
+  } catch (e) { return { ok: false, error: String((e && e.message) || e) }; }
+}
+
+async function __autoSignalTestPushHandler(req, res) {
+  if (req.method !== 'POST') return res.status(405).json({ ok: false, msg: 'Method not allowed' });
+  if (typeof __xAdmin === 'function' && !__xAdmin(req)) return res.status(401).json({ ok: false, msg: 'Akses admin ditolak.' });
+  const b = typeof req.body === 'string' ? JSON.parse(req.body) : (req.body || {});
+  const title = String(b.title || 'Signal Z XAUUSD [TEST]').slice(0, 120);
+  const body = String(b.body || 'Koneksi OneSignal Alu Signal Z berhasil! Push otomatis siap digunakan.').slice(0, 500);
+  const result = await __autoSendExternalPush(title, body, { type: 'TEST_PUSH' });
+  return res.status(200).json(result);
+}
+
+async function __autoPushNotice(title, body, meta) {
+  const now = Date.now();
+  const item = { id: now, title: String(title || '').slice(0, 120), body: String(body || '').slice(0, 1000), meta: meta || {}, created_at: new Date(now).toISOString() };
+  try {
+    const notices = await __xGetNotices();
+    notices.unshift({ id: item.id, title: item.title, body: item.body, created_at: item.created_at });
+    await __xSetNotices(notices.slice(0, 50));
+  } catch {}
+  try {
+    let q = await __autoKvGet(__AUTO_NOTIFS_KEY);
+    if (!Array.isArray(q)) q = [];
+    q.unshift(item);
+    await __autoKvSet(__AUTO_NOTIFS_KEY, q.slice(0, 40), 7 * 86400);
+  } catch {}
+  await __autoSendExternalPush(item.title, item.body, meta);
+}
+
+async function __autoBotScheduled(env) {
+  if (env && typeof env === 'object') {
+    for (const k of ['KV_REST_API_URL', 'KV_REST_API_TOKEN', 'UPSTASH_REDIS_REST_URL', 'UPSTASH_REDIS_REST_TOKEN', 'ONESIGNAL_APP_ID', 'ONESIGNAL_REST_KEY']) {
+      if (env[k] && !process.env[k]) process.env[k] = String(env[k]);
+    }
+  }
+  const nowMs = Date.now();
+  const gotLock = await __autoKvSetNX(__AUTO_LOCK_KEY, `bot2:${nowMs}`, 180);
+  if (gotLock === false) return;
+
+  const cfg = (await __autoKvGet(__AUTO_GLOBAL_CFG_KEY)) || { enabled: true, mode: 'both' };
+  if (cfg.enabled === false) return;
+
+  let list = await __autoKvGet(__AUTO_ACTIVE_KEY);
+  if (!Array.isArray(list)) list = [];
+  let changed = false;
+
+  const px = (typeof __tgFetchLivePrice === 'function' ? await __tgFetchLivePrice(__AUTO_SYMBOL) : null);
+  for (const sig of list) {
+    if (!sig || !['PENDING', 'RUNNING'].includes(sig.status) || !px) continue;
+    const isBuy = sig.signal === 'BUY';
+    if (sig.status === 'PENDING') {
+      if (isBuy ? px <= sig.origSl : px >= sig.origSl) {
+        sig.status = 'CLOSED'; sig.reason = 'CANCEL'; sig.pips = 0; sig.closedTs = nowMs; changed = true;
+        await __autoPushNotice(`⌛ Cancel [${sig.style}] ${sig.symbol}`, `Harga tembus SL sebelum limit tersentuh (${__autoFmtPrice(px, sig.symbol)}).`, { type: 'CANCEL', signalId: sig.id });
+        continue;
+      }
+      const tol = Math.abs(sig.entry - sig.origSl) * 0.12;
+      if (isBuy ? (px <= sig.entry + tol && px > sig.origSl) : (px >= sig.entry - tol && px < sig.origSl)) {
+        sig.status = 'RUNNING'; sig.filledTs = nowMs; changed = true;
+        await __autoPushNotice(`✅ Entry Triggered [${sig.style}] ${sig.symbol}`, `${sig.orderLabel} aktif @ ${__autoFmtPrice(sig.entry, sig.symbol)} | SL ${__autoFmtPrice(sig.sl, sig.symbol)}`, { type: 'ENTRY', signalId: sig.id });
+      } else if (nowMs - sig.ts > __AUTO_PENDING_EXPIRE_MS) {
+        sig.status = 'CLOSED'; sig.reason = 'EXPIRED'; sig.pips = 0; sig.closedTs = nowMs; changed = true;
+        await __autoPushNotice(`⌛ Expired [${sig.style}] ${sig.symbol}`, `Limit ${__autoFmtPrice(sig.entry, sig.symbol)} tidak tersentuh.`, { type: 'EXPIRED', signalId: sig.id });
+      }
+      continue;
+    }
+    if (isBuy ? px <= sig.sl : px >= sig.sl) {
+      const label = sig.tpStage === 0 ? 'SL' : 'BE SL+';
+      const pips = __autoCalcPips(sig, sig.sl);
+      sig.status = 'CLOSED'; sig.reason = label; sig.pips = pips; sig.closedTs = nowMs; changed = true;
+      await __autoPushNotice(`${pips >= 0 ? '✅' : '🛑'} [${sig.style}] Hit ${label} ${__autoFmtPips(pips)}`, `${sig.symbol} ${sig.orderLabel} selesai di ${__autoFmtPrice(sig.sl, sig.symbol)}.`, { type: label, signalId: sig.id, pips });
+      continue;
+    }
+    for (const [lvl, price] of [[1, sig.tp1], [2, sig.tp2], [3, sig.tp3]]) {
+      if (!(isBuy ? px >= price : px <= price) || (sig.tpStage || 0) >= lvl) continue;
+      sig.tpStage = lvl; changed = true;
+      const pips = __autoCalcPips(sig, price);
+      if (lvl === 1) {
+        sig.sl = Number(__autoBeSlPrice(sig).toFixed(2));
+        await __autoPushNotice(`✅ [${sig.style}] Hit TP 1 ${__autoFmtPips(pips)}`, `${sig.symbol} ${sig.orderLabel} → SL geser BE SL+ (${__autoFmtPrice(sig.sl, sig.symbol)}).`, { type: 'TP1', signalId: sig.id, pips });
+      } else if (lvl === 2) {
+        sig.sl = sig.tp1;
+        await __autoPushNotice(`🎯 [${sig.style}] Hit TP 2 ${__autoFmtPips(pips)}`, `${sig.symbol} ${sig.orderLabel} → SL geser ke TP1 (${__autoFmtPrice(sig.sl, sig.symbol)}).`, { type: 'TP2', signalId: sig.id, pips });
+      } else {
+        sig.status = 'CLOSED'; sig.reason = 'MAX TP'; sig.pips = pips; sig.closedTs = nowMs;
+        await __autoPushNotice(`🏆 [${sig.style}] MAX TP ${__autoFmtPips(pips)}`, `${sig.symbol} ${sig.orderLabel} selesai di MAX TP (${__autoFmtPrice(price, sig.symbol)}).`, { type: 'MAX_TP', signalId: sig.id, pips });
+        break;
+      }
+    }
+  }
+  if (changed) await __autoKvSet(__AUTO_ACTIVE_KEY, list.slice(-40), 7 * 86400);
+
+  const lastAttempt = Number(await __autoKvGet(__AUTO_ATTEMPT_KEY)) || 0;
+  if (nowMs - lastAttempt < __AUTO_MIN_GAP_MS) return;
+  await __autoKvSet(__AUTO_ATTEMPT_KEY, nowMs, 3600);
+
+  const modes = cfg.mode === 'scalping' ? ['scalping'] : cfg.mode === 'intraday' ? ['intraday'] : ['scalping', 'intraday'];
+  for (const mode of modes) {
+    if (list.some(s => s && s.mode === mode && ['PENDING', 'RUNNING'].includes(s.status))) continue;
+    const analysis = await __autoAnalyzeDualMode(__AUTO_SYMBOL, mode);
+    const st = analysis && analysis.setup;
+    if (!st) continue;
+    const sig = {
+      id: `BOT_${mode.toUpperCase()}_${st.symbol}_${nowMs}`,
+      symbol: st.symbol, mode: st.mode, style: st.style,
+      zoneTf: st.zoneTf, confirmTf: st.confirmTf, scenario: st.scenario,
+      signal: st.signal, orderType: 'LIMIT', orderLabel: st.orderLabel,
+      entry: st.entry, sl: st.sl, origSl: st.origSl, tp1: st.tp1, tp2: st.tp2, tp3: st.tp3,
+      zoneLow: st.zoneLow, zoneHigh: st.zoneHigh, zoneLabel: st.zoneLabel,
+      reason: st.reason, tpStage: 0, status: 'PENDING', ts: nowMs,
+    };
+    list.push(sig);
+    await __autoKvSet(__AUTO_ACTIVE_KEY, list.slice(-40), 7 * 86400);
+    await __autoPushNotice(
+      `Signal Z ${sig.symbol} [${sig.style} · ${sig.scenario}]`,
+      `${sig.orderLabel} (${sig.zoneTf} → ${sig.confirmTf})\nEntry: ${__autoFmtPrice(sig.entry, sig.symbol)}\nSL: ${__autoFmtPrice(sig.sl, sig.symbol)}\nTP1: ${__autoFmtPrice(sig.tp1, sig.symbol)} | TP2: ${__autoFmtPrice(sig.tp2, sig.symbol)} | Max TP: ${__autoFmtPrice(sig.tp3, sig.symbol)}\n${sig.reason}`,
+      { type: 'NEW_SIGNAL', signalId: sig.id, signal: sig }
+    );
+  }
+}
+
+async function __autoBotSignalsHandler(req, res) {
+  const list = await __autoKvGet(__AUTO_ACTIVE_KEY);
+  return res.status(200).json({ ok: true, signals: Array.isArray(list) ? list.slice().reverse() : [] });
+}
+async function __autoSignalLatestHandler(req, res) {
+  const q = await __autoKvGet(__AUTO_NOTIFS_KEY);
+  return res.status(200).json({ ok: true, items: Array.isArray(q) ? q : [] });
+}
+async function __autoSignalMapHandler(req, res) {
+  try {
+    const mode = String((req.query && req.query.mode) || 'scalping').toLowerCase() === 'intraday' ? 'intraday' : 'scalping';
+    const symbol = String((req.query && req.query.symbol) || __AUTO_SYMBOL).toUpperCase();
+    const map = await __autoAnalyzeDualMode(symbol, mode);
+    if (!map) return res.status(200).json({ ok: false, msg: 'Data candle belum cukup.' });
+    // Sertakan sinyal aktif untuk mode terkait jika ada
+    const list = (await __autoKvGet(__AUTO_ACTIVE_KEY)) || [];
+    const active = list.slice().reverse().find(s => s && s.mode === mode && ['PENDING', 'RUNNING'].includes(s.status)) || null;
+    if (active) map.activeSignal = active;
+    return res.status(200).json(map);
+  } catch (e) {
+    return res.status(200).json({ ok: false, msg: String((e && e.message) || e) });
+  }
+}
+async function __autoSignalToggleHandler(req, res) {
+  const emailRaw = String((req.query && req.query.email) || (req.body && req.body.email) || 'global').trim().toLowerCase();
+  const key = `auto_bot_pref_v2:${emailRaw || 'global'}`;
+  if (req.method === 'GET') {
+    const pref = await __autoKvGet(key);
+    return res.status(200).json({ ok: true, enabled: !!(pref && pref.enabled), mode: (pref && pref.mode) || 'both' });
+  }
+  if (req.method === 'POST') {
+    const b = typeof req.body === 'string' ? JSON.parse(req.body) : (req.body || {});
+    const enabled = !!b.enabled;
+    const mode = ['scalping', 'intraday', 'both'].includes(b.mode) ? b.mode : 'both';
+    await __autoKvSet(key, { enabled, mode, updatedAt: Date.now() }, 365 * 86400);
+    return res.status(200).json({ ok: true, enabled, mode });
+  }
+  return res.status(405).json({ ok: false, msg: 'Method not allowed' });
+}
+
 const clientsHandler = __m['api/clients.js'].default;
 const settingsHandler = __m['api/settings.js'].default;
 const macroDashboardHandler = __m['api/generate.js'].macroDashboardHandler;
@@ -14342,7 +14843,11 @@ const ROUTES = {
   '/api/chart-indicator-ai': __xChartIndicatorAiHandler,
   '/api/notices': __xNoticesHandler,
   '/api/monitor': __xMonitorHandler,
-  '/api/bot-signals': __xBotSignalsHandler,
+  '/api/bot-signals': __autoBotSignalsHandler,
+  '/api/auto-signal/latest': __autoSignalLatestHandler,
+  '/api/auto-signal/map': __autoSignalMapHandler,
+  '/api/auto-signal/toggle': __autoSignalToggleHandler,
+  '/api/auto-signal/test-push': __autoSignalTestPushHandler,
   '/api/activity': __xUserActivityHandler,
   '/api/activity/hit': __xUserActivityHandler,
   '/api/presence': __xPresenceHandler,
@@ -14351,11 +14856,6 @@ const ROUTES = {
   '/api/macro-releases': macroReleasesHandler,
   '/api/push-key': __xPushDisabled,
   '/api/push-subscribe': __xPushDisabled,
-  '/api/telegram/invite': __xTelegramInviteHandler,
-  '/api/telegram/status': __xTelegramStatusHandler,
-  '/api/telegram/members': __xTelegramMembersHandler,
-  '/api/telegram/unban': __xTelegramUnbanHandler,
-  '/api/telegram/webhook': __xTelegramWebhookHandler,
 };
 const CORS = {
   'access-control-allow-origin': '*',
@@ -14385,7 +14885,7 @@ function makeRes(out) {
 __exp.default = {
   async fetch(request, env) {
     if (env && typeof env === 'object') {
-      for (const k of ['TELEGRAM_BOT_TOKEN', 'TELEGRAM_CHAT_ID', 'TELEGRAM_INVITE_URL', 'TELEGRAM_ADMIN_IDS', 'KV_REST_API_URL', 'KV_REST_API_TOKEN', 'UPSTASH_REDIS_REST_URL', 'UPSTASH_REDIS_REST_TOKEN', 'ADMIN_CODE']) {
+      for (const k of ['ONESIGNAL_APP_ID', 'ONESIGNAL_REST_KEY', 'KV_REST_API_URL', 'KV_REST_API_TOKEN', 'UPSTASH_REDIS_REST_URL', 'UPSTASH_REDIS_REST_TOKEN', 'ADMIN_CODE']) {
         if (typeof env[k] === 'string' && env[k]) process.env[k] = env[k];
       }
     }
@@ -14399,7 +14899,7 @@ __exp.default = {
     return new Response(out.payload, { status: out.status, headers: out.headers });
   },
   async scheduled(event, env, ctx) {
-    const job = __tgRunScheduled(env).catch(e => console.error('[tg-cron]', e?.message));
+    const job = __autoBotScheduled(env).catch(e => console.error('[auto-bot-v2]', e?.message));
     if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(job);
     else await job;
   },
