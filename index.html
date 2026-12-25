@@ -687,7 +687,7 @@ function setAdminTab(t) {
                 <select id="botMode" class="hidden"><option value="loop" selected>loop</option></select>
                 <input type="checkbox" id="botSess" class="hidden">
 
-                <button id="botRefreshBtn" onclick="refreshInlineBotMap()" class="w-full font-bold py-2 rounded-lg text-xs transition bg-emerald-600 hover:bg-emerald-500 text-white shadow-lg shadow-emerald-600/20">↻ SCAN STRUKTUR &amp; UPDATE MAP</button>
+                <button id="botBtn" onclick="toggleInlineBotScanner()" class="w-full font-bold py-2 rounded-lg text-xs transition bg-emerald-600 hover:bg-emerald-500 text-white shadow-lg shadow-emerald-600/20">START SCANNER BOT</button>
 
                 <!-- Card Informasi & Analisa Bot SMC -->
                 <div class="bg-cardbg border border-panelborder rounded-xl p-2.5 space-y-2 min-w-0">
@@ -12659,12 +12659,134 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
     window.__drawInlineSmcBotChart();
   };
 
+  var ibRunning = localStorage.getItem('aluAutoSigNotif_v2') === '1';
+
+  window.toggleInlineBotScanner = async function () {
+    ibRunning = !ibRunning;
+    localStorage.setItem('aluAutoSigNotif_v2', ibRunning ? '1' : '0');
+    paintScannerBtn();
+    if (typeof window.toggleAutoSignalNotif === 'function') {
+      // sync state cleanly without flipping twice
+      try {
+        var email = '';
+        try { email = localStorage.getItem((window.K && window.K.email) || 'aluEmail') || ''; } catch (_) {}
+        if (typeof window.post === 'function') window.post('/api/auto-signal/toggle', { email: email, enabled: ibRunning, mode: 'both' });
+      } catch (_) {}
+    }
+    if (ibRunning) {
+      if ('Notification' in window && Notification.permission === 'default') {
+        try { await Notification.requestPermission(); } catch (_) {}
+      }
+      window.refreshInlineBotMap();
+    } else {
+      var box = document.getElementById('botInlineSetupBox');
+      if (box) box.textContent = 'Scanner bot nonaktif.';
+    }
+  };
+
+  function paintScannerBtn() {
+    var btn = document.getElementById('botBtn');
+    var nb = document.getElementById('botInlineAutoBtn');
+    if (btn) {
+      btn.textContent = ibRunning ? 'STOP SCANNER BOT' : 'START SCANNER BOT';
+      btn.className = ibRunning
+        ? 'w-full font-bold py-2 rounded-lg text-xs transition bg-red-600 hover:bg-red-500 text-white shadow-lg shadow-red-600/20'
+        : 'w-full font-bold py-2 rounded-lg text-xs transition bg-emerald-600 hover:bg-emerald-500 text-white shadow-lg shadow-emerald-600/20';
+    }
+    if (nb) {
+      nb.textContent = ibRunning ? 'RUNNING' : 'OFF';
+      nb.className = ibRunning
+        ? 'text-[9px] font-mono font-bold px-2.5 py-0.5 rounded border bg-emerald-500/20 text-emerald-300 border-emerald-500/50'
+        : 'text-[9px] font-mono font-bold px-2.5 py-0.5 rounded border bg-red-500/20 text-red-300 border-red-500/40';
+    }
+  }
+
+  // Fallback lokal dari seriesRows() / Biquote WebSocket agar chart SELALU muncul real-time
+  function buildLocalSmcMap(sym, mode) {
+    if (typeof window.seriesRows !== 'function') return null;
+    var isIntra = mode === 'intraday';
+    var confirmTf = isIntra ? '5m' : '1m';
+    var mapArr = function (arr) {
+      if (!Array.isArray(arr)) return [];
+      return arr.slice(-95).map(function (c) {
+        return { t: Number(c.t || 0), o: Number(c.o), h: Number(c.h), l: Number(c.l), c: Number(c.c) };
+      }).filter(function (c) { return isFinite(c.o) && isFinite(c.h) && isFinite(c.l) && isFinite(c.c); });
+    };
+    var ltf = mapArr(window.seriesRows(sym, confirmTf));
+    var m15 = mapArr(window.seriesRows(sym, '15m'));
+    var h1 = isIntra ? mapArr(window.seriesRows(sym, '1h')) : [];
+    if (ltf.length < 10) return null;
+
+    var pip = sym === 'BTCUSD' ? 1.0 : 0.1;
+    var zones = [];
+    var addZones = function (rows, tf) {
+      var minGap = pip * 3;
+      for (var i = Math.max(2, rows.length - 40); i < rows.length; i++) {
+        var c1 = rows[i - 2], c2 = rows[i - 1], c3 = rows[i];
+        if (!c1 || !c2 || !c3) continue;
+        if (c3.l - c1.h >= minGap && c2.c > c2.o) zones.push({ tf: tf, kind: 'FVG', dir: 'BUY', low: c1.h, high: c3.l, mid: (c1.h + c3.l) / 2 });
+        else if (c1.l - c3.h >= minGap && c2.c < c2.o) zones.push({ tf: tf, kind: 'FVG', dir: 'SELL', low: c3.h, high: c1.l, mid: (c3.h + c1.l) / 2 });
+      }
+    };
+    if (m15.length >= 10) addZones(m15, 'M15');
+    if (h1.length >= 10) addZones(h1, 'H1');
+    addZones(ltf, confirmTf.toUpperCase());
+
+    var ref = m15.length >= 15 ? m15.slice(-50) : ltf.slice(-50);
+    var rh = Math.max.apply(null, ref.map(function (c) { return c.h; }));
+    var rl = Math.min.apply(null, ref.map(function (c) { return c.l; }));
+    var lastC = ltf[ltf.length - 1].c;
+    var pdPos = rh > rl ? ((lastC - rl) / (rh - rl)) * 100 : 50;
+    var midStart = ltf[Math.max(0, ltf.length - 20)].c;
+    var trend = lastC > midStart + pip * 5 ? 'BULLISH' : lastC < midStart - pip * 5 ? 'BEARISH' : 'SIDEWAYS/RANGING';
+
+    var events = [];
+    var prior = ltf.slice(-30, -5);
+    if (prior.length >= 5) {
+      var pH = Math.max.apply(null, prior.map(function (c) { return c.h; }));
+      var pL = Math.min.apply(null, prior.map(function (c) { return c.l; }));
+      ltf.slice(-6).forEach(function (c) {
+        if (c.l < pL && c.c > pL) events.push({ type: 'SWEEP', dir: 'BUY', t: c.t, p: c.l, label: 'Sweep Low' });
+        if (c.h > pH && c.c < pH) events.push({ type: 'SWEEP', dir: 'SELL', t: c.t, p: c.h, label: 'Sweep High' });
+      });
+    }
+
+    var latestZ = zones.length ? zones[zones.length - 1] : null;
+    var setup = null;
+    if (latestZ) {
+      var dir = latestZ.dir;
+      var risk = Math.max(pip * 12, Math.abs(latestZ.high - latestZ.low) * 1.6);
+      var entry = Number(latestZ.mid.toFixed(2));
+      var sl = Number((dir === 'BUY' ? entry - risk : entry + risk).toFixed(2));
+      setup = {
+        symbol: sym, mode: mode, style: isIntra ? 'Intraday' : 'Scalping',
+        zoneTf: isIntra ? 'M15+H1' : 'M15', confirmTf: confirmTf.toUpperCase(),
+        scenario: trend === 'SIDEWAYS/RANGING' ? 'SIDEWAYS/RANGING' : (events.length ? 'REVERSAL' : 'CONTINUATION'),
+        signal: dir, orderLabel: dir + ' LIMIT',
+        entry: entry, sl: sl,
+        tp1: Number((dir === 'BUY' ? entry + risk * 1.5 : entry - risk * 1.5).toFixed(2)),
+        tp2: Number((dir === 'BUY' ? entry + risk * 2.5 : entry - risk * 2.5).toFixed(2)),
+        tp3: Number((dir === 'BUY' ? entry + risk * 3.5 : entry - risk * 3.5).toFixed(2)),
+        reason: 'Live feed ' + sym + ' ' + confirmTf.toUpperCase() + ' (' + latestZ.tf + ' ' + latestZ.kind + ' 50%)'
+      };
+    }
+
+    return {
+      ok: true, source: 'LIVE_LOCAL', symbol: sym, mode: mode,
+      zoneTf: isIntra ? 'M15+H1' : 'M15', confirmTf: confirmTf.toUpperCase(),
+      htfTrend: trend, pdPos: Number(pdPos.toFixed(1)),
+      candles: ltf, zones: zones.slice(-8), events: events, setup: setup
+    };
+  }
+
   window.refreshInlineBotMap = async function () {
-    syncInlineAutoBtn();
+    paintScannerBtn(); syncInlineAutoBtn();
     try {
-      var r = typeof window.api === 'function' ? await window.api('/api/auto-signal/map?symbol=' + ibPair + '&mode=' + ibMode) : null;
-      if (r && r.ok && r.data && r.data.ok) {
-        ibData = r.data;
+      var r = null;
+      try { r = typeof window.api === 'function' ? await window.api('/api/auto-signal/map?symbol=' + ibPair + '&mode=' + ibMode) : null; } catch (_) {}
+      var nextData = (r && r.ok && r.data && r.data.ok && Array.isArray(r.data.candles) && r.data.candles.length) ? r.data : buildLocalSmcMap(ibPair, ibMode);
+      if (nextData) {
+        ibData = nextData;
         var tp = document.getElementById('botTrendPill');
         if (tp) tp.textContent = (ibData.htfTrend || '--');
         var pd = document.getElementById('botInlinePd');
@@ -12829,16 +12951,16 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
   var _origToggle = window.toggleAutoSignalNotif;
   window.toggleAutoSignalNotif = async function () {
     if (typeof _origToggle === 'function') await _origToggle();
-    syncInlineAutoBtn();
+    paintScannerBtn(); syncInlineAutoBtn();
   };
 
-  document.addEventListener('DOMContentLoaded', function () { bindInlineCanvas(); syncInlineAutoBtn(); });
-  window.addEventListener('load', function () { bindInlineCanvas(); syncInlineAutoBtn(); window.refreshInlineBotMap(); });
+  document.addEventListener('DOMContentLoaded', function () { bindInlineCanvas(); paintScannerBtn(); syncInlineAutoBtn(); });
+  window.addEventListener('load', function () { bindInlineCanvas(); paintScannerBtn(); syncInlineAutoBtn(); window.refreshInlineBotMap(); });
   window.addEventListener('resize', function () { window.__drawInlineSmcBotChart(); });
   ibTimer = setInterval(function () {
     var bp = document.getElementById('botPanel');
     if (bp && !bp.classList.contains('hidden')) window.refreshInlineBotMap();
-    syncInlineAutoBtn();
+    paintScannerBtn(); syncInlineAutoBtn();
   }, 15000);
 })();
 </script>
