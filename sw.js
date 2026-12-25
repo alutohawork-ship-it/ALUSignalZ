@@ -1,4 +1,6 @@
-const CACHE_NAME = 'alu-signal-z-v6';
+importScripts("https://cdn.onesignal.com/sdks/web/v16/OneSignalSDK.sw.js");
+
+const CACHE_NAME = 'alu-signal-z-v7';
 const STATIC_ASSETS = ['/manifest.json', '/icon-192.png'];
 
 self.addEventListener('install', (event) => {
@@ -22,6 +24,7 @@ self.addEventListener('fetch', (event) => {
     event.request.method !== 'GET' ||
     url.pathname.startsWith('/api/') ||
     url.hostname.includes('biquote.io') ||
+    url.hostname.includes('onesignal.com') ||
     url.pathname === '/' ||
     url.pathname.endsWith('.html') ||
     url.pathname.endsWith('.js')
