@@ -735,7 +735,8 @@ function setAdminTab(t) {
               <div class="lg:col-span-7 bg-cardbg/40 border border-panelborder rounded-xl p-2.5 space-y-1.5 min-w-0">
                 <div class="flex flex-wrap justify-between items-center gap-1.5">
                   <div class="flex items-center gap-1.5 flex-wrap"><span id="botMapTitle" class="text-[9px] font-extrabold text-sky-300 flex items-center gap-1.5"><i class="fa-solid fa-chart-line"></i> LIVE CHART · M1 (ZONA M15)</span><span id="botCountdown" class="text-[8.5px] font-mono font-bold px-1.5 py-0.5 rounded bg-slate-800 text-amber-300 border border-amber-500/30">--:--</span><span id="botLivePxPill" class="text-[8.5px] font-mono font-bold px-1.5 py-0.5 rounded bg-slate-900 text-white border border-slate-700">--</span></div>
-                  <div class="flex items-center gap-1">
+                  <div class="flex items-center gap-1 flex-wrap">
+                    <div id="botChartTfBar" class="flex items-center gap-1 mr-1"></div>
                     <button onclick="inlineBotZoom(1.25)" class="text-[9px] font-mono px-2 py-0.5 rounded bg-slate-800 text-gray-200 hover:bg-slate-700">+</button>
                     <button onclick="inlineBotZoom(0.8)" class="text-[9px] font-mono px-2 py-0.5 rounded bg-slate-800 text-gray-200 hover:bg-slate-700">−</button>
                     <button onclick="inlineBotReset()" class="text-[9px] font-mono px-2 py-0.5 rounded bg-slate-800 text-gray-200 hover:bg-slate-700">Reset</button>
@@ -12620,6 +12621,7 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
 (function () {
   var ibPair = 'XAUUSD';
   var ibMode = 'scalping';
+  var ibChartTf = '1m';
   var ibRunning = localStorage.getItem('aluAutoSigNotif_v2') === '1';
   var ibData = null;
   var ibOffset = 0;
@@ -12664,7 +12666,7 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
   function updateCountdown() {
     var el = document.getElementById('botCountdown');
     if (!el) return;
-    var tfSec = ibMode === 'intraday' ? 300 : 60;
+    var tfSec = ibChartTf === '1h' ? 3600 : ibChartTf === '15m' ? 900 : ibChartTf === '5m' ? 300 : 60;
     var nowSec = Math.floor(Date.now() / 1000);
     var rem = tfSec - (nowSec % tfSec);
     var mm = Math.floor(rem / 60);
@@ -12734,10 +12736,34 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
       ? 'text-[9.5px] font-mono font-extrabold py-1.5 rounded-lg bg-sky-600 text-white shadow'
       : 'text-[9.5px] font-mono font-extrabold py-1.5 rounded-lg text-gray-300 hover:bg-slate-800';
     if (pill) pill.textContent = ibMode === 'intraday' ? 'M15+H1 → M5' : 'M15 → M1';
+    var tfLbl = ibChartTf.toUpperCase();
     if (title) title.innerHTML = ibMode === 'intraday'
-      ? '<i class="fa-solid fa-chart-line"></i> LIVE CHART · M5 (ZONA M15+H1)'
-      : '<i class="fa-solid fa-chart-line"></i> LIVE CHART · M1 (ZONA M15)';
+      ? '<i class="fa-solid fa-chart-line"></i> LIVE CHART · ' + tfLbl + ' (ZONA M15+H1)'
+      : '<i class="fa-solid fa-chart-line"></i> LIVE CHART · ' + tfLbl + ' (ZONA M15)';
+    renderTfBar();
   }
+
+  function renderTfBar() {
+    var bar = document.getElementById('botChartTfBar');
+    if (!bar) return;
+    var tfs = ibMode === 'intraday' ? ['5m', '15m', '1h'] : ['1m', '15m'];
+    if (tfs.indexOf(ibChartTf) === -1) ibChartTf = tfs[0];
+    bar.innerHTML = tfs.map(function (tf) {
+      var active = tf === ibChartTf;
+      var cls = active
+        ? 'text-[9px] font-mono font-extrabold px-2 py-0.5 rounded bg-sky-600 text-white border border-sky-400/60'
+        : 'text-[9px] font-mono font-bold px-2 py-0.5 rounded bg-slate-800/90 text-gray-300 border border-slate-700 hover:bg-slate-700';
+      return '<button onclick="setInlineChartTf(\'' + tf + '\')" class="' + cls + '">' + tf.toUpperCase() + '</button>';
+    }).join('');
+  }
+
+  window.setInlineChartTf = function (tf) {
+    ibChartTf = tf;
+    ibOffset = 0;
+    paintControls();
+    updateCountdown();
+    scheduleDraw();
+  };
 
   function renderSignalZCards(plan) {
     var wrap = document.getElementById('botSigZCards');
@@ -12780,6 +12806,7 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
 
   window.setInlineBotMode = function (mode) {
     ibMode = mode === 'intraday' ? 'intraday' : 'scalping';
+    ibChartTf = ibMode === 'intraday' ? '5m' : '1m';
     ibOffset = 0;
     ibData = null;
     paintControls();
@@ -13004,7 +13031,7 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
   window.__drawInlineSmcBotChart = function () {
     var cv = document.getElementById('botCanvas');
     if (!cv) return;
-    var ctf = ibMode === 'intraday' ? '5m' : '1m';
+    var ctf = ibChartTf || (ibMode === 'intraday' ? '5m' : '1m');
     var liveCandles = readChartZCandles(ibPair, ctf);
     var all = liveCandles.length ? liveCandles : (ibData && Array.isArray(ibData.candles) ? ibData.candles : []);
     if (!all.length) return;
@@ -13050,26 +13077,65 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
       if (Math.abs(gy - lyPre) >= 15) ctx.fillText(gp.toFixed(2), cw + 6, gy + 3);
     }
 
-    // Visual SMC/ICT lokal real-time (Supply/Demand, OB, FVG, BOS, CHoCH, CISD, SWEEP)
+    // Visual SMC/ICT lokal + Zona HTF (M15 / H1) dengan label anti-tumpuk di sisi kanan
     var smcD = detectLocalSmcDrawings(slice, ibPair, ctf.toUpperCase());
-    smcD.zones.forEach(function (z) {
-      var xStart = Math.max(0, (z.iStart || 0) * step);
+    var allZones = smcD.zones.slice();
+    // Tambahkan proyeksi zona HTF saat user sedang melihat LTF
+    if (ctf !== '15m') {
+      var m15Rows = readChartZCandles(ibPair, '15m');
+      if (m15Rows.length >= 18) {
+        var m15D = detectLocalSmcDrawings(m15Rows.slice(-45), ibPair, 'M15');
+        m15D.zones.filter(function (z) { return z.kind === 'OB' || z.kind === 'SUPPLY' || z.kind === 'DEMAND'; }).slice(-2).forEach(function (z) {
+          allZones.unshift({ kind: z.kind, tf: 'HTF M15', dir: z.dir, iStart: 0, high: z.high, low: z.low, isHtf: true });
+        });
+      }
+    }
+    if (ibMode === 'intraday' && ctf !== '1h') {
+      var h1Rows = readChartZCandles(ibPair, '1h');
+      if (h1Rows.length >= 18) {
+        var h1D = detectLocalSmcDrawings(h1Rows.slice(-40), ibPair, 'H1');
+        h1D.zones.filter(function (z) { return z.kind === 'SUPPLY' || z.kind === 'DEMAND'; }).slice(-1).forEach(function (z) {
+          allZones.unshift({ kind: z.kind, tf: 'HTF H1', dir: z.dir, iStart: 0, high: z.high, low: z.low, isHtf: true });
+        });
+      }
+    }
+    var usedLabelYs = [];
+    allZones.forEach(function (z) {
+      var xStart = z.isHtf ? 0 : Math.max(0, (z.iStart || 0) * step);
       var y1 = yOf(z.high), y2 = yOf(z.low);
-      var top = Math.min(y1, y2), bh = Math.max(4, Math.abs(y2 - y1));
-      var colFill = z.kind === 'SUPPLY' ? 'rgba(244,63,94,0.13)'
+      if (Math.max(y1, y2) < padT || Math.min(y1, y2) > h - padB) return;
+      var top = Math.max(padT, Math.min(y1, y2));
+      var bot = Math.min(h - padB, Math.max(y1, y2));
+      var bh = Math.max(4, bot - top);
+      var colFill = z.isHtf ? (z.dir === 'BUY' ? 'rgba(16,185,129,0.08)' : 'rgba(244,63,94,0.08)')
+                  : z.kind === 'SUPPLY' ? 'rgba(244,63,94,0.13)'
                   : z.kind === 'DEMAND' ? 'rgba(16,185,129,0.13)'
                   : z.kind === 'OB'     ? (z.dir === 'BUY' ? 'rgba(56,189,248,0.16)' : 'rgba(251,146,60,0.16)')
                   :                       (z.dir === 'BUY' ? 'rgba(16,185,129,0.10)' : 'rgba(244,63,94,0.10)');
-      var colStr  = z.kind === 'SUPPLY' ? 'rgba(244,63,94,0.55)'
-                  : z.kind === 'DEMAND' ? 'rgba(16,185,129,0.55)'
-                  : z.kind === 'OB'     ? (z.dir === 'BUY' ? 'rgba(56,189,248,0.65)' : 'rgba(251,146,60,0.65)')
+      var colStr  = z.kind === 'SUPPLY' ? 'rgba(244,63,94,0.60)'
+                  : z.kind === 'DEMAND' ? 'rgba(16,185,129,0.60)'
+                  : z.kind === 'OB'     ? (z.dir === 'BUY' ? 'rgba(56,189,248,0.68)' : 'rgba(251,146,60,0.68)')
                   :                       (z.dir === 'BUY' ? 'rgba(16,185,129,0.45)' : 'rgba(244,63,94,0.45)');
-      ctx.fillStyle = colFill; ctx.strokeStyle = colStr; ctx.lineWidth = 1;
-      ctx.fillRect(xStart, top, plotW - xStart, bh);
-      ctx.strokeRect(xStart, top, plotW - xStart, bh);
-      ctx.fillStyle = colStr.replace(/0\.\d+\)/, '0.95)');
-      ctx.font = 'bold 8.5px monospace';
-      ctx.fillText(z.tf + ' ' + z.kind, xStart + 4, Math.max(padT + 9, top + 9));
+      ctx.save();
+      ctx.fillStyle = colFill; ctx.strokeStyle = colStr; ctx.lineWidth = z.isHtf ? 1.2 : 1;
+      if (z.isHtf) ctx.setLineDash([4, 3]);
+      ctx.fillRect(xStart, top, cw - xStart, bh);
+      ctx.strokeRect(xStart, top, cw - xStart, bh);
+      ctx.setLineDash([]);
+      var lblY = top + 9;
+      while (usedLabelYs.some(function (u) { return Math.abs(u - lblY) < 11; })) lblY += 11;
+      usedLabelYs.push(lblY);
+      ctx.fillStyle = colStr.replace(/0\.\d+\)/, '0.98)');
+      ctx.font = 'bold 8px monospace';
+      var txt = z.tf + ' ' + z.kind;
+      if (z.isHtf) {
+        ctx.fillText(txt, 5, Math.min(h - padB - 3, lblY));
+      } else {
+        ctx.textAlign = 'right';
+        ctx.fillText(txt, cw - 4, Math.min(h - padB - 3, lblY));
+        ctx.textAlign = 'left';
+      }
+      ctx.restore();
     });
 
     // Garis BOS / CHoCH / CISD / SWEEP
@@ -13092,16 +13158,20 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
     // Reset font for axis
     ctx.font = '9.5px monospace';
 
-    // Garis harga live + countdown di sumbu kanan
+    // Garis BID live tegas ala Chart-Z / TradingView
     var livePx = getLivePrice(ibPair);
     if (livePx != null) {
       var ly = yOf(livePx);
+      var lastBar = slice[slice.length - 1];
+      var bidCol = (lastBar && lastBar.c >= lastBar.o) ? '#10b981' : '#f43f5e';
       ctx.save();
-      ctx.strokeStyle = 'rgba(248,250,252,0.45)'; ctx.setLineDash([2, 3]); ctx.lineWidth = 1;
+      ctx.strokeStyle = bidCol; ctx.setLineDash([4, 3]); ctx.lineWidth = 1.4;
       ctx.beginPath(); ctx.moveTo(0, ly); ctx.lineTo(cw, ly); ctx.stroke();
-      ctx.fillStyle = '#1e293b'; ctx.strokeStyle = '#e2e8f0';
-      ctx.fillRect(cw + 2, ly - 8.5, padR - 4, 17); ctx.strokeRect(cw + 2, ly - 8.5, padR - 4, 17);
-      ctx.fillStyle = '#f8fafc'; ctx.fillText(livePx.toFixed(2), cw + 6, ly + 3.5);
+      ctx.setLineDash([]);
+      ctx.fillStyle = bidCol;
+      ctx.fillRect(cw + 1, ly - 9, padR - 2, 18);
+      ctx.fillStyle = '#ffffff'; ctx.font = 'bold 9.5px monospace';
+      ctx.fillText(livePx.toFixed(2), cw + 5, ly + 3.5);
       ctx.restore();
     }
 
