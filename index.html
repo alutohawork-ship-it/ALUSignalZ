@@ -187,6 +187,22 @@ button,a,[role="button"],select{touch-action:manipulation;}
   #navTraderRoomBtn{padding-left:4px !important;padding-right:4px !important;}
 }
 </style>
+<script src="https://cdn.onesignal.com/sdks/web/v16/OneSignalSDK.page.js" defer></script>
+<script>
+  // Isi dengan ONESIGNAL_APP_ID dari Dashboard OneSignal -> Settings -> Keys & IDs
+  window.ONESIGNAL_APP_ID = window.ONESIGNAL_APP_ID || '';
+  window.OneSignalDeferred = window.OneSignalDeferred || [];
+  window.OneSignalDeferred.push(async function(OneSignal) {
+    if (!window.ONESIGNAL_APP_ID) return;
+    await OneSignal.init({
+      appId: window.ONESIGNAL_APP_ID,
+      serviceWorkerPath: 'sw.js',
+      serviceWorkerParam: { scope: '/' },
+      allowLocalhostAsSecureOrigin: false,
+    });
+    window.__osReady = true;
+  });
+</script>
 </head>
 <body class="bg-darkbg text-gray-200 font-sans min-h-screen flex flex-col justify-between p-2 sm:p-4">
 
@@ -450,7 +466,7 @@ function setAdminTab(t) {
       <button onclick="logout()" data-i18n="btnLogout" class="text-[9px] font-mono font-bold px-2 py-0.5 rounded bg-red-500/20 text-red-400 border border-red-500/40"></button>
       <button id="bellBtn" onclick="toggleBell()" class="relative text-[10px] px-2 py-0.5 rounded bg-panelborder text-gray-300 border border-panelborder hover:border-accentblue"><i class="fa-solid fa-bell"></i><span id="bellBadge" class="hidden absolute -top-1 -right-1 bg-red-500 text-white text-[8px] rounded-full px-1"></span></button>
       <div id="bellPanel" class="hidden fixed top-12 right-2 z-50 w-72 max-h-[60vh] overflow-y-auto bg-cardbg border border-panelborder rounded-xl p-2 shadow-2xl"></div>
-      <button onclick="enablePush()" class="text-[9px] font-mono font-bold px-2 py-0.5 rounded bg-panelborder text-gray-300 border border-panelborder hover:border-accentblue" title="Aktifkan notifikasi push">🔔 PUSH</button>
+      <button id="autoSigMapBtn" onclick="openAutoLiveMap()" class="text-[9px] font-mono font-bold px-2 py-0.5 rounded bg-sky-500/20 text-sky-300 border border-sky-500/40 hover:bg-sky-500/30 transition whitespace-nowrap" title="Buka Live Map Chart Bot (M1/M5)">📈 MAP BOT</button><button id="autoSigToggleBtn" onclick="toggleAutoSignalNotif()" class="text-[9px] font-mono font-bold px-2 py-0.5 rounded bg-panelborder text-gray-300 border border-panelborder hover:border-emerald-400 transition whitespace-nowrap" title="Aktifkan / Matikan Notifikasi Auto Signal Bot">🤖 AUTO: OFF</button>
       <button id="hdrTraderRoomBtn" type="button" title="Buka Trader Room Chat" class="relative text-[9px] font-mono font-bold px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/35 hover:bg-emerald-500/25 flex items-center gap-1 transition whitespace-nowrap"><i class="fa-solid fa-comment-dots"></i><span>Trader Room Chat</span><span id="trHdrBadge" class="hidden absolute -top-1.5 -right-1.5 min-w-[16px] h-[16px] px-1 rounded-full bg-red-500 text-white text-[9px] font-black leading-none flex items-center justify-center shadow ring-2 ring-[#0b0e14] animate-bounce">1</span></button>
       <button onclick="toggleLang()" id="langBtn" class="text-[9px] font-mono font-bold px-2 py-0.5 rounded bg-panelborder text-gray-300 border border-panelborder hover:border-accentblue">ID 🌐</button>
       <button onclick="connect()" id="wsStatus" class="text-[8px] font-mono px-2 py-0.5 rounded bg-red-500/20 text-red-400 border border-red-500/40 cursor-pointer" title="Klik untuk Reconnect WebSocket">WS: OFF</button>
@@ -12317,5 +12333,280 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
   document.addEventListener('DOMContentLoaded', syncAdminNav);
 })();
 </script>
+
+<!-- MODAL LIVE MAP CHART BOT (SCALPING M1 / INTRADAY M5) — DINAMIS PAN & ZOOM -->
+<div id="autoMapModal" class="hidden fixed inset-0 z-[9999] bg-black/80 backdrop-blur-sm flex items-center justify-center p-2">
+  <div class="w-full max-w-[980px] bg-[#0b101a] border border-slate-700/80 rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[92vh]">
+    <div class="flex flex-wrap items-center justify-between gap-2 px-3 py-2 border-b border-slate-800 bg-[#101827]">
+      <div class="flex items-center gap-2">
+        <span class="text-xs font-extrabold text-sky-300 tracking-wide">🤖 AUTO BOT LIVE MAP · XAUUSD</span>
+        <span id="amTrendBadge" class="text-[10px] font-mono px-2 py-0.5 rounded bg-slate-800 text-gray-300">LOAD...</span>
+        <span id="amScenarioBadge" class="text-[10px] font-mono px-2 py-0.5 rounded bg-amber-500/20 text-amber-300 hidden"></span>
+      </div>
+      <div class="flex items-center gap-1.5">
+        <button id="amTabScalp" onclick="setAutoMapMode('scalping')" class="text-[10px] font-mono font-bold px-2.5 py-1 rounded bg-sky-600 text-white">SCALPING (M15 → M1)</button>
+        <button id="amTabIntra" onclick="setAutoMapMode('intraday')" class="text-[10px] font-mono font-bold px-2.5 py-1 rounded bg-slate-800 text-gray-300">INTRADAY (M15+H1 → M5)</button>
+        <button onclick="amZoom(1.25)" class="text-[10px] px-2 py-1 rounded bg-slate-800 text-gray-200 hover:bg-slate-700">+</button>
+        <button onclick="amZoom(0.8)" class="text-[10px] px-2 py-1 rounded bg-slate-800 text-gray-200 hover:bg-slate-700">−</button>
+        <button onclick="amResetView()" class="text-[10px] px-2 py-1 rounded bg-slate-800 text-gray-200 hover:bg-slate-700">Reset</button>
+        <button onclick="closeAutoLiveMap()" class="text-[11px] font-bold px-2.5 py-1 rounded bg-red-500/20 text-red-300 hover:bg-red-500/30">✕</button>
+      </div>
+    </div>
+    <div class="relative flex-1 bg-[#080d14] min-h-[340px]">
+      <canvas id="autoMapCanvas" class="w-full h-[380px] block cursor-grab active:cursor-grabbing touch-none"></canvas>
+      <div id="amHint" class="absolute bottom-2 left-2 text-[9px] font-mono text-slate-400 bg-black/60 px-2 py-0.5 rounded">Geser (drag/swipe) untuk pan · Scroll / +/- untuk zoom</div>
+    </div>
+    <div id="amInfoBar" class="px-3 py-2 text-[10px] font-mono text-gray-300 border-t border-slate-800 bg-[#0f1724] flex flex-wrap items-center justify-between gap-2">
+      <span>Menunggu data struktur SMC...</span>
+      <span id="amUpdated" class="text-slate-500"></span>
+    </div>
+  </div>
+</div>
+
+<script>
+(function () {
+  var AUTO_KEY = 'aluAutoSigNotif_v2';
+  var AUTO_SEEN_KEY = 'aluAutoSigSeen_v2';
+  var amMode = 'scalping';
+  var amData = null;
+  var amOffset = 0; // candle offset dari kanan
+  var amVisible = 55; // jumlah candle terlihat (zoom)
+  var amDragging = false, amDragX = 0, amStartOffset = 0;
+  var amTimer = null;
+
+  function getAutoEnabled() { return localStorage.getItem(AUTO_KEY) === '1'; }
+  function paintAutoBtn() {
+    var btn = document.getElementById('autoSigToggleBtn');
+    if (!btn) return;
+    var on = getAutoEnabled();
+    btn.textContent = on ? '🤖 AUTO: ON' : '🤖 AUTO: OFF';
+    btn.className = on
+      ? 'text-[9px] font-mono font-bold px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/50 hover:bg-emerald-500/30 transition whitespace-nowrap'
+      : 'text-[9px] font-mono font-bold px-2 py-0.5 rounded bg-panelborder text-gray-300 border border-panelborder hover:border-emerald-400 transition whitespace-nowrap';
+  }
+  window.toggleAutoSignalNotif = async function () {
+    var next = !getAutoEnabled();
+    localStorage.setItem(AUTO_KEY, next ? '1' : '0');
+    paintAutoBtn();
+    var email = '';
+    try { email = localStorage.getItem((window.K && window.K.email) || 'aluEmail') || ''; } catch (_) {}
+    try { if (typeof window.post === 'function') await window.post('/api/auto-signal/toggle', { email: email, enabled: next, mode: 'both' }); } catch (_) {}
+    if (window.OneSignalDeferred && window.ONESIGNAL_APP_ID) {
+      window.OneSignalDeferred.push(async function (OneSignal) {
+        try {
+          if (next) {
+            await OneSignal.Notifications.requestPermission();
+            await OneSignal.User.PushSubscription.optIn();
+          } else {
+            await OneSignal.User.PushSubscription.optOut();
+          }
+        } catch (_) {}
+      });
+    } else if (next && 'Notification' in window && Notification.permission === 'default') {
+      try { await Notification.requestPermission(); } catch (_) {}
+    }
+    if (typeof window.srvBubble === 'function') {
+      window.srvBubble(next ? '🤖 Auto Signal Bot: ON (Scalping M1 & Intraday M5)' : '🤖 Auto Signal Bot: OFF');
+    }
+    if (next) pollAutoNotifs();
+  };
+
+  async function pollAutoNotifs() {
+    if (!getAutoEnabled()) return;
+    try {
+      var r = typeof window.api === 'function' ? await window.api('/api/auto-signal/latest') : null;
+      if (!r || !r.ok || !r.data || !r.data.ok || !Array.isArray(r.data.items)) return;
+      var seen = new Set(JSON.parse(localStorage.getItem(AUTO_SEEN_KEY) || '[]'));
+      var fresh = r.data.items.filter(function (x) { return x && x.id && !seen.has(String(x.id)); });
+      if (!fresh.length) return;
+      fresh.reverse().forEach(function (item) {
+        seen.add(String(item.id));
+        if (typeof window.srvBubble === 'function') window.srvBubble('🔔 ' + item.title);
+        if ('Notification' in window && Notification.permission === 'granted') {
+          try { new Notification(item.title, { body: item.body }); } catch (_) {}
+        }
+      });
+      localStorage.setItem(AUTO_SEEN_KEY, JSON.stringify(Array.from(seen).slice(-80)));
+      if (typeof window.loadNotices === 'function') window.loadNotices();
+    } catch (_) {}
+  }
+
+  window.openAutoLiveMap = function () {
+    document.getElementById('autoMapModal').classList.remove('hidden');
+    loadAutoMap();
+    if (amTimer) clearInterval(amTimer);
+    amTimer = setInterval(loadAutoMap, 15000);
+  };
+  window.closeAutoLiveMap = function () {
+    document.getElementById('autoMapModal').classList.add('hidden');
+    if (amTimer) { clearInterval(amTimer); amTimer = null; }
+  };
+  window.setAutoMapMode = function (mode) {
+    amMode = mode === 'intraday' ? 'intraday' : 'scalping';
+    amOffset = 0;
+    document.getElementById('amTabScalp').className = amMode === 'scalping'
+      ? 'text-[10px] font-mono font-bold px-2.5 py-1 rounded bg-sky-600 text-white'
+      : 'text-[10px] font-mono font-bold px-2.5 py-1 rounded bg-slate-800 text-gray-300';
+    document.getElementById('amTabIntra').className = amMode === 'intraday'
+      ? 'text-[10px] font-mono font-bold px-2.5 py-1 rounded bg-sky-600 text-white'
+      : 'text-[10px] font-mono font-bold px-2.5 py-1 rounded bg-slate-800 text-gray-300';
+    loadAutoMap();
+  };
+  window.amZoom = function (factor) {
+    amVisible = Math.max(18, Math.min(90, Math.round(amVisible / factor)));
+    drawAutoMap();
+  };
+  window.amResetView = function () {
+    amOffset = 0;
+    amVisible = 55;
+    drawAutoMap();
+  };
+
+  async function loadAutoMap() {
+    try {
+      var r = typeof window.api === 'function' ? await window.api('/api/auto-signal/map?symbol=XAUUSD&mode=' + amMode) : null;
+      if (!r || !r.ok || !r.data || !r.data.ok) return;
+      amData = r.data;
+      document.getElementById('amTrendBadge').textContent = (amData.confirmTf || '') + ' · ' + (amData.htfTrend || '');
+      var plan = amData.activeSignal || amData.setup;
+      var sb = document.getElementById('amScenarioBadge');
+      if (plan) {
+        sb.textContent = (plan.scenario || 'SETUP') + ' · ' + (plan.orderLabel || plan.signal);
+        sb.classList.remove('hidden');
+      } else {
+        sb.classList.add('hidden');
+      }
+      var info = document.getElementById('amInfoBar').firstElementChild;
+      if (plan) {
+        info.innerHTML = '<b>' + plan.orderLabel + '</b> @ ' + plan.entry + ' | <span class="text-rose-400">SL ' + plan.sl + '</span> | <span class="text-emerald-400">TP1 ' + plan.tp1 + ' · TP2 ' + plan.tp2 + ' · Max ' + plan.tp3 + '</span> — ' + (plan.reason || '');
+      } else {
+        info.textContent = 'Mode ' + amData.zoneTf + ' → ' + amData.confirmTf + ' · PD ' + amData.pdPos + '% · Menunggu konfirmasi setup valid...';
+      }
+      document.getElementById('amUpdated').textContent = 'Update: ' + new Date().toLocaleTimeString('id-ID');
+      drawAutoMap();
+    } catch (_) {}
+  }
+
+  function drawAutoMap() {
+    var cv = document.getElementById('autoMapCanvas');
+    if (!cv || !amData || !Array.isArray(amData.candles) || !amData.candles.length) return;
+    var rect = cv.getBoundingClientRect();
+    var dpr = window.devicePixelRatio || 1;
+    var w = Math.max(300, Math.floor(rect.width)), h = 380;
+    cv.width = w * dpr; cv.height = h * dpr;
+    var ctx = cv.getContext('2d');
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.fillStyle = '#080d14'; ctx.fillRect(0, 0, w, h);
+
+    var all = amData.candles;
+    var end = Math.max(amVisible, all.length - Math.round(amOffset));
+    var start = Math.max(0, end - amVisible);
+    var slice = all.slice(start, end);
+    if (!slice.length) return;
+
+    var minP = Infinity, maxP = -Infinity;
+    slice.forEach(function (c) { if (c.l < minP) minP = c.l; if (c.h > maxP) maxP = c.h; });
+    var plan = amData.activeSignal || amData.setup;
+    if (plan) {
+      [plan.entry, plan.sl, plan.tp1, plan.tp2].forEach(function (p) { if (isFinite(p)) { if (p < minP) minP = p; if (p > maxP) maxP = p; } });
+    }
+    var padP = (maxP - minP) * 0.12 || 1;
+    minP -= padP; maxP += padP;
+
+    var padR = 64, padT = 18, padB = 24;
+    var cw = w - padR, ch = h - padT - padB;
+    function yOf(p) { return padT + (1 - (p - minP) / (maxP - minP)) * ch; }
+    var step = cw / slice.length;
+
+    // Grid
+    ctx.strokeStyle = 'rgba(148,163,184,0.12)'; ctx.lineWidth = 1;
+    ctx.font = '10px monospace'; ctx.fillStyle = '#94a3b8';
+    for (var g = 0; g <= 5; g++) {
+      var gp = minP + (maxP - minP) * (g / 5), gy = yOf(gp);
+      ctx.beginPath(); ctx.moveTo(0, gy); ctx.lineTo(cw, gy); ctx.stroke();
+      ctx.fillText(gp.toFixed(2), cw + 4, gy + 3);
+    }
+
+    // SMC Zones (M15 / H1 / LTF FVG & OB)
+    (amData.zones || []).forEach(function (z) {
+      var y1 = yOf(z.high), y2 = yOf(z.low);
+      var isBuy = z.dir === 'BUY';
+      ctx.fillStyle = isBuy ? 'rgba(16,185,129,0.14)' : 'rgba(244,63,94,0.14)';
+      ctx.strokeStyle = isBuy ? 'rgba(16,185,129,0.45)' : 'rgba(244,63,94,0.45)';
+      ctx.fillRect(0, Math.min(y1, y2), cw, Math.max(2, Math.abs(y2 - y1)));
+      ctx.strokeRect(0, Math.min(y1, y2), cw, Math.max(2, Math.abs(y2 - y1)));
+      ctx.fillStyle = isBuy ? '#6ee7b7' : '#fda4af';
+      ctx.fillText((z.tf || '') + ' ' + (z.kind || ''), 6, Math.min(y1, y2) + 11);
+    });
+
+    // Entry / SL / TP lines
+    function hLine(p, color, lbl, dash) {
+      if (!isFinite(p)) return;
+      var y = yOf(p);
+      ctx.save(); ctx.strokeStyle = color; ctx.lineWidth = 1.3;
+      if (dash) ctx.setLineDash([5, 4]);
+      ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(cw, y); ctx.stroke();
+      ctx.fillStyle = color; ctx.fillRect(cw + 1, y - 7, padR - 2, 14);
+      ctx.fillStyle = '#080d14'; ctx.fillText(lbl, cw + 4, y + 3);
+      ctx.restore();
+    }
+    if (plan) {
+      hLine(plan.entry, '#38bdf8', 'E ' + Number(plan.entry).toFixed(1), true);
+      hLine(plan.sl, '#fb7185', 'SL', false);
+      hLine(plan.tp1, '#34d399', 'TP1', true);
+      hLine(plan.tp2, '#22c55e', 'TP2', true);
+      hLine(plan.tp3, '#facc15', 'MAX', true);
+    }
+
+    // Candles
+    var bw = Math.max(2, step * 0.64);
+    slice.forEach(function (c, idx) {
+      var x = idx * step + step * 0.5;
+      var bull = c.c >= c.o;
+      var col = bull ? '#10b981' : '#f43f5e';
+      ctx.strokeStyle = col; ctx.fillStyle = col; ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.moveTo(x, yOf(c.h)); ctx.lineTo(x, yOf(c.l)); ctx.stroke();
+      var yo = yOf(c.o), yc = yOf(c.c);
+      ctx.fillRect(x - bw / 2, Math.min(yo, yc), bw, Math.max(1.5, Math.abs(yc - yo)));
+    });
+
+    // Events (Sweep, CISD, CHoCH/MSS, BOS)
+    (amData.events || []).forEach(function (ev) {
+      var idx = slice.findIndex(function (c) { return c.t === ev.t; });
+      if (idx < 0) return;
+      var x = idx * step + step * 0.5, y = yOf(ev.p);
+      ctx.fillStyle = ev.type === 'SWEEP' ? '#facc15' : ev.dir === 'BUY' ? '#34d399' : '#fb7185';
+      ctx.beginPath(); ctx.arc(x, y, 4, 0, Math.PI * 2); ctx.fill();
+      ctx.fillText(ev.label || ev.type, Math.max(2, x - 20), ev.dir === 'BUY' ? y + 14 : y - 8);
+    });
+  }
+
+  // Pan & Zoom bindings
+  function bindCanvas() {
+    var cv = document.getElementById('autoMapCanvas');
+    if (!cv || cv._bound) return;
+    cv._bound = true;
+    cv.addEventListener('pointerdown', function (e) { amDragging = true; amDragX = e.clientX; amStartOffset = amOffset; cv.setPointerCapture(e.pointerId); });
+    cv.addEventListener('pointermove', function (e) {
+      if (!amDragging || !amData) return;
+      var dx = e.clientX - amDragX;
+      var maxOff = Math.max(0, amData.candles.length - amVisible);
+      amOffset = Math.max(0, Math.min(maxOff, amStartOffset + dx / 8));
+      drawAutoMap();
+    });
+    cv.addEventListener('pointerup', function () { amDragging = false; });
+    cv.addEventListener('wheel', function (e) {
+      e.preventDefault();
+      window.amZoom(e.deltaY < 0 ? 1.15 : 0.87);
+    }, { passive: false });
+  }
+
+  document.addEventListener('DOMContentLoaded', function () { paintAutoBtn(); bindCanvas(); });
+  window.addEventListener('resize', function () { if (!document.getElementById('autoMapModal').classList.contains('hidden')) drawAutoMap(); });
+  setTimeout(function () { paintAutoBtn(); bindCanvas(); pollAutoNotifs(); }, 2500);
+  setInterval(function () { if (!document.hidden) pollAutoNotifs(); }, 30000);
+})();
+</script>
+
 </body>
 </html>
