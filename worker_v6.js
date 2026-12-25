@@ -14344,6 +14344,7 @@ const __AUTO_GLOBAL_CFG_KEY = 'auto_bot_global_cfg_v2';
 const __AUTO_PENDING_EXPIRE_MS = 4 * 60 * 60 * 1000;
 const __AUTO_MIN_GAP_MS = 8 * 60 * 1000;
 const __AUTO_SYMBOL = 'XAUUSD';
+const __AUTO_SYMBOLS = ['XAUUSD', 'BTCUSD'];
 
 async function __autoKvGet(key) {
   try {
@@ -14713,9 +14714,14 @@ async function __autoBotScheduled(env) {
   if (!Array.isArray(list)) list = [];
   let changed = false;
 
-  const px = (typeof __tgFetchLivePrice === 'function' ? await __tgFetchLivePrice(__AUTO_SYMBOL) : null);
+  const priceCache = {};
   for (const sig of list) {
-    if (!sig || !['PENDING', 'RUNNING'].includes(sig.status) || !px) continue;
+    if (!sig || !['PENDING', 'RUNNING'].includes(sig.status)) continue;
+    if (!(sig.symbol in priceCache)) {
+      priceCache[sig.symbol] = (typeof __tgFetchLivePrice === 'function' ? await __tgFetchLivePrice(sig.symbol) : null);
+    }
+    const px = priceCache[sig.symbol];
+    if (!px) continue;
     const isBuy = sig.signal === 'BUY';
     if (sig.status === 'PENDING') {
       if (isBuy ? px <= sig.origSl : px >= sig.origSl) {
@@ -14764,11 +14770,12 @@ async function __autoBotScheduled(env) {
   await __autoKvSet(__AUTO_ATTEMPT_KEY, nowMs, 3600);
 
   const modes = cfg.mode === 'scalping' ? ['scalping'] : cfg.mode === 'intraday' ? ['intraday'] : ['scalping', 'intraday'];
-  for (const mode of modes) {
-    if (list.some(s => s && s.mode === mode && ['PENDING', 'RUNNING'].includes(s.status))) continue;
-    const analysis = await __autoAnalyzeDualMode(__AUTO_SYMBOL, mode);
-    const st = analysis && analysis.setup;
-    if (!st) continue;
+  for (const sym of __AUTO_SYMBOLS) {
+    for (const mode of modes) {
+      if (list.some(s => s && s.symbol === sym && s.mode === mode && ['PENDING', 'RUNNING'].includes(s.status))) continue;
+      const analysis = await __autoAnalyzeDualMode(sym, mode);
+      const st = analysis && analysis.setup;
+      if (!st) continue;
     const sig = {
       id: `BOT_${mode.toUpperCase()}_${st.symbol}_${nowMs}`,
       symbol: st.symbol, mode: st.mode, style: st.style,
@@ -14785,6 +14792,7 @@ async function __autoBotScheduled(env) {
       `${sig.orderLabel} (${sig.zoneTf} → ${sig.confirmTf})\nEntry: ${__autoFmtPrice(sig.entry, sig.symbol)}\nSL: ${__autoFmtPrice(sig.sl, sig.symbol)}\nTP1: ${__autoFmtPrice(sig.tp1, sig.symbol)} | TP2: ${__autoFmtPrice(sig.tp2, sig.symbol)} | Max TP: ${__autoFmtPrice(sig.tp3, sig.symbol)}\n${sig.reason}`,
       { type: 'NEW_SIGNAL', signalId: sig.id, signal: sig }
     );
+    }
   }
 }
 
@@ -14799,12 +14807,13 @@ async function __autoSignalLatestHandler(req, res) {
 async function __autoSignalMapHandler(req, res) {
   try {
     const mode = String((req.query && req.query.mode) || 'scalping').toLowerCase() === 'intraday' ? 'intraday' : 'scalping';
-    const symbol = String((req.query && req.query.symbol) || __AUTO_SYMBOL).toUpperCase();
+    const rawSym = String((req.query && req.query.symbol) || __AUTO_SYMBOL).toUpperCase();
+    const symbol = __AUTO_SYMBOLS.includes(rawSym) ? rawSym : 'XAUUSD';
     const map = await __autoAnalyzeDualMode(symbol, mode);
     if (!map) return res.status(200).json({ ok: false, msg: 'Data candle belum cukup.' });
     // Sertakan sinyal aktif untuk mode terkait jika ada
     const list = (await __autoKvGet(__AUTO_ACTIVE_KEY)) || [];
-    const active = list.slice().reverse().find(s => s && s.mode === mode && ['PENDING', 'RUNNING'].includes(s.status)) || null;
+    const active = list.slice().reverse().find(s => s && s.symbol === symbol && s.mode === mode && ['PENDING', 'RUNNING'].includes(s.status)) || null;
     if (active) map.activeSignal = active;
     return res.status(200).json(map);
   } catch (e) {
