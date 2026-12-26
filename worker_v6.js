@@ -14540,16 +14540,42 @@ async function __autoAnalyzeDualMode(symbol, mode) {
   }
   const areaLast = areaRows[areaRows.length - 1];
   const events = [];
-  let bosDir = 0, lastEventType = 'NONE';
-  if (lastH && areaLast.c > lastH.price) {
-    bosDir = 1;
-    lastEventType = trendDir === -1 ? 'CHoCH' : 'BOS';
-    events.push({ type: lastEventType, dir: 'BUY', t: areaLast.t, p: lastH.price, label: lastEventType + ' ↑' });
-  } else if (lastL && areaLast.c < lastL.price) {
-    bosDir = -1;
-    lastEventType = trendDir === 1 ? 'CHoCH' : 'BOS';
-    events.push({ type: lastEventType, dir: 'SELL', t: areaLast.t, p: lastL.price, label: lastEventType + ' ↓' });
+  let bosDir = 0, lastEventType = 'NONE', lastBreakPrice = null;
+  let curTrend = trendDir;
+  let activeH = null, activeL = null, brokenH = false, brokenL = false;
+  const swByIdx = new Map();
+  for (const s of swings) swByIdx.set(s.idx, s);
+  const structEvents = [];
+  for (let i = 0; i < areaRows.length; i++) {
+    const sw = swByIdx.get(i);
+    if (sw) {
+      if (sw.isHigh) { activeH = sw; brokenH = false; }
+      else { activeL = sw; brokenL = false; }
+    }
+    const bar = areaRows[i];
+    if (activeH && !brokenH && bar.c > activeH.price) {
+      const evType = curTrend === -1 ? 'CHoCH' : 'BOS';
+      structEvents.push({ type: evType, dir: 'BUY', t: bar.t, p: activeH.price, label: evType + ' ↑' });
+      curTrend = 1;
+      brokenH = true;
+    } else if (activeL && !brokenL && bar.c < activeL.price) {
+      const evType = curTrend === 1 ? 'CHoCH' : 'BOS';
+      structEvents.push({ type: evType, dir: 'SELL', t: bar.t, p: activeL.price, label: evType + ' ↓' });
+      curTrend = -1;
+      brokenL = true;
+    }
   }
+  if (structEvents.length) {
+    const recentStruct = structEvents.slice(-3).reverse();
+    const latest = recentStruct[0];
+    bosDir = latest.dir === 'BUY' ? 1 : -1;
+    lastEventType = latest.type;
+    lastBreakPrice = latest.p;
+    if (trendDir === 0) trendDir = curTrend;
+    for (const ev of recentStruct) events.push(ev);
+  }
+  const hasChoch = events.some(e => e.type === 'CHoCH');
+  const hasBos = events.some(e => e.type === 'BOS');
 
   // 3. DetectOrderBlocks (candle berlawanan sebelum displacement)
   const obs = [];
@@ -14660,7 +14686,7 @@ async function __autoAnalyzeDualMode(symbol, mode) {
     rangeHigh: Number(rangeHigh.toFixed(2)),
     rangeLow: Number(rangeLow.toFixed(2)),
     rangeEq: Number(rangeEq.toFixed(2)),
-    stats: { swings: swings.length, obs: freshObs.length, fvgs: fvgs.length, sweeps: sweeps.length, atr: Number(atrEntry.toFixed(2)) },
+    stats: { swings: swings.length, obs: freshObs.length, fvgs: fvgs.length, sweeps: sweeps.length, bos: hasBos, choch: hasChoch, lastEvent: lastEventType, lastBreakPrice: lastBreakPrice != null ? Number(lastBreakPrice.toFixed(2)) : null, atr: Number(atrEntry.toFixed(2)), rr: InpRR, atrMultSl: InpATRMultSL },
     candles: entryRows.slice(-90),
     zones: allZones,
     events,
