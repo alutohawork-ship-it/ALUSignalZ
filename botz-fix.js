@@ -61,10 +61,7 @@
       const rrEl = document.getElementById('botRR');
       const modeEl = document.getElementById('botMode');
       const sessEl = document.getElementById('botSess');
-      if (pairEl && saved.pair && ['XAUUSD', 'BTCUSD'].includes(saved.pair)) {
-        pairEl.value = saved.pair;
-        if (pairTitle) pairTitle.textContent = saved.pair;
-      }
+      // Pair kini dikelola tab Bot baru (aluBotPair_v2); judul pair tidak ditimpa lagi di sini.
       if (execEl && saved.execMode) execEl.value = saved.execMode;
       if (rrEl && saved.rr) rrEl.value = String(saved.rr);
       if (modeEl && saved.mode) modeEl.value = saved.mode;
