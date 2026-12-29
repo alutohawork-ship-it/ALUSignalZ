@@ -820,6 +820,7 @@ function setAdminTab(t) {
                     </div>
                   </div>
                   <div id="botStatsBox" class="grid grid-cols-4 gap-1 text-center text-[8.5px] font-mono"></div>
+                  <button type="button" onclick="clearBotHistoryToday()" class="w-full text-[8.5px] font-bold py-1.5 rounded bg-rose-500/15 text-rose-300 border border-rose-500/40 hover:bg-rose-500/25">🗑 HAPUS RIWAYAT HARI INI</button>
                   <div id="botHistList" class="space-y-1 max-h-[260px] overflow-y-auto pr-1 text-[9px] font-mono text-gray-400">Belum ada riwayat signal.</div>
                 </div>
                 <!-- Signal Aktif & Riwayat Server (/api/bot-signals) -->
@@ -2570,6 +2571,17 @@ function addDeletedTradeIds(ids) {
     localStorage.setItem('aluDeletedTrades_v1', JSON.stringify([...s].slice(-500)));
   } catch (_) {}
 }
+function botHistClearedMarker() {
+  try { return JSON.parse(localStorage.getItem('aluBotHistCleared_v2') || 'null'); } catch (_) { return null; }
+}
+function botHistIsCleared(ts) {
+  const m = botHistClearedMarker();
+  if (!m || !m.at || !ts || ts > m.at) return false;
+  try {
+    const fmt = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jakarta', year: 'numeric', month: '2-digit', day: '2-digit' });
+    return fmt.format(new Date(ts)) === m.day;
+  } catch (_) { return false; }
+}
 async function syncBotServer(email) {
   const r = await api('/api/bot-signals?email=' + encodeURIComponent(email));
   if (!r.ok || !r.data || !r.data.ok || !Array.isArray(r.data.signals)) return;
@@ -2578,6 +2590,7 @@ async function syncBotServer(email) {
   for (const s of r.data.signals) {
     const id = 'bot_srv_' + s.id;
     if (delSet.has(id)) continue;
+    if (botHistIsCleared(Date.parse(s.created_at) || 0)) continue;
     const existing = trades.find(t => t.id === id);
     const closed = s.status === 'closed';
     const hits = s.hits && s.hits.tp1 ? { tp1: { at: Number(s.hits.tp1), price: Number(s.tp1) } } : {};
@@ -13803,6 +13816,73 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
   // ───────── Jurnal signal lokal (PENDING → RUNNING → TP/SL) — sumber riwayat & winrate ─────────
   function jLoad() { try { var a = JSON.parse(lsGet(JOURNAL_KEY, '[]')); return Array.isArray(a) ? a : []; } catch (_) { return []; } }
   function jSave(a) { lsSet(JOURNAL_KEY, JSON.stringify(a.slice(-120))); }
+  // ── Hapus riwayat bot hari ini (Asia/Jakarta), sinkron tab History ──
+  var HIST_CLEAR_KEY = 'aluBotHistCleared_v2';
+  function jakartaDay(ts) {
+    try { return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jakarta', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(ts)); }
+    catch (_) { var d = new Date(ts); return d.getFullYear() + '-' + ('0' + (d.getMonth() + 1)).slice(-2) + '-' + ('0' + d.getDate()).slice(-2); }
+  }
+  function isTodayJakarta(ts) { return !!ts && jakartaDay(ts) === jakartaDay(Date.now()); }
+  function histClearedMarker() { try { return JSON.parse(lsGet(HIST_CLEAR_KEY, 'null')); } catch (_) { return null; } }
+  function isClearedToday(ts) {
+    var m = histClearedMarker();
+    return !!(m && m.at && ts && ts <= m.at && jakartaDay(ts) === m.day);
+  }
+  window.clearBotHistoryToday = function () {
+    var journal = jLoad();
+    var journalToday = journal.filter(function (r) { return isTodayJakarta(Number(r.ts) || Number(r.closedTs) || 0); });
+    var srvToday = ibSrvSignals.filter(function (x) { return x && isTodayJakarta(Number(x.ts) || 0) && !isClearedToday(Number(x.ts) || 0); });
+    var botTradesToday = [];
+    try {
+      botTradesToday = trades.filter(function (t) {
+        var isBot = t && (t.src === 'bot' || String(t.id || '').indexOf('bot_') === 0);
+        return isBot && isTodayJakarta(Number(t.closedAt) || Number(t.createdAt) || 0);
+      });
+    } catch (_) {}
+    var total = journalToday.length + srvToday.length + botTradesToday.length;
+    if (!total) { alert('Tidak ada riwayat signal bot hari ini yang perlu dihapus. Statistik hari ini sudah 0.'); return; }
+    var msg = 'Hapus semua riwayat signal bot hari ini (' + jakartaDay(Date.now()) + ', Asia/Jakarta)?\n\n'
+      + '• Signal berjalan + riwayat lokal: ' + journalToday.length + ' record\n'
+      + '• Feed signal server hari ini: ' + srvToday.length + ' record (disembunyikan, tidak muncul lagi)\n'
+      + '• History tab (BOT Z) hari ini: ' + botTradesToday.length + ' record\n\n'
+      + 'Winrate / win-loss / BE / net pip hari ini kembali 0. Riwayat hari sebelumnya tidak ikut terhapus.';
+    if (!confirm(msg)) return;
+    var now = Date.now();
+    // Penanda clearedAt: record server hari ini sebelum waktu ini tidak dimuat lagi;
+    // sinyal baru setelah penghapusan tetap tercatat normal.
+    lsSet(HIST_CLEAR_KEY, JSON.stringify({ day: jakartaDay(now), at: now }));
+    jSave(journal.filter(function (r) { return !isTodayJakarta(Number(r.ts) || Number(r.closedTs) || 0); }));
+    ibSrvSignals = ibSrvSignals.filter(function (x) { return !(x && isTodayJakarta(Number(x.ts) || 0)); });
+    ibSrvPrev = {}; ibSrvPrimed = false;
+    if (ibData && ibData.activeSignal && isTodayJakarta(Number(ibData.activeSignal.ts) || now)) ibData = null;
+    try {
+      var removedIds = botTradesToday.map(function (t) { return t.id; });
+      srvToday.forEach(function (x) { removedIds.push('bot_srv_' + x.id); });
+      trades = trades.filter(function (t) { return botTradesToday.indexOf(t) === -1; });
+      if (typeof addDeletedTradeIds === 'function') addDeletedTradeIds(removedIds);
+      if (typeof botActiveId !== 'undefined' && removedIds.indexOf(botActiveId) > -1) botActiveId = null;
+      if (typeof activeId !== 'undefined' && removedIds.indexOf(activeId) > -1) activeId = null;
+      // Kalender PnL bot hari ini ikut dibersihkan agar sinkron
+      if (typeof calLoad === 'function' && typeof calSave === 'function') {
+        var cal = calLoad(), calChanged = false, todayYmd = jakartaDay(now);
+        Object.keys(cal).forEach(function (cid) {
+          var ce = cal[cid];
+          var isBotCe = ce && (ce.style === 'BOT' || String(cid).indexOf('bot_') === 0);
+          if (removedIds.indexOf(cid) > -1 || (isBotCe && ce.date === todayYmd)) { delete cal[cid]; calChanged = true; }
+        });
+        if (calChanged) calSave(cal);
+      }
+      if (typeof saveTrades === 'function') saveTrades();
+    } catch (_) {}
+    window.__botWaitArea = null;
+    renderRunning(); renderHistory(); renderBadge(currentPlan());
+    var srvList = $('botSrvList'), srvCnt = $('botSrvCount');
+    if (srvCnt) srvCnt.textContent = String(ibSrvSignals.filter(function (s) { return !s.symbol || s.symbol === ibPair; }).length);
+    if (srvList && !ibSrvSignals.length) srvList.innerHTML = 'Belum ada sinyal server aktif untuk ' + ibPair + '.';
+    if (typeof window.renderAll === 'function') window.renderAll();
+    if (typeof refreshBotPanel === 'function') refreshBotPanel();
+    alert('Riwayat signal bot hari ini sudah dihapus. Statistik mulai dari 0 lagi dan tab History sudah sinkron.');
+  };
   function pipsFor(r, exitPx) { var sg = r.signal === 'BUY' ? 1 : -1; return Math.round(((exitPx - r.entry) * sg / pipOf(r.symbol)) * 10) / 10; }
   function srvCoversSetup(st) {
     // server sudah punya sinyal aktif / baru untuk pair+mode+zona yang sama → jangan gandakan
@@ -13903,6 +13983,7 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
     jLoad().forEach(function (r) { out.push(r); ids[r.id] = 1; });
     ibSrvSignals.forEach(function (x) {
       if (!x || !x.id || ids[x.id]) return;
+      if (isClearedToday(Number(x.ts) || 0)) return;
       out.push({ id: x.id, src: 'SERVER', symbol: x.symbol, mode: x.mode, style: x.style, scenario: x.scenario, signal: x.signal, orderLabel: x.orderLabel,
         entry: +x.entry, sl: +x.sl, origSl: +(x.origSl != null ? x.origSl : x.sl), tp1: +x.tp1, tp2: +x.tp2, tp3: +x.tp3, tpStage: x.tpStage || 0,
         status: x.status, reason: x.reason, pips: x.pips, ts: Number(x.ts) || 0, filledTs: x.filledTs, closedTs: x.closedTs,
@@ -13953,7 +14034,9 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
     if (tabs) Array.prototype.forEach.call(tabs.querySelectorAll('button'), function (b) {
       b.className = 'text-[8px] font-mono px-1.5 py-0.5 rounded border ' + (b.getAttribute('data-hf') === ibHistFilter ? 'bg-amber-500/25 text-amber-200 border-amber-500/50' : 'text-gray-400 border-slate-700');
     });
-    var all = allSignals().filter(function (r) { return ibHistFilter === 'all' || r.mode === ibHistFilter; });
+    // Statistik & riwayat panel bot = hari berjalan (Asia/Jakarta) agar mulai dari 0 tiap hari
+    // dan setelah tombol hapus riwayat hari ini; record lama tetap ada di tab History (filter semua).
+    var all = allSignals().filter(function (r) { return isTodayJakarta(Number(r.ts) || Number(r.closedTs) || 0) && (ibHistFilter === 'all' || r.mode === ibHistFilter); });
     var st = calcStats(all);
     var cell = function (lab, v, cls) { return '<div class="bg-darkbg border border-panelborder rounded-lg py-1"><div class="text-[7.5px] text-gray-500">' + lab + '</div><div class="font-extrabold text-[11px] ' + cls + '">' + v + '</div></div>'; };
     sb.innerHTML = cell('WINRATE', st.wr == null ? '--' : st.wr + '%', st.wr == null ? 'text-gray-400' : st.wr >= 50 ? 'text-emerald-300' : 'text-rose-300') +
@@ -14252,9 +14335,9 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
       var sr = typeof api === 'function' ? await api('/api/bot-signals') : null;
       if (seq !== ibReqSeq) return;
       var listEl = $('botSrvList'), cntEl = $('botSrvCount');
-      if (sr && sr.ok && sr.data && Array.isArray(sr.data.signals)) { ibSrvSignals = sr.data.signals; if (ibRunning) srvDiff(ibSrvSignals); else { ibSrvPrimed = false; } renderRunning(); renderHistory(); renderBadge(currentPlan()); }
+      if (sr && sr.ok && sr.data && Array.isArray(sr.data.signals)) { ibSrvSignals = sr.data.signals.filter(function (x) { return !isClearedToday(Number(x && x.ts) || 0); }); if (ibRunning) srvDiff(ibSrvSignals); else { ibSrvPrimed = false; } renderRunning(); renderHistory(); renderBadge(currentPlan()); }
       if (sr && sr.ok && sr.data && Array.isArray(sr.data.signals) && listEl) {
-        var arr = sr.data.signals.filter(function (s) { return !s.symbol || s.symbol === reqPair; }).slice(0, 12);
+        var arr = sr.data.signals.filter(function (s) { return (!s.symbol || s.symbol === reqPair) && !isClearedToday(Number(s.ts) || 0); }).slice(0, 12);
         if (cntEl) cntEl.textContent = String(arr.length);
         listEl.innerHTML = arr.length ? arr.map(function (s) {
           var col = s.signal === 'BUY' ? 'text-emerald-400' : 'text-rose-400';
