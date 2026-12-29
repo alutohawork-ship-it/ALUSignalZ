@@ -742,6 +742,44 @@
   // Audit AI: dipanggil saat guard mendeteksi arah melawan arus.
   // v278: audit gagal/STANDBY tidak fail-open diam-diam — conviction diturunkan,
   // risk dinaikkan, label audit tidak lolos (sinyal tetap terbit, always-signal).
+  // v283: conviction satu angka final — teks ketelitian/alasan disamakan setelah penalti bridge.
+  function syncConvictionText(sg) {
+    if (!sg || !Number.isFinite(Number(sg.conviction))) return;
+    var cv = Math.round(Number(sg.conviction));
+    var fix = function (t) {
+      return String(t || '')
+        .replace(/conviction\s+\d+\s*\/\s*100/gi, 'conviction ' + cv + '/100')
+        .replace(/Conviction:\s*\d+\s*\/\s*100/g, 'Conviction: ' + cv + '/100');
+    };
+    if (typeof sg.reason === 'string') sg.reason = fix(sg.reason);
+    if (typeof sg.reasonEn === 'string') sg.reasonEn = fix(sg.reasonEn);
+    if (sg.reasons && typeof sg.reasons === 'object') {
+      if (typeof sg.reasons.id === 'string') sg.reasons.id = fix(sg.reasons.id);
+      if (typeof sg.reasons.en === 'string') sg.reasons.en = fix(sg.reasons.en);
+    }
+    if (Array.isArray(sg.thinking_steps)) sg.thinking_steps = sg.thinking_steps.map(fix);
+    if (sg.thinking_steps_i18n && typeof sg.thinking_steps_i18n === 'object') {
+      if (Array.isArray(sg.thinking_steps_i18n.id)) sg.thinking_steps_i18n.id = sg.thinking_steps_i18n.id.map(fix);
+      if (Array.isArray(sg.thinking_steps_i18n.en)) sg.thinking_steps_i18n.en = sg.thinking_steps_i18n.en.map(fix);
+    }
+  }
+  // v283: diagnosa fallback wajib ada sebagai field terstruktur sampai kartu.
+  function ensureAiDiagnosis(sg, stage, message) {
+    if (!sg || sg.ai_used !== false) return;
+    if (!sg.aiDiagnosis) {
+      var ae = sg.ai_error || null;
+      sg.aiDiagnosis = {
+        stage: (ae && ae.stage) || stage || 'bridge',
+        status: ae && ae.status != null ? ae.status : 'fallback',
+        message: (ae && (ae.message || ae.msg)) || message || 'AI tidak menjawab; sinyal fallback rule-based diterbitkan (always-signal).',
+        model: (ae && ae.model) || null,
+        aiMs: ae && ae.aiMs != null ? ae.aiMs : (sg.timing && sg.timing.aiMs != null ? sg.timing.aiMs : null),
+        payloadChars: ae && ae.payloadChars != null ? ae.payloadChars : (sg.timing && sg.timing.payloadChars != null ? sg.timing.payloadChars : null),
+        promptChars: ae && ae.promptChars != null ? ae.promptChars : null
+      };
+    }
+    if (!sg.ai_error) sg.ai_error = Object.assign({}, sg.aiDiagnosis, { msg: sg.aiDiagnosis.message });
+  }
   function penalizeAuditFail(sg, note) {
     sg.audit = { status: 'AUDIT_FALLBACK', originalSignal: sg.signal, note: note };
     var c = Number(sg.conviction);
@@ -754,6 +792,8 @@
     var tag = '[AUDIT TIDAK LOLOS] Audit AI gagal/STANDBY; conviction diturunkan ke ' + sg.conviction + '/100, risk HIGH.';
     if (typeof sg.reason === 'string' && sg.reason.indexOf('[AUDIT TIDAK LOLOS]') === -1) sg.reason += '\n\n' + tag;
     if (sg.reasons && typeof sg.reasons.id === 'string' && sg.reasons.id.indexOf('[AUDIT TIDAK LOLOS]') === -1) sg.reasons.id += '\n\n' + tag;
+    ensureAiDiagnosis(sg, 'bridge-audit', 'Audit AI gagal/STANDBY/lambat; sinyal fallback/penalti diterbitkan.');
+    syncConvictionText(sg);
   }
   function auditWithAI(j, reqBody, info) {
     var __auditT0 = Date.now();
@@ -765,6 +805,8 @@
       .then(function (a) {
         var ns = a && a.ok && a.signal ? a.signal : null;
         if (ns && (ns.signal === 'BUY' || ns.signal === 'SELL') && Number(ns.entry) > 0 && Number(ns.sl) > 0) {
+          ensureAiDiagnosis(ns, 'worker-audit', 'AI audit tidak menjawab; sinyal fallback diterbitkan.');
+          syncConvictionText(ns);
           if (a.quota) j.quota = a.quota;
           return { ok: true, mode: j.mode, version: j.version, signal: ns, quota: j.quota };
         }
@@ -1067,6 +1109,8 @@
       };
       // Titik terakhir level final: sinkronkan semua teks ke level kartu.
       syncSignalTextLevels(sg, dec);
+      ensureAiDiagnosis(sg, 'bridge', 'AI tidak menjawab; sinyal fallback rule-based diterbitkan (always-signal).');
+      syncConvictionText(sg); // v283: kartu/badge/teks ketelitian satu angka
       return j;
     }).catch(function () { return j; });
   }

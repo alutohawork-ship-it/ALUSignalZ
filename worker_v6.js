@@ -6138,7 +6138,7 @@ const { monitorLTFStructure, calculatePreciseSL, LTF_TF } = __m['lib/ltf-dynamic
 const { renderSignalChart } = __m['lib/chart-render.js'];
 
 const config = { maxDuration: 60 };
-const VERSION = 'v282-signalz-frontend-ai';
+const VERSION = 'v283-signalz-ai-diagnosis-field';
 const HYBRID = process.env.HYBRID_VISION !== '0';
 const TL_BASE = 'https://api.tickerlayer.com';
 
@@ -12281,7 +12281,18 @@ const _sharedKey = `sig_shared_v1:${ctx.symbol}:${style}:${_sharedBucket}${newsS
     tp1: aiRes.tp1, tp2: aiRes.tp2, tp3: aiRes.tp3, style,
     sessName: sessCardName, fundCtx: fundamentalCtx, newsPhase: ctx.newsPhase || null, newsAutoStyle: !!ctx.newsAutoStyle, summaryText: rawReasonId, lang: 'id'
   });
-  const __aiDiag = usedAi ? '' : ('\n[AI-DIAGNOSA] ' + [aiErr && aiErr.stage, aiErr && aiErr.status, aiErr && aiErr.msg, 'model ' + LOCKED_MODEL, __timing.aiMs != null ? 'aiMs ' + __timing.aiMs : null, __timing.payloadChars != null ? 'payload ' + __timing.payloadChars + ' char' : null].filter(Boolean).join(' · '));
+  // v283: diagnosa AI sebagai field terstruktur wajib tampil di kartu bila fallback,
+  // tidak bergantung ekor teks reason (yang bisa ditimpa story/preReason).
+  const __aiDiagnosis = usedAi ? null : {
+    stage: (aiErr && aiErr.stage) || 'worker',
+    status: (aiErr && aiErr.status) != null ? aiErr.status : 'fallback',
+    message: (aiErr && aiErr.msg) || 'AI tidak menjawab; sinyal fallback rule-based diterbitkan (always-signal).',
+    model: (aiErr && aiErr.model) || LOCKED_MODEL,
+    aiMs: __timing.aiMs ?? null,
+    payloadChars: __timing.payloadChars ?? null,
+    promptChars: __timing.promptChars ?? null,
+  };
+  const __aiDiag = usedAi ? '' : ('\n[AI-DIAGNOSA] ' + [__aiDiagnosis.stage, __aiDiagnosis.status, __aiDiagnosis.message, 'model ' + __aiDiagnosis.model, __aiDiagnosis.aiMs != null ? 'aiMs ' + __aiDiagnosis.aiMs : null, __aiDiagnosis.payloadChars != null ? 'payload ' + __aiDiagnosis.payloadChars + ' char' : null].filter(Boolean).join(' · '));
   const reasonEn = formatReasoningCard({
     signal: aiRes.signal, orderType: aiRes.orderType, entry: aiRes.entry, sl: aiRes.sl,
     tp1: aiRes.tp1, tp2: aiRes.tp2, tp3: aiRes.tp3, style,
@@ -12361,7 +12372,8 @@ const _sharedKey = `sig_shared_v1:${ctx.symbol}:${style}:${_sharedBucket}${newsS
     aiReasoning: usedAi,
     ai_used: usedAi,
     ai_model_used: usedAi ? (AI_MODELS[0] || null) : null,
-    ai_error: usedAi ? null : { ...(aiErr || { status: 'fallback', stage: 'unknown', msg: 'AI tidak dipanggil (hasil cache atau fallback)' }), model: (aiErr && aiErr.model) || LOCKED_MODEL, aiMs: __timing.aiMs ?? null, payloadChars: __timing.payloadChars ?? null, promptChars: __timing.promptChars ?? null },
+    ai_error: __aiDiagnosis ? { ...__aiDiagnosis, msg: __aiDiagnosis.message } : null,
+    aiDiagnosis: __aiDiagnosis,
     audit: reqBody && reqBody.audit ? { status: usedAi ? 'AI_AUDIT' : 'AUDIT_FALLBACK', originalSignal: reqBody.audit.original?.signal || null, originalEntry: reqBody.audit.original?.entry ?? null, note: String(reqBody.audit.note || '').slice(0, 300) } : null,
     createdAt: Date.now(),
     lastTickAt: Date.now(),
@@ -12407,7 +12419,7 @@ const _sharedKey = `sig_shared_v1:${ctx.symbol}:${style}:${_sharedBucket}${newsS
       conviction: aiRes.conviction,
       setup: aiRes.setup,
       scenarioName: sigObj.scenarioName,
-      preReason: { id: reasonId, en: reasonEn, ai: usedAi },
+      preReason: { id: reasonId + __aiDiag, en: reasonEn + __aiDiag, ai: usedAi }, // v283: diagnosa ikut preReason, tidak hilang ditimpa story
     },
   };
 }
@@ -13292,6 +13304,21 @@ async function handleCandles(body, lang, res, isBot, email) {
         : (signal.style === 'Intraday' ? 'Tidak ada rilis news aktif → Full Teknikal' : 'Tidak ada rilis news aktif → fokus teknikal'));
     signal.ai_used = isBot ? false : (out.signal.ai_used != null ? !!out.signal.ai_used : !!signal.aiReasoning);
     signal.thinking_source = isBot ? 'ALGORITHM' : (signal.ai_used ? 'AI' : 'FALLBACK');
+    // v283: tidak ada fallback SignalZ tanpa diagnosa terstruktur.
+    if (!isBot && !signal.ai_used && !signal.aiDiagnosis) {
+      const _ae = signal.ai_error || out.signal.ai_error || null;
+      signal.aiDiagnosis = {
+        stage: (_ae && _ae.stage) || 'worker',
+        status: (_ae && _ae.status) != null ? _ae.status : 'fallback',
+        message: (_ae && (_ae.message || _ae.msg)) || 'AI tidak menjawab; sinyal fallback rule-based diterbitkan (always-signal).',
+        model: (_ae && _ae.model) || LOCKED_MODEL,
+        aiMs: (_ae && _ae.aiMs) ?? (signal.timing && signal.timing.aiMs) ?? null,
+        payloadChars: (_ae && _ae.payloadChars) ?? (signal.timing && signal.timing.payloadChars) ?? null,
+        promptChars: (_ae && _ae.promptChars) ?? null,
+      };
+      if (!signal.ai_error) signal.ai_error = { ...signal.aiDiagnosis, msg: signal.aiDiagnosis.message };
+    }
+    if (signal.ai_used) signal.aiDiagnosis = null;
   }
   // BUFFER ENTRY (LIMIT) v278: fill = entry kartu (satu definisi di worker/bridge/frontend).
   // SL dan TP tetap dihitung dari entry utama.

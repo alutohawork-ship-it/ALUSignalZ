@@ -942,6 +942,7 @@ function setAdminTab(t) {
                 <span id="badgeRisk" class="text-[8px] font-mono font-bold px-2 py-0.5 rounded border bg-darkbg text-gray-300 border-panelborder">RISK --</span>
               </div>
               <div id="szDataQuality" class="hidden text-left bg-darkbg/70 border border-panelborder rounded-lg px-2.5 py-1.5 text-[9px] font-mono text-gray-300 leading-relaxed"></div>
+              <div id="szAiDiagnosis" class="hidden text-left bg-amber-500/10 border border-amber-500/40 rounded-lg px-2.5 py-1.5 text-[9px] font-mono text-amber-200 leading-relaxed"></div>
               <div class="pt-1">
                 <span class="inline-flex items-center gap-1.5 bg-darkbg border border-panelborder px-2.5 py-0.5 rounded-full text-[9px] text-gray-300 font-mono">
                   <span class="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span> LIVE <span id="cardLive" class="font-bold text-white">--.--</span>
@@ -1821,6 +1822,59 @@ function szDataQualityHtml(dq) {
   if (sources) lines.push('Sumber: ' + sources);
   if (bad.length) lines.push('Kurang/basi: ' + [...new Set(bad)].join(', '));
   return lines.map(esc).join('<br>');
+}
+// v283: diagnosa AI wajib tampil di kartu bila sumber Fallback (field terstruktur,
+// bukan ekor teks reason). Petunjuk dashboard untuk error gateway pemilik.
+function szAiDiagnosisOf(t) {
+  if (!t || t.ai_used !== false) return null;
+  if (t.aiDiagnosis) return t.aiDiagnosis;
+  const ae = t.ai_error || (t.card && t.card.ai_error) || null;
+  return {
+    stage: (ae && ae.stage) || 'frontend',
+    status: ae && ae.status != null ? ae.status : 'fallback',
+    message: (ae && (ae.message || ae.msg)) || 'AI tidak menjawab; sinyal fallback rule-based diterbitkan (always-signal).',
+    model: (ae && ae.model) || null,
+    aiMs: ae && ae.aiMs != null ? ae.aiMs : (t.timing && t.timing.aiMs != null ? t.timing.aiMs : null),
+    payloadChars: ae && ae.payloadChars != null ? ae.payloadChars : (t.timing && t.timing.payloadChars != null ? t.timing.payloadChars : null)
+  };
+}
+function szAiDiagnosisHtml(t) {
+  const d = szAiDiagnosisOf(t);
+  if (!d) return '';
+  const lines = ['[AI-DIAGNOSA] ' + [d.stage, d.status, d.message, d.model ? 'model ' + d.model : null,
+    d.aiMs != null ? 'aiMs ' + d.aiMs : null,
+    d.payloadChars != null ? 'payload ' + d.payloadChars + ' char' : null].filter(Boolean).join(' · ')];
+  const st = Number(d.status);
+  if ([400, 401, 402, 404].includes(st)) {
+    lines.push('Cek dashboard gateway/Cloudflare: kunci AI terisi, kredit tersedia, dan model tersedia di base URL gateway.');
+  }
+  return lines.map(esc).join('<br>');
+}
+function renderSzAiDiagnosis(t) {
+  const el = $('szAiDiagnosis');
+  if (!el) return;
+  const html = szAiDiagnosisHtml(t);
+  el.innerHTML = html;
+  el.classList.toggle('hidden', !html);
+}
+// v283: conviction satu angka final di kartu, badge, dan teks ketelitian/alasan.
+function syncConvictionTextCard(sig) {
+  if (!sig || !Number.isFinite(Number(sig.conviction))) return;
+  const cv = Math.round(Number(sig.conviction));
+  const fix = t => String(t || '')
+    .replace(/conviction\s+\d+\s*\/\s*100/gi, 'conviction ' + cv + '/100')
+    .replace(/Conviction:\s*\d+\s*\/\s*100/g, 'Conviction: ' + cv + '/100');
+  if (typeof sig.reason === 'string') sig.reason = fix(sig.reason);
+  if (typeof sig.reasonEn === 'string') sig.reasonEn = fix(sig.reasonEn);
+  if (sig.reasons && typeof sig.reasons === 'object') {
+    if (typeof sig.reasons.id === 'string') sig.reasons.id = fix(sig.reasons.id);
+    if (typeof sig.reasons.en === 'string') sig.reasons.en = fix(sig.reasons.en);
+  }
+  if (Array.isArray(sig.thinking_steps)) sig.thinking_steps = sig.thinking_steps.map(fix);
+  if (sig.thinking_steps_i18n && typeof sig.thinking_steps_i18n === 'object') {
+    if (Array.isArray(sig.thinking_steps_i18n.id)) sig.thinking_steps_i18n.id = sig.thinking_steps_i18n.id.map(fix);
+    if (Array.isArray(sig.thinking_steps_i18n.en)) sig.thinking_steps_i18n.en = sig.thinking_steps_i18n.en.map(fix);
+  }
 }
 function renderSzDataQuality(dq) {
   const el = $('szDataQuality');
@@ -4180,6 +4234,7 @@ function refreshCard() {
     br.className = BADGE + (RISK_CLS[t.risk] || 'bg-darkbg text-gray-300 border-panelborder');
   }
   renderSzDataQuality(t.dataQuality || (t.card && t.card.dataQuality));
+  renderSzAiDiagnosis(t); // v283: fallback wajib berdiagnosa di kartu
   setTxt('cardLive', priceTxt);
   const cra = $('cardReasonAction');
   if (cra) {
@@ -7067,6 +7122,7 @@ async function generateSignal() {
       return;
     }
     if (sig && sig.reason) sig.reason = cleanReason(sig.reason);
+    if (sig) { syncConvictionTextCard(sig); if (sig.ai_used === false && !sig.aiDiagnosis) sig.aiDiagnosis = szAiDiagnosisOf(sig); } // v283
 
     const liveNow = prices[market] ? prices[market].price : null;
     const isMktSig = sig && (sig.orderType === 'MARKET' || sig.mode === 'MARKET');
@@ -7115,8 +7171,9 @@ async function generateSignal() {
         dataQuality: data.dataQuality || window.__szDataQuality || null,
         ai_used: sig.ai_used != null ? !!sig.ai_used : null,
         ai_error: sig.ai_error || null,
+        aiDiagnosis: sig.aiDiagnosis || null, // v283: tersimpan bersama trade/history
         timing: sig.timing || null,
-        card: { reason: cleanReason(sig.reason), reasons: pickReasons(sig, lang), reasonLang: lang, dataQuality: data.dataQuality || window.__szDataQuality || null }
+        card: { reason: cleanReason(sig.reason), reasons: pickReasons(sig, lang), reasonLang: lang, dataQuality: data.dataQuality || window.__szDataQuality || null, aiDiagnosis: sig.aiDiagnosis || null }
       };
     };
 
@@ -8074,6 +8131,7 @@ window.addEventListener('load', async () => {
     }
     // Level final ditetapkan di sini: teks harus sama persis dengan kartu.
     syncSignalTextLevelsCard(sig, dec);
+    syncConvictionTextCard(sig); // v283: penalti live tidak membuat teks beda angka dari kartu
     return { checkStep, revised };
   }
 
