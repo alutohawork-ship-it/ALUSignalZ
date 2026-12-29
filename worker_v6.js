@@ -6138,7 +6138,7 @@ const { monitorLTFStructure, calculatePreciseSL, LTF_TF } = __m['lib/ltf-dynamic
 const { renderSignalChart } = __m['lib/chart-render.js'];
 
 const config = { maxDuration: 60 };
-const VERSION = 'v280-signalz-ai-speed';
+const VERSION = 'v281-signalz-ai-diagnosis';
 const HYBRID = process.env.HYBRID_VISION !== '0';
 const TL_BASE = 'https://api.tickerlayer.com';
 
@@ -7565,7 +7565,7 @@ function standby(ctx, style, why, steps = []) {
 let lastAiErr = null; // penyebab terakhir AI gagal (dikirim ke UI sebagai ai_error)
 async function aiJson(sys, obj, ms, opts = {}) {
   lastAiErr = null;
-  if (!AI_KEYS.length) { lastAiErr = { status: 'no-key', model: AI_MODELS[0] || '-', msg: 'API key AI kosong di env (QWEN_MANUAL_API_KEY / QWEN_API_KEY / OPENAI_API_KEY)' }; return null; }
+  if (!AI_KEYS.length) { lastAiErr = { status: 'no-key', stage: 'ai-config', model: AI_MODELS[0] || '-', msg: 'API key AI kosong di env (QWEN_MANUAL_API_KEY / QWEN_API_KEY / OPENAI_API_KEY)' }; return null; }
   const end = Date.now() + ms;
   for (const m of AI_MODELS) {
     for (const k of AI_KEYS.slice(0, 2)) {
@@ -7578,21 +7578,26 @@ async function aiJson(sys, obj, ms, opts = {}) {
           body: JSON.stringify({ model: lockModel(m), max_tokens: opts.maxTokens || 1400, temperature: 0, messages: [{ role: 'system', content: sys }, { role: 'user', content: JSON.stringify(obj) }] }),
         }, Math.min(22000, left));
         if (!r.ok) {
-          lastAiErr = { status: r.status, model: m, base: AI_BASE, msg: String(r.data?.error?.message || r.data?.message || r.text || '').slice(0, 160) };
+          lastAiErr = { status: r.status, stage: 'ai-gateway', model: m, base: AI_BASE, msg: String(r.data?.error?.message || r.data?.message || r.text || '').slice(0, 160) };
           // v280: retry kunci lain hanya error transien/auth; prompt sama tidak diulang untuk error permanen.
           if (![401, 403, 408, 429, 500, 502, 503, 504].includes(Number(r.status))) return null;
           await new Promise(res => setTimeout(res, 400));
           continue;
         }
-        let txt = String(r.data?.choices?.[0]?.message?.content || '');
+        const _ch = r.data?.choices?.[0] || {};
+        const _msg = _ch.message || {};
+        let txt = '';
+        if (typeof _msg.content === 'string') txt = _msg.content;
+        else if (Array.isArray(_msg.content)) txt = _msg.content.map(x => typeof x === 'string' ? x : (x && (x.text || x.content) || '')).join('');
+        if (!txt && typeof _msg.reasoning_content === 'string' && _msg.reasoning_content.includes('{')) txt = _msg.reasoning_content;
         txt = txt.replace(/```(?:json)?/gi, '').replace(/```/g, '');
         const a = txt.indexOf('{'), b = txt.lastIndexOf('}');
         if (a >= 0 && b > a) {
-          try { return JSON.parse(txt.slice(a, b + 1)); }
-          catch (e) { lastAiErr = { status: 'parse', model: m, msg: 'AI membalas teks yang bukan JSON valid' }; return null; }
+          try { const _j = JSON.parse(txt.slice(a, b + 1)); _j.__finishReason = _ch.finish_reason || null; return _j; }
+          catch (e) { lastAiErr = { status: 'parse', stage: 'ai-parse', model: m, finishReason: _ch.finish_reason || null, msg: 'AI membalas teks yang bukan JSON valid (' + txt.length + ' char)' }; continue; }
         } else {
-          lastAiErr = { status: 'no-json', model: m, msg: 'AI tidak mengembalikan objek JSON' };
-          return null;
+          lastAiErr = { status: _ch.finish_reason === 'length' ? 'truncated' : 'no-json', stage: 'ai-parse', model: m, finishReason: _ch.finish_reason || null, msg: _ch.finish_reason === 'length' ? 'Output AI terpotong max_tokens sebelum JSON selesai' : 'AI tidak mengembalikan objek JSON (content ' + txt.length + ' char)' };
+          continue;
         }
       } catch (e) {
         lastAiErr = { status: 'exception', model: m, msg: String(e?.message || e).slice(0, 160) };
@@ -11853,7 +11858,7 @@ const _sharedKey = `sig_shared_v1:${ctx.symbol}:${style}:${_sharedBucket}${newsS
         const _slHit = _cAi.signal === 'BUY' ? (_px <= _cAi.sl) : (_px >= _cAi.sl);
         const _tpHit = _cAi.signal === 'BUY' ? (_px >= _cAi.tp1) : (_px <= _cAi.tp1);
         const _drifted = Math.abs(_px - Number(_cAi.entry)) > atrRef * 1.5;
-        if (!_slHit && !_tpHit && !_drifted) { aiRes = _cAi; usedAi = !!_cachedSig.usedAi; }
+        if (!_slHit && !_tpHit && !_drifted && _cachedSig.usedAi) { aiRes = _cAi; usedAi = true; } // v281: cache fallback lama tidak disajikan sebagai hasil baru
       }
     } catch {}
   }
@@ -11873,17 +11878,18 @@ const _sharedKey = `sig_shared_v1:${ctx.symbol}:${style}:${_sharedBucket}${newsS
     }
     __timing.payloadChars = JSON.stringify(payloadAI).length;
     __timing.promptChars = SYS_SIGNAL.length;
-    if (!aiRaw) aiRaw = await aiJson(__audit ? SYS_SIGNAL + SYS_AUDIT_SUFFIX : SYS_SIGNAL, payloadAI, Math.max(4000, SCAN_BUDGET_MS - (Date.now() - __t0)), { maxTokens: __audit ? 900 : 1400 });
+    if (!aiRaw) aiRaw = await aiJson(__audit ? SYS_SIGNAL + SYS_AUDIT_SUFFIX : SYS_SIGNAL, payloadAI, Math.max(4000, SCAN_BUDGET_MS - (Date.now() - __t0)), { maxTokens: __audit ? 1200 : 2200 });
     __timing.aiMs = Date.now() - __t0;
     aiErr = aiRaw ? null : lastAiErr;
     aiRes = guardManualAI_v255(aiRaw, mCtx, style, smcMap, marketMapPayload, { pdh, pdl, pivot_levels, poolsSummary, proTrendConsensus: ctx.receiverVerified ? (reqBody && reqBody.proTrendConsensus) : null });
+    if (aiRaw && !aiRes && !aiErr) aiErr = { status: 'guard-reject', stage: 'ai-guard', model: LOCKED_MODEL, msg: 'AI menjawab tetapi signal tidak valid: ' + String(aiRaw.signal || aiRaw.direction || '(kosong)').slice(0, 40) };
     // WAIT dilarang: jika AI tetap menjawab WAIT, pakai fallback deterministik (entry tetap ada).
     if (aiRes) usedAi = true;
     if (!aiRes) {
       aiRes = buildDeterministicTvSmc(); // FALLBACK ENGINE (rule-based), bukan AI
     }
     try {
-      if (ctx.receiverVerified) {
+      if (ctx.receiverVerified && usedAi) { // v281: hanya hasil AI yang masuk shared cache
         if (__sharedMem.size > 500) { for (const [k, v] of __sharedMem) if (Date.now() > v.exp) __sharedMem.delete(k); }
         __sharedMem.set(_sharedKey, { val: { aiRes, usedAi, ts: Date.now() }, exp: Date.now() + _sharedTtlSec * 1000 });
       }
@@ -12261,6 +12267,7 @@ const _sharedKey = `sig_shared_v1:${ctx.symbol}:${style}:${_sharedBucket}${newsS
     tp1: aiRes.tp1, tp2: aiRes.tp2, tp3: aiRes.tp3, style,
     sessName: sessCardName, fundCtx: fundamentalCtx, newsPhase: ctx.newsPhase || null, newsAutoStyle: !!ctx.newsAutoStyle, summaryText: rawReasonId, lang: 'id'
   });
+  const __aiDiag = usedAi ? '' : ('\n[AI-DIAGNOSA] ' + [aiErr && aiErr.stage, aiErr && aiErr.status, aiErr && aiErr.msg, 'model ' + LOCKED_MODEL, __timing.aiMs != null ? 'aiMs ' + __timing.aiMs : null, __timing.payloadChars != null ? 'payload ' + __timing.payloadChars + ' char' : null].filter(Boolean).join(' · '));
   const reasonEn = formatReasoningCard({
     signal: aiRes.signal, orderType: aiRes.orderType, entry: aiRes.entry, sl: aiRes.sl,
     tp1: aiRes.tp1, tp2: aiRes.tp2, tp3: aiRes.tp3, style,
@@ -12320,9 +12327,9 @@ const _sharedKey = `sig_shared_v1:${ctx.symbol}:${style}:${_sharedBucket}${newsS
     be: false,
     slBe: null,
     zone: null,
-    reason: reasonId,
+    reason: reasonId + __aiDiag,
     reasonEn,
-    reasons: { id: reasonId, en: reasonEn },
+    reasons: { id: reasonId + __aiDiag, en: reasonEn + __aiDiag },
     thinking_steps: thinkingSteps,
     thinking_steps_i18n: { id: thinkingStepsIdSync, en: thinkingStepsEnSync },
     data_source: _chartZSource,
@@ -12340,7 +12347,7 @@ const _sharedKey = `sig_shared_v1:${ctx.symbol}:${style}:${_sharedBucket}${newsS
     aiReasoning: usedAi,
     ai_used: usedAi,
     ai_model_used: usedAi ? (AI_MODELS[0] || null) : null,
-    ai_error: usedAi ? null : (aiErr || { status: 'fallback', msg: 'AI tidak dipanggil (hasil cache atau fallback)' }),
+    ai_error: usedAi ? null : { ...(aiErr || { status: 'fallback', stage: 'unknown', msg: 'AI tidak dipanggil (hasil cache atau fallback)' }), model: (aiErr && aiErr.model) || LOCKED_MODEL, aiMs: __timing.aiMs ?? null, payloadChars: __timing.payloadChars ?? null, promptChars: __timing.promptChars ?? null },
     audit: reqBody && reqBody.audit ? { status: usedAi ? 'AI_AUDIT' : 'AUDIT_FALLBACK', originalSignal: reqBody.audit.original?.signal || null, originalEntry: reqBody.audit.original?.entry ?? null, note: String(reqBody.audit.note || '').slice(0, 300) } : null,
     createdAt: Date.now(),
     lastTickAt: Date.now(),
@@ -13362,7 +13369,7 @@ __exp.default = async function handler(req, res) {
     }
     const __rawJson = res.json.bind(res);
     res.json = async (payload) => {
-      if (__idemKey && payload && payload.ok && payload.signal) {
+      if (__idemKey && payload && payload.ok && payload.signal && payload.signal.ai_used !== false) { // v281: fallback tidak dikunci idempotency
         try {
           __rxIdemMem.set(__idemKey, { val: payload, exp: Date.now() + 600000 });
           if (kvOn) await kvCmd(['SET', __idemKey, JSON.stringify(payload), 'EX', '600']);
