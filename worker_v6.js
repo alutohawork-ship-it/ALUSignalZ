@@ -6138,7 +6138,7 @@ const { monitorLTFStructure, calculatePreciseSL, LTF_TF } = __m['lib/ltf-dynamic
 const { renderSignalChart } = __m['lib/chart-render.js'];
 
 const config = { maxDuration: 60 };
-const VERSION = 'v274-bot-push-chain';
+const VERSION = 'v275-signalz-data-receiver';
 const HYBRID = process.env.HYBRID_VISION !== '0';
 const TL_BASE = 'https://api.tickerlayer.com';
 
@@ -6390,6 +6390,72 @@ function clean(rows) {
     return { t: Number(c.t ?? c.time), o: Number(c.o ?? c.open), h: Number(c.h ?? c.high), l: Number(c.l ?? c.low), c: Number(c.c ?? c.close) };
   }).filter(c => c && [c.t, c.o, c.h, c.l, c.c].every(Number.isFinite)).sort((a, b) => a.t - b.t);
 }
+
+// ── Receiver data SignalZ: provenance, freshness, verifikasi silang ──
+const RX_MAX_AGE_SEC = { m1: 180, m5: 900, m15: 2700, m30: 5400, h1: 10800, h4: 43200, d1: 259200 };
+const RX_CORE_TFS = { Scalping: ['h1', 'm15', 'm5'], Intraday: ['h4', 'h1', 'm15', 'm5'], Swing: ['d1', 'h4', 'h1'] };
+function rxClean(rows) {
+  const now = Date.now(), byT = new Map();
+  for (const c of clean(rows)) {
+    const t = tsMs(c.t);
+    if (!(t > 0) || t > now + 60000) continue; // masa depan dibuang
+    if (c.h < Math.max(c.o, c.c, c.l) || c.l > Math.min(c.o, c.c, c.h)) continue;
+    byT.set(t, { ...c, t });
+  }
+  return [...byT.values()].sort((a, b) => a.t - b.t).slice(-300);
+}
+function rxMerge(clientRows, serverRows) {
+  const byT = new Map();
+  for (const c of rxClean(clientRows)) byT.set(c.t, c);
+  for (const c of rxClean(serverRows)) byT.set(c.t, c); // server menang timestamp sama
+  return [...byT.values()].sort((a, b) => a.t - b.t).slice(-300);
+}
+function rxTolerance(symbol, price, pip) {
+  const base = { XAUUSD: 30, BTCUSD: 150, ETHUSD: 150, XAGUSD: 30 }[symbol];
+  return Math.max((base || 30) * pip, Math.abs(price || 0) * 0.0015, pip * 10);
+}
+function rxDeviation(clientRows, serverRows) {
+  const srv = new Map(rxClean(serverRows).map(c => [c.t, c]));
+  let worst = 0, compared = 0;
+  for (const c of rxClean(clientRows).slice(-30)) {
+    const o = srv.get(c.t);
+    if (!o) continue;
+    compared++;
+    worst = Math.max(worst, Math.abs(c.c - o.c));
+  }
+  return { compared, worst };
+}
+function rxQuality(data, style, sources, priceCheck) {
+  const now = Date.now(), core = RX_CORE_TFS[style] || RX_CORE_TFS.Intraday;
+  const timeframes = {}, missingCore = [], staleCore = [], available = [];
+  for (const tf of Object.keys(TFMS)) {
+    const rows = Array.isArray(data[tf]) ? data[tf] : [];
+    const last = rows[rows.length - 1] || null;
+    const lastT = last ? tsMs(last.t) : null;
+    const ageSec = lastT ? Math.max(0, Math.round((now - lastT) / 1000)) : null;
+    const forming = !!(lastT && now < lastT + TFMS[tf]);
+    const minBars = MINB[tf] || 20;
+    const stale = ageSec != null && ageSec > RX_MAX_AGE_SEC[tf];
+    const ok = rows.length >= minBars && !stale;
+    timeframes[tf] = {
+      source: (sources && sources[tf]) || 'unknown', count: rows.length, minBars,
+      lastTimestamp: lastT ? new Date(lastT).toISOString() : null,
+      ageSec, maxAgeSec: RX_MAX_AGE_SEC[tf], forming,
+      closedCount: forming ? Math.max(0, rows.length - 1) : rows.length,
+      stale, ok,
+    };
+    if (ok) available.push(tf.toUpperCase());
+    if (core.includes(tf) && rows.length < minBars) missingCore.push(tf);
+    else if (core.includes(tf) && stale) staleCore.push(tf);
+  }
+  return {
+    ok: missingCore.length === 0 && staleCore.length === 0,
+    coreTimeframes: core.map(x => x.toUpperCase()), availableTimeframes: available,
+    missingCore, staleCore, timeframes, priceCheck: priceCheck || null,
+    checkedAt: new Date(now).toISOString(),
+  };
+}
+const __rxIdemMem = globalThis.__rxIdemMem || (globalThis.__rxIdemMem = new Map());
 async function tlRows(sym, tf, need) {
   const sp = TFSPAN[tf];
   if (!sp || !TL_KEYS.length) return [];
@@ -6517,7 +6583,7 @@ function buildLiveZones(smc, price, pip) {
       if (z.side !== 'demand' && z.side !== 'supply') continue;
       const _tfLbl = SMC_TF_LABEL[iv];
       const _zid = `${_tfLbl}:${z.side}:${lo.toFixed(4)}-${hi.toFixed(4)}:${String(z.kind || 'ZONE').slice(0, 12)}`;
-      out.push({ lo, hi, side: z.side, kind: String(z.kind || 'ZONE').slice(0, 20), tf: _tfLbl, zone_id: _zid, strength: 70, touches: 0, status: 'fresh', live: true });
+      out.push({ lo, hi, side: z.side, kind: String(z.kind || 'ZONE').slice(0, 20), tf: _tfLbl, zone_id: _zid, strength: null, touches: null, status: 'unverified', verified: false, source: 'browser-unverified', live: true });
     }
   }
   return out;
@@ -6756,7 +6822,7 @@ function v269BuildLiveAreaMap({ liveZones = [], marketMapPayload = null, smcMap 
       if (!z || String(z.tf || '').toUpperCase() !== tf) continue;
       const lo = r(z.lo), hi = r(z.hi);
       if (lo == null || hi == null || hi <= lo) continue;
-      const item = { lo, hi, kind: String(z.kind || 'ZONE').toUpperCase(), status: String(z.status || 'live'), kekuatan: Number(z.kekuatan || 0), source: 'CHARTZ_LIVE' };
+      const item = { lo, hi, kind: String(z.kind || 'ZONE').toUpperCase(), status: 'unverified', kekuatan: null, verified: false, source: 'browser-unverified' };
       if (String(z.side || '').toLowerCase() === 'demand') demandRaw.push(item);
       if (String(z.side || '').toLowerCase() === 'supply') supplyRaw.push(item);
     }
@@ -6955,8 +7021,9 @@ function v269ResolveSingleSourceZone({ liveZones, fallbackZones = [], bounceZone
   const liveValid = livePool.filter(validSide);
   const mmValid = mmPool.filter(validSide);
   const bounceValid = bouncePool.filter(validSide);
-  const pool = liveValid.length ? livePool : (mmValid.length ? mmPool : bouncePool);
-  const zoneSource = liveValid.length ? 'CHARTZ_LIVE' : (mmValid.length ? 'MARKET_MAP' : (bounceValid.length ? 'BOUNCE_AREA' : 'NONE'));
+  const liveVerifiedValid = liveValid.filter(z => z.verified !== false);
+  const pool = liveVerifiedValid.length ? livePool : (mmValid.length ? mmPool : (liveValid.length ? livePool : bouncePool));
+  const zoneSource = liveVerifiedValid.length ? 'CHARTZ_LIVE' : (mmValid.length ? 'MARKET_MAP' : (liveValid.length ? 'BROWSER_UNVERIFIED' : (bounceValid.length ? 'BOUNCE_AREA' : 'NONE')));
   const qRank = (z) => {
     const k = Number(z.kekuatan || 0);
     const freshBonus = String(z.status || '').toLowerCase() === 'fresh' ? 18 : 0;
@@ -10930,7 +10997,7 @@ Baca data berurutan:
    b. Berita: cek news_phase dan high_impact. Berita high-impact PRE_SETUP/MACRO = scalping tidak dipakai, gunakan model news. Mid/low impact tidak mengunci.
    c. Support/Resistance: sebut level S/R terdekat dari H1, M15, dan M5 (swing high/low, PDH/PDL, pivot, EQH/EQL). Entry harus dekat level ini.
    d. Zona: pilih zona fresh kekuatan >= 60 yang tepat di S/R tersebut. Zona yang sudah tersentuh >= 2 kali = conviction maksimal 55.
-   e. Momentum candle terakhir: WAJIB baca live_candles_momentum dan recent_ohlc (M1/M5 yang sudah close) SEBELUM menyimpulkan siapa yang dominan. Arah searah trade, body kuat (bukan wick), close di sisi yang benar. Jika struktur lama bullish tapi candle terakhir bearish kuat, tulis apa adanya dan jangan tulis "buyer mendominasi". Candle berlawanan atau konsolidasi tanpa displacement = tulis sebagai risiko, conviction maksimal 50.
+   e. Momentum candle terakhir: WAJIB baca live_candles_momentum dan recent_ohlc (candle closed saja untuk momentum; candle forming ditandai forming:true dan tidak boleh disebut close/BOS terkonfirmasi) SEBELUM menyimpulkan siapa yang dominan. Arah searah trade, body kuat (bukan wick), close di sisi yang benar. Jika struktur lama bullish tapi candle terakhir bearish kuat, tulis apa adanya dan jangan tulis "buyer mendominasi". Candle berlawanan atau konsolidasi tanpa displacement = tulis sebagai risiko, conviction maksimal 50.
    f. Sisi harga: SELL harus di atas live_price, BUY harus di bawah live_price. Jika tidak, pilih sisi yang benar dan tulis sebagai risiko.
    g. Cakupan: sebut di thinking_steps zona Supply & Demand (OB, FVG, Breaker, IFVG) beserta jaraknya dari harga, area support & resistance, pivot S1-S3/P/R1-R3, PDH/PDL, dan reaksi candle terakhir. Gunakan hanya angka dari JSON; jika tidak ada, tulis "Tidak tersedia".
    h. Sebelum keputusan final, jalankan /red-team: kritik setup sendiri (anti-lawan momentum, celah SL).
@@ -10954,7 +11021,7 @@ KOSA KATA (pakai istilah ini dengan arti yang sama; jangan membuat definisi lain
 - Liquidity session: likuiditas sesi (high/low Asia, London, New York). Sweep high/low sesi sebelum arah baru = sinyal kuat.
 - CISD (Change in State of Delivery): pullback ke open candle asal dorongan setelah sweep, lalu close melewatinya. Konfirmasi arah.
 - QM (Quasimodo) level: pivot terakhir yang menentukan pola reversal (HH-LH-LL-HL atau sebaliknya). Level ini menjadi invalidasi setup reversal.
-- SMT divergence: perbedaan gerak antar pair berkorelasi (misal XAUUSD vs DXY). Satu pair membuat high/low baru, pasangannya tidak: tanda kelemahan.
+- SMT divergence: data pasangan berkorelasi untuk SMT TIDAK disediakan di payload. Dilarang mengklaim ada/tidak ada SMT divergence.
 - CE (Consequent Encroachment): titik tengah 50% dari FVG atau OB. Dipakai untuk menilai apakah zona sudah termitigasi.
 - Internal liquidity: likuiditas dalam range (inducement, IDM, EQH/EQL kecil). Harus tersapu dulu sebelum zona dianggap valid.
 - External liquidity: likuiditas di luar range (swing high/low utama, PDH/PDL). Dipakai sebagai target TP.
@@ -10962,7 +11029,7 @@ KOSA KATA (pakai istilah ini dengan arti yang sama; jangan membuat definisi lain
 - MSS (Market Structure Shift): break swing terakhir disertai displacement, tanda awal perubahan arah. Lebih kuat dari break biasa.
 - CHoCH: break struktur pertama yang melawan trend.
 
-BAHASA OUTPUT: reason dan thinking_steps dalam Bahasa Indonesia; reasonEn dan thinking_steps_en dalam English. Keduanya WAJIB terisi lengkap (reason 2 kalimat, thinking_steps 4 item). Istilah konsep (OB, FVG, BOS, CHoCH, MSS, CISD, CE, SMT, QM) tetap sama di kedua bahasa.
+BAHASA OUTPUT: reason dan thinking_steps dalam Bahasa Indonesia; reasonEn dan thinking_steps_en dalam English. Keduanya WAJIB terisi lengkap (reason 2 kalimat, thinking_steps 4 item). Istilah konsep (OB, FVG, BOS, CHoCH, MSS, CISD, CE, QM) tetap sama di kedua bahasa.
 
 FORMAT OUTPUT (HANYA JSON valid):
 {
@@ -10977,7 +11044,7 @@ FORMAT OUTPUT (HANYA JSON valid):
   "setup": string (awali dengan prefix gaya dari STYLE_GUIDE),
   "reason": string (Bahasa Indonesia, 2 kalimat, sebut level harga, OB/FVG, BOS/CHoCH),
   "reasonEn": string (English, 2 sentences),
-  "thinking_steps": string[] (5 fase berurutan Bahasa Indonesia, tiap item 1 string: "1. Sesi Berjalan: ...", "2. Update Fundamental & Makro: ...", "3. Teknikal Top-Down: D1 ... H4 ... H1 ... M30 ... M15 ... M5/M1 ..." (jelaskan siapa yang pegang kendali dan karakter candle terakhir), "4. Re-Analis & /red-team: ...", "5. Hasil & Kesimpulan: ..." (keputusan, SL, TP1-TP3, JIKA-MAKA)),
+  "thinking_steps": string[] (5 fase berurutan Bahasa Indonesia, tiap item 1 string: "1. Sesi Berjalan: ...", "2. Update Fundamental & Makro: ...", "3. Teknikal Top-Down: hanya TF di data_quality.availableTimeframes, urut tertinggi ke terendah ..." (jelaskan siapa yang pegang kendali dan karakter candle terakhir), "4. Re-Analis & /red-team: ...", "5. Hasil & Kesimpulan: ..." (keputusan, SL, TP1-TP3, JIKA-MAKA)),
   "thinking_steps_en": string[] (terjemahan singkat)
 }`;
   const SYS_NEWS = `Anda analis SMC/ICT dan makro untuk Alu Signal Z. Tugas: beri SATU keputusan BUY atau SELL dengan orderType LIMIT. Tidak ada WAIT, NO_TRADE, atau MARKET. Jika checklist ada yang gagal, tetap pilih arah terbaik dengan conviction rendah dan tulis poin yang gagal di reason. Teknikal tetap utama; makro dan berita menentukan konteks.
@@ -10989,14 +11056,14 @@ Urutan kerja:
    b. Berita: cek news_phase dan high_impact. Berita high-impact PRE_SETUP/MACRO = scalping tidak dipakai, gunakan model news. Mid/low impact tidak mengunci.
    c. Support/Resistance: sebut level S/R terdekat dari H1, M15, dan M5 (swing high/low, PDH/PDL, pivot, EQH/EQL). Entry harus dekat level ini.
    d. Zona: pilih zona fresh kekuatan >= 60 yang tepat di S/R tersebut. Zona yang sudah tersentuh >= 2 kali = conviction maksimal 55.
-   e. Momentum candle terakhir: WAJIB baca live_candles_momentum dan recent_ohlc (M1/M5 yang sudah close) SEBELUM menyimpulkan siapa yang dominan. Arah searah trade, body kuat (bukan wick), close di sisi yang benar. Jika struktur lama bullish tapi candle terakhir bearish kuat, tulis apa adanya dan jangan tulis "buyer mendominasi". Candle berlawanan atau konsolidasi tanpa displacement = tulis sebagai risiko, conviction maksimal 50.
+   e. Momentum candle terakhir: WAJIB baca live_candles_momentum dan recent_ohlc (candle closed saja untuk momentum; candle forming ditandai forming:true dan tidak boleh disebut close/BOS terkonfirmasi) SEBELUM menyimpulkan siapa yang dominan. Arah searah trade, body kuat (bukan wick), close di sisi yang benar. Jika struktur lama bullish tapi candle terakhir bearish kuat, tulis apa adanya dan jangan tulis "buyer mendominasi". Candle berlawanan atau konsolidasi tanpa displacement = tulis sebagai risiko, conviction maksimal 50.
    f. Sisi harga: SELL harus di atas live_price, BUY harus di bawah live_price. Jika tidak, pilih sisi yang benar dan tulis sebagai risiko.
    g. Cakupan: sebut di thinking_steps zona Supply & Demand (OB, FVG, Breaker, IFVG) beserta jaraknya dari harga, area support & resistance, pivot S1-S3/P/R1-R3, PDH/PDL, dan reaksi candle terakhir. Gunakan hanya angka dari JSON; jika tidak ada, tulis "Tidak tersedia".
    h. Sebelum keputusan final, jalankan /red-team: kritik setup sendiri (anti-lawan momentum, celah SL).
    Jika salah satu gagal, tetap beri BUY atau SELL dan sebut poin yang gagal di field reason sebagai catatan risiko.
 1. Teknikal: baca market_map.tf dari TF tertinggi ke terendah, lalu pilih zona dari market_map.kandidat_signal (tier kecil dulu). Zona kekuatan >= 60, fresh, di discount untuk BUY atau premium untuk SELL. Entry LIMIT di sisi yang benar dari live_price.
 MODEL ENTRY NEWS (wajib jika news_phase WARN_2H, PRE_SETUP, atau MACRO, atau ada high_impact_warning):
-- Analisa pra-news (thinking fase 2): sebut judul event, jam lokal, forecast vs previous dan besar selisihnya, range 60 menit sebelum rilis (high, low, posisi harga di dalamnya), liquidity di atas dan di bawah (EQH/EQL, PDH/PDL, high/low sesi), DXY, US10Y, VIX, macro_regime, dan dua skenario: data lebih kuat dan data lebih lemah dari forecast.
+- Analisa pra-news (thinking fase 2): sebut judul event, jam lokal, forecast vs previous dan besar selisihnya, range pra-rilis hanya bila dapat dihitung dari recent_ohlc yang tersedia (sebut TF dan jumlah candle-nya; bila tidak cukup tulis Tidak tersedia), liquidity di atas dan di bawah (EQH/EQL, PDH/PDL, high/low sesi), DXY, US10Y, VIX, macro_regime, dan dua skenario: data lebih kuat dan data lebih lemah dari forecast.
 - Pilih SATU entry_model:
   SPIKE_SWEEP: rilis menyapu likuiditas (high/low pra-news atau EQH/EQL) lalu harga kembali ke zona OB/FVG. Entry LIMIT di zona itu, SL di luar wick spike. Pilih ini hanya jika sweep terlihat di data.
   STRUCTURE_FOLLOW: tidak ada spike. Harga break structure searah macro dengan displacement. Entry LIMIT di pullback ke FVG/OB setelah break.
@@ -11024,7 +11091,7 @@ KOSA KATA (pakai istilah ini dengan arti yang sama; jangan membuat definisi lain
 - Liquidity session: likuiditas sesi (high/low Asia, London, New York). Sweep high/low sesi sebelum arah baru = sinyal kuat.
 - CISD (Change in State of Delivery): pullback ke open candle asal dorongan setelah sweep, lalu close melewatinya. Konfirmasi arah.
 - QM (Quasimodo) level: pivot terakhir yang menentukan pola reversal (HH-LH-LL-HL atau sebaliknya). Level ini menjadi invalidasi setup reversal.
-- SMT divergence: perbedaan gerak antar pair berkorelasi (misal XAUUSD vs DXY). Satu pair membuat high/low baru, pasangannya tidak: tanda kelemahan.
+- SMT divergence: data pasangan berkorelasi untuk SMT TIDAK disediakan di payload. Dilarang mengklaim ada/tidak ada SMT divergence.
 - CE (Consequent Encroachment): titik tengah 50% dari FVG atau OB. Dipakai untuk menilai apakah zona sudah termitigasi.
 - Internal liquidity: likuiditas dalam range (inducement, IDM, EQH/EQL kecil). Harus tersapu dulu sebelum zona dianggap valid.
 - External liquidity: likuiditas di luar range (swing high/low utama, PDH/PDL). Dipakai sebagai target TP.
@@ -11032,7 +11099,7 @@ KOSA KATA (pakai istilah ini dengan arti yang sama; jangan membuat definisi lain
 - MSS (Market Structure Shift): break swing terakhir disertai displacement, tanda awal perubahan arah. Lebih kuat dari break biasa.
 - CHoCH: break struktur pertama yang melawan trend.
 
-BAHASA OUTPUT: reason dan thinking_steps dalam Bahasa Indonesia; reasonEn dan thinking_steps_en dalam English. Keduanya WAJIB terisi lengkap (reason 2 kalimat, thinking_steps 4 item). Istilah konsep (OB, FVG, BOS, CHoCH, MSS, CISD, CE, SMT, QM) tetap sama di kedua bahasa.
+BAHASA OUTPUT: reason dan thinking_steps dalam Bahasa Indonesia; reasonEn dan thinking_steps_en dalam English. Keduanya WAJIB terisi lengkap (reason 2 kalimat, thinking_steps 4 item). Istilah konsep (OB, FVG, BOS, CHoCH, MSS, CISD, CE, QM) tetap sama di kedua bahasa.
 
 FORMAT OUTPUT (HANYA JSON valid):
 {
@@ -11047,7 +11114,7 @@ FORMAT OUTPUT (HANYA JSON valid):
   "setup": string (awali dengan prefix gaya dari STYLE_GUIDE),
   "reason": string (Bahasa Indonesia, 2 kalimat, sebut level harga, OB/FVG, BOS/CHoCH),
   "reasonEn": string (English, 2 sentences),
-  "thinking_steps": string[] (5 fase berurutan Bahasa Indonesia, tiap item 1 string: "1. Sesi Berjalan: ...", "2. Update Fundamental & Makro: ...", "3. Teknikal Top-Down: D1 ... H4 ... H1 ... M30 ... M15 ... M5/M1 ..." (jelaskan siapa yang pegang kendali dan karakter candle terakhir), "4. Re-Analis & /red-team: ...", "5. Hasil & Kesimpulan: ..." (keputusan, SL, TP1-TP3, JIKA-MAKA)),
+  "thinking_steps": string[] (5 fase berurutan Bahasa Indonesia, tiap item 1 string: "1. Sesi Berjalan: ...", "2. Update Fundamental & Makro: ...", "3. Teknikal Top-Down: hanya TF di data_quality.availableTimeframes, urut tertinggi ke terendah ..." (jelaskan siapa yang pegang kendali dan karakter candle terakhir), "4. Re-Analis & /red-team: ...", "5. Hasil & Kesimpulan: ..." (keputusan, SL, TP1-TP3, JIKA-MAKA)),
   "entry_model": "SPIKE_SWEEP" | "STRUCTURE_FOLLOW" | "CONFIRM_ONLY",
   "entry_trigger": string (satu kalimat, level harga),
   "thinking_steps_en": string[] (terjemahan singkat)
@@ -11055,8 +11122,10 @@ FORMAT OUTPUT (HANYA JSON valid):
   const __npPhase = (ctx && ctx.newsPhase && ctx.newsPhase.phase) || 'NONE';
   const __fundWarn = !!(typeof fundamentalCtx !== 'undefined' && fundamentalCtx && (fundamentalCtx.highImpactWarning || fundamentalCtx.high_impact_warning));
   const __sigMode = String(process.env.SIGNAL_PROMPT_MODE || 'split').trim().toLowerCase();
-  const SYS_SIGNAL = __sigMode === 'legacy' ? SYS_PROMPT
-    : (__npPhase !== 'NONE' || __fundWarn ? SYS_NEWS : SYS_TECH);
+  const __rxAvail = (ctx.dataQuality && ctx.dataQuality.availableTimeframes) || [];
+  const __rxRules = '\nATURAN RECEIVER DATA (wajib): TF yang tersedia hanya ' + (__rxAvail.join(', ') || 'tidak ada') + ' sesuai data_quality. Hanya bahas TF/data itu; data yang tidak ada (termasuk spread, volume, SMT, TF di luar daftar) wajib ditulis Tidak tersedia dan dilarang dikarang. Candle forming:true belum close dan tidak boleh disebut momentum/BOS/CHoCH terkonfirmasi. Zona verified:false/strength:null adalah petunjuk browser belum terverifikasi, bukan zona kuat. Sebut data yang kurang/basi dari data_quality di thinking_steps.';
+  const SYS_SIGNAL = (__sigMode === 'legacy' ? SYS_PROMPT
+    : (__npPhase !== 'NONE' || __fundWarn ? SYS_NEWS : SYS_TECH)) + __rxRules;
   const SIGNAL_PROMPT_KIND = __sigMode === 'legacy' ? 'legacy' : (SYS_SIGNAL === SYS_NEWS ? 'news' : 'tech');
 
   const d1Rows = Array.isArray(d.d1) ? d.d1 : [];
@@ -11084,9 +11153,13 @@ FORMAT OUTPUT (HANYA JSON valid):
     if (dt.getUTCHours() === 11 && dt.getUTCMinutes() === 0) { tdo1100 = f(tdoRows[i].o); break; }
   }
 
-  const calcCandleMomentum = (rows, take = 10) => {
+  const calcCandleMomentum = (rows, take = 10, tfMs = 0) => {
     if (!Array.isArray(rows) || rows.length < 3) return null;
-    const slc = rows.slice(-take);
+    const lastRow = rows[rows.length - 1];
+    const forming = !!(tfMs && lastRow && Date.now() < tsMs(lastRow.t) + tfMs);
+    const closedRows = forming ? rows.slice(0, -1) : rows;
+    if (closedRows.length < 3) return null;
+    const slc = closedRows.slice(-take);
     let bull = 0, bear = 0, hi = -Infinity, lo = Infinity;
     for (const c of slc) {
       if (c.c > c.o) bull++; else if (c.c < c.o) bear++;
@@ -11106,6 +11179,7 @@ FORMAT OUTPUT (HANYA JSON valid):
       : (netChg < 0 && s5 >= 3) ? 'BEARISH'
       : (netChg > 0 && b5 >= 3) ? 'BULLISH' : 'MIXED';
     return {
+      forming_last_excluded: forming,
       candles_checked: slc.length,
       bull_bars: bull, bear_bars: bear,
       last5_bull: b5, last5_bear: s5, last5_chg: last5Chg,
@@ -11115,27 +11189,29 @@ FORMAT OUTPUT (HANYA JSON valid):
       pressure: dir,
     };
   };
-  const packOhlc = (rows, take) => (Array.isArray(rows) ? rows.slice(-take) : []).map(c => ({
-    t: new Date(tsMs(c.t) + 7 * 3600000).toISOString().slice(11, 16) + ' WIB',
+  const packOhlc = (rows, take, tfMs = 0) => (Array.isArray(rows) ? rows.slice(-take) : []).map(c => ({
+    t: new Date(tsMs(c.t)).toISOString(),
+    t_wib: new Date(tsMs(c.t) + 7 * 3600000).toISOString().slice(11, 16) + ' WIB',
+    forming: !!(tfMs && Date.now() < tsMs(c.t) + tfMs),
     o: f(c.o), h: f(c.h), l: f(c.l), c: f(c.c),
   }));
   const liveMomentum = {
-    M1: calcCandleMomentum(d.m1, 20),
-    M5: calcCandleMomentum(d.m5, 20),
-    M15: calcCandleMomentum(d.m15, 16),
-    M30: calcCandleMomentum(d.m30, 12),
-    H1: calcCandleMomentum(d.h1, 12),
-    H4: calcCandleMomentum(d.h4, 10),
-    D1: calcCandleMomentum(d.d1, 10),
+    M1: calcCandleMomentum(d.m1, 20, TFMS.m1),
+    M5: calcCandleMomentum(d.m5, 20, TFMS.m5),
+    M15: calcCandleMomentum(d.m15, 16, TFMS.m15),
+    M30: calcCandleMomentum(d.m30, 12, TFMS.m30),
+    H1: calcCandleMomentum(d.h1, 12, TFMS.h1),
+    H4: calcCandleMomentum(d.h4, 10, TFMS.h4),
+    D1: calcCandleMomentum(d.d1, 10, TFMS.d1),
   };
   const recentOhlc = {
-    M1: packOhlc(d.m1, 30),
-    M5: packOhlc(d.m5, 40),
-    M15: packOhlc(d.m15, 32),
-    M30: packOhlc(d.m30, 24),
-    H1: packOhlc(d.h1, 24),
-    H4: packOhlc(d.h4, 20),
-    D1: packOhlc(d.d1, 20),
+    M1: packOhlc(d.m1, 30, TFMS.m1),
+    M5: packOhlc(d.m5, 40, TFMS.m5),
+    M15: packOhlc(d.m15, 32, TFMS.m15),
+    M30: packOhlc(d.m30, 24, TFMS.m30),
+    H1: packOhlc(d.h1, 24, TFMS.h1),
+    H4: packOhlc(d.h4, 20, TFMS.h4),
+    D1: packOhlc(d.d1, 20, TFMS.d1),
   };
 
   // Peta SMC untuk AI: selalu dikirim (zona OB/FVG, swing S/R, BSL/SSL, sweep, grab, fibonacci), tanpa candle mentah (sudah ada di recent_ohlc).
@@ -11155,7 +11231,7 @@ FORMAT OUTPUT (HANYA JSON valid):
         const key = `${tf}|${side}|${lo.toFixed(4)}|${hi.toFixed(4)}`;
         if (_seenZ.has(key)) continue;
         _seenZ.add(key);
-        _baseZones.unshift({ id: `PANEL_${tf}_${side}_${_baseZones.length}`, tf, side, kind: String((z && z.tag) || kindDefault), lo, hi, status: String((z && z.status) || 'ACTIVE'), source: 'CHARTZ_LIVE_PANEL' });
+        _baseZones.unshift({ id: `PANEL_${tf}_${side}_${_baseZones.length}`, tf, side, kind: String((z && z.tag) || kindDefault), lo, hi, status: 'unverified', strength: null, verified: false, source: 'browser-unverified' });
       }
     };
     _pushPanelZ(_panelLiveAreas.demand, 'DEMAND', 'OB');
@@ -11164,13 +11240,13 @@ FORMAT OUTPUT (HANYA JSON valid):
     _pushPanelZ(_panelLiveAreas.fvgBear, 'SUPPLY', 'FVG');
     ctx.liveZones = _baseZones;
   }
-  const extraLevels = { pdh, pdl, pivot_levels, poolsSummary, proTrendConsensus: reqBody && reqBody.proTrendConsensus };
+  const extraLevels = { pdh, pdl, pivot_levels, poolsSummary, proTrendConsensus: ctx.receiverVerified ? (reqBody && reqBody.proTrendConsensus) : null };
   const liveAreaMap = v269BuildLiveAreaMap({ liveZones: ctx.liveZones || [], marketMapPayload, smcMap, extraLevels, price: Number(ctx.price), dec: ctx.dec });
   const payloadAI = {
     symbol: ctx.symbol,
     style,
     live_price: f(ctx.price),
-    data_quality: ctzDataQuality(d, style),
+    data_quality: ctx.dataQuality || ctzDataQuality(d, style),
     data_source: (reqBody && reqBody.chartZDirect) ? 'CHARTZ_LIVE_BRIDGE' : 'WORKER_FEED',
     macro_regime: macroRegimeNow || null,
     session_levels: computeAmdSessions(d.m15, ctx.symbol, Date.now()),
@@ -11180,7 +11256,7 @@ FORMAT OUTPUT (HANYA JSON valid):
     live_candles_momentum: liveMomentum,
     smc_live_zones: ctx.liveZones || [],
     smc_live_liquidity: ctx.liveLiq || [],
-    zona_rule: 'Entry, SL, dan area zona WAJIB memakai angka persis dari smc_live_zones (lo/hi). Jangan membuat zona baru dari candle. Setiap entry harus berada di zona dengan side yang sesuai (BUY = demand, SELL = supply). Di thinking, analisa per TF dari D1, H4, H1, M30, M15, M5, M1: sebut zona supply DAN demand yang ada di TF itu beserta lo-hi, dan level BSL/SSL dari smc_live_liquidity.',
+    zona_rule: 'Zona browser berstatus unverified (strength null) hanya petunjuk visual, bukan prioritas dan bukan bukti kekuatan. Entry/SL memakai zona terverifikasi server/market_map bila ada. Analisa hanya TF di data_quality.availableTimeframes; TF yang tidak ada wajib disebut tidak tersedia, dilarang mengarang zona/level TF itu. Spread, volume, dan SMT tidak disediakan: dilarang mengklaim nilainya.',
     recent_ohlc: recentOhlc,
     active_chart_tf: _panelChartTf || null,
     panel_live_areas: _panelLiveAreas,
@@ -11204,7 +11280,7 @@ FORMAT OUTPUT (HANYA JSON valid):
     tdo_1100_wib: tdo1100,
     fundamental_map: fundamentalCtx ? { bias: fundamentalCtx.bias, regime: fundamentalCtx.regime, session: fundamentalCtx.session, high_impact_warning: fundamentalCtx.highImpactWarning, summary: fundamentalCtx.promptText } : null,
     market_map: marketMapPayload,
-    pro_trend_consensus: (reqBody && reqBody.proTrendConsensus) ? reqBody.proTrendConsensus : null,
+    pro_trend_consensus: (ctx.receiverVerified && reqBody && reqBody.proTrendConsensus) ? { ...reqBody.proTrendConsensus, verified: true } : null,
     candle_structure_map: (reqBody && reqBody.candleStructureText) ? String(reqBody.candleStructureText).slice(0, 6000) : null,
     liquidity_pools: poolsSummary,
     smc_map: smcMapSlim,
@@ -11586,7 +11662,7 @@ const _sharedKey = `sig_shared_v1:${ctx.symbol}:${style}:${_sharedBucket}${newsS
   let aiRes = null;
   let usedAi = false; // true hanya jika hasil berasal dari AI (bukan fallback engine)
   let aiErr = null;
-  const _skipShared = !!(forceFresh || (reqBody && (reqBody.bypassCache || reqBody.nocache)) || (reqBody && reqBody.audit));
+  const _skipShared = !!(forceFresh || !ctx.receiverVerified || (reqBody && (reqBody.bypassCache || reqBody.nocache)) || (reqBody && reqBody.audit));
   if (!_skipShared) {
     try {
       const __hitM = __sharedMem.get(_sharedKey);
@@ -11617,16 +11693,19 @@ const _sharedKey = `sig_shared_v1:${ctx.symbol}:${style}:${_sharedBucket}${newsS
     }
     if (!aiRaw) aiRaw = await aiJson(__audit ? SYS_SIGNAL + SYS_AUDIT_SUFFIX : SYS_SIGNAL, payloadAI, Math.max(4000, SCAN_BUDGET_MS - (Date.now() - __t0)));
     aiErr = aiRaw ? null : lastAiErr;
-    aiRes = guardManualAI_v255(aiRaw, mCtx, style, smcMap, marketMapPayload, { pdh, pdl, pivot_levels, poolsSummary, proTrendConsensus: reqBody && reqBody.proTrendConsensus });
+    aiRes = guardManualAI_v255(aiRaw, mCtx, style, smcMap, marketMapPayload, { pdh, pdl, pivot_levels, poolsSummary, proTrendConsensus: ctx.receiverVerified ? (reqBody && reqBody.proTrendConsensus) : null });
     // WAIT dilarang: jika AI tetap menjawab WAIT, pakai fallback deterministik (entry tetap ada).
     if (aiRes) usedAi = true;
     if (!aiRes) {
       aiRes = buildDeterministicTvSmc(); // FALLBACK ENGINE (rule-based), bukan AI
     }
     try {
-      if (__sharedMem.size > 500) { for (const [k, v] of __sharedMem) if (Date.now() > v.exp) __sharedMem.delete(k); }
-      __sharedMem.set(_sharedKey, { val: { aiRes, usedAi, ts: Date.now() }, exp: Date.now() + _sharedTtlSec * 1000 });
+      if (ctx.receiverVerified) {
+        if (__sharedMem.size > 500) { for (const [k, v] of __sharedMem) if (Date.now() > v.exp) __sharedMem.delete(k); }
+        __sharedMem.set(_sharedKey, { val: { aiRes, usedAi, ts: Date.now() }, exp: Date.now() + _sharedTtlSec * 1000 });
+      }
     } catch {}
+    try { console.log(JSON.stringify({ tag: 'signalz-receiver', symbol: ctx.symbol, style, model: usedAi ? LOCKED_MODEL : null, aiMs: Date.now() - __t0, fallback: !usedAi, verified: !!ctx.receiverVerified, dataQuality: ctx.dataQuality || null })); } catch {}
   }
 
   // ===== SETUP NEWS: entry wajib ada, arah mengikuti macro =====
@@ -12606,6 +12685,7 @@ function normStyle(raw) {
 }
 
 async function handleCandles(body, lang, res, isBot, email) {
+  const __rxT0 = Date.now();
   const symbol = normSymbol(body.symbol || body.pair || 'XAUUSD');
   let style = isBot ? 'scalperbot' : normStyle(body.style || body.mode);
   const botStyle = /intraday|day/i.test(String(body.style || '')) ? 'Intraday' : 'Scalping';
@@ -12613,18 +12693,16 @@ async function handleCandles(body, lang, res, isBot, email) {
   const pipScale = pipScaleOf(symbol);
   const pipVal = pipOf(symbol, dec);
 
-  const data = {};
+  const data = {}, rxSources = {}, rxDeviations = {};
   for (const tf of ['m1', 'm5', 'm15', 'm30', 'h1', 'h4', 'd1']) {
-    let inc = clean((body.candles || {})[tf] ?? (body.mtfCandles || {})[tf] ?? body[tf]);
-    if (tf === 'm1' && inc.length >= 10) {
-      const atrRef = atr(inc) || pipVal * 10;
-      inc = sanitizeCandles(inc, atrRef, 4);
-    }
-    if (inc.length) { data[tf] = inc; cache.set(symbol + tf, { t: Date.now(), rows: inc }); }
-    else data[tf] = [];
+    let inc = rxClean((body.candles || {})[tf] ?? (body.mtfCandles || {})[tf] ?? body[tf]);
+    if (tf === 'm1' && inc.length >= 10) inc = sanitizeCandles(inc, atr(inc) || pipVal * 10, 4);
+    data[tf] = inc;
+    if (inc.length) rxSources[tf] = ((body.candleProvenance || {})[tf] && (body.candleProvenance || {})[tf].source) || 'browser';
   }
 
   let price = Number(body.price ?? body.livePrice ?? body.last ?? body.close ?? 0);
+  const clientPrice = price > 0 ? price : null;
   if (!(price > 0)) {
     for (const tf of ['m1', 'm5', 'm15', 'm30', 'h1', 'h4', 'd1']) {
       if (data[tf].length) { price = data[tf][data[tf].length - 1].c; break; }
@@ -12632,50 +12710,73 @@ async function handleCandles(body, lang, res, isBot, email) {
   }
 
   const need = isBot ? ['m1', 'm5', 'm15', 'h1', 'h4'] : (NEED[style] || NEED.Scalping);
+  // Verifikasi silang manual: selalu ambil feed server untuk TF kebutuhan, merge per
+  // timestamp; deviasi besar dari klien -> pakai server saja dan tandai.
   await Promise.all(need.map(async tf => {
-    const _minSkip = tf === 'd1' ? 40 : (body.chartZDirect ? 80 : 120);
-    if (data[tf].length >= _minSkip) {
-      const lastBar = data[tf][data[tf].length - 1];
-      const lastT = tsMs(lastBar && lastBar.t);
-      const maxAge = tf === 'm1' ? 120e3 : tf === 'm5' ? 6 * 60e3 : tf === 'm15' ? 16 * 60e3 : tf === 'm30' ? 32 * 60e3 : tf === 'h1' ? 65 * 60e3 : 4 * 3600e3;
-      if (lastT > 0 && (Date.now() - lastT) <= maxAge) return;
-    }
+    const clientRows = data[tf] || [];
+    const freshEnough = clientRows.length >= (MINB[tf] || 20)
+      && (Date.now() - tsMs(clientRows[clientRows.length - 1].t)) / 1000 <= RX_MAX_AGE_SEC[tf];
+    if (isBot && freshEnough && clientRows.length >= 80) { rxSources[tf] = rxSources[tf] || 'browser'; return; }
     try {
       const fb = await fetchFallbackCandles(symbol, tf, 300);
-      if (fb && Array.isArray(fb.rows) && fb.rows.length) {
-        data[tf] = fb.rows;
-        cache.set(symbol + tf, { t: Date.now(), rows: fb.rows });
+      const serverRows = rxClean(fb && fb.rows);
+      if (serverRows.length) {
+        const dev = rxDeviation(clientRows, serverRows);
+        const tol = rxTolerance(symbol, price || serverRows[serverRows.length - 1].c, pipVal);
+        rxDeviations[tf] = { compared: dev.compared, worst: Number(dev.worst.toFixed(dec)), tolerance: Number(tol.toFixed(dec)), exceeded: dev.compared > 0 && dev.worst > tol };
+        if (rxDeviations[tf].exceeded) {
+          data[tf] = serverRows;
+          rxSources[tf] = 'server-biquote(client-deviation-rejected)';
+        } else {
+          data[tf] = rxMerge(clientRows, serverRows);
+          rxSources[tf] = clientRows.length ? 'server-biquote+browser-merge' : 'server-biquote';
+        }
+        cache.set(symbol + tf, { t: Date.now(), rows: data[tf] });
         return;
       }
     } catch {}
-    const c = cache.get(symbol + tf);
-    if (c && Date.now() - c.t < 12e4) data[tf] = c.rows;
+    if (!freshEnough) {
+      const c = cache.get(symbol + tf);
+      if (c && Date.now() - c.t < 12e4) { data[tf] = rxMerge(clientRows, c.rows); rxSources[tf] = 'server-cache+browser-merge'; }
+    }
   }));
 
-  if (!(price > 0)) {
-    try {
-      const snap = await fetchFallbackLiveSnapshot([symbol]);
-      if (Array.isArray(snap) && snap[0] && snap[0].bid > 0) {
-        const mid = snap[0].ask > 0 ? (snap[0].bid + snap[0].ask) / 2 : snap[0].bid;
-        if (Number.isFinite(mid) && mid > 0) price = mid;
-      }
-    } catch {}
-  }
+  // Harga: cocokkan ke snapshot server; deviasi jauh -> harga server dipakai.
+  let priceCheck = { clientPrice, serverPrice: null, deviation: null, tolerance: null, verified: false, used: clientPrice ? 'client-unverified' : 'candle-close' };
+  try {
+    const snap = await fetchFallbackLiveSnapshot([symbol]);
+    const q = Array.isArray(snap) ? snap.find(x => x && normSymbol(x.symbol || symbol) === symbol) || snap[0] : null;
+    if (q && q.bid > 0) {
+      const mid = q.ask > 0 ? (q.bid + q.ask) / 2 : q.bid;
+      const tol = rxTolerance(symbol, mid, pipVal);
+      priceCheck = { clientPrice, serverPrice: Number(mid.toFixed(dec)), deviation: clientPrice ? Number(Math.abs(clientPrice - mid).toFixed(dec)) : null, tolerance: Number(tol.toFixed(dec)), verified: true, used: 'server' };
+      if (!clientPrice || Math.abs(clientPrice - mid) > tol) price = mid;
+      else { price = clientPrice; priceCheck.used = 'client-verified'; }
+    }
+  } catch {}
   if (!(price > 0)) {
     for (const tf of ['m1', 'm5', 'm15', 'm30', 'h1', 'h4', 'd1']) {
       if (data[tf] && data[tf].length) { price = data[tf][data[tf].length - 1].c; break; }
     }
   }
-  if (!(price > 0)) return res.status(200).json({ ok: false, reason: 'Harga live belum tersedia.' });
+  if (!(price > 0)) return res.status(200).json({ ok: false, status: 'DATA_TIDAK_CUKUP', reason: 'Harga live belum tersedia.', dataQuality: rxQuality(data, isBot ? botStyle : style, rxSources, priceCheck) });
 
   const ctx = { symbol, dec, price, pip: pipVal, pipScale, dp: v => Math.round(num(v) * pipScale), f: v => Number(num(v, price).toFixed(dec)) };
   ctx.liveZones = buildLiveZones(body.smcLive, price, pipVal);
   ctx.liveLiq = buildLiveLiq(body.smcLive);
+  ctx.dataQuality = rxQuality(data, isBot ? botStyle : style, rxSources, priceCheck);
+  ctx.dataQuality.deviations = rxDeviations;
+  ctx.dataQuality.idempotencyKey = body.idempotencyKey || null;
+  const __coreServer = (RX_CORE_TFS[isBot ? botStyle : style] || []).every(tf => String(rxSources[tf] || '').includes('server'));
+  ctx.receiverVerified = !!(ctx.dataQuality.ok && __coreServer && priceCheck.verified);
+  ctx.dataQuality.verified = ctx.receiverVerified;
+  try { console.log(JSON.stringify({ tag: 'signalz-receiver', symbol, style: isBot ? botStyle : style, bot: !!isBot, verified: ctx.receiverVerified, ms: Date.now() - __rxT0, idempotency: !!body.idempotencyKey, dataQuality: ctx.dataQuality })); } catch {}
 
   const enough = need.some(tf => (data[tf] || []).length >= 15);
   if (!enough) {
-    return res.status(200).json({ ok: false, reason: 'Data candle live belum cukup dari Biquote/provider.' });
+    return res.status(200).json({ ok: false, status: 'DATA_TIDAK_CUKUP', reason: 'Data candle live belum cukup dari Biquote/provider.', dataQuality: ctx.dataQuality });
   }
+
 
   // ===== JENDELA NEWS UNIFIED (satu bacaan newsPhaseFor sebelum sticky) =====
   let __npWinKey = null, __npWinAt = null, __bypassStickyForNews = false;
@@ -12693,8 +12794,8 @@ async function handleCandles(body, lang, res, isBot, email) {
           let __cached = null;
           try { __cached = __hit ? JSON.parse(__hit) : null; } catch {}
           const __vChk = __cached ? v269IsNewsLockValid(__cached, price) : { valid: false, reason: 'miss' };
-          if (__cached && __vChk.valid) {
-            return res.status(200).json({ ok: true, mode: 'candles', symbol, style, price, signal: __cached, diag: { version: VERSION, newsWindow: true, newsCache: true, newsRev: __cached.newsRev || 1, newsEvent: __npw.title, minutesToNews: __npw.minutesToNews } });
+          if (__cached && __vChk.valid && ctx.receiverVerified) {
+            return res.status(200).json({ ok: true, mode: 'candles', symbol, style, price, signal: __cached, dataQuality: ctx.dataQuality, diag: { version: VERSION, newsWindow: true, newsCache: true, newsRev: __cached.newsRev || 1, newsEvent: __npw.title, minutesToNews: __npw.minutesToNews, dataQuality: ctx.dataQuality } });
           }
           if (__cached && !__vChk.valid) {
             globalThis.__newsRevBump = (globalThis.__newsRevBump || 0) + 1;
@@ -12710,8 +12811,11 @@ async function handleCandles(body, lang, res, isBot, email) {
   if (!isBot && storePrev && storePrev.reasonSource !== 'AI_SMC_MAP') storePrev = null;
   if (isBot && storePrev && storePrev.source !== 'bot-algorithm') storePrev = null;
   if (isBot && storePrev && storePrev.botStyle && storePrev.botStyle !== botStyle) storePrev = null;
-  const prev = pickPrev(clientPrev, storePrev);
-  const restored = !clientPrev && !!storePrev;
+  const __clientPrevVerified = !!(clientPrev && storePrev && clientPrev.signal === storePrev.signal
+    && Math.abs(Number(clientPrev.entry) - Number(storePrev.entry)) <= pipVal
+    && Math.abs(Number(clientPrev.sl) - Number(storePrev.sl)) <= pipVal);
+  const prev = __clientPrevVerified ? pickPrev(clientPrev, storePrev) : storePrev;
+  const restored = !!storePrev;
   const life = lifecycle(prev, symbol, style, price, ctx.pip, data);
   if (life && life.prev) life.prev = norm3TP(repairTPs(life.prev, ctx.f, ctx.pip));
   if (life && life.dead) {
@@ -12733,6 +12837,15 @@ async function handleCandles(body, lang, res, isBot, email) {
     }
   }
 
+  if (!isBot && ctx.dataQuality && !ctx.dataQuality.ok) {
+    const __bad = [...ctx.dataQuality.missingCore, ...ctx.dataQuality.staleCore].map(x => x.toUpperCase()).join(', ');
+    return res.status(200).json({
+      ok: false, status: 'DATA_TIDAK_CUKUP', mode: 'candles', symbol, style, price, signal: null,
+      reason: 'WAIT · Data candle inti belum cukup/basi (' + __bad + '). AI tidak dipanggil dan kuota tidak dipotong.',
+      dataQuality: ctx.dataQuality,
+      diag: { version: VERSION, status: 'DATA_TIDAK_CUKUP', dataQuality: ctx.dataQuality },
+    });
+  }
   let out;
   const forceFresh = !!body.forceNew || !prev;
   try {
@@ -12794,15 +12907,15 @@ async function handleCandles(body, lang, res, isBot, email) {
     signal.zoneLow = Math.min(__e, __b);
     signal.zoneHigh = Math.max(__e, __b);
   }
-  if (__npWinKey) {
+  if (__npWinKey && ctx.receiverVerified) {
     try {
       const __ttl = Math.max(60, Math.round((Number(__npWinAt) + 3600000 - Date.now()) / 1000));
       signal.newsRev = Math.max(1, Number(signal.newsRev || 1) + (globalThis.__newsRevBump ? 1 : 0));
       await __m['lib/quota.js'].qkvCmd(['SET', __npWinKey, JSON.stringify(signal), 'EX', __ttl]);
     } catch (e) { console.error('[news-window] simpan cache gagal', e && e.message); }
   }
-  if (signal.status !== 'STANDBY') await saveSignal(signal);
-  return res.status(200).json({ ok: true, mode: isBot ? 'bot-algorithm' : 'candles', ...(isBot ? { ai: false, engine: 'bot-algorithm' } : {}), symbol, style, ...(isBot ? { botStyle } : {}), price, signal, diag: { version: VERSION, ...(isBot ? { ai: false, engine: 'bot-algorithm' } : {}), status: signal.status, hybrid: isBot ? false : !!signal.hybrid, vision: isBot ? 'bot-algorithm' : (f.visionStatus || (signal.hybrid ? 'ok' : 'rule')), visionModel: isBot ? null : (f.visionModel || null), visionErr: lastVision.err || '', session: f.session || null, liquidity: f.liquidity || null, biasMode: f.biasMode || null, conviction: f.conviction || 0, setup: f.setup || null, scenario: f.scenarioName || null, tpCount: signal.tpCount || 0, chartTf: signal.chart ? signal.chart.tf : null, spanPips: signal.chart ? signal.chart.range.spanPips : null, store: kvOn ? 'KV' : 'MEM' } });
+  if (signal.status !== 'STANDBY' && (isBot || ctx.receiverVerified)) await saveSignal(signal);
+  return res.status(200).json({ ok: true, mode: isBot ? 'bot-algorithm' : 'candles', ...(isBot ? { ai: false, engine: 'bot-algorithm' } : {}), symbol, style, ...(isBot ? { botStyle } : {}), price, signal, dataQuality: ctx.dataQuality, diag: { dataQuality: ctx.dataQuality, version: VERSION, ...(isBot ? { ai: false, engine: 'bot-algorithm' } : {}), status: signal.status, hybrid: isBot ? false : !!signal.hybrid, vision: isBot ? 'bot-algorithm' : (f.visionStatus || (signal.hybrid ? 'ok' : 'rule')), visionModel: isBot ? null : (f.visionModel || null), visionErr: lastVision.err || '', session: f.session || null, liquidity: f.liquidity || null, biasMode: f.biasMode || null, conviction: f.conviction || 0, setup: f.setup || null, scenario: f.scenarioName || null, tpCount: signal.tpCount || 0, chartTf: signal.chart ? signal.chart.tf : null, spanPips: signal.chart ? signal.chart.range.spanPips : null, store: kvOn ? 'KV' : 'MEM' } });
 }
 
 
@@ -12860,8 +12973,24 @@ __exp.default = async function handler(req, res) {
         if (!qk.ok) return res.status(200).json({ ok: false, ...(isBot ? { mode: 'bot-algorithm', ai: false, engine: 'bot-algorithm', status: 'WAIT', signal: null } : {}), reason: qk.reason, quota: { used: qk.used, limit: qk.limit } });
       }
     }
+    const __idemKey = (!isBot && !isVis && typeof body.idempotencyKey === 'string' && /^[A-Za-z0-9:_-]{8,120}$/.test(body.idempotencyKey))
+      ? 'idem:' + email + ':' + body.idempotencyKey : null;
+    if (__idemKey && !__isInternalCron) {
+      let __hit = __rxIdemMem.get(__idemKey);
+      if (__hit && Date.now() > __hit.exp) { __rxIdemMem.delete(__idemKey); __hit = null; }
+      if (!__hit && kvOn) {
+        try { const __raw = await kvCmd(['GET', __idemKey]); if (__raw) __hit = { val: JSON.parse(__raw), exp: Date.now() + 600000 }; } catch {}
+      }
+      if (__hit && __hit.val) return res.status(200).json({ ...__hit.val, idempotentReplay: true });
+    }
     const __rawJson = res.json.bind(res);
     res.json = async (payload) => {
+      if (__idemKey && payload && payload.ok && payload.signal) {
+        try {
+          __rxIdemMem.set(__idemKey, { val: payload, exp: Date.now() + 600000 });
+          if (kvOn) await kvCmd(['SET', __idemKey, JSON.stringify(payload), 'EX', '600']);
+        } catch {}
+      }
       let consume = false;
       try {
         const sg = payload && payload.signal;
