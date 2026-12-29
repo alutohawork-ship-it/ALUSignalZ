@@ -1843,10 +1843,11 @@ function szAiDiagnosisHtml(t) {
   if (!d) return '';
   const lines = ['[AI-DIAGNOSA] ' + [d.stage, d.status, d.message, d.model ? 'model ' + d.model : null,
     d.aiMs != null ? 'aiMs ' + d.aiMs : null,
-    d.payloadChars != null ? 'payload ' + d.payloadChars + ' char' : null].filter(Boolean).join(' · ')];
+    d.payloadChars != null ? 'payload ' + d.payloadChars + ' char' : null,
+    d.keyAttempts && d.keyAttempts.length ? 'kunci gagal: ' + d.keyAttempts.join(', ') : null].filter(Boolean).join(' · ')];
   const st = Number(d.status);
   if ([400, 401, 402, 404].includes(st)) {
-    lines.push('Cek dashboard gateway/Cloudflare: kunci AI terisi, kredit tersedia, dan model tersedia di base URL gateway.');
+    lines.push('Cek dashboard gateway/Cloudflare: env kunci yang gagal di atas diganti kunci valid yang sama dengan jalur AI yang saldo-nya kepotong, kredit tersedia, dan model tersedia di base URL gateway.');
   }
   return lines.map(esc).join('<br>');
 }
