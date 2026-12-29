@@ -102,7 +102,8 @@ async function runBotCycle() {
       window.__botWaitArea = json.area || null;
       const msg = document.getElementById('botMsg');
       if (msg) msg.textContent = 'WAIT · ' + (json.reason || 'Bot menunggu area kuat.') +
-        (json.area ? ` Area ditunggu: ${json.area.label || json.area.kind || 'KUAT'} ${json.area.lo}-${json.area.hi}${json.area.score != null ? ` · skor ${json.area.score}/100 (ambang ≥ 70)` : ''}.` : '');
+        (json.bias ? ` Bias: ${json.bias}.` : '') +
+        (json.area ? ` Area kuat terdekat ditunggu: ${json.area.label || json.area.kind || 'KUAT'} ${json.area.lo}-${json.area.hi}${json.area.distPips != null ? ` · jarak ${json.area.distPips} pip` : ''}${json.area.score != null ? ` · skor ${json.area.score}/100 (ambang ≥ 70)` : ''}.` : ' Area belum terbentuk dari data candle saat ini.');
       if (typeof drawBotChart === 'function') drawBotChart();
       return;
     }

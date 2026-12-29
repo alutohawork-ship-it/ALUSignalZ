@@ -13595,31 +13595,65 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
       planZone = cands[0] || null;
     }
     // Skor area kuat 0-100; di bawah 70 bot WAIT, tidak asal memberi sinyal.
+    // Area terdekat SELALU dihitung agar panel WAIT menyebut bias + area + skor,
+    // bukan teks generik, walau zona belum valid untuk entry.
+    var ref0 = areaRows.slice(-60);
+    var rHi0 = Math.max.apply(null, ref0.map(function (c) { return c.h; }));
+    var rLo0 = Math.min.apply(null, ref0.map(function (c) { return c.l; }));
+    var pd0 = rHi0 > rLo0 ? (price - rLo0) / (rHi0 - rLo0) : 0.5;
+    function scoreZone(z) {
+      var zDir = z.dir === 'BUY' ? 1 : -1;
+      var touches = areaRows.filter(function (r) { return r.t > (z.time || 0) && r.l <= z.high && r.h >= z.low; }).length;
+      var sc = 0, rs = [];
+      if (touches === 0) { sc += 25; rs.push('zona fresh'); }
+      else if (touches === 1) { sc += 8; rs.push('zona tersentuh 1x'); }
+      else rs.push('zona tersentuh ' + touches + 'x');
+      if (z.kind === 'OB') { sc += 30; rs.push('order block + displacement'); }
+      else if (z.kind === 'DEMAND' || z.kind === 'SUPPLY') { sc += 15; rs.push('zona swing ' + z.kind.toLowerCase()); }
+      else { sc += 10; rs.push('fair value gap'); }
+      if (biasDir && biasDir === zDir) { sc += 20; rs.push('searah bias ' + biasTf.toUpperCase()); }
+      else if (biasDir) rs.push('melawan bias ' + biasTf.toUpperCase());
+      if (sweeps.length) { sc += 15; rs.push('ada sweep likuiditas'); }
+      if ((zDir > 0 && pd0 < 0.4) || (zDir < 0 && pd0 > 0.6)) { sc += 10; rs.push(zDir > 0 ? 'area discount' : 'area premium'); }
+      var mid = (z.low + z.high) / 2;
+      return { kind: z.kind, dir: z.dir, tf: z.tf || areaTf.toUpperCase(), lo: z.low, hi: z.high, score: sc,
+        distPips: Math.round(Math.abs(price - mid) / pip * 10) / 10,
+        distPct: price ? Math.round(Math.abs(price - mid) / price * 10000) / 100 : null,
+        label: z.kind + ' ' + (isIntra ? 'Intraday' : 'Scalping') + ' skor ' + sc, reasons: rs };
+    }
     var waitArea = null, waitReason = '';
+    if (!planZone) {
+      // Zona OB/FVG terdekat apa pun arah/sisinya; bila kosong, DEMAND/SUPPLY
+      // dari swing terakhir (sumber sama dengan zona yang digambar di chart).
+      var pool = allZones.slice();
+      if (!pool.length) {
+        var lastH = swH[swH.length - 1], lastL = swL[swL.length - 1];
+        if (lastH) { var sBot = Math.max(areaRows[lastH.idx].o, areaRows[lastH.idx].c); if (lastH.price - sBot < pip * 3) sBot = lastH.price - Math.max(atr * 0.5, pip * 3);
+          pool.push({ tf: areaTf.toUpperCase(), kind: 'SUPPLY', dir: 'SELL', low: sBot, high: lastH.price, time: lastH.time }); }
+        if (lastL) { var dTop = Math.min(areaRows[lastL.idx].o, areaRows[lastL.idx].c); if (dTop - lastL.price < pip * 3) dTop = lastL.price + Math.max(atr * 0.5, pip * 3);
+          pool.push({ tf: areaTf.toUpperCase(), kind: 'DEMAND', dir: 'BUY', low: lastL.price, high: dTop, time: lastL.time }); }
+      }
+      pool.sort(function (a, b) {
+        var aBias = biasDir && (a.dir === 'BUY' ? 1 : -1) === biasDir ? 0 : 1;
+        var bBias = biasDir && (b.dir === 'BUY' ? 1 : -1) === biasDir ? 0 : 1;
+        if (aBias !== bBias) return aBias - bBias;
+        return Math.abs((a.low + a.high) / 2 - price) - Math.abs((b.low + b.high) / 2 - price);
+      });
+      if (pool.length) {
+        waitArea = scoreZone(pool[0]); waitArea.nearest = true;
+        waitReason = 'WAIT · Belum ada setup valid (skor ≥ 70) — area terdekat yang ditunggu di bawah ini.';
+      } else {
+        waitReason = 'WAIT · Data candle ' + areaTf.toUpperCase() + ' belum cukup membentuk zona; menunggu candle & swing berikutnya.';
+      }
+    }
     if (planZone) {
       var zDir = planZone.dir === 'BUY' ? 1 : -1;
-      var ref0 = areaRows.slice(-60);
-      var rHi0 = Math.max.apply(null, ref0.map(function (c) { return c.h; }));
-      var rLo0 = Math.min.apply(null, ref0.map(function (c) { return c.l; }));
-      var pd0 = rHi0 > rLo0 ? (price - rLo0) / (rHi0 - rLo0) : 0.5;
-      var touches0 = areaRows.filter(function (r) { return r.t > (planZone.time || 0) && r.l <= planZone.high && r.h >= planZone.low; }).length;
-      var score0 = 0, reasons0 = [];
-      if (touches0 === 0) { score0 += 25; reasons0.push('zona fresh'); }
-      else if (touches0 === 1) { score0 += 8; reasons0.push('zona tersentuh 1x'); }
-      if (planZone.kind === 'OB') { score0 += 30; reasons0.push('order block + displacement'); }
-      else { score0 += 10; reasons0.push('fair value gap'); }
-      if (biasDir && biasDir === zDir) { score0 += 20; reasons0.push('searah bias ' + biasTf.toUpperCase()); }
-      if (sweeps.length) { score0 += 15; reasons0.push('ada sweep likuiditas'); }
-      if ((zDir > 0 && pd0 < 0.4) || (zDir < 0 && pd0 > 0.6)) { score0 += 10; reasons0.push(zDir > 0 ? 'area discount' : 'area premium'); }
-      waitArea = { kind: planZone.kind, dir: planZone.dir, tf: planZone.tf, lo: planZone.low, hi: planZone.high, score: score0,
-        label: planZone.kind + ' ' + (isIntra ? 'Intraday' : 'Scalping') + ' skor ' + score0, reasons: reasons0 };
+      waitArea = scoreZone(planZone);
+      var score0 = waitArea.score;
       if (!biasDir) { waitReason = 'WAIT · Bias ' + biasTf.toUpperCase() + ' belum jelas/data HTF belum cukup.'; planZone = null; }
       else if (structDir && structDir !== biasDir) { waitReason = 'WAIT · Struktur ' + structTf.toUpperCase() + ' melawan bias ' + biasTf.toUpperCase() + '.'; planZone = null; }
       else if (biasDir !== zDir) { waitReason = 'WAIT · Area melawan bias ' + biasTf.toUpperCase() + '.'; planZone = null; }
       else if (score0 < 70) { waitReason = 'WAIT · Area terkuat baru skor ' + score0 + ' (< 70).'; planZone = null; }
-      else waitArea.score = score0;
-    } else {
-      waitReason = 'WAIT · Belum ada area pullback yang valid.';
     }
     var setup = null;
     if (planZone) {
@@ -13973,7 +14007,7 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
   function renderBotScenarios(d, plan) {
     var box = $('botInlineSetupBox'), panel = $('botScenarioPanel'), evBox = $('botInlineEvents'), tp = $('botTrendPill'), pd = $('botInlinePd');
     if (!ibRunning) return;
-    if (!d) { if (tp) tp.textContent = 'WAIT'; if (box && !plan) box.textContent = 'WAIT · Bot aktif memantau ' + ibPair + '. Menunggu data candle untuk area kuat (skor ≥ 70)...'; if (panel) panel.innerHTML = ''; return; }
+    if (!d) { if (tp) tp.textContent = 'WAIT'; if (box && !plan) box.textContent = 'WAIT · Bias ' + (ibMode === 'intraday' ? 'H4' : 'H1') + ' belum terbaca — menunggu data candle ' + (ibMode === 'intraday' ? 'H4/H1/M15/M5' : 'H1/M15/M5/M1') + ' ' + ibPair + ' untuk menghitung area kuat terdekat + skor (ambang ≥ 70).'; if (panel) panel.innerHTML = ''; return; }
     var st = d.status || 'SCANNING', stats = d.stats || {};
     var stCls = st === 'SETUP' ? 'text-emerald-300' : st === 'FORMING' || st === 'WAIT' ? 'text-amber-300' : 'text-sky-300';
     var stTxt = st === 'SETUP' ? 'SETUP VALID' : st === 'WAIT' ? 'WAIT · TUNGGU AREA KUAT' : st === 'FORMING' ? 'SETUP TERBENTUK (belum ada entry)' : 'SCANNING';
@@ -13981,12 +14015,13 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
     if (tp) tp.textContent = d.htfTrend || 'LIVE';
     if (pd) pd.textContent = 'PD: ' + (d.pdPos != null ? d.pdPos + '%' : '--%');
     if (box && !plan) {
-      var biasTxt = d.biasTf ? 'Bias ' + d.biasTf + ': <b>' + (d.biasDir === 1 ? 'BULLISH (cari BUY)' : d.biasDir === -1 ? 'BEARISH (cari SELL)' : 'belum jelas') + '</b>' + (d.structTf ? ' · Struktur ' + d.structTf + ': ' + (d.structDir === 1 ? 'BULLISH' : d.structDir === -1 ? 'BEARISH' : 'netral') : '') : '';
-      var waitTxt = st === 'WAIT'
+      var biasTfTxt = d.biasTf || (ibMode === 'intraday' ? 'H4' : 'H1');
+      var biasTxt = 'Bias ' + biasTfTxt + ': <b>' + (d.biasDir === 1 ? 'BULLISH (cari BUY)' : d.biasDir === -1 ? 'BEARISH (cari SELL)' : 'belum jelas') + '</b>' + (d.structTf ? ' · Struktur ' + d.structTf + ': ' + (d.structDir === 1 ? 'BULLISH' : d.structDir === -1 ? 'BEARISH' : 'netral') : '');
+      var waitTxt = st !== 'SETUP'
         ? '<div class="text-[9px] text-amber-300 mb-1">' + (d.waitReason || 'WAIT · Bot menunggu area kuat (skor ≥ 70).') + '</div>' +
           (biasTxt ? '<div class="text-[9px] text-gray-300 mb-1">' + biasTxt + '</div>' : '') +
-          (d.waitArea ? '<div class="text-[9px] text-yellow-200 mb-1">Area kuat ditunggu: <b>' + (d.waitArea.kind || 'KUAT') + (d.waitArea.dir ? ' ' + d.waitArea.dir : '') + (d.waitArea.tf ? ' ' + d.waitArea.tf : '') + ' ' + fmtPx(d.waitArea.lo) + '–' + fmtPx(d.waitArea.hi) + '</b>' + (d.waitArea.score != null ? ' · skor area <b>' + d.waitArea.score + '/100</b> (ambang sinyal ≥ 70)' : '') + (d.waitArea.reasons && d.waitArea.reasons.length ? '<br><span class="text-gray-400">' + d.waitArea.reasons.join(' · ') + '</span>' : '') + '</div>'
-            : '<div class="text-[9px] text-gray-400 mb-1">Belum ada area kuat yang valid — bot menunggu zona OB/FVG fresh searah bias dengan skor ≥ 70.</div>')
+          (d.waitArea ? '<div class="text-[9px] text-yellow-200 mb-1">Area kuat terdekat ditunggu: <b>' + (d.waitArea.kind || 'KUAT') + (d.waitArea.dir ? ' ' + d.waitArea.dir : '') + (d.waitArea.tf ? ' ' + d.waitArea.tf : '') + ' ' + fmtPx(d.waitArea.lo) + '–' + fmtPx(d.waitArea.hi) + '</b>' + (d.waitArea.distPips != null ? ' · jarak <b>' + d.waitArea.distPips + ' pip</b>' + (d.waitArea.distPct != null ? ' (' + d.waitArea.distPct + '%)' : '') + ' dari harga sekarang' : '') + (d.waitArea.score != null ? ' · skor area <b>' + d.waitArea.score + '/100</b> (ambang sinyal ≥ 70)' : '') + (d.waitArea.reasons && d.waitArea.reasons.length ? '<br><span class="text-gray-400">' + d.waitArea.reasons.join(' · ') + '</span>' : '') + '</div>'
+            : '<div class="text-[9px] text-gray-400 mb-1">Zona belum terbentuk dari data candle saat ini — bot menunggu swing/zona OB/FVG/DEMAND/SUPPLY berikutnya searah bias ' + biasTfTxt + ' dengan skor ≥ 70.</div>')
         : '';
       box.innerHTML = '<div class="flex items-center justify-between mb-1"><span class="' + stCls + ' font-bold">' + stTxt + ' · ' + ibPair + '</span>' + src + '</div>' + waitTxt +
         '<div class="grid grid-cols-2 gap-x-2 gap-y-0.5 text-[9px] text-gray-300"><div>Trend: <b class="text-white">' + (d.htfTrend || '-') + '</b></div><div>ATR(14): <b class="text-white">' + (stats.atr != null ? fmtPx(stats.atr) : '--') + '</b></div>' +
