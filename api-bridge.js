@@ -733,7 +733,7 @@
           m1TriggerOnly: true,
           scalpingSlTf: 'm5'
         }));
-      }, 6500);
+      }, 4000); // v280: enrich tidak menunggu sumber terlama
     });
     return Promise.race([allWork, timeoutFallback]);
   }
@@ -756,10 +756,11 @@
     if (sg.reasons && typeof sg.reasons.id === 'string' && sg.reasons.id.indexOf('[AUDIT TIDAK LOLOS]') === -1) sg.reasons.id += '\n\n' + tag;
   }
   function auditWithAI(j, reqBody, info) {
+    var __auditT0 = Date.now();
     var sg = j.signal;
     var note = 'Guard: sinyal awal ' + sg.signal + ' melawan arus ' + info.consDir + ' (skor ' + info.score + ') tanpa CHoCH valid di M1/M15. Audit analisa kamu: sebut kesalahan awalmu, lalu tentukan keputusan akhir.';
     var body = Object.assign({}, reqBody, { idempotencyKey: reqBody.idempotencyKey ? String(reqBody.idempotencyKey) + ':audit' : undefined, audit: { note: note, original: { signal: sg.signal, entry: sg.entry, sl: sg.sl, tp1: sg.tp1 } } });
-    return fetchWithFailover('/api/generate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+    var __auditCall = fetchWithFailover('/api/generate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
       .then(function (r) { return r.json(); })
       .then(function (a) {
         var ns = a && a.ok && a.signal ? a.signal : null;
@@ -771,6 +772,10 @@
         return j;
       })
       .catch(function () { penalizeAuditFail(sg, note); return j; });
+    // v280: audit tidak memblokir kartu lebih dari 18 detik; lambat = label tidak lolos + penalti.
+    return Promise.race([__auditCall, new Promise(function (resolve) {
+      setTimeout(function () { penalizeAuditFail(sg, note + ' Audit lambat >18 dtk (' + (Date.now() - __auditT0) + ' ms).'); resolve(j); }, 18000);
+    })]);
   }
 
   // Level final ditetapkan di sini (SL diperlebar -> TP dihitung ulang RR),
@@ -1098,8 +1103,8 @@
     // /api/generate & Chart-Z AI menunggu AI (model baru lebih lambat): beri waktu lebih panjang dari Worker
     var isAiCall = typeof u === 'string' && (u.indexOf('/api/generate') === 0 || u.indexOf('/api/chart-indicator-ai') === 0);
     var isAuthCall = typeof u === 'string' && (u.indexOf('/api/login') === 0 || u.indexOf('/api/user-info') === 0);
-    var maxAttempts = isAuthCall ? Math.min(2, n) : n;
-    var timeoutMs = isLiveOrCandle ? 3000 : (isAiCall ? 90000 : (isAuthCall ? 25000 : 25000));
+    var maxAttempts = isAuthCall ? Math.min(2, n) : (u.indexOf('/api/generate') === 0 ? 1 : n); // v280: generate tidak diulang ke worker lain (idempotency + waktu)
+    var timeoutMs = isLiveOrCandle ? 3000 : (isAiCall ? 50000 : (isAuthCall ? 25000 : 25000)); // v280: target kartu <45 dtk
     return fetchWithTimeout(API_BASE + u, o, timeoutMs).then(function (r) {
       var failStatus = r && (r.status === 429 || r.status === 502 || r.status === 503 || r.status === 504);
       if (failStatus && maxAttempts > 1 && attempt + 1 < maxAttempts) {

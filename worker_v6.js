@@ -6138,7 +6138,7 @@ const { monitorLTFStructure, calculatePreciseSL, LTF_TF } = __m['lib/ltf-dynamic
 const { renderSignalChart } = __m['lib/chart-render.js'];
 
 const config = { maxDuration: 60 };
-const VERSION = 'v279-signalz-sharpen';
+const VERSION = 'v280-signalz-ai-speed';
 const HYBRID = process.env.HYBRID_VISION !== '0';
 const TL_BASE = 'https://api.tickerlayer.com';
 
@@ -7563,7 +7563,7 @@ function standby(ctx, style, why, steps = []) {
 }
 
 let lastAiErr = null; // penyebab terakhir AI gagal (dikirim ke UI sebagai ai_error)
-async function aiJson(sys, obj, ms) {
+async function aiJson(sys, obj, ms, opts = {}) {
   lastAiErr = null;
   if (!AI_KEYS.length) { lastAiErr = { status: 'no-key', model: AI_MODELS[0] || '-', msg: 'API key AI kosong di env (QWEN_MANUAL_API_KEY / QWEN_API_KEY / OPENAI_API_KEY)' }; return null; }
   const end = Date.now() + ms;
@@ -7575,10 +7575,13 @@ async function aiJson(sys, obj, ms) {
         const r = await httpJson(AI_BASE + '/chat/completions', {
           method: 'POST',
           headers: { Authorization: 'Bearer ' + k, 'Content-Type': 'application/json' },
-          body: JSON.stringify({ model: lockModel(m), max_tokens: 2500, temperature: 0, messages: [{ role: 'system', content: sys }, { role: 'user', content: JSON.stringify(obj) }] }),
-        }, Math.min(25000, left));
+          body: JSON.stringify({ model: lockModel(m), max_tokens: opts.maxTokens || 1400, temperature: 0, messages: [{ role: 'system', content: sys }, { role: 'user', content: JSON.stringify(obj) }] }),
+        }, Math.min(22000, left));
         if (!r.ok) {
           lastAiErr = { status: r.status, model: m, base: AI_BASE, msg: String(r.data?.error?.message || r.data?.message || r.text || '').slice(0, 160) };
+          // v280: retry kunci lain hanya error transien/auth; prompt sama tidak diulang untuk error permanen.
+          if (![401, 403, 408, 429, 500, 502, 503, 504].includes(Number(r.status))) return null;
+          await new Promise(res => setTimeout(res, 400));
           continue;
         }
         let txt = String(r.data?.choices?.[0]?.message?.content || '');
@@ -7586,9 +7589,10 @@ async function aiJson(sys, obj, ms) {
         const a = txt.indexOf('{'), b = txt.lastIndexOf('}');
         if (a >= 0 && b > a) {
           try { return JSON.parse(txt.slice(a, b + 1)); }
-          catch (e) { lastAiErr = { status: 'parse', model: m, msg: 'AI membalas teks yang bukan JSON valid' }; }
+          catch (e) { lastAiErr = { status: 'parse', model: m, msg: 'AI membalas teks yang bukan JSON valid' }; return null; }
         } else {
           lastAiErr = { status: 'no-json', model: m, msg: 'AI tidak mengembalikan objek JSON' };
+          return null;
         }
       } catch (e) {
         lastAiErr = { status: 'exception', model: m, msg: String(e?.message || e).slice(0, 160) };
@@ -10746,7 +10750,7 @@ function newsStructureTps(rowsObj, dir, entry, sl) {
   return out;
 }
 // Batas waktu scan AI (detik) agar thinking tidak lebih dari ~10 detik.
-const SCAN_BUDGET_MS = AI_WAIT_MS;
+const SCAN_BUDGET_MS = Math.min(AI_WAIT_MS, _numEnv(process.env.SIGNAL_AI_BUDGET_MS, 26000)); // v280: batas AI SignalZ on-demand
 // Instruksi tambahan saat AI diminta mengaudit analisa awalnya sendiri (dipanggil dari bridge setelah guard).
 const SYS_AUDIT_SUFFIX = `
 
@@ -10944,9 +10948,15 @@ function scalpAreaGate(ai, ctx, mm, atrRef, forcedDir = 0) {
 }
 
 async function runManual(ctx, d, style, forceFresh = false, reqBody = null) {
-  // Item 8: fase news dipakai untuk setup macro. Semua gaya tetap dapat entry searah macro.
-  // v278: M1 scalping hanya untuk pantulan LTF bila zona utama M5/M15/H1 tidak bagus.
-  ctx.newsPhase = ctx.newsPhase || await newsPhaseFor(ctx.symbol, reqBody && reqBody.tzOffsetMin);
+  const __tRun0 = Date.now();
+  const __timing = { fetchMs: null, aiMs: null, payloadChars: null, promptChars: null, audit: !!(reqBody && reqBody.audit) };
+  const __raceMs = (p, fb, ms) => Promise.race([Promise.resolve(p).catch(() => fb), new Promise(r => setTimeout(() => r(fb), ms))]);
+  // v280: fetch independen jalan paralel sejak awal (kalender/news, fundamental, makro FRED),
+  // masing-masing berbatas waktu dengan fallback parsial berlabel, bukan serial menunggu terlama.
+  const __newsP = ctx.newsPhase ? Promise.resolve(ctx.newsPhase) : __raceMs(newsPhaseFor(ctx.symbol, reqBody && reqBody.tzOffsetMin), { phase: 'NONE', calendarKnown: false }, 4500);
+  const __fundP = __raceMs(getWorkerFundamentalContext({ symbol: ctx.symbol, style }), null, 4500);
+  const __macroP = __raceMs(getMacroRegime(ctx.symbol), null, 4500);
+  ctx.newsPhase = await __newsP;
   const newsSetupOn = ctx.newsPhase.phase === 'PRE_SETUP' || ctx.newsPhase.phase === 'MACRO';
   const f = ctx.f;
   const sess = sessionOf(Date.now(), ctx.symbol);
@@ -10984,11 +10994,12 @@ async function runManual(ctx, d, style, forceFresh = false, reqBody = null) {
     M5: tfLim.M5 ? analyzeTfMap(d.m5, 'M5', ctx.price, f, tfLim.M5, __smcWin) : null,
     M1: tfLim.M1 ? analyzeTfMap(d.m1, 'M1', ctx.price, f, tfLim.M1, __smcWin) : null,
   };
-  const fundamentalCtx = await getWorkerFundamentalContext({ symbol: ctx.symbol, style }).catch(() => null);
+  const fundamentalCtx = await __fundP;
   if (fundamentalCtx && fundamentalCtx.preNews && fundamentalCtx.preNews.active) mCtx.preNewsActive = true;
   if (newsSetupOn) mCtx.preNewsActive = true;
   // Prioritas bias macro: DXY H1 live + isu fundamental (fundamentalCtx.bias) > FRED bulanan (pendukung).
-  const macroRegimeNow = await getMacroRegime(ctx.symbol);
+  const macroRegimeNow = await __macroP;
+  __timing.fetchMs = Date.now() - __tRun0;
   const liveFundBias = String((fundamentalCtx && fundamentalCtx.bias) || '').toUpperCase();
   const fredBias = macroRegimeNow && macroRegimeNow.bias ? String(macroRegimeNow.bias).toUpperCase() : '';
   const newsBiasTxt = (/BULL|BEAR/.test(liveFundBias) ? liveFundBias : (fredBias || 'NEUTRAL'));
@@ -11286,7 +11297,7 @@ FORMAT OUTPUT (HANYA JSON valid):
   const __sigMode = String(process.env.SIGNAL_PROMPT_MODE || 'split').trim().toLowerCase();
   const __rxAvail = (ctx.dataQuality && ctx.dataQuality.availableTimeframes) || [];
   const __alwaysRules = '\nATURAN ALWAYS-SIGNAL (keputusan pemilik, wajib): SignalZ request on demand selalu memberi SATU sinyal terkuat yang tersedia, tidak ada WAIT/STANDBY. Urutan pencarian: (1) zona utama style, (2) zona TF lanjutan searah, (3) pantulan LTF (scalping M1/M5, intraday M5/M15, swing M15/H1) dari swing/OB/FVG + konfirmasi momentum candle closed. Setup cadangan wajib dilabeli Pantulan LTF di setup/reason dengan conviction lebih rendah, tidak boleh disamarkan jadi zona utama. Melawan bias HTF/makro wajib dilabeli COUNTER-TREND dan conviction diturunkan. News dialihkan ke strategi intraday khusus berlabel News Strategy.';
-  const __rxRules = __alwaysRules + '\nATURAN RECEIVER DATA (wajib): TF yang tersedia hanya ' + (__rxAvail.join(', ') || 'tidak ada') + ' sesuai data_quality. Hanya bahas TF/data itu; data yang tidak ada (termasuk spread, volume, SMT, TF di luar daftar) wajib ditulis Tidak tersedia dan dilarang dikarang. Candle forming:true belum close dan tidak boleh disebut momentum/BOS/CHoCH terkonfirmasi. Zona verified:false/strength:null adalah petunjuk browser belum terverifikasi, bukan zona kuat. Sebut data yang kurang/basi dari data_quality di thinking_steps.';
+  const __rxRules = __alwaysRules + '\nATURAN RECEIVER DATA (wajib): TF yang tersedia hanya ' + (__rxAvail.join(', ') || 'tidak ada') + ' sesuai data_quality. Hanya bahas TF/data itu; data yang tidak ada (termasuk spread, volume, SMT, TF di luar daftar) wajib ditulis Tidak tersedia dan dilarang dikarang. Candle forming:true belum close dan tidak boleh disebut momentum/BOS/CHoCH terkonfirmasi. Zona verified:false/strength:null adalah petunjuk browser belum terverifikasi, bukan zona kuat. Sebut data yang kurang/basi dari data_quality di thinking_steps. OUTPUT RINGKAS: thinking_steps maksimal 5 item pendek, reason maksimal 3 kalimat, reasonEn maksimal 2 kalimat, thinking_steps_en maksimal 5 item pendek.';
   const SYS_SIGNAL = (__sigMode === 'legacy' ? SYS_PROMPT
     : (__npPhase !== 'NONE' || __fundWarn ? SYS_NEWS : SYS_TECH)) + __rxRules;
   const SIGNAL_PROMPT_KIND = __sigMode === 'legacy' ? 'legacy' : (SYS_SIGNAL === SYS_NEWS ? 'news' : 'tech');
@@ -11353,32 +11364,23 @@ FORMAT OUTPUT (HANYA JSON valid):
     };
   };
   const packOhlc = (rows, take, tfMs = 0) => (Array.isArray(rows) ? rows.slice(-take) : []).map(c => ({
-    t: new Date(tsMs(c.t)).toISOString(),
     t_wib: new Date(tsMs(c.t) + 7 * 3600000).toISOString().slice(11, 16) + ' WIB',
     forming: !!(tfMs && Date.now() < tsMs(c.t) + tfMs),
     o: f(c.o), h: f(c.h), l: f(c.l), c: f(c.c),
   }));
-  const liveMomentum = {
-    M1: calcCandleMomentum(d.m1, 20, TFMS.m1),
-    M5: calcCandleMomentum(d.m5, 20, TFMS.m5),
-    M15: calcCandleMomentum(d.m15, 16, TFMS.m15),
-    M30: calcCandleMomentum(d.m30, 12, TFMS.m30),
-    H1: calcCandleMomentum(d.h1, 12, TFMS.h1),
-    H4: calcCandleMomentum(d.h4, 10, TFMS.h4),
-    D1: calcCandleMomentum(d.d1, 10, TFMS.d1),
-  };
-  const recentOhlc = {
-    M1: packOhlc(d.m1, 30, TFMS.m1),
-    M5: packOhlc(d.m5, 40, TFMS.m5),
-    M15: packOhlc(d.m15, 32, TFMS.m15),
-    M30: packOhlc(d.m30, 24, TFMS.m30),
-    H1: packOhlc(d.h1, 24, TFMS.h1),
-    H4: packOhlc(d.h4, 20, TFMS.h4),
-    D1: packOhlc(d.d1, 20, TFMS.d1),
-  };
+  // v280: payload hanya TF relevan style (sebelumnya 190 candle semua TF).
+  const __styleTfs = style === 'Swing' ? ['M15', 'H1', 'H4', 'D1'] : style === 'Intraday' ? ['M5', 'M15', 'H1', 'H4'] : ['M1', 'M5', 'M15', 'H1'];
+  const __ohlcTake = { M1: 20, M5: 24, M15: 24, M30: 12, H1: 18, H4: 16, D1: 14 };
+  const liveMomentum = {};
+  const recentOhlc = {};
+  for (const __tf of __styleTfs) {
+    const __k = __tf.toLowerCase();
+    liveMomentum[__tf] = calcCandleMomentum(d[__k], 16, TFMS[__k]);
+    recentOhlc[__tf] = packOhlc(d[__k], __ohlcTake[__tf] || 16, TFMS[__k]);
+  }
 
   // Peta SMC untuk AI: selalu dikirim (zona OB/FVG, swing S/R, BSL/SSL, sweep, grab, fibonacci), tanpa candle mentah (sudah ada di recent_ohlc).
-  const smcMapSlim = Object.fromEntries(Object.entries(smcMap || {}).filter(([, v]) => v).map(([k, v]) => { const { candles, ...rest } = v; return [k, rest]; }));
+  const smcMapSlim = Object.fromEntries(Object.entries(smcMap || {}).filter(([k, v]) => v && __styleTfs.includes(k)).map(([k, v]) => { const { candles, ...rest } = v; for (const _k of Object.keys(rest)) if (Array.isArray(rest[_k]) && rest[_k].length > 6) rest[_k] = rest[_k].slice(0, 6); return [k, rest]; }));
   // Sinkronisasi langsung dengan badge LIVE AREA dari #smcPanel (prioritas teratas)
   const _panelLiveAreas = (reqBody && reqBody.smcLiveAreas && reqBody.smcLiveAreas.ready) ? reqBody.smcLiveAreas : null;
   const _panelChartTf = String((_panelLiveAreas && _panelLiveAreas.tf) || (reqBody && reqBody.scanTf) || '').toUpperCase();
@@ -11417,14 +11419,14 @@ FORMAT OUTPUT (HANYA JSON valid):
     news_auto_style: !!ctx.newsAutoStyle,
     structure: ctzBuildStructure(d, f(ctx.price)),
     live_candles_momentum: liveMomentum,
-    smc_live_zones: ctx.liveZones || [],
-    smc_live_liquidity: ctx.liveLiq || [],
+    smc_live_zones: (ctx.liveZones || []).slice(0, 24),
+    smc_live_liquidity: (ctx.liveLiq || []).slice(0, 12),
     zona_rule: 'Zona browser berstatus unverified (strength null) hanya petunjuk visual, bukan prioritas dan bukan bukti kekuatan. Entry/SL memakai zona terverifikasi server/market_map bila ada. Analisa hanya TF di data_quality.availableTimeframes; TF yang tidak ada wajib disebut tidak tersedia, dilarang mengarang zona/level TF itu. Spread, volume, dan SMT tidak disediakan: dilarang mengklaim nilainya.',
     recent_ohlc: recentOhlc,
     active_chart_tf: _panelChartTf || null,
-    panel_live_areas: _panelLiveAreas,
+    panel_live_areas: null, // v280: zona panel sudah tergabung di smc_live_zones, tidak dikirim dobel
     live_area_map: liveAreaMap,
-    scenario_instruction: 'Gunakan live_area_map (Demand/Supply/FVG/Support/Resistance/Pivot/Liquidity per TF) + cek ulang via get_candles/get_structure; simulasikan minimal 3 skenario (Continuation, Sweep-Pantul, Batal/Flip) sebelum memilih entry Scalping/Intraday/Swing.',
+    scenario_instruction: 'Gunakan live_area_map + market_map; nilai skenario Continuation dan Sweep-Pantul sebelum memilih entry.',
     session: sess ? sess.key : 'GLOBAL',
     session_info: {
       key: sess ? sess.key : 'GLOBAL',
@@ -11441,10 +11443,10 @@ FORMAT OUTPUT (HANYA JSON valid):
     pdl,
     pivot_levels,
     tdo_1100_wib: tdo1100,
-    fundamental_map: fundamentalCtx ? { bias: fundamentalCtx.bias, regime: fundamentalCtx.regime, session: fundamentalCtx.session, high_impact_warning: fundamentalCtx.highImpactWarning, summary: fundamentalCtx.promptText } : null,
+    fundamental_map: fundamentalCtx ? { bias: fundamentalCtx.bias, regime: fundamentalCtx.regime, session: fundamentalCtx.session, high_impact_warning: fundamentalCtx.highImpactWarning, summary: String(fundamentalCtx.promptText || '').slice(0, 1800) } : null,
     market_map: marketMapPayload,
     pro_trend_consensus: (ctx.receiverVerified && reqBody && reqBody.proTrendConsensus) ? { ...reqBody.proTrendConsensus, verified: true } : null,
-    candle_structure_map: (reqBody && reqBody.candleStructureText) ? String(reqBody.candleStructureText).slice(0, 6000) : null,
+    candle_structure_map: (reqBody && reqBody.candleStructureText) ? String(reqBody.candleStructureText).slice(0, 2500) : null,
     liquidity_pools: poolsSummary,
     smc_map: smcMapSlim,
   };
@@ -11865,11 +11867,14 @@ const _sharedKey = `sig_shared_v1:${ctx.symbol}:${style}:${_sharedBucket}${newsS
     }
     const __t0 = Date.now();
     let aiRaw = null;
-    if (!__audit && String(process.env.AI_TOOL_MODE || 'on').toLowerCase() !== 'off') {
+    if (!__audit && String(process.env.AI_TOOL_MODE || 'off').toLowerCase() === 'on') { // v280: tool-loop multi-ronde default mati, payload sudah lengkap
       aiRaw = await aiToolLoop(SYS_SIGNAL + AI_TOOL_SUFFIX, payloadAI, aiToolDefs(), makeAiToolExec(ctx, d, smcMap, f), Math.floor(SCAN_BUDGET_MS * 0.7)).catch(() => null);
       if (aiRaw) delete aiRaw.__toolCalls;
     }
-    if (!aiRaw) aiRaw = await aiJson(__audit ? SYS_SIGNAL + SYS_AUDIT_SUFFIX : SYS_SIGNAL, payloadAI, Math.max(4000, SCAN_BUDGET_MS - (Date.now() - __t0)));
+    __timing.payloadChars = JSON.stringify(payloadAI).length;
+    __timing.promptChars = SYS_SIGNAL.length;
+    if (!aiRaw) aiRaw = await aiJson(__audit ? SYS_SIGNAL + SYS_AUDIT_SUFFIX : SYS_SIGNAL, payloadAI, Math.max(4000, SCAN_BUDGET_MS - (Date.now() - __t0)), { maxTokens: __audit ? 900 : 1400 });
+    __timing.aiMs = Date.now() - __t0;
     aiErr = aiRaw ? null : lastAiErr;
     aiRes = guardManualAI_v255(aiRaw, mCtx, style, smcMap, marketMapPayload, { pdh, pdl, pivot_levels, poolsSummary, proTrendConsensus: ctx.receiverVerified ? (reqBody && reqBody.proTrendConsensus) : null });
     // WAIT dilarang: jika AI tetap menjawab WAIT, pakai fallback deterministik (entry tetap ada).
@@ -11883,7 +11888,7 @@ const _sharedKey = `sig_shared_v1:${ctx.symbol}:${style}:${_sharedBucket}${newsS
         __sharedMem.set(_sharedKey, { val: { aiRes, usedAi, ts: Date.now() }, exp: Date.now() + _sharedTtlSec * 1000 });
       }
     } catch {}
-    try { console.log(JSON.stringify({ tag: 'signalz-receiver', symbol: ctx.symbol, style, model: usedAi ? LOCKED_MODEL : null, aiMs: Date.now() - __t0, fallback: !usedAi, verified: !!ctx.receiverVerified, dataQuality: ctx.dataQuality || null })); } catch {}
+    try { console.log(JSON.stringify({ tag: 'signalz-receiver', symbol: ctx.symbol, style, model: usedAi ? LOCKED_MODEL : null, timing: __timing, fallback: !usedAi, verified: !!ctx.receiverVerified, dataQuality: ctx.dataQuality || null })); } catch {}
   }
 
   // ===== SETUP NEWS: entry wajib ada, arah mengikuti macro =====
@@ -12330,6 +12335,7 @@ const _sharedKey = `sig_shared_v1:${ctx.symbol}:${style}:${_sharedBucket}${newsS
       m5: Array.isArray(d.m5) ? d.m5.length : 0,
       m1: Array.isArray(d.m1) ? d.m1.length : 0,
     },
+    timing: { ...__timing, totalMs: Date.now() - __tRun0 },
     reasonSource: usedAi ? 'AI_SMC_MAP' : 'FALLBACK_ENGINE',
     aiReasoning: usedAi,
     ai_used: usedAi,
