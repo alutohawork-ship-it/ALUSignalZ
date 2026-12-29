@@ -6138,7 +6138,7 @@ const { monitorLTFStructure, calculatePreciseSL, LTF_TF } = __m['lib/ltf-dynamic
 const { renderSignalChart } = __m['lib/chart-render.js'];
 
 const config = { maxDuration: 60 };
-const VERSION = 'v284-signalz-ai-key-rotation';
+const VERSION = 'v285-signalz-vision-key-first';
 const HYBRID = process.env.HYBRID_VISION !== '0';
 const TL_BASE = 'https://api.tickerlayer.com';
 
@@ -6163,24 +6163,57 @@ const AI_TOTAL_MS = _numEnv(process.env.AI_TOTAL_MS, AI_WAIT_MS + 25000); // tot
 const VIS_FAST_FIRST = String(process.env.VIS_SPEED || 'fast').trim().toLowerCase() !== 'full';
 const modelInfo = () => ({ visSpeed: VIS_FAST_FIRST ? 'fast' : 'full', aiWaitMs: AI_WAIT_MS, aiTotalMs: AI_TOTAL_MS, modelLock: MODEL_LOCK_ON, lockedModel: LOCKED_MODEL, aiModels: AI_MODELS, modelEnvMismatch: MODEL_ENV_MISMATCH });
 
-const AI_BASE = (process.env.QWEN_BASE_URL || process.env.AI_BASE_URL || process.env.OPENAI_BASE_URL || 'https://api.gutsverse.com/v1').trim().replace(/\/+$/, '');
-// v284: satu daftar kunci gateway untuk semua jalur AI, berlabel nama env (nilai tidak pernah ditampilkan).
-// Kunci dibersihkan whitespace-nya dan didedupe; urutan = prioritas jalur manual, lalu kunci jalur lain
-// (OPENAI/AI/VISION) yang terbukti hidup di Vision/chat agar 401 di kunci lama tidak langsung fallback.
+// v285: tiap kunci dipasangkan dengan base URL env-nya sendiri, bukan semua kunci
+// ditembakkan ke satu base. OPENAI_BASE_URL tidak lagi membajak base kunci lain:
+// kunci OPENAI_API_KEY bisa saja kunci provider OpenAI asli (ditolak 401 di gateway
+// Guts Verse) atau sebaliknya kunci gateway yang disimpan di env itu. Bila
+// OPENAI_BASE_URL kosong, OPENAI_API_KEY diperlakukan sebagai kunci gateway
+// (perilaku historis v238: gpt-6.2-sol tidak nyasar ke OpenAI).
+const _GUTS_BASE = 'https://api.gutsverse.com/v1';
+const _baseEnv = (...names) => {
+  for (const n of names) {
+    const v = String(process.env[n] || '').trim().replace(/\/+$/, '');
+    if (v) return v;
+  }
+  return '';
+};
+const AI_BASE = _baseEnv('QWEN_BASE_URL', 'AI_BASE_URL') || _GUTS_BASE;
+const VIS_BASE = _baseEnv('VISION_BASE_URL') || AI_BASE;
+const _baseForKeyEnv = (env) => {
+  if (env === 'VISION_API_KEY') return VIS_BASE;
+  if (env === 'OPENAI_API_KEY') return _baseEnv('OPENAI_BASE_URL') || _GUTS_BASE;
+  if (env === 'AI_API_KEY') return _baseEnv('AI_BASE_URL') || _GUTS_BASE;
+  return _baseEnv('QWEN_BASE_URL') || _GUTS_BASE;
+};
+const _hostOf = (base) => { try { return new URL(base).host; } catch (e) { return String(base || '-').slice(0, 60); } };
+// Satu daftar kunci gateway untuk semua jalur AI, berlabel nama env + host base
+// pasangannya (nilai kunci tidak pernah ditampilkan). Kunci dibersihkan
+// whitespace-nya dan didedupe per pasangan env+base.
 const _aiKeyList = (names) => {
   const out = [], seen = new Set();
   for (const env of names) {
     const key = String(process.env[env] || '').trim();
     if (!key || seen.has(key)) continue;
-    seen.add(key); out.push({ env, key });
+    seen.add(key);
+    const base = _baseForKeyEnv(env);
+    out.push({ env, key, base, host: _hostOf(base) });
   }
   return out;
 };
-const AI_KEY_ENTRIES = _aiKeyList(['QWEN_MANUAL_API_KEY', 'QWEN_API_KEY', 'QWEN_API_KEY_2', 'OPENAI_API_KEY', 'AI_API_KEY', 'VISION_API_KEY']);
+// Urutan manual: VISION_API_KEY dulu (jalur Vision terbukti hidup), lalu kunci
+// manual/Qwen, AI, dan OPENAI_API_KEY terakhir. Tidak ada yang diasumsikan
+// valid: semua env terisi wajib dicoba sebelum fallback.
+const AI_KEY_ENTRIES = _aiKeyList(['VISION_API_KEY', 'QWEN_MANUAL_API_KEY', 'QWEN_API_KEY', 'QWEN_API_KEY_2', 'AI_API_KEY', 'OPENAI_API_KEY']);
 const AI_KEYS = AI_KEY_ENTRIES.map(e => e.key);
 const AI_MODELS = [lockModel(process.env.QWEN_MANUAL_MODEL), lockModel(process.env.QWEN_MODEL)].filter((v, i, a) => v && a.indexOf(v) === i);
-
-const VIS_BASE = (process.env.VISION_BASE_URL || AI_BASE).trim().replace(/\/+$/, '');
+// Kunci terakhir yang berhasil di isolate worker ini dicoba paling dulu berikutnya.
+let _lastGoodKeyEnv = null;
+const _orderedKeyEntries = (entries) => {
+  if (!_lastGoodKeyEnv) return entries;
+  const i = entries.findIndex(e => e.env === _lastGoodKeyEnv);
+  if (i <= 0) return entries;
+  return [entries[i], ...entries.slice(0, i), ...entries.slice(i + 1)];
+};
 const VIS_MODELS = [lockModel(process.env.AI_VISION_MODEL)].filter((v, i, a) => v && a.indexOf(v) === i);  // model vision: hanya dari env (default gpt-6.2-sol)
 const VIS_KEY_ENTRIES = _aiKeyList(['VISION_API_KEY', 'OPENAI_API_KEY', 'AI_API_KEY', 'QWEN_MANUAL_API_KEY', 'QWEN_API_KEY', 'QWEN_API_KEY_2']);
 const VIS_KEYS = VIS_KEY_ENTRIES.map(e => e.key);
@@ -7579,14 +7612,34 @@ function standby(ctx, style, why, steps = []) {
 let lastAiErr = null; // penyebab terakhir AI gagal (dikirim ke UI sebagai ai_error)
 async function aiJson(sys, obj, ms, opts = {}) {
   lastAiErr = null;
-  if (!AI_KEYS.length) { lastAiErr = { status: 'no-key', stage: 'ai-config', model: AI_MODELS[0] || '-', keysTried: 0, keyAttempts: [], msg: 'API key AI kosong di env (QWEN_MANUAL_API_KEY / QWEN_API_KEY / QWEN_API_KEY_2 / OPENAI_API_KEY / AI_API_KEY / VISION_API_KEY)' }; return null; }
+  if (!AI_KEYS.length) { lastAiErr = { status: 'no-key', stage: 'ai-config', model: AI_MODELS[0] || '-', keysTried: 0, keyAttempts: [], msg: 'API key AI kosong di env (VISION_API_KEY / QWEN_MANUAL_API_KEY / QWEN_API_KEY / QWEN_API_KEY_2 / AI_API_KEY / OPENAI_API_KEY)' }; return null; }
   const end = Date.now() + ms;
   const _keyAttempts = [];
+  const _entries = _orderedKeyEntries(AI_KEY_ENTRIES);
+  const _finish = () => {
+    if (!lastAiErr) lastAiErr = { status: 'unknown', msg: 'AI tidak menghasilkan respons' };
+    lastAiErr.keysTried = _keyAttempts.length;
+    lastAiErr.keyAttempts = _keyAttempts;
+    if (_keyAttempts.length && !String(lastAiErr.msg || '').includes('[kunci dicoba:')) {
+      lastAiErr.msg = String(lastAiErr.msg || '') + ' [kunci dicoba: ' + _keyAttempts.join(', ') + ' dari ' + _entries.length + ' env terisi]';
+    }
+    return null;
+  };
   for (const m of AI_MODELS) {
-    for (const _ke of AI_KEY_ENTRIES) {
+    for (let _ki = 0; _ki < _entries.length; _ki++) {
+      const _ke = _entries[_ki];
       const k = _ke.key;
       const left = end - Date.now();
-      if (left < 2500) { lastAiErr = lastAiErr || { status: 'timeout', model: m, msg: 'waktu habis sebelum AI membalas' }; return null; }
+      if (left < 2500) {
+        if (!lastAiErr) lastAiErr = { status: 'timeout', stage: 'ai-gateway', model: m, base: _ke.base, keyEnv: _ke.env, msg: 'waktu habis sebelum AI membalas' };
+        return _finish();
+      }
+      // v285: budget per kunci. Satu kunci yang hang/abort tidak boleh menghabiskan
+      // seluruh budget: sisakan cadangan untuk kunci berikutnya agar semua env
+      // terisi benar-benar dicoba sebelum fallback.
+      const _keysLeft = _entries.length - _ki;
+      const _reserve = _keysLeft > 1 ? Math.min(10000, (_keysLeft - 1) * 8000) : 0;
+      const _attemptEnd = Date.now() + Math.max(3500, Math.min(22000, left - _reserve));
       try {
         // v282: model gateway baru bisa menolak max_tokens/temperature (400)
         // seperti jalur vision; coba varian body sebelum menyerah ke fallback.
@@ -7598,23 +7651,24 @@ async function aiJson(sys, obj, ms, opts = {}) {
         ];
         let r = null;
         for (const _vb of _variants) {
-          const _left2 = end - Date.now();
+          const _left2 = Math.min(end, _attemptEnd) - Date.now();
           if (_left2 < 2500) break;
-          r = await httpJson(AI_BASE + '/chat/completions', {
+          r = await httpJson(_ke.base + '/chat/completions', {
             method: 'POST',
             headers: { Authorization: 'Bearer ' + k, 'Content-Type': 'application/json' },
             body: JSON.stringify(_vb),
-          }, Math.min(22000, _left2));
+          }, _left2);
           if (r.ok) break;
-          lastAiErr = { status: r.status, stage: 'ai-gateway', model: m, base: AI_BASE, keyEnv: _ke.env, msg: String(r.data?.error?.message || r.data?.message || r.text || '').slice(0, 160) };
-          // v284: 401/403 = kunci ini ditolak; varian body dengan kunci sama tidak akan menolong.
-          // Catat env yang gagal lalu langsung coba kunci berikutnya.
-          if ([401, 403].includes(Number(r.status))) { _keyAttempts.push(_ke.env + ':' + r.status); break; }
+          lastAiErr = { status: r.status, stage: 'ai-gateway', model: m, base: _ke.base, keyEnv: _ke.env, msg: String(r.data?.error?.message || r.data?.message || r.text || '').slice(0, 160) };
+          // 401/403 = kunci ini ditolak di base pasangannya; varian body dengan
+          // kunci sama tidak menolong. Catat env@host lalu langsung kunci berikut.
+          if ([401, 403].includes(Number(r.status))) break;
           if (![400, 408, 422, 429, 500, 502, 503, 504].includes(Number(r.status))) break;
           await new Promise(res => setTimeout(res, 300));
         }
         if (!r || !r.ok) {
-          if (r && ![401, 403, 408, 429, 500, 502, 503, 504].includes(Number(r.status))) return null;
+          _keyAttempts.push(_ke.env + '@' + _ke.host + ':' + (r ? r.status : 'timeout'));
+          if (!r && !lastAiErr) lastAiErr = { status: 'timeout', stage: 'ai-gateway', model: m, base: _ke.base, keyEnv: _ke.env, msg: 'AI tidak membalas dalam budget kunci ini' };
           continue;
         }
         const _ch = r.data?.choices?.[0] || {};
@@ -7626,22 +7680,24 @@ async function aiJson(sys, obj, ms, opts = {}) {
         txt = txt.replace(/```(?:json)?/gi, '').replace(/```/g, '');
         const a = txt.indexOf('{'), b = txt.lastIndexOf('}');
         if (a >= 0 && b > a) {
-          try { const _j = JSON.parse(txt.slice(a, b + 1)); _j.__finishReason = _ch.finish_reason || null; return _j; }
-          catch (e) { lastAiErr = { status: 'parse', stage: 'ai-parse', model: m, finishReason: _ch.finish_reason || null, msg: 'AI membalas teks yang bukan JSON valid (' + txt.length + ' char)' }; continue; }
+          try { const _j = JSON.parse(txt.slice(a, b + 1)); _j.__finishReason = _ch.finish_reason || null; _lastGoodKeyEnv = _ke.env; return _j; }
+          catch (e) { _keyAttempts.push(_ke.env + '@' + _ke.host + ':parse'); lastAiErr = { status: 'parse', stage: 'ai-parse', model: m, base: _ke.base, keyEnv: _ke.env, finishReason: _ch.finish_reason || null, msg: 'AI membalas teks yang bukan JSON valid (' + txt.length + ' char)' }; continue; }
         } else {
-          lastAiErr = { status: _ch.finish_reason === 'length' ? 'truncated' : 'no-json', stage: 'ai-parse', model: m, finishReason: _ch.finish_reason || null, msg: _ch.finish_reason === 'length' ? 'Output AI terpotong max_tokens sebelum JSON selesai' : 'AI tidak mengembalikan objek JSON (content ' + txt.length + ' char)' };
+          _keyAttempts.push(_ke.env + '@' + _ke.host + ':' + (_ch.finish_reason === 'length' ? 'truncated' : 'no-json'));
+          lastAiErr = { status: _ch.finish_reason === 'length' ? 'truncated' : 'no-json', stage: 'ai-parse', model: m, base: _ke.base, keyEnv: _ke.env, finishReason: _ch.finish_reason || null, msg: _ch.finish_reason === 'length' ? 'Output AI terpotong max_tokens sebelum JSON selesai' : 'AI tidak mengembalikan objek JSON (content ' + txt.length + ' char)' };
           continue;
         }
       } catch (e) {
-        lastAiErr = { status: 'exception', model: m, msg: String(e?.message || e).slice(0, 160) };
+        // Abort/timeout satu kunci dicatat lalu lanjut kunci berikutnya selama
+        // budget total masih ada; tidak menghentikan rotasi.
+        const _em = String(e?.message || e);
+        _keyAttempts.push(_ke.env + '@' + _ke.host + ':' + (/abort|timeout/i.test(_em) ? 'timeout' : 'exception'));
+        lastAiErr = { status: 'exception', stage: 'ai-gateway', model: m, base: _ke.base, keyEnv: _ke.env, msg: _em.slice(0, 160) };
+        continue;
       }
     }
   }
-  if (!lastAiErr) lastAiErr = { status: 'unknown', msg: 'AI tidak menghasilkan respons' };
-  lastAiErr.keysTried = _keyAttempts.length || AI_KEY_ENTRIES.length;
-  lastAiErr.keyAttempts = _keyAttempts;
-  if (_keyAttempts.length) lastAiErr.msg = String(lastAiErr.msg || '') + ' [kunci dicoba: ' + _keyAttempts.join(', ') + ' dari ' + AI_KEY_ENTRIES.length + ' env terisi]';
-  return null;
+  return _finish();
 }
 
 // ===== AI TOOL MODE: AI membaca terminal SignalZ live lewat tool (bukan snapshot browser) =====
@@ -7676,13 +7732,13 @@ function makeAiToolExec(ctx, d, smcMap, f) {
 async function aiToolLoop(sys, obj, tools, exec, ms, maxSteps = 6) {
   if (!AI_KEYS.length || !AI_MODELS.length) return null;
   const end = Date.now() + ms;
-  const model = AI_MODELS[0], key = AI_KEYS[0];
+  const model = AI_MODELS[0], _toolEntry = _orderedKeyEntries(AI_KEY_ENTRIES)[0], key = _toolEntry.key;
   const messages = [{ role: 'system', content: sys }, { role: 'user', content: JSON.stringify(obj) }];
   let calls = 0;
   for (let step = 0; step < maxSteps; step++) {
     const left = end - Date.now();
     if (left < 4000) break;
-    const r = await httpJson(AI_BASE + '/chat/completions', {
+    const r = await httpJson(_toolEntry.base + '/chat/completions', {
       method: 'POST',
       headers: { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json' },
       body: JSON.stringify({ model: lockModel(model), max_tokens: 2500, temperature: 0, messages, tools, tool_choice: 'auto' }),
@@ -7724,7 +7780,8 @@ async function aiVisionImg(sys, text, dataUrl, ms) {
   ];
   const end = Date.now() + ms;
   for (const model of VIS_MODELS) {
-    for (const key of VIS_KEYS) {
+    for (const _ve of _orderedKeyEntries(VIS_KEY_ENTRIES)) {
+      const key = _ve.key;
       const left = end - Date.now();
       if (left < 3000) return null;
       const bodies = [
@@ -7735,14 +7792,14 @@ async function aiVisionImg(sys, text, dataUrl, ms) {
         const rem = end - Date.now();
         if (rem < 2500) break;
         try {
-          const r = await httpJson(VIS_BASE + '/chat/completions', {
+          const r = await httpJson(_ve.base + '/chat/completions', {
             method: 'POST',
             headers: { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json' },
             body: JSON.stringify(body),
           }, Math.min(20000, rem));
           if (!r || !r.ok) {
             lastVision = { status: 'http-' + (r ? r.status : 'fail'), err: String((r && r.text) || '').slice(0, 200), model };
-            if (r && (r.status === 401 || r.status === 404)) break;
+            if (r && (r.status === 401 || r.status === 403 || r.status === 404)) break;
             continue;
           }
           let txt = String(r.data?.choices?.[0]?.message?.content || '');
@@ -7752,6 +7809,7 @@ async function aiVisionImg(sys, text, dataUrl, ms) {
             try {
               const j = JSON.parse(txt.slice(a, b + 1));
               j._model = model;
+              _lastGoodKeyEnv = _ve.env;
               lastVision = { status: 'ok', err: '', model };
               return j;
             } catch {}
@@ -13378,17 +13436,17 @@ async function modelPing() {
   const t0 = Date.now(); const attempts = [];
   for (const e of entries) {
     try {
-      const r = await httpJson(VIS_BASE + '/chat/completions', {
+      const r = await httpJson(e.base + '/chat/completions', {
         method: 'POST',
         headers: { Authorization: 'Bearer ' + e.key, 'Content-Type': 'application/json' },
         body: JSON.stringify({ model: LOCKED_MODEL, max_completion_tokens: 8, messages: [{ role: 'user', content: 'ping' }] }),
-      }, 40000);
-      attempts.push(e.env + ':' + (r ? r.status : 'fail'));
-      if (r && r.ok) return { ok: true, status: r.status, ms: Date.now() - t0, model: LOCKED_MODEL, base: VIS_BASE, keyEnv: e.env, keysTried: attempts.length, keyAttempts: attempts };
+      }, 20000);
+      attempts.push(e.env + '@' + e.host + ':' + (r ? r.status : 'fail'));
+      if (r && r.ok) { _lastGoodKeyEnv = e.env; return { ok: true, status: r.status, ms: Date.now() - t0, model: LOCKED_MODEL, base: e.base, keyEnv: e.env, keysTried: attempts.length, keyAttempts: attempts }; }
       var lastErr = String((r && r.data && r.data.error && r.data.error.message) || (r && r.text) || '').slice(0, 220);
       var lastStatus = r ? r.status : 'fail';
       if (![400, 401, 403, 404, 422, 429].includes(Number(lastStatus))) break;
-    } catch (err) { attempts.push(e.env + ':exception'); var lastErr = String(err && err.message || err).slice(0, 220); var lastStatus = 'exception'; }
+    } catch (err) { attempts.push(e.env + '@' + e.host + ':exception'); var lastErr = String(err && err.message || err).slice(0, 220); var lastStatus = 'exception'; }
   }
   return { ok: false, status: lastStatus, ms: Date.now() - t0, model: LOCKED_MODEL, base: VIS_BASE, keysTried: attempts.length, keyAttempts: attempts, err: lastErr || '' };
 }
