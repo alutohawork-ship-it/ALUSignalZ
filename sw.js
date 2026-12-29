@@ -1,6 +1,6 @@
 importScripts("https://cdn.onesignal.com/sdks/web/v16/OneSignalSDK.sw.js");
 
-const CACHE_NAME = 'alu-signal-z-v14';
+const CACHE_NAME = 'alu-signal-z-v15';
 const STATIC_ASSETS = ['/manifest.json', '/icon-192.png'];
 
 self.addEventListener('install', (event) => {
@@ -45,9 +45,9 @@ self.addEventListener('fetch', (event) => {
   );
 });
 
-// Web Push VAPID (tab Bot): tampilkan pop-up walau terminal tidak dibuka.
-// Catatan: OneSignal di atas tetap dipertahankan; dua sistem push ini
-// perlu dipilih salah satu di kemudian hari agar tidak dobel.
+// Push tab Bot: OneSignal adalah satu-satunya sistem push aktif (import di atas).
+// Handler push generik di bawah dipertahankan pasif sebagai cadangan tampilan
+// bila ada payload push non-OneSignal; frontend tidak lagi subscribe VAPID.
 self.addEventListener('push', (event) => {
   let data = {};
   try { data = event.data ? event.data.json() : {}; } catch (e) {

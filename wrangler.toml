@@ -9,9 +9,10 @@ keep_vars = true
 #   wrangler secret put KV_REST_API_TOKEN --env cadangan
 #   wrangler secret put KV_REST_API_TOKEN --env cadangan2
 
-# Cron auto-signal Telegram NONAKTIF sementara.
+# Cron bot server (tab Bot): memindai sinyal + push OneSignal walau browser/APK tertutup.
+# Hanya worker utama; env cadangan tetap kosong agar tidak dobel.
 [triggers]
-crons = []
+crons = ["* * * * *"]
 
 [vars]
 KV_REST_API_URL = "https://flowing-labrador-94674.upstash.io"
