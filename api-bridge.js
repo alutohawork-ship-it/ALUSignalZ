@@ -759,6 +759,40 @@
       .catch(function () { sg.audit = { status: 'AUDIT_FALLBACK', originalSignal: sg.signal, note: note }; return j; });
   }
 
+  // Level final ditetapkan di sini (SL diperlebar -> TP dihitung ulang RR),
+  // jadi teks alasan/thinking WAJIB disinkronkan ulang setelah titik ini.
+  function syncReasonLevelsBridge(text, lv, dec) {
+    var out = String(text || '');
+    var num = '(?:[0-9]{1,3}(?:,[0-9]{3})+(?:\\.[0-9]+)?|[0-9]{1,3}(?:\\.[0-9]{3})+(?:,[0-9]+)?|[0-9]+(?:[.,][0-9]+)?)';
+    var d = Number.isInteger(dec) ? dec : 2;
+    function put(label, val) {
+      if (val == null || !Number.isFinite(Number(val))) return;
+      out = out.replace(new RegExp('\\b(' + label + ')(\\s*(?:@|:|=)?\\s*)(' + num + ')(?![0-9]|[.,][0-9])', 'gi'), function (m, a, b) { return a + b + Number(val).toFixed(d); });
+    }
+    put('TP1', lv.tp1); put('TP2', lv.tp2); put('TP3', lv.tp3);
+    put('SL', lv.sl); put('Stop Loss', lv.sl);
+    put('Entry', lv.entry);
+    if (lv.entry != null && Number.isFinite(Number(lv.entry))) {
+      out = out.replace(new RegExp('\\b(BUY|SELL)(\\s+(?:LIMIT|MARKET|NOW)\\s*@\\s*)(' + num + ')(?![0-9]|[.,][0-9])', 'gi'), function (m, a, b) { return a + b + Number(lv.entry).toFixed(d); });
+    }
+    return out;
+  }
+  function syncSignalTextLevels(sg, dec) {
+    if (!sg) return;
+    var lv = { entry: sg.entry, sl: sg.sl, tp1: sg.tp1, tp2: sg.tp2, tp3: sg.tp3 };
+    if (typeof sg.reason === 'string') sg.reason = syncReasonLevelsBridge(sg.reason, lv, dec);
+    if (typeof sg.reasonEn === 'string') sg.reasonEn = syncReasonLevelsBridge(sg.reasonEn, lv, dec);
+    if (sg.reasons && typeof sg.reasons === 'object') {
+      if (typeof sg.reasons.id === 'string') sg.reasons.id = syncReasonLevelsBridge(sg.reasons.id, lv, dec);
+      if (typeof sg.reasons.en === 'string') sg.reasons.en = syncReasonLevelsBridge(sg.reasons.en, lv, dec);
+    }
+    if (Array.isArray(sg.thinking_steps)) sg.thinking_steps = sg.thinking_steps.map(function (x) { return syncReasonLevelsBridge(x, lv, dec); });
+    if (sg.thinking_steps_i18n && typeof sg.thinking_steps_i18n === 'object') {
+      if (Array.isArray(sg.thinking_steps_i18n.id)) sg.thinking_steps_i18n.id = sg.thinking_steps_i18n.id.map(function (x) { return syncReasonLevelsBridge(x, lv, dec); });
+      if (Array.isArray(sg.thinking_steps_i18n.en)) sg.thinking_steps_i18n.en = sg.thinking_steps_i18n.en.map(function (x) { return syncReasonLevelsBridge(x, lv, dec); });
+    }
+  }
+
   function runSignalDoubleCheck(j, reqBody) {
     if (!j || !j.ok || !j.signal) return Promise.resolve(j);
     var sg = j.signal;
@@ -1009,6 +1043,8 @@
         rr1: Number(rr1.toFixed(2)),
         checkedAt: Date.now()
       };
+      // Titik terakhir level final: sinkronkan semua teks ke level kartu.
+      syncSignalTextLevels(sg, dec);
       return j;
     }).catch(function () { return j; });
   }
