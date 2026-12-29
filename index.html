@@ -1350,7 +1350,7 @@ const TFS = [1, 5, 15, 30, 60, 240, 1440];
 const HL_TF = [[1, 'M1'], [5, 'M5'], [15, 'M15'], [60, 'H1'], [240, 'H4'], [1440, 'D1']];
 const TF_MIN = { '1m': 1, '5m': 5, '15m': 15, '30m': 30, '1h': 60, '4h': 240, '1d': 1440 };
 const TP_KEYS = ['tp1', 'tp2', 'tp3'];
-const EXPIRY_MS = { 'Scalping': 90 * 60000, 'Intraday': 8 * 3600000, 'Swing': 48 * 3600000 };
+const EXPIRY_MS = { 'Scalping': 30 * 60000, 'Intraday': 8 * 3600000, 'Swing': 96 * 3600000 }; // v278 sama dengan EXPMS worker
 const STYLE_CFG = {
   'Scalping': { htf: '15m', mtf: '5m', ltf: '1m', ema: [5, 9], opt: 'optScalp' },
   'Intraday': { htf: '4h', mtf: '1h', ltf: '15m', ema: [20, 50, 100], opt: 'optIntra' },
@@ -3496,7 +3496,7 @@ function evalTrade(t, p, lo = p, hi = p, now = Date.now()) {
     }
     const isStop = t.fill === 'STOP';
     const spreadEdge = !isStop ? calcSpreadEntryEdge(t) : null;
-    const fillTrigger = (!isStop && Number.isFinite(t.entryBuffer)) ? t.entryBuffer : (Number.isFinite(spreadEdge) ? spreadEdge : t.entry);
+    const fillTrigger = t.entry; // v278 satu definisi fill: harga mencapai entry kartu
     const filled = isStop
       ? (d > 0 ? hi >= t.entry - eps : lo <= t.entry + eps)
       : (d > 0 ? lo <= fillTrigger + eps : hi >= fillTrigger - eps);
@@ -4156,7 +4156,7 @@ function refreshCard() {
 
   const bs = $('badgeSetup');
   if (bs) {
-    bs.textContent = oco ? 'OCO Buy & Sell' : (t.setup || '--');
+    bs.textContent = oco ? 'OCO Buy & Sell' : ((t.setupLabels && t.setupLabels.length ? t.setupLabels.join(' · ') + ' — ' : '') + (t.setup || '--'));
     bs.className = BADGE + 'bg-darkbg text-gray-300 border-panelborder';
   }
   const bc = $('badgeConf');
@@ -7088,6 +7088,10 @@ async function generateSignal() {
         zoneLabel: o.zoneLabel || '',
         zoneNote: o.zoneNote || o.setupLabel || '',
         setup: o.setup || o.zoneLabel || sig.setup,
+        setup_kind: o.setup_kind || sig.setup_kind || null,
+        setup_label: o.setup_label || sig.setup_label || null,
+        setupLabels: o.setupLabels || sig.setupLabels || [],
+        conviction: o.conviction != null ? o.conviction : sig.conviction,
         confidence: o.confidence || sig.confidence,
         risk: o.risk || sig.risk,
         pip: MARKETS[market]?.pip || 0.1,
@@ -8006,8 +8010,11 @@ window.addEventListener('load', async () => {
       };
     }
 
-    // WAJIB LIMIT ORDER SAJA: jangan pernah ubah ke MARKET/NOW agar tidak kena harga telat/kejar harga
-    sig.orderType = 'LIMIT'; sig.mode = 'LIMIT'; sig.fill = 'LIMIT'; sig.status = 'PENDING'; sig.state = 'LIMIT_PLACED';
+    // Order type dari worker dipertahankan (LIMIT/NOW news); frontend tidak mengubahnya.
+    if (sig.doubleCheck && sig.doubleCheck.ok === false) {
+      sig.risk = 'HIGH';
+      sig.setupLabels = Array.from(new Set([].concat(sig.setupLabels || [], ['Double-Check Fatal'])));
+    }
     const pipUnit = (MARKETS[sym] && MARKETS[sym].pip) ? MARKETS[sym].pip : 0.1;
     const pullbackGap = Math.max(pipUnit * 5, risk * 0.25);
     const wrongSideEntry = dir === 1 ? (oldEntry >= liveNow) : (oldEntry <= liveNow);
@@ -8016,23 +8023,18 @@ window.addEventListener('load', async () => {
     let checkStep = '';
 
     if (wrongSideEntry || passedSl) {
-      const newEntry = fmt(liveNow - dir * pullbackGap);
-      const remRisk = Math.abs(newEntry - oldSl);
-      const newSl = (!passedSl && remRisk >= risk * 0.6) ? fmt(oldSl) : fmt(newEntry - dir * risk);
-      const actualRisk = Math.abs(newEntry - newSl);
-      const newTp1 = fmt(newEntry + dir * actualRisk * 1.0);
-      const sigStyle = String(sig.style || (typeof style !== 'undefined' ? style : '') || '').toLowerCase();
-      const isScalpStyle = sigStyle.includes('scalp');
-      const oldTp2 = Number(sig.tp2), oldTp3 = Number(sig.tp3);
-      const keepStructTp2 = !isScalpStyle && Number.isFinite(oldTp2) && (dir === 1 ? oldTp2 > newTp1 : oldTp2 < newTp1);
-      const newTp2 = keepStructTp2 ? fmt(oldTp2) : fmt(newEntry + dir * actualRisk * 1.5);
-      const keepStructTp3 = !isScalpStyle && Number.isFinite(oldTp3) && (dir === 1 ? oldTp3 > newTp2 : oldTp3 < newTp2);
-      const newTp3 = keepStructTp3 ? fmt(oldTp3) : fmt(newEntry + dir * actualRisk * 2.0);
-      sig.entry = newEntry; sig.sl = newSl; sig.tp1 = newTp1; sig.tp2 = newTp2; sig.tp3 = newTp3;
+      // v278: frontend tidak mengarang entry baru. Level worker dipertahankan,
+      // conviction diturunkan dan risiko dilabeli jelas (always-signal jujur).
+      const c0 = Number(sig.conviction);
+      sig.conviction = Math.max(35, (Number.isFinite(c0) && c0 > 0 ? c0 : 45) - 12);
+      sig.confidence = sig.conviction >= 75 ? 'HIGH' : sig.conviction >= 55 ? 'MEDIUM' : 'LOW';
+      sig.convictionLevel = sig.confidence;
+      sig.risk = 'HIGH';
+      sig.livePriceWarning = passedSl ? 'SL_PASSED' : 'ENTRY_WRONG_SIDE';
       revised = true;
       checkStep = isEn
-        ? `Live Price Check (${fmtS(liveNow)}): Adjusted to clean pullback ${sig.signal} LIMIT @ ${fmtS(newEntry)} | SL ${fmtS(newSl)} | TP1 ${fmtS(newTp1)}.`
-        : `Validasi Harga Live (${fmtS(liveNow)}): Disesuaikan ke pullback ${sig.signal} LIMIT @ ${fmtS(newEntry)} | SL ${fmtS(newSl)} | TP1 ${fmtS(newTp1)}.`;
+        ? `Live Price Check (${fmtS(liveNow)}): WARNING — live price ${passedSl ? 'already passed SL' : 'already past entry'}; levels kept as-is, conviction lowered to ${sig.conviction}/100, risk HIGH. Wait for a fresh setup before executing.`
+        : `Validasi Harga Live (${fmtS(liveNow)}): PERINGATAN — harga live ${passedSl ? 'sudah melewati SL' : 'sudah melewati entry'}; level dipertahankan apa adanya, conviction diturunkan ke ${sig.conviction}/100, risk HIGH. Tunggu setup baru sebelum eksekusi.`;
     } else {
       checkStep = isEn
         ? `Live Price Check (${fmtS(liveNow)}): ${sig.signal} LIMIT @ ${fmtS(oldEntry)} is valid below/above live price.`
@@ -8041,8 +8043,8 @@ window.addEventListener('load', async () => {
 
     if (revised) {
       const otTxt = sig.orderType === 'LIMIT' ? 'LIMIT' : 'MARKET';
-      const noteId = `[Revisi Live @ ${fmtS(liveNow)}]: Eksekusi disesuaikan ke ${sig.signal} ${otTxt} @ ${fmtS(sig.entry)} | SL ${fmtS(sig.sl)} | TP1 ${fmtS(sig.tp1)}.`;
-      const noteEn = `[Live Revision @ ${fmtS(liveNow)}]: Adjusted to ${sig.signal} ${otTxt} @ ${fmtS(sig.entry)} | SL ${fmtS(sig.sl)} | TP1 ${fmtS(sig.tp1)}.`;
+      const noteId = `[Peringatan Live @ ${fmtS(liveNow)}]: ${checkStep}`;
+      const noteEn = `[Live Warning @ ${fmtS(liveNow)}]: ${checkStep}`;
       sig.reason = ((sig.reason || '') + ' ' + noteId).trim();
       sig.reasonEn = ((sig.reasonEn || sig.reason || '') + ' ' + noteEn).trim();
       if (sig.reasons && typeof sig.reasons === 'object') {

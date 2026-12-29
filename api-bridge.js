@@ -739,8 +739,22 @@
   }
 
   // ── Signal Z Double-Check (M1 Pemicu Entry + M5 SL Range Zone untuk Scalping) ──
-  // Audit AI: dipanggil saat guard mendeteksi arah melawan arus. Hasil AI dipakai apa adanya.
-  // Jika audit gagal, sinyal awal AI tetap tampil (tidak diubah rule) dengan status AUDIT_FALLBACK.
+  // Audit AI: dipanggil saat guard mendeteksi arah melawan arus.
+  // v278: audit gagal/STANDBY tidak fail-open diam-diam — conviction diturunkan,
+  // risk dinaikkan, label audit tidak lolos (sinyal tetap terbit, always-signal).
+  function penalizeAuditFail(sg, note) {
+    sg.audit = { status: 'AUDIT_FALLBACK', originalSignal: sg.signal, note: note };
+    var c = Number(sg.conviction);
+    sg.conviction = Math.max(35, Math.min(55, (Number.isFinite(c) && c > 0 ? c : 45) - 10));
+    sg.convictionLevel = sg.conviction >= 75 ? 'HIGH' : sg.conviction >= 55 ? 'MEDIUM' : 'LOW';
+    sg.confidence = sg.convictionLevel;
+    sg.risk = 'HIGH';
+    sg.counterTrend = true;
+    sg.setupLabels = Array.from(new Set([].concat(sg.setupLabels || [], ['Counter-Trend', 'Audit Tidak Lolos'])));
+    var tag = '[AUDIT TIDAK LOLOS] Audit AI gagal/STANDBY; conviction diturunkan ke ' + sg.conviction + '/100, risk HIGH.';
+    if (typeof sg.reason === 'string' && sg.reason.indexOf('[AUDIT TIDAK LOLOS]') === -1) sg.reason += '\n\n' + tag;
+    if (sg.reasons && typeof sg.reasons.id === 'string' && sg.reasons.id.indexOf('[AUDIT TIDAK LOLOS]') === -1) sg.reasons.id += '\n\n' + tag;
+  }
   function auditWithAI(j, reqBody, info) {
     var sg = j.signal;
     var note = 'Guard: sinyal awal ' + sg.signal + ' melawan arus ' + info.consDir + ' (skor ' + info.score + ') tanpa CHoCH valid di M1/M15. Audit analisa kamu: sebut kesalahan awalmu, lalu tentukan keputusan akhir.';
@@ -753,10 +767,10 @@
           if (a.quota) j.quota = a.quota;
           return { ok: true, mode: j.mode, version: j.version, signal: ns, quota: j.quota };
         }
-        sg.audit = { status: 'AUDIT_FALLBACK', originalSignal: sg.signal, note: note };
+        penalizeAuditFail(sg, note);
         return j;
       })
-      .catch(function () { sg.audit = { status: 'AUDIT_FALLBACK', originalSignal: sg.signal, note: note }; return j; });
+      .catch(function () { penalizeAuditFail(sg, note); return j; });
   }
 
   // Level final ditetapkan di sini (SL diperlebar -> TP dihitung ulang RR),
@@ -995,22 +1009,24 @@
         // AI yang mengaudit ulang analisanya sendiri. Guard tidak lagi membalik arah / entry / SL.
         return auditWithAI(j, reqBody, { consDir: cons.dir, score: cons.score });
       } else if (minBreathingSl > 0 && risk > 0 && risk < minBreathingSl) {
-        var widenedSl = Number((isBuy ? (entry - minBreathingSl) : (entry + minBreathingSl)).toFixed(dec));
-        sl = widenedSl;
-        sg.sl = widenedSl;
-        sg.tp1 = Number((isBuy ? (entry + minBreathingSl * 1.0) : (entry - minBreathingSl * 1.0)).toFixed(dec));
-        sg.tp2 = Number((isBuy ? (entry + minBreathingSl * 1.5) : (entry - minBreathingSl * 1.5)).toFixed(dec));
-        sg.tp3 = Number((isBuy ? (entry + minBreathingSl * 2.0) : (entry - minBreathingSl * 2.0)).toFixed(dec));
-        sg.riskPips = Math.max(1, Math.round(minBreathingSl / pipVal));
-        if (sg.chart && typeof sg.chart === 'object') {
-          sg.chart.sl = sg.sl; sg.chart.tp1 = sg.tp1; sg.chart.tp2 = sg.tp2; sg.chart.tp3 = sg.tp3;
-        }
-        notesId.push('SL diperlebar ke batas aman ' + checkTf.toUpperCase() + ' (' + sg.riskPips + ' pip)');
-        notesEn.push('SL widened to safe ' + checkTf.toUpperCase() + ' range (' + sg.riskPips + ' pips)');
+        // v278 satu sumber angka: bridge tidak menimpa SL/TP worker.
+        // SL sempit = peringatan fatal + penalti conviction di bawah.
+        warnsId.push('SL lebih sempit dari batas aman ' + checkTf.toUpperCase() + ' (' + Math.round(risk / pipVal) + ' pip), rawan tersapu');
+        warnsEn.push('SL tighter than safe ' + checkTf.toUpperCase() + ' range (' + Math.round(risk / pipVal) + ' pips), sweep-prone');
       }
 
-      var statusId = warnsId.length ? 'KOREKSI PLAYBOOK (' + warnsId.length + ')' : 'LOLOS DOUBLE CHECK ✓';
-      var statusEn = warnsEn.length ? 'PLAYBOOK ADJUSTED (' + warnsEn.length + ')' : 'DOUBLE CHECK PASSED ✓';
+      var fatalRe = /tidak simetris|di bawah 1:1|menyentuh\/melewati SL|sudah melewati TP1|terlalu sempit|lebih sempit|tertinggal/i;
+      var fatalWarns = warnsId.filter(function (w) { return fatalRe.test(w); });
+      if (fatalWarns.length) {
+        var c0 = Number(sg.conviction);
+        sg.conviction = Math.max(35, (Number.isFinite(c0) && c0 > 0 ? c0 : 45) - 12);
+        sg.convictionLevel = sg.conviction >= 75 ? 'HIGH' : sg.conviction >= 55 ? 'MEDIUM' : 'LOW';
+        sg.confidence = sg.convictionLevel;
+        sg.risk = 'HIGH';
+        sg.convictionPenalties = [].concat(sg.convictionPenalties || [], ['double-check fatal -12']);
+      }
+      var statusId = fatalWarns.length ? 'PERINGATAN FATAL DOUBLE CHECK (' + fatalWarns.length + ') — conviction diturunkan' : warnsId.length ? 'CATATAN DOUBLE CHECK (' + warnsId.length + ')' : 'LOLOS DOUBLE CHECK ✓';
+      var statusEn = fatalWarns.length ? 'DOUBLE CHECK FATAL WARNING (' + fatalWarns.length + ') — conviction lowered' : warnsEn.length ? 'DOUBLE CHECK NOTES (' + warnsEn.length + ')' : 'DOUBLE CHECK PASSED ✓';
       var detailId = (warnsId.length ? warnsId : notesId).join(' · ');
       var detailEn = (warnsEn.length ? warnsEn : notesEn).join(' · ');
       var stepId = '[DOUBLE CHECK LIVE] ' + statusId + ' — ' + detailId;
@@ -1031,7 +1047,8 @@
         if (typeof sg.reasons.en === 'string' && sg.reasons.en.indexOf('[LIVE DOUBLE CHECK') === -1) sg.reasons.en += '\n\n' + stepEn;
       }
       sg.doubleCheck = {
-        ok: warnsId.length === 0,
+        ok: fatalWarns.length === 0,
+        fatal: fatalWarns,
         warnings: lang === 'en' ? warnsEn : warnsId,
         livePx: livePx || null,
         checkTf: checkTf,

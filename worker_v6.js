@@ -6138,7 +6138,7 @@ const { monitorLTFStructure, calculatePreciseSL, LTF_TF } = __m['lib/ltf-dynamic
 const { renderSignalChart } = __m['lib/chart-render.js'];
 
 const config = { maxDuration: 60 };
-const VERSION = 'v277-signalz-level-sync';
+const VERSION = 'v278-signalz-always-precise';
 const HYBRID = process.env.HYBRID_VISION !== '0';
 const TL_BASE = 'https://api.tickerlayer.com';
 
@@ -6175,7 +6175,7 @@ const TL_KEYS = ['TICKERLAYER_API_KEY', ...Array.from({ length: 19 }, (_, i) => 
 
 const DEC = { XAUUSD: 2, XAGUSD: 3, BTCUSD: 2, ETHUSD: 2, SOLUSD: 2, XRPUSD: 4, BNBUSD: 2, DXY: 2, US30: 2, USTEC: 2, US500: 2, DE30: 2, JP225: 0, NAS100: 2, SPX500: 2, GER40: 2, UK100: 2, JPN225: 0, EURUSD: 5, GBPUSD: 5, USDJPY: 3, GBPJPY: 3, AUDUSD: 5, USDCAD: 5, USDCHF: 5, NZDUSD: 5 };
 const PIP = { EURUSD: 0.0001, GBPUSD: 0.0001, AUDUSD: 0.0001, USDCHF: 0.0001, USDCAD: 0.0001, USDJPY: 0.01, GBPJPY: 0.01, USOIL: 0.01, XAUUSD: 0.1, XAGUSD: 0.01, BTCUSD: 1, ETHUSD: 0.1, SOLUSD: 0.1, DXY: 0.01, US30: 1, US30_X10: 1, US500: 1, US500_X100: 1, USTEC: 1, USTEC_X100: 1, NAS100: 1, SPX500: 1, DE30: 1, UK100: 1, GER40: 1, FR40: 1, AUS200: 1, STOXX50: 1, JP225: 1 };
-const PIP_DISPLAY = { BTCUSD: 0.1 };
+const PIP_DISPLAY = {}; // v278: satu definisi pip semua lapis (BTC 1 pip = 1.0)
 const pipOf = (s, d) => PIP[s] ?? Math.pow(10, -(d - 1));
 const pipScaleOf = s => PIP_DISPLAY[s] ?? 1;
 const isGold = s => s === 'XAUUSD' || s === 'XAUUSDX';
@@ -6269,10 +6269,11 @@ function enforceSide(s) {
   const r = Math.abs(e - sl) || defEnfPip * pip;
   s.riskPips = Math.max(1, Math.round((r / pip) * pipScaleOf(s.symbol)));
   const raw = [Number(s.tp1), Number(s.tp2), Number(s.tp3)];
-  const mults = [1, 1.5, 2];   // sesuai playbook: TP1 1:1, TP2 1:1.5, TP3 1:2
-  const tp1TooTight = !Number.isFinite(raw[0]) || Math.abs(raw[0] - e) < r * 0.95;
+  const mults = (Array.isArray(s.rr) && s.rr.length === 3) ? s.rr : [1, 1.5, 2];
+  // v278 satu sumber angka: TP yang geometrinya sah dipertahankan apa adanya
+  // (termasuk TP yang sengaja dibatasi sebelum dinding zona lawan).
   const fixed = raw.map((v, i) => {
-    const ok = !slRepaired && !tp1TooTight && Number.isFinite(v) && (dir === 1 ? v > e : v < e);
+    const ok = Number.isFinite(v) && (dir === 1 ? v > e : v < e);
     return ok ? f(v) : f(e + dir * r * mults[i]);
   });
   for (let i = 1; i < 3; i++) {
@@ -6372,7 +6373,18 @@ async function saveSignal(sig) {
 async function dropSignal(sym, style) { if (kvOn) { try { await kvCmd(['DEL', sigKey(sym, style)]); } catch {} } }
 async function saveOutcome(key, oc) {
   outcomes.set(key, oc);
-  if (kvOn) { try { await kvCmd(['SET', 'oc:' + key, JSON.stringify(oc), 'EX', String(Math.ceil(COOLDOWN / 1000))]); } catch {} }
+  // v278: outcome disimpan 7 hari (bukan TTL 300 detik) untuk label/cooldown arah yang baru SL.
+  if (kvOn) { try { await kvCmd(['SET', 'oc:' + key, JSON.stringify(oc), 'EX', String(7 * 86400)]); } catch {} }
+}
+async function loadOutcome(key) {
+  if (outcomes.has(key)) return outcomes.get(key);
+  if (!kvOn) return null;
+  try {
+    const raw = await kvCmd(['GET', 'oc:' + key]);
+    const j = raw == null ? null : (typeof raw === 'string' ? JSON.parse(raw) : raw);
+    if (j && typeof j === 'object') { outcomes.set(key, j); return j; }
+  } catch {}
+  return null;
 }
 const pickPrev = (a, b) => {
   if (!isValidStoredSig(a)) return isValidStoredSig(b) ? b : null;
@@ -6604,9 +6616,10 @@ function buildLiveLiq(smc) {
 
 // ── V269: UNIFIED STYLE CONFIG, TOP-DOWN HTF REGIME, CE 50% SINGLE-SOURCE ZONE & SHARED NEWS ENGINE ──
 const V269_STYLE_CFG = {
-  Scalping: { primaryTf: 'M5',  nextTf: 'M15', allowedTfs: ['M5', 'M15'],       htfRef: ['M15', 'H1'], bufPips: 10, rr: [1.5, 2.2, 3.0] },
-  Intraday: { primaryTf: 'M15', nextTf: 'H1',  allowedTfs: ['M15', 'H1', 'H4'], htfRef: ['H4', 'D1'],  bufPips: 20, rr: [1.5, 2.5, 3.5] },
-  Swing:    { primaryTf: 'H4',  nextTf: 'D1',  allowedTfs: ['H4', 'D1', 'H1'],  htfRef: ['D1'],        bufPips: 40, rr: [1.5, 2.5, 4.0] },
+  // v278: buffer/SL/jarak entry berbasis ATR per style (berlaku XAU/BTC/ETH), bukan pip warisan gold.
+  Scalping: { primaryTf: 'M5',  nextTf: 'M15', allowedTfs: ['M5', 'M15', 'H1'], htfRef: ['M15', 'H1'], bufPips: 10, atrBuf: 0.18, slMinAtr: 0.6, slMaxAtr: 2.2, entryMinAtr: 0.15, entryMaxAtr: 2.0, ltfTfs: ['M1', 'M5'], bounceTfs: ['M1', 'M5', 'M15', 'H1'], rr: [1.5, 2.2, 3.0] },
+  Intraday: { primaryTf: 'M15', nextTf: 'H1',  allowedTfs: ['M15', 'H1', 'H4'], htfRef: ['H4', 'D1'],  bufPips: 20, atrBuf: 0.25, slMinAtr: 1.0, slMaxAtr: 3.5, entryMinAtr: 0.2, entryMaxAtr: 3.5, ltfTfs: ['M5', 'M15'], bounceTfs: ['M5', 'M15', 'H1', 'H4'], rr: [1.5, 2.5, 3.5] },
+  Swing:    { primaryTf: 'H4',  nextTf: 'D1',  allowedTfs: ['H4', 'D1', 'H1'],  htfRef: ['D1'],        bufPips: 40, atrBuf: 0.35, slMinAtr: 1.2, slMaxAtr: 5.0, entryMinAtr: 0.3, entryMaxAtr: 5.0, ltfTfs: ['M15', 'H1'], bounceTfs: ['M15', 'H1', 'H4', 'D1'], rr: [1.5, 2.5, 4.0] },
 };
 
 function v269StyleCfg(style) {
@@ -7021,9 +7034,15 @@ function v269ResolveSingleSourceZone({ liveZones, fallbackZones = [], bounceZone
   const liveValid = livePool.filter(validSide);
   const mmValid = mmPool.filter(validSide);
   const bounceValid = bouncePool.filter(validSide);
-  const liveVerifiedValid = liveValid.filter(z => z.verified !== false);
-  const pool = liveVerifiedValid.length ? livePool : (mmValid.length ? mmPool : (liveValid.length ? livePool : bouncePool));
-  const zoneSource = liveVerifiedValid.length ? 'CHARTZ_LIVE' : (mmValid.length ? 'MARKET_MAP' : (liveValid.length ? 'BROWSER_UNVERIFIED' : (bounceValid.length ? 'BOUNCE_AREA' : 'NONE')));
+  // v278: zona browser unverified TIDAK boleh jadi plan. Hanya zona server
+  // terverifikasi (market_map) atau area pantulan struktural server.
+  const liveVerifiedValid = liveValid.filter(z => z.verified === true);
+  const pool = liveVerifiedValid.length ? livePool.filter(z => z.verified === true) : (mmValid.length ? mmPool : bouncePool);
+  const zoneSource = liveVerifiedValid.length ? 'CHARTZ_LIVE' : (mmValid.length ? 'MARKET_MAP' : (bounceValid.length ? 'BOUNCE_AREA' : 'NONE'));
+  // Batas jarak entry per style (ATR): kandidat di dalam batas diutamakan;
+  // di luar batas hanya dipakai bila tidak ada alternatif (always-signal + penalti label).
+  const _atr = atrRef > 0 ? atrRef : pip * 20;
+  const _inDist = (z) => { const dd = Math.abs(v269ZoneMid(z) - price); return dd >= _atr * cfg.entryMinAtr && dd <= _atr * cfg.entryMaxAtr; };
   const qRank = (z) => {
     const k = Number(z.kekuatan || 0);
     const freshBonus = String(z.status || '').toLowerCase() === 'fresh' ? 18 : 0;
@@ -7038,10 +7057,12 @@ function v269ResolveSingleSourceZone({ liveZones, fallbackZones = [], bounceZone
     }
     return dA - dB;
   });
-  const byTf = (tf) => sortDist(pool.filter(z => z.tf === tf && validSide(z)));
+  const byTf = (tf) => { const all = sortDist(pool.filter(z => z.tf === tf && validSide(z))); const inD = all.filter(_inDist); return inD.length ? inD : all; };
   const primList = byTf(cfg.primaryTf);
   const nextList = byTf(cfg.nextTf);
-  const anyList = sortDist(pool.filter(validSide));
+  const anyAll = sortDist(pool.filter(validSide));
+  const anyIn = anyAll.filter(_inDist);
+  const anyList = anyIn.length ? anyIn : anyAll;
 
   // Unswept liquidity check: if SSL below (BUY) or BSL above (SELL) exists, prefer a zone BEHIND that liquidity!
   const unsweptLiq = v269FindUnsweptLiq({ liveLiq, dir, price, allowedTfs: allowed, pip });
@@ -7069,16 +7090,25 @@ function v269ResolveSingleSourceZone({ liveZones, fallbackZones = [], bounceZone
   if (!picked && nextList.length) { picked = nextList[0]; escalated = true; ruleId = 'NEXT_ZONE'; }
   if (!picked && anyList.length) { picked = anyList[0]; escalated = true; ruleId = 'NEXT_ZONE'; }
 
-  if (!picked) {
-    // Fallback sintetis ketat jika smc_live_zones kosong (tetap di balik likuiditas bila ada & NO-WAIT)
-    const offset = Math.max(pip * cfg.bufPips, (atrRef || pip * 20) * 0.5);
-    const anchor = unsweptLiq ? unsweptLiq.p : price;
-    const mid = dir === 1 ? anchor - offset : anchor + offset;
-    const half = Math.max(pip * 3, (atrRef || pip * 10) * 0.25);
-    picked = { lo: mid - half, hi: mid + half, side: wantSide, tf: cfg.nextTf, kind: unsweptLiq ? 'LIQ_SWEEP_ZONE' : 'NEXT_ZONE_SYNTH', zone_id: `${cfg.nextTf}:${wantSide}:${unsweptLiq ? 'liq' : 'synth'}` };
+  if (!picked && bounceValid.length) {
+    // Urutan always-signal: zona utama -> zona TF lanjutan -> pantulan LTF/struktural.
+    const bIn = bounceValid.filter(_inDist);
+    picked = sortDist(bIn.length ? bIn : bounceValid)[0];
     escalated = true;
-    behindLiquidity = !!unsweptLiq;
-    ruleId = unsweptLiq ? 'LIMIT_BEHIND_LIQUIDITY' : 'NEXT_ZONE';
+    ruleId = 'BOUNCE_AREA_REAL';
+  }
+  if (!picked && unsweptLiq) {
+    // Area pantulan di balik likuiditas belum tersapu (level struktural nyata, bukan sintetis).
+    const half = Math.max(pip * 3, _atr * 0.15);
+    picked = { lo: unsweptLiq.p - half, hi: unsweptLiq.p + half, side: wantSide, tf: unsweptLiq.tf || cfg.nextTf, kind: 'LIQ_SWEEP_ZONE', kekuatan: 55, status: 'fresh', source: 'BOUNCE_AREA', zone_id: `${unsweptLiq.tf || cfg.nextTf}:${wantSide}:liq` };
+    escalated = true;
+    behindLiquidity = true;
+    ruleId = 'LIMIT_BEHIND_LIQUIDITY';
+  }
+  if (!picked) {
+    // Tidak ada kandidat struktural terverifikasi: jangan mengarang zona.
+    // Pemanggil mempertahankan sinyal kandidat lain (AI/fallback) berlabel Fallback.
+    return { zone: null, entry: null, lo: null, hi: null, source: 'NONE', escalated: true, behindLiquidity: false, unswept_liq: unsweptLiq, rule_id: 'NO_VERIFIED_ZONE', zone_id: null, setup_kind: 'FALLBACK', setup_label: 'Fallback' };
   }
   const lo = Number(picked.lo), hi = Number(picked.hi);
   // Strictly inside (lo, hi) using CE 50% midpoint
@@ -7086,14 +7116,24 @@ function v269ResolveSingleSourceZone({ liveZones, fallbackZones = [], bounceZone
   const resolvedSource = picked.source || zoneSource;
   if (resolvedSource === 'MARKET_MAP' && ruleId === 'STANDARD') ruleId = 'MARKET_MAP_ZONE';
   if (resolvedSource === 'BOUNCE_AREA' && (ruleId === 'STANDARD' || ruleId === 'NEXT_ZONE')) ruleId = 'BOUNCE_AREA_REAL';
+  const _isBounce = resolvedSource === 'BOUNCE_AREA' || (cfg.ltfTfs || []).includes(picked.tf) && picked.tf !== cfg.primaryTf;
+  const _strength = Number(picked.kekuatan != null ? picked.kekuatan : picked.strength);
+  const setup_kind = _isBounce ? 'PANTULAN_LTF' : 'ZONA_UTAMA';
   return {
     zone: picked, entry, lo, hi, source: resolvedSource, escalated, behindLiquidity, unswept_liq: unsweptLiq,
     rule_id: ruleId,
+    setup_kind,
+    setup_label: setup_kind === 'PANTULAN_LTF' ? 'Pantulan LTF' : 'Zona Utama',
+    zone_strength: Number.isFinite(_strength) ? _strength : null,
+    zone_touches: Number.isFinite(Number(picked.touches)) ? Number(picked.touches) : null,
+    entry_dist_atr: _atr > 0 ? Number((Math.abs(entry - price) / _atr).toFixed(2)) : null,
+    entry_out_of_bounds: !_inDist(picked),
     zone_id: picked.zone_id || `${picked.tf}:${picked.side}:${lo.toFixed(4)}-${hi.toFixed(4)}`
   };
 }
 
-function v269ComputeTradePlan({ dir, orderType, entry, zone, slBufferPx, rr, dec, pip, pipScale, riskTier = 'NORMAL' }) {
+function v269ComputeTradePlan({ dir, orderType, entry, zone, slBufferPx, rr, dec, pip, pipScale, riskTier = 'NORMAL', atrRef = 0, style = 'Intraday', wallPx = null }) {
+  if (!Number.isFinite(Number(entry)) || Number(entry) <= 0) return null;
   const f = v => Number(Number(v).toFixed(dec));
   let e = Number(entry);
   if (orderType === 'LIMIT' && zone && Number.isFinite(zone.lo) && Number.isFinite(zone.hi) && zone.hi > zone.lo) {
@@ -7103,20 +7143,36 @@ function v269ComputeTradePlan({ dir, orderType, entry, zone, slBufferPx, rr, dec
   }
   const edge = zone ? (dir === 1 ? Number(zone.lo) : Number(zone.hi)) : (e - dir * slBufferPx);
   const rawSl = dir === 1 ? (edge - slBufferPx) : (edge + slBufferPx);
-  const minDist = Math.max(pip * 3, slBufferPx * 0.5);
-  const slDist = Math.max(minDist, Math.abs(e - rawSl));
+  const cfgP = v269StyleCfg(style);
+  const atrP = atrRef > 0 ? atrRef : Math.max(slBufferPx * 4, pip * 20);
+  const minDist = Math.max(pip * 3, atrP * cfgP.slMinAtr);
+  const maxDist = Math.max(minDist, atrP * cfgP.slMaxAtr);
+  const rawDist = Math.abs(e - rawSl);
+  const slDist = Math.min(maxDist, Math.max(minDist, rawDist));
   const sl = f(e - dir * slDist);
   e = f(e);
   const dist = Math.abs(e - sl);
   const [r1, r2, r3] = Array.isArray(rr) && rr.length === 3 ? rr : [1.5, 2.5, 3.5];
-  const tp1 = f(e + dir * dist * r1);
-  const tp2 = f(e + dir * dist * r2);
-  const tp3 = f(e + dir * dist * r3);
+  let tp1 = f(e + dir * dist * r1);
+  let tp2 = f(e + dir * dist * r2);
+  let tp3 = f(e + dir * dist * r3);
+  // Dinding zona lawan: TP dibatasi sebelum dinding bila dinding lebih dekat.
+  let tpWallCapped = false;
+  const wall = Number(wallPx);
+  if (Number.isFinite(wall) && (dir === 1 ? wall > e : wall < e)) {
+    const cap = f(wall - dir * Math.max(pip * 2, atrP * 0.08));
+    const beyond = (v) => dir === 1 ? v > cap : v < cap;
+    if (beyond(tp3)) { tp3 = cap; tpWallCapped = true; }
+    if (beyond(tp2)) { tp2 = f(cap - dir * dist * 0.25); tpWallCapped = true; }
+    if (beyond(tp1)) { tp1 = f(cap - dir * dist * 0.5); tpWallCapped = true; }
+    if (dir === 1 ? tp2 <= tp1 : tp2 >= tp1) tp2 = f(tp1 + dir * Math.max(pip * 2, dist * 0.1));
+    if (dir === 1 ? tp3 <= tp2 : tp3 >= tp2) tp3 = f(tp2 + dir * Math.max(pip * 2, dist * 0.1));
+  }
   const riskPips = Math.max(1, Math.round((dist / pip) * (pipScale || 1)));
-  return { dir, signal: dir === 1 ? 'BUY' : 'SELL', orderType, fill: orderType === 'MARKET' ? 'NOW' : 'LIMIT', entry: e, sl, tp1, tp2, tp3, riskPips, rr: [r1, r2, r3], riskTier };
+  return { dir, signal: dir === 1 ? 'BUY' : 'SELL', orderType, fill: orderType === 'MARKET' ? 'NOW' : 'LIMIT', entry: e, sl, tp1, tp2, tp3, riskPips, rr: [r1, r2, r3], riskTier, slCapped: rawDist > maxDist, tpWallCapped };
 }
 
-function v269DecideNewsReleaseSetup({ symbol, price, pip, dec, pipScale, atrRef, macroBias, liveZones, liveLiq, smcMap, newsPhase, d }) {
+function v269DecideNewsReleaseSetup({ symbol, price, pip, dec, pipScale, atrRef, macroBias, liveZones, fallbackZones = [], bounceZones = [], liveLiq, smcMap, newsPhase, d }) {
   const macroStr = String(macroBias || 'NEUTRAL').toUpperCase();
   const macroDir = /BULL/.test(macroStr) ? 1 : /BEAR/.test(macroStr) ? -1 : 0;
   const h1Trend = smcMap && smcMap.H1 ? String(smcMap.H1.swingTrend || '').toUpperCase() : '';
@@ -7152,25 +7208,25 @@ function v269DecideNewsReleaseSetup({ symbol, price, pip, dec, pipScale, atrRef,
     rule_id = 'NEWS_BEARISH_SWEEP_UP';
     orderType = 'LIMIT';
     riskTier = 'HIGH';
-    zRes = v269ResolveSingleSourceZone({ liveZones, liveLiq, dir: -1, price, style: 'Intraday', pip, atrRef });
-    plan = v269ComputeTradePlan({ dir: -1, orderType: 'LIMIT', entry: zRes.entry, zone: zRes.zone, slBufferPx: newsBuf, rr, dec, pip, pipScale, riskTier });
-    noteId = `Macro bearish + likuiditas atas (BSL) belum tersapu → SELL LIMIT di CE 50% Supply ${zRes.zone.tf} (${zRes.lo.toFixed(dec)}–${zRes.hi.toFixed(dec)}).`;
-    noteEn = `Bearish macro + unswept upper liquidity (BSL) → SELL LIMIT at CE 50% Supply ${zRes.zone.tf} (${zRes.lo.toFixed(dec)}–${zRes.hi.toFixed(dec)}).`;
+    zRes = v269ResolveSingleSourceZone({ liveZones, fallbackZones, bounceZones, liveLiq, dir: -1, price, style: 'Intraday', pip, atrRef });
+    plan = v269ComputeTradePlan({ dir: -1, orderType: 'LIMIT', entry: zRes.entry, zone: zRes.zone, slBufferPx: newsBuf, rr, dec, pip, pipScale, riskTier, atrRef, style: 'Intraday' });
+    noteId = `Macro bearish + likuiditas atas (BSL) belum tersapu → SELL LIMIT di CE 50% Supply ${zRes.zone ? zRes.zone.tf : 'M15'} (${zRes.lo != null ? zRes.lo.toFixed(dec) : '-'}–${zRes.hi != null ? zRes.hi.toFixed(dec) : '-'}).`;
+    noteEn = `Bearish macro + unswept upper liquidity (BSL) → SELL LIMIT at CE 50% Supply ${zRes.zone ? zRes.zone.tf : 'M15'} (${zRes.lo != null ? zRes.lo.toFixed(dec) : '-'}–${zRes.hi != null ? zRes.hi.toFixed(dec) : '-'}).`;
   } else if (macroDir === 1 && hasUnsweptLower) {
     rule_id = 'NEWS_BULLISH_SWEEP_DOWN';
     orderType = 'LIMIT';
     riskTier = 'HIGH';
-    zRes = v269ResolveSingleSourceZone({ liveZones, liveLiq, dir: 1, price, style: 'Intraday', pip, atrRef });
-    plan = v269ComputeTradePlan({ dir: 1, orderType: 'LIMIT', entry: zRes.entry, zone: zRes.zone, slBufferPx: newsBuf, rr, dec, pip, pipScale, riskTier });
-    noteId = `Macro bullish + likuiditas bawah (SSL) belum tersapu → BUY LIMIT di CE 50% Demand ${zRes.zone.tf} (${zRes.lo.toFixed(dec)}–${zRes.hi.toFixed(dec)}).`;
-    noteEn = `Bullish macro + unswept lower liquidity (SSL) → BUY LIMIT at CE 50% Demand ${zRes.zone.tf} (${zRes.lo.toFixed(dec)}–${zRes.hi.toFixed(dec)}).`;
+    zRes = v269ResolveSingleSourceZone({ liveZones, fallbackZones, bounceZones, liveLiq, dir: 1, price, style: 'Intraday', pip, atrRef });
+    plan = v269ComputeTradePlan({ dir: 1, orderType: 'LIMIT', entry: zRes.entry, zone: zRes.zone, slBufferPx: newsBuf, rr, dec, pip, pipScale, riskTier, atrRef, style: 'Intraday' });
+    noteId = `Macro bullish + likuiditas bawah (SSL) belum tersapu → BUY LIMIT di CE 50% Demand ${zRes.zone ? zRes.zone.tf : 'M15'} (${zRes.lo != null ? zRes.lo.toFixed(dec) : '-'}–${zRes.hi != null ? zRes.hi.toFixed(dec) : '-'}).`;
+    noteEn = `Bullish macro + unswept lower liquidity (SSL) → BUY LIMIT at CE 50% Demand ${zRes.zone ? zRes.zone.tf : 'M15'} (${zRes.lo != null ? zRes.lo.toFixed(dec) : '-'}–${zRes.hi != null ? zRes.hi.toFixed(dec) : '-'}).`;
   } else if (macroDir !== 0 && (tightCompression || opposingSwept)) {
     // High-risk BUY NOW / SELL NOW — strictly NO BUY/SELL STOP (MT5 slippage on news)
     rule_id = 'NEWS_IMPULSE_DIRECT';
     orderType = 'MARKET';
     riskTier = 'HIGH_RISK';
-    zRes = v269ResolveSingleSourceZone({ liveZones, liveLiq, dir: macroDir, price, style: 'Intraday', pip, atrRef });
-    plan = v269ComputeTradePlan({ dir: macroDir, orderType: 'MARKET', entry: price, zone: zRes.zone, slBufferPx: newsBuf, rr, dec, pip, pipScale, riskTier });
+    zRes = v269ResolveSingleSourceZone({ liveZones, fallbackZones, bounceZones, liveLiq, dir: macroDir, price, style: 'Intraday', pip, atrRef });
+    plan = v269ComputeTradePlan({ dir: macroDir, orderType: 'MARKET', entry: price, zone: zRes.zone, slBufferPx: newsBuf, rr, dec, pip, pipScale, riskTier, atrRef, style: 'Intraday' });
     const act = macroDir === 1 ? 'BUY NOW' : 'SELL NOW';
     noteId = `High-Risk ${act} (tanpa STOP agar bebas slip/keseret MT5): ${tightCompression ? 'kompresi pra-news ketat' : 'likuiditas lawan sudah tersapu'} + bias macro ${macroStr}.`;
     noteEn = `High-Risk ${act} (no STOP order to avoid MT5 news slippage): ${tightCompression ? 'tight pre-news compression' : 'opposing liquidity swept'} + ${macroStr} macro.`;
@@ -7178,13 +7234,14 @@ function v269DecideNewsReleaseSetup({ symbol, price, pip, dec, pipScale, atrRef,
     rule_id = 'NEWS_FOLLOW_STRUCTURE';
     orderType = 'LIMIT';
     riskTier = 'MEDIUM';
-    zRes = v269ResolveSingleSourceZone({ liveZones, liveLiq, dir, price, style: 'Intraday', pip, atrRef });
-    plan = v269ComputeTradePlan({ dir, orderType: 'LIMIT', entry: zRes.entry, zone: zRes.zone, slBufferPx: newsBuf, rr, dec, pip, pipScale, riskTier });
-    noteId = `Ikuti struktur + macro (${macroStr}) → ${plan.signal} LIMIT di CE 50% ${zRes.zone.tf} (${zRes.lo.toFixed(dec)}–${zRes.hi.toFixed(dec)})${zRes.escalated ? ' [NEXT_ZONE]' : ''}.`;
-    noteEn = `Follow structure + macro (${macroStr}) → ${plan.signal} LIMIT at CE 50% ${zRes.zone.tf} (${zRes.lo.toFixed(dec)}–${zRes.hi.toFixed(dec)})${zRes.escalated ? ' [NEXT_ZONE]' : ''}.`;
+    zRes = v269ResolveSingleSourceZone({ liveZones, fallbackZones, bounceZones, liveLiq, dir, price, style: 'Intraday', pip, atrRef });
+    plan = v269ComputeTradePlan({ dir, orderType: 'LIMIT', entry: zRes.entry, zone: zRes.zone, slBufferPx: newsBuf, rr, dec, pip, pipScale, riskTier, atrRef, style: 'Intraday' });
+    noteId = `Ikuti struktur + macro (${macroStr}) → ${plan ? plan.signal : (dir === 1 ? 'BUY' : 'SELL')} LIMIT di CE 50% ${zRes.zone ? zRes.zone.tf : 'M15'} (${zRes.lo != null ? zRes.lo.toFixed(dec) : '-'}–${zRes.hi != null ? zRes.hi.toFixed(dec) : '-'})${zRes.escalated ? ' [NEXT_ZONE]' : ''}.`;
+    noteEn = `Follow structure + macro (${macroStr}) → ${plan ? plan.signal : (dir === 1 ? 'BUY' : 'SELL')} LIMIT at CE 50% ${zRes.zone ? zRes.zone.tf : 'M15'} (${zRes.lo != null ? zRes.lo.toFixed(dec) : '-'}–${zRes.hi != null ? zRes.hi.toFixed(dec) : '-'})${zRes.escalated ? ' [NEXT_ZONE]' : ''}.`;
   }
 
-  return { ...plan, rule_id, zone: zRes.zone, zone_id: zRes.zone_id, zone_lo: zRes.lo, zone_hi: zRes.hi, escalated: zRes.escalated, noteId, noteEn, macroBias: macroStr };
+  if (!zRes.zone || !plan) return { rule_id, zone: null, zone_id: null, zone_lo: null, zone_hi: null, escalated: true, noteId, noteEn, macroBias: macroStr, setup_kind: 'NEWS_STRATEGY', setup_label: 'News Strategy' };
+  return { ...plan, rule_id, zone: zRes.zone, zone_id: zRes.zone_id, zone_lo: zRes.lo, zone_hi: zRes.hi, escalated: zRes.escalated, noteId, noteEn, macroBias: macroStr, setup_kind: 'NEWS_STRATEGY', setup_label: 'News Strategy' };
 }
 
 function v269IsNewsLockValid(cached, livePrice) {
@@ -8626,6 +8683,7 @@ function guardManualAI_v255(raw, ctx, style, smcMap, marketMapPayload = null, ex
   if (!raw || typeof raw !== 'object') return null;
   let sig = String(raw.signal || raw.direction || '').toUpperCase().trim();
   if (sig !== 'BUY' && sig !== 'SELL') return null;
+  let counterTrend = false;
   const cons = extraLevels && extraLevels.proTrendConsensus;
   const mmBias = marketMapPayload && marketMapPayload.bias && marketMapPayload.bias.dir;
   const anchorDir = (cons && (cons.dir === 'BUY' || cons.dir === 'SELL'))
@@ -8635,10 +8693,11 @@ function guardManualAI_v255(raw, ctx, style, smcMap, marketMapPayload = null, ex
     const execTk = style === 'Swing' ? 'H1' : (style === 'Intraday' ? 'M15' : 'M5');
     const execEv = smcMap && smcMap[execTk] ? String(smcMap[execTk].lastInternalEvent || smcMap[execTk].lastSwingEvent || '') : '';
     const hasChoch = anchorDir === 'BUY' ? /CHoCH[_ ]BEAR/i.test(execEv) : /CHoCH[_ ]BULL/i.test(execEv);
-    const strongCons = (cons && Math.abs(Number(cons.score || 0)) >= 2.5) || (marketMapPayload && marketMapPayload.bias && Number(marketMapPayload.bias.score || 0) >= 60);
-    if (!hasChoch && strongCons) {
-      sig = anchorDir;
-    }
+    // v278: skor bias market_map berskala -1..1 (bukan 0..100). Arah AI tidak
+    // dibalik diam-diam: sinyal melawan bias tetap terbit berlabel COUNTER-TREND.
+    const mmScore = marketMapPayload && marketMapPayload.bias ? Number(marketMapPayload.bias.score || 0) : 0;
+    const strongCons = (cons && Math.abs(Number(cons.score || 0)) >= 2.5) || Math.abs(mmScore) >= 0.6;
+    if (!hasChoch && strongCons) counterTrend = true;
   }
   const dir = sig === 'BUY' ? 1 : -1;
   const f = ctx.f;
@@ -8675,7 +8734,8 @@ function guardManualAI_v255(raw, ctx, style, smcMap, marketMapPayload = null, ex
 
   // 1) Jika perlu snap, utamakan kandidat_signal Tier 1-2 dari market_map (sesuai Playbook)
   const tooCloseForPreNews = !!(ctx.preNewsActive && style !== 'Scalping' && Math.abs(entry - price) < minPullback);
-  if ((wrongSide(entry) || Math.abs(entry - price) > maxLimitDist || entryInWeakZone || tooCloseForPreNews) && marketMapPayload && Array.isArray(marketMapPayload.kandidat_signal)) {
+  const entryTooClose = !wrongSide(entry) && Math.abs(entry - price) < Math.max(ctx.pip * 5, atrVal * 0.15);
+  if ((wrongSide(entry) || Math.abs(entry - price) > maxLimitDist || entryInWeakZone || tooCloseForPreNews || entryTooClose) && marketMapPayload && Array.isArray(marketMapPayload.kandidat_signal)) {
     const wantArah = dir === 1 ? 'BUY' : 'SELL';
     const kand = marketMapPayload.kandidat_signal.find(k =>
       k && String(k.arah || '').toUpperCase() === wantArah &&
@@ -8694,7 +8754,7 @@ function guardManualAI_v255(raw, ctx, style, smcMap, marketMapPayload = null, ex
   }
 
   // 2) Jika belum ada kandidat_signal cocok, prioritaskan zona strong (>= 60, fallback >= 45) & fresh/PANTUL dari market_map
-  if (!entrySnapped && (wrongSide(entry) || Math.abs(entry - price) > maxLimitDist || entryInWeakZone || tooCloseForPreNews) && marketMapPayload && marketMapPayload.tf) {
+  if (!entrySnapped && (wrongSide(entry) || Math.abs(entry - price) > maxLimitDist || entryInWeakZone || tooCloseForPreNews || entryTooClose) && marketMapPayload && marketMapPayload.tf) {
     const mmTfs = style === 'Swing' ? ['H1', 'H4', 'D1'] : style === 'Intraday' ? ['M15', 'H1'] : ['M5', 'M15'];
     const wantRole = dir === 1 ? 'demand' : 'supply';
     const maxZoneW = style === 'Swing' ? atrVal * 3.5 : style === 'Intraday' ? atrVal * 2.5 : atrVal * 1.8;
@@ -8730,7 +8790,7 @@ function guardManualAI_v255(raw, ctx, style, smcMap, marketMapPayload = null, ex
     }
   }
 
-  if (!entrySnapped && (wrongSide(entry) || Math.abs(entry - price) > maxLimitDist) && smcMap) {
+  if (!entrySnapped && (wrongSide(entry) || Math.abs(entry - price) > maxLimitDist || entryTooClose) && smcMap) {
     const searchTfs = style === 'Swing' ? ['H1', 'H4', 'D1'] : style === 'Intraday' ? ['M15', 'H1'] : ['M5', 'M15'];
     for (const tk of searchTfs) {
       const m = smcMap[tk];
@@ -8755,9 +8815,10 @@ function guardManualAI_v255(raw, ctx, style, smcMap, marketMapPayload = null, ex
       }
     }
   }
-  if (wrongSide(entry) || Math.abs(entry - price) > maxLimitDist) {
-    entry = price - dir * Math.min(maxLimitDist * 0.45, minPullback);
-    entrySnapped = true;
+  if (wrongSide(entry) || Math.abs(entry - price) > maxLimitDist || entryTooClose) {
+    // v278: guard tidak mengarang entry dekat harga. Kembalikan null agar
+    // fallback deterministik memilih setup alternatif terkuat (termasuk pantulan LTF).
+    return null;
   }
   entry = f(entry);
 
@@ -8865,7 +8926,10 @@ function guardManualAI_v255(raw, ctx, style, smcMap, marketMapPayload = null, ex
   // Pertahankan keputusan MARKET/LIMIT dari AI agar sinkron dengan reason & thinking_steps
   const finalDir = dir;
   const finalSig = finalDir === 1 ? 'BUY' : 'SELL';
-  const conv = Math.max(45, Math.min(92, Math.round(Number(raw.conviction) || 68)));
+  const convRaw = Number(raw.conviction);
+  const convMissing = !Number.isFinite(convRaw) || convRaw <= 0;
+  // Conviction hilang/invalid = rendah jujur (42), bukan dinaikkan jadi 68.
+  const conv = convMissing ? 42 : Math.max(35, Math.min(92, Math.round(convRaw)));
   return {
     signal: finalSig,
     dir: finalDir,
@@ -8876,6 +8940,9 @@ function guardManualAI_v255(raw, ctx, style, smcMap, marketMapPayload = null, ex
     tp2,
     tp3,
     conviction: conv,
+    convictionMissing: convMissing,
+    counterTrend,
+    entrySnapped,
     setup: String(raw.setup || raw.zone || 'SMC Structure Setup').slice(0, 80),
     reason: (String(raw.reason || raw.reasonId || '').trim() + slReasonNote).trim(),
     reasonEn: String(raw.reasonEn || raw.reason || '').trim(),
@@ -10414,14 +10481,18 @@ async function newsPhaseFor(symbol, tzOffsetMin) {
         return !cur || cur === 'USD' || sym.includes(cur);
       })
       .map(c => ({ ...c, diffMin: (c.t - now) / 60000 }))
-      .filter(c => c.diffMin >= -15 && c.diffMin <= 120)
+      .filter(c => c.diffMin >= -60 && c.diffMin <= 120)
       .sort((a, b) => Math.abs(a.diffMin) - Math.abs(b.diffMin));
     const ev = evs[0];
-    if (!ev) return await unscheduledCatalystFor(symbol, tzOffsetMin);
+    if (!ev) {
+      const un = await unscheduledCatalystFor(symbol, tzOffsetMin);
+      // Kalender kosong/gagal ditandai jujur; sinyal tetap always-signal non-news.
+      return { ...un, calendarKnown: Array.isArray(rawCal) && rawCal.length > 0 };
+    }
     let phase = 'NONE';
     if (ev.diffMin > 30 && ev.diffMin <= 120) phase = 'WARN_2H';
     else if (ev.diffMin >= 1 && ev.diffMin <= 30) phase = 'PRE_SETUP';
-    else if (ev.diffMin < 1 && ev.diffMin >= -15) phase = 'MACRO';
+    else if (ev.diffMin < 1 && ev.diffMin >= -60) phase = 'MACRO';
     return {
       phase,
       title: String(ev.title || ev.name || 'High-Impact News'),
@@ -10432,12 +10503,13 @@ async function newsPhaseFor(symbol, tzOffsetMin) {
       minutesToNews: Math.round(ev.diffMin),
       forecast: ev.forecast ?? '-',
       previous: ev.previous ?? '-',
+      calendarKnown: true,
     };
   } catch (_) {
-    return { phase: 'NONE' };
+    return { phase: 'NONE', calendarKnown: false };
   }
 }
-// ===== Blokir scalping & swing: PRE_SETUP (30m s/d 1m sebelum) dan MACRO (saat rilis s/d 15m sesudah) =====
+// ===== Blokir scalping & swing: PRE_SETUP (30m s/d 1m sebelum) dan MACRO (saat rilis s/d 60m sesudah) — sama dengan prompt =====
 const NEWS_BLOCK_PHASES = new Set(['PRE_SETUP', 'MACRO']);
 function newsBlockMsg(np, style) {
   if (!np || !NEWS_BLOCK_PHASES.has(np.phase)) return null;
@@ -10780,7 +10852,7 @@ function scalpAreaGate(ai, ctx, mm, atrRef, forcedDir = 0) {
   }
   if (!pick) {
     if (!ai || !ai.entry) return { ok: false, why: notes.join(' '), steps: map };
-    return { ok: true, ai: { ...ai, conviction: Math.min(48, ai.conviction || 48), reason: 'RISIKO TINGGI (tidak ada zona M5). ' + (ai.reason || '') } };
+    return { ok: true, ai: { ...ai, conviction: Math.min(46, ai.conviction || 46), setup_kind: 'PANTULAN_LTF', setup_label: 'Pantulan LTF', reason: 'RISIKO TINGGI (tidak ada zona M5 kuat, pantulan LTF). ' + (ai.reason || '') } };
   }
 
   const { d, z, risk } = pick;
@@ -10792,7 +10864,7 @@ function scalpAreaGate(ai, ctx, mm, atrRef, forcedDir = 0) {
     ok: true,
     ai: {
       ...ai, signal: side(d), dir: d, orderType: 'LIMIT', entry, sl, tp1: tp(1), tp2: tp(1.5), tp3: tp(2),
-      conviction: pick.weak ? 48 : z.kekuatan >= 70 && z.status === 'fresh' ? 75 : 62,
+      conviction: pick.weak ? 46 : z.kekuatan >= 70 && z.status === 'fresh' ? 68 : 60,
       setup: `Scalping · ${d === 1 ? 'Demand' : 'Supply'} ${z.tfk} (${z.bawah}–${z.atas})`,
       reason: ai && ai.signal === side(d) && ai.reason ? `${summary} ${ai.reason}` : summary, reasonEn: `${side(d)} LIMIT ${entry} at the middle of ${z.tfk} ${z.peran} ${z.bawah}–${z.atas}. SL ${sl} beyond the zone.`,
       thinking_steps: ai && ai.signal === side(d) && Array.isArray(ai.thinking_steps) && ai.thinking_steps.length
@@ -10805,7 +10877,7 @@ function scalpAreaGate(ai, ctx, mm, atrRef, forcedDir = 0) {
 
 async function runManual(ctx, d, style, forceFresh = false, reqBody = null) {
   // Item 8: fase news dipakai untuk setup macro. Semua gaya tetap dapat entry searah macro.
-  if (style === 'Scalping') d = { ...d, m1: [] }; // Scalping tidak memakai M1 sama sekali
+  // v278: M1 scalping hanya untuk pantulan LTF bila zona utama M5/M15/H1 tidak bagus.
   ctx.newsPhase = ctx.newsPhase || await newsPhaseFor(ctx.symbol, reqBody && reqBody.tzOffsetMin);
   const newsSetupOn = ctx.newsPhase.phase === 'PRE_SETUP' || ctx.newsPhase.phase === 'MACRO';
   const f = ctx.f;
@@ -10908,7 +10980,7 @@ async function runManual(ctx, d, style, forceFresh = false, reqBody = null) {
     ? 'SETUP INTRADAY (Bias H4 · Area Entry M15 + H1 · Invalidasi M15): Fokus pada H4, H1, dan M15 (tanpa D1/M5/M1). Bias arah dari H4. Area entry WAJIB dari POI M15 atau H1 (M15 untuk trigger, H1 untuk area utama): Supply/Demand, Order Block, Breaker Block, dan FVG/IFVG pada M15 (zona fresh, kekuatan >= 60). Konfirmasi entry di M15/M5 (CHoCH/CISD). SL invalidasi di tepi jauh zona M15 + buffer ATR; setup batal jika M15 close menembus zona. H1 hanya konteks, bukan sumber entry. Awali field setup dengan "Intraday M15 · ".'
     : style === 'Swing'
       ? 'SETUP SWING (Structure H1+H4 · Entry H1 · Invalidasi H1): Fokus pada H4 dan H1 (TANPA D1 sebagai sumber entry, TANPA M15/M5/M1). Struktur dibaca dari H4 (bias) + H1 (konfirmasi). Entry WAJIB dari POI H1: Supply/Demand, Order Block, Breaker Block, dan FVG/IFVG pada H1. SL invalidasi di tepi jauh zona H1 + buffer ATR; setup batal jika H1 close menembus zona. Beri ruang SL struktur H1 yang memadai. Awali field setup dengan "Swing H1 · ".'
-      : 'SETUP SCALPING (H1+M15+M5 · Area M5): Fokus HANYA pada H1, M15, dan M5 (tanpa M1/D1/H4). Bias dari H1/M15, dealing_range & SL Zone tetap di M5 (min 25 pip XAUUSD, 150 pip BTCUSD, 80 pip ETHUSD), dan M1 DILARANG dipakai. Awali field setup dengan "Scalping M5 · ".';
+      : 'SETUP SCALPING (H1+M15+M5 · Area M5): Zona utama M5, lanjutan M15/H1 searah. Bila tidak ada zona bagus, cari pantulan LTF M1/M5 (swing/OB/FVG + momentum candle closed) dan labeli Pantulan LTF dengan conviction rendah. Bias dari H1/M15, SL invalidasi struktur + buffer ATR. Awali field setup dengan "Scalping M5 · " atau "Pantulan LTF · ".';
 
   const SYS_PROMPT = `Anda adalah Analis Kuantitatif SMC/ICT Profesional untuk Alu Signal Z.
 ${STYLE_GUIDE}
@@ -10998,7 +11070,7 @@ FORMAT OUTPUT (HANYA JSON valid):
   "tp1": number,
   "tp2": number,
   "tp3": number,
-  "conviction": number (45-92),
+  "conviction": number (35-92, jujur: setup lemah/cadangan wajib rendah),
   "setup": string,
   "reason": string (penjelasan spesifik Bahasa Indonesia menyebut level harga, OB/FVG, BOS/CHoCH),
   "reasonEn": string (penjelasan spesifik Bahasa Inggris),
@@ -11062,7 +11134,7 @@ FORMAT OUTPUT (HANYA JSON valid):
   "tp1": number,
   "tp2": number,
   "tp3": number,
-  "conviction": number (45-92),
+  "conviction": number (35-92, jujur: setup lemah/cadangan wajib rendah),
   "setup": string (awali dengan prefix gaya dari STYLE_GUIDE),
   "reason": string (Bahasa Indonesia, 2 kalimat, sebut level harga, OB/FVG, BOS/CHoCH),
   "reasonEn": string (English, 2 sentences),
@@ -11132,7 +11204,7 @@ FORMAT OUTPUT (HANYA JSON valid):
   "tp1": number,
   "tp2": number,
   "tp3": number,
-  "conviction": number (45-92),
+  "conviction": number (35-92, jujur: setup lemah/cadangan wajib rendah),
   "setup": string (awali dengan prefix gaya dari STYLE_GUIDE),
   "reason": string (Bahasa Indonesia, 2 kalimat, sebut level harga, OB/FVG, BOS/CHoCH),
   "reasonEn": string (English, 2 sentences),
@@ -11145,7 +11217,8 @@ FORMAT OUTPUT (HANYA JSON valid):
   const __fundWarn = !!(typeof fundamentalCtx !== 'undefined' && fundamentalCtx && (fundamentalCtx.highImpactWarning || fundamentalCtx.high_impact_warning));
   const __sigMode = String(process.env.SIGNAL_PROMPT_MODE || 'split').trim().toLowerCase();
   const __rxAvail = (ctx.dataQuality && ctx.dataQuality.availableTimeframes) || [];
-  const __rxRules = '\nATURAN RECEIVER DATA (wajib): TF yang tersedia hanya ' + (__rxAvail.join(', ') || 'tidak ada') + ' sesuai data_quality. Hanya bahas TF/data itu; data yang tidak ada (termasuk spread, volume, SMT, TF di luar daftar) wajib ditulis Tidak tersedia dan dilarang dikarang. Candle forming:true belum close dan tidak boleh disebut momentum/BOS/CHoCH terkonfirmasi. Zona verified:false/strength:null adalah petunjuk browser belum terverifikasi, bukan zona kuat. Sebut data yang kurang/basi dari data_quality di thinking_steps.';
+  const __alwaysRules = '\nATURAN ALWAYS-SIGNAL (keputusan pemilik, wajib): SignalZ request on demand selalu memberi SATU sinyal terkuat yang tersedia, tidak ada WAIT/STANDBY. Urutan pencarian: (1) zona utama style, (2) zona TF lanjutan searah, (3) pantulan LTF (scalping M1/M5, intraday M5/M15, swing M15/H1) dari swing/OB/FVG + konfirmasi momentum candle closed. Setup cadangan wajib dilabeli Pantulan LTF di setup/reason dengan conviction lebih rendah, tidak boleh disamarkan jadi zona utama. Melawan bias HTF/makro wajib dilabeli COUNTER-TREND dan conviction diturunkan. News dialihkan ke strategi intraday khusus berlabel News Strategy.';
+  const __rxRules = __alwaysRules + '\nATURAN RECEIVER DATA (wajib): TF yang tersedia hanya ' + (__rxAvail.join(', ') || 'tidak ada') + ' sesuai data_quality. Hanya bahas TF/data itu; data yang tidak ada (termasuk spread, volume, SMT, TF di luar daftar) wajib ditulis Tidak tersedia dan dilarang dikarang. Candle forming:true belum close dan tidak boleh disebut momentum/BOS/CHoCH terkonfirmasi. Zona verified:false/strength:null adalah petunjuk browser belum terverifikasi, bukan zona kuat. Sebut data yang kurang/basi dari data_quality di thinking_steps.';
   const SYS_SIGNAL = (__sigMode === 'legacy' ? SYS_PROMPT
     : (__npPhase !== 'NONE' || __fundWarn ? SYS_NEWS : SYS_TECH)) + __rxRules;
   const SIGNAL_PROMPT_KIND = __sigMode === 'legacy' ? 'legacy' : (SYS_SIGNAL === SYS_NEWS ? 'news' : 'tech');
@@ -11455,7 +11528,19 @@ FORMAT OUTPUT (HANYA JSON valid):
     const mmTfNode = marketMapPayload && marketMapPayload.tf ? (marketMapPayload.tf[mmMainTf] || marketMapPayload.tf.M15) : null;
     const isSideways = (mmTfNode && mmTfNode.struktur === 'range') || (m5Reg === 'CHOPPY_SIDEWAYS');
 
-    let dir = biasScore > 0 ? 1 : biasScore < 0 ? -1 : (m5RunningDir || (isDiscount ? 1 : isPremium ? -1 : 1));
+    let neutralBounce = false;
+    let dir = biasScore > 0 ? 1 : biasScore < 0 ? -1 : (m5RunningDir || (isDiscount ? 1 : isPremium ? -1 : 0));
+    if (dir === 0) {
+      // Bias benar-benar netral: jangan default BUY. Pilih pantulan struktural terdekat.
+      neutralBounce = true;
+      let bestBuy = Infinity, bestSell = Infinity;
+      for (const tk of ['M5', 'M15', 'H1']) {
+        const m = smcMap[tk]; if (!m) continue;
+        for (const z of [...(m.internalDemandOB || []), ...(m.bullFVG || [])]) { const dd = ctx.price - (z.lo + z.hi) / 2; if (dd > 0) bestBuy = Math.min(bestBuy, dd); }
+        for (const z of [...(m.internalSupplyOB || []), ...(m.bearFVG || [])]) { const dd = (z.lo + z.hi) / 2 - ctx.price; if (dd > 0) bestSell = Math.min(bestSell, dd); }
+      }
+      dir = bestSell < bestBuy ? -1 : 1;
+    }
     if (isSideways) {
       // Sideways / Range: cari pantulan batas dealing_range (Discount -> BUY, Premium -> SELL) atau zona PANTUL terkuat terdekat
       const dr = mmTfNode && mmTfNode.dealing_range ? mmTfNode.dealing_range : null;
@@ -11668,9 +11753,12 @@ FORMAT OUTPUT (HANYA JSON valid):
       tp1: tp1Px,
       tp2: tp2Px,
       tp3: tp3Px,
-      conviction: pickedZone ? (behindIdm ? 75 : 70) : 60,
-      setup: `${stylePrefix} · ${scenarioDesc} · ${pickedKind}`,
-      reason: `Skenario (${stylePrefix}): ${scenarioDesc} pada area ${pickedKind}. Eksekusi ${sigStr} ${orderType} @ ${entry}. ${invDesc}, target TP1 ${tp1Px} (1:1).`,
+      conviction: pickedZone ? (behindIdm ? 62 : 58) : 45,
+      setup_kind: pickedZone ? (pickedTf === 'M1' || pickedTf === 'M5' && style !== 'Scalping' ? 'PANTULAN_LTF' : 'ZONA_UTAMA') : 'FALLBACK',
+      setup_label: pickedZone ? 'Zona Utama' : 'Fallback',
+      neutralBounce,
+      setup: `[FALLBACK RULE-BASED] ${stylePrefix} · ${scenarioDesc} · ${pickedKind}`,
+      reason: `[FALLBACK RULE-BASED — AI tidak menghasilkan sinyal valid] Skenario (${stylePrefix}): ${scenarioDesc} pada area ${pickedKind}${neutralBounce ? ' (bias netral, pantulan terdekat)' : ''}. Eksekusi ${sigStr} ${orderType} @ ${entry}. ${invDesc}, target TP1 ${tp1Px} (1:1).`,
       reasonEn: `Scenario (${stylePrefix}): ${scenarioDesc} at ${pickedKind}. Execute ${sigStr} ${orderType} @ ${entry}, structural SL ${sl}.`,
       thinking_steps: steps,
     };
@@ -11743,12 +11831,19 @@ const _sharedKey = `sig_shared_v1:${ctx.symbol}:${style}:${_sharedBucket}${newsS
     const npx = ctx.newsPhase;
     const nd = v269DecideNewsReleaseSetup({
       symbol: ctx.symbol, price: ctx.price, pip: ctx.pip, dec: ctx.dec, pipScale: ctx.pipScale,
-      atrRef, macroBias: newsBiasTxt, liveZones: ctx.liveZones || [], liveLiq: ctx.liveLiq || [],
+      atrRef, macroBias: newsBiasTxt, liveZones: ctx.liveZones || [],
+      fallbackZones: v269CollectFallbackZones(marketMapPayload, ['M15', 'H1', 'H4']),
+      bounceZones: v269CollectBounceAreas({ marketMapPayload, smcMap, extraLevels, dir: forcedNewsDir || 1, price: ctx.price, allowedTfs: ['M5', 'M15', 'H1', 'H4'], pip: ctx.pip, atrRef }),
+      liveLiq: ctx.liveLiq || [],
       smcMap, newsPhase: npx, d
     });
     _activeRuleId = nd.rule_id;
     _activeZoneId = nd.zone_id;
-    _activeRiskTier = nd.riskTier;
+    _activeRiskTier = nd.riskTier || 'HIGH';
+    if (!nd.zone || !Number.isFinite(Number(nd.entry))) {
+      // Tidak ada zona news terverifikasi: pertahankan sinyal terkuat non-news, label jujur.
+      aiRes = { ...aiRes, setup_kind: 'NEWS_STRATEGY', setup_label: 'News Strategy', conviction: Math.min(Number(aiRes.conviction) || 45, 52), reason: `[NEWS STRATEGY] Zona news terverifikasi tidak tersedia; memakai setup terkuat yang ada. ` + (aiRes.reason || '') };
+    } else {
     const whenId = npx.minutesToNews >= 0 ? `${npx.minutesToNews} menit lagi` : `${Math.abs(npx.minutesToNews)} menit setelah rilis`;
     const whenEn = npx.minutesToNews >= 0 ? `in ${npx.minutesToNews} min` : `${Math.abs(npx.minutesToNews)} min after release`;
     const _orderLbl = nd.orderType === 'MARKET' ? 'NOW' : 'LIMIT';
@@ -11768,9 +11863,11 @@ const _sharedKey = `sig_shared_v1:${ctx.symbol}:${style}:${_sharedBucket}${newsS
       zone_hi: nd.zone_hi,
       riskTier: nd.riskTier,
       entryMode: nd.orderType === 'MARKET' ? 'NOW_HIGH_RISK' : 'CE_50',
+      setup_kind: 'NEWS_STRATEGY', setup_label: 'News Strategy',
+      conviction: nd.riskTier === 'HIGH_RISK' ? 45 : nd.riskTier === 'HIGH' ? 52 : 58,
       entry_model: nd.rule_id,
-      setup: `NEWS ${npx.currency || 'USD'} · ${nd.signal} ${_orderLbl} · ${nd.rule_id}`,
-      reason: `[${nd.rule_id}] NEWS ${npx.title} (${whenId}): ${nd.signal} ${_orderLbl} @ ${nd.entry} | SL ${nd.sl} | TP1 ${nd.tp1} | TP2 ${nd.tp2} | TP3 ${nd.tp3}. ${nd.noteId} Pakai lot kecil, spread bisa melebar.`,
+      setup: `News Strategy · NEWS ${npx.currency || 'USD'} · ${nd.signal} ${_orderLbl} · ${nd.rule_id}`,
+      reason: `[NEWS STRATEGY] [${nd.rule_id}] NEWS ${npx.title} (${whenId}): ${nd.signal} ${_orderLbl} @ ${nd.entry} | SL ${nd.sl} | TP1 ${nd.tp1} | TP2 ${nd.tp2} | TP3 ${nd.tp3}. ${nd.noteId} Pakai lot kecil, spread bisa melebar.`,
       reasonEn: `[${nd.rule_id}] NEWS ${npx.title} (${whenEn}): ${nd.signal} ${_orderLbl} @ ${nd.entry} | SL ${nd.sl} | TP1 ${nd.tp1} | TP2 ${nd.tp2} | TP3 ${nd.tp3}. ${nd.noteEn} Use small size, spread may widen.`,
       thinking_steps: [
         `1. Sesi & Jendela News (${npx.title} | ${whenId}): Mode Intraday News Release aktif, semua client dikunci ke setup yang sama.`,
@@ -11788,6 +11885,7 @@ const _sharedKey = `sig_shared_v1:${ctx.symbol}:${style}:${_sharedBucket}${newsS
       ],
     };
     _syncAudit = { single_source: 'smc_live_zones', zone_id: nd.zone_id, inside_zone: nd.orderType === 'LIMIT' ? (nd.entry > nd.zone_lo && nd.entry < nd.zone_hi) : true, htf_regime: _htfRegimeInfo.regime, rule_id: nd.rule_id };
+    }
   }
 
   if (style === 'Scalping' && !newsSetupOn) {
@@ -11798,14 +11896,16 @@ const _sharedKey = `sig_shared_v1:${ctx.symbol}:${style}:${_sharedBucket}${newsS
       const _sDir = String(aiRes.signal || '').toUpperCase() === 'SELL' ? -1 : 1;
       const _cfgS = v269StyleCfg('Scalping');
       const _escFb = v269CollectFallbackZones(marketMapPayload, _cfgS.allowedTfs);
-      const _escBounce = v269CollectBounceAreas({ marketMapPayload, smcMap, extraLevels, dir: _sDir, price: ctx.price, allowedTfs: ['M5', 'M15', 'H1'], pip: ctx.pip, atrRef });
+      const _escBounce = v269CollectBounceAreas({ marketMapPayload, smcMap, extraLevels, dir: _sDir, price: ctx.price, allowedTfs: _cfgS.bounceTfs, pip: ctx.pip, atrRef });
       const _esc = v269ResolveSingleSourceZone({ liveZones: ctx.liveZones || [], fallbackZones: _escFb, bounceZones: _escBounce, liveLiq: ctx.liveLiq || [], dir: _sDir, price: ctx.price, style: 'Scalping', pip: ctx.pip, atrRef });
-      const _planS = v269ComputeTradePlan({ dir: _sDir, orderType: 'LIMIT', entry: _esc.entry, zone: _esc.zone, slBufferPx: ctx.pip * _cfgS.bufPips, rr: _cfgS.rr, dec: ctx.dec, pip: ctx.pip, pipScale: ctx.pipScale });
+      const _planS = _esc.zone ? v269ComputeTradePlan({ dir: _sDir, orderType: 'LIMIT', entry: _esc.entry, zone: _esc.zone, slBufferPx: atrRef * _cfgS.atrBuf, rr: _cfgS.rr, dec: ctx.dec, pip: ctx.pip, pipScale: ctx.pipScale, atrRef, style: 'Scalping' }) : null;
+      if (!_planS) { aiRes = { ...aiRes, setup_kind: 'FALLBACK', setup_label: 'Fallback', conviction: Math.min(Number(aiRes.conviction) || 45, 48) }; }
+      else {
       _activeRuleId = _esc.rule_id || 'NEXT_ZONE';
       _activeZoneId = _esc.zone_id;
       const _sSrcTxt = _esc.source === 'BOUNCE_AREA' ? `Area Pantulan ${_esc.zone.kind} (${_esc.zone.tf})` : (_esc.source === 'MARKET_MAP' ? 'Worker market_map' : 'Chart-Z smc_live_zones');
       const _sOrderLbl = _planS.orderType === 'MARKET' ? 'NOW' : 'LIMIT';
-      const _sSetup = `Scalping · ${_esc.zone.tf} ${_esc.zone.kind || (_esc.zone.side === 'demand' ? 'Demand' : 'Supply')} [${_activeRuleId}] (${_esc.lo.toFixed(ctx.dec)}–${_esc.hi.toFixed(ctx.dec)})`;
+      const _sSetup = `${_esc.setup_label} · Scalping · ${_esc.zone.tf} ${_esc.zone.kind || (_esc.zone.side === 'demand' ? 'Demand' : 'Supply')} [${_activeRuleId}] (${_esc.lo.toFixed(ctx.dec)}–${_esc.hi.toFixed(ctx.dec)})`;
       const _sSumId = `${_planS.signal} ${_sOrderLbl} @ ${_planS.entry} | SL ${_planS.sl} (${_planS.riskPips} pip) | TP1 ${_planS.tp1} | TP2 ${_planS.tp2} | TP3 ${_planS.tp3} (Sumber: ${_sSrcTxt}).`;
       const _sSumEn = `${_planS.signal} ${_sOrderLbl} @ ${_planS.entry} | SL ${_planS.sl} (${_planS.riskPips} pip) | TP1 ${_planS.tp1} | TP2 ${_planS.tp2} | TP3 ${_planS.tp3} (Source: ${_sSrcTxt}).`;
       aiRes = {
@@ -11815,7 +11915,9 @@ const _sharedKey = `sig_shared_v1:${ctx.symbol}:${style}:${_sharedBucket}${newsS
         reasonEn: `[${_activeRuleId}] Scalping (${_htfRegimeInfo.label}): Using midpoint of ${_esc.zone.tf} area (${_esc.lo.toFixed(ctx.dec)}–${_esc.hi.toFixed(ctx.dec)}) from ${_sSrcTxt}. Execute ${_sSumEn}`,
         thinking_steps: v269SyncThinkingSteps(aiRes.thinking_steps, 'id', _sSumId),
         thinking_steps_en: v269SyncThinkingSteps(aiRes.thinking_steps_en, 'en', _sSumEn),
+        setup_kind: _esc.setup_kind, setup_label: _esc.setup_label, zone_strength: _esc.zone_strength, entry_out_of_bounds: _esc.entry_out_of_bounds,
       };
+      }
     }
   }
 
@@ -11867,9 +11969,10 @@ const _sharedKey = `sig_shared_v1:${ctx.symbol}:${style}:${_sharedBucket}${newsS
       const __dirCE = aiRes.signal === 'BUY' ? 1 : -1;
       const __cfgCE = v269StyleCfg(style);
       const __fbCE = v269CollectFallbackZones(marketMapPayload, __cfgCE.allowedTfs);
-      const __bounceCE = v269CollectBounceAreas({ marketMapPayload, smcMap, extraLevels, dir: __dirCE, price: Number(ctx.price), allowedTfs: __cfgCE.allowedTfs, pip: ctx.pip, atrRef });
+      const __bounceCE = v269CollectBounceAreas({ marketMapPayload, smcMap, extraLevels, dir: __dirCE, price: Number(ctx.price), allowedTfs: __cfgCE.bounceTfs, pip: ctx.pip, atrRef });
       const __zRes = v269ResolveSingleSourceZone({ liveZones: ctx.liveZones || [], fallbackZones: __fbCE, bounceZones: __bounceCE, liveLiq: ctx.liveLiq || [], dir: __dirCE, price: Number(ctx.price), style, pip: ctx.pip, atrRef, preferredEntry: Number(aiRes.entry) });
-      const __planCE = v269ComputeTradePlan({ dir: __dirCE, orderType: 'LIMIT', entry: __zRes.entry, zone: __zRes.zone, slBufferPx: ctx.pip * __cfgCE.bufPips, rr: __cfgCE.rr, dec: ctx.dec, pip: ctx.pip, pipScale: ctx.pipScale });
+      const __planCE = __zRes.zone ? v269ComputeTradePlan({ dir: __dirCE, orderType: 'LIMIT', entry: __zRes.entry, zone: __zRes.zone, slBufferPx: atrRef * __cfgCE.atrBuf, rr: __cfgCE.rr, dec: ctx.dec, pip: ctx.pip, pipScale: ctx.pipScale, atrRef, style }) : null;
+      if (!__planCE) throw new Error('no verified zone candidate');
       const __finalRule = _activeRuleId === 'NEXT_ZONE' ? 'NEXT_ZONE' : __zRes.rule_id;
       const __zSrcTxt = __zRes.source === 'BOUNCE_AREA'
         ? `Area Pantulan Struktural ${__zRes.zone.kind} (${__zRes.zone.tf})`
@@ -11893,9 +11996,10 @@ const _sharedKey = `sig_shared_v1:${ctx.symbol}:${style}:${_sharedBucket}${newsS
         ceZone: { lo: __zRes.lo, hi: __zRes.hi, tf: __zTfLbl, zone_id: __zRes.zone_id, source: __zRes.source },
         rule_id: __finalRule,
         zone_id: __zRes.zone_id,
-        setup: `${style} · ${__zTfLbl} ${__zKindLbl}${__zRes.source === 'BOUNCE_AREA' ? ' [BOUNCE]' : ' CE 50%'}${__zRes.escalated ? ' [NEXT_ZONE]' : ''} (${__zRangeTxt})`,
-        reason: `[${__finalRule}] Skenario (${style} ${__zTfLbl} · ${_htfRegimeInfo.label}): ${__zSideId} ${__zKindLbl} ${__zTfLbl} (${__zRangeTxt})${__escNoteId} dari ${__zSrcTxt}.${__liqNoteId} Eksekusi ${__planCE.signal} ${__orderLblCE} @ ${__planCE.entry}. Invalidasi di luar area + buffer ${__cfgCE.bufPips} pip → SL ${__planCE.sl} (${__planCE.riskPips} pip). Target RR (${__rrTxt}): TP1 ${__planCE.tp1} | TP2 ${__planCE.tp2} | TP3 ${__planCE.tp3}.`,
-        reasonEn: `[${__finalRule}] Scenario (${style} ${__zTfLbl} · ${_htfRegimeInfo.label}): ${__zSideId} ${__zKindLbl} ${__zTfLbl} (${__zRangeTxt})${__escNoteEn} from ${__zSrcTxt}.${__liqNoteEn} Execute ${__planCE.signal} ${__orderLblCE} @ ${__planCE.entry}. Invalidation beyond area + ${__cfgCE.bufPips} pip buffer → SL ${__planCE.sl} (${__planCE.riskPips} pip). Targets RR (${__rrTxt}): TP1 ${__planCE.tp1} | TP2 ${__planCE.tp2} | TP3 ${__planCE.tp3}.`,
+        setup: `${__zRes.setup_label} · ${style} · ${__zTfLbl} ${__zKindLbl}${__zRes.source === 'BOUNCE_AREA' ? ' [BOUNCE]' : ' CE 50%'}${__zRes.escalated ? ' [NEXT_ZONE]' : ''} (${__zRangeTxt})`,
+        setup_kind: __zRes.setup_kind, setup_label: __zRes.setup_label, zone_strength: __zRes.zone_strength, zone_touches: __zRes.zone_touches, entry_out_of_bounds: __zRes.entry_out_of_bounds,
+        reason: `[${__finalRule}] Skenario (${style} ${__zTfLbl} · ${_htfRegimeInfo.label}): ${__zSideId} ${__zKindLbl} ${__zTfLbl} (${__zRangeTxt})${__escNoteId} dari ${__zSrcTxt}.${__liqNoteId} Eksekusi ${__planCE.signal} ${__orderLblCE} @ ${__planCE.entry}. Invalidasi di luar area + buffer ATR → SL ${__planCE.sl} (${__planCE.riskPips} pip). Target RR (${__rrTxt}): TP1 ${__planCE.tp1} | TP2 ${__planCE.tp2} | TP3 ${__planCE.tp3}.`,
+        reasonEn: `[${__finalRule}] Scenario (${style} ${__zTfLbl} · ${_htfRegimeInfo.label}): ${__zSideId} ${__zKindLbl} ${__zTfLbl} (${__zRangeTxt})${__escNoteEn} from ${__zSrcTxt}.${__liqNoteEn} Execute ${__planCE.signal} ${__orderLblCE} @ ${__planCE.entry}. Invalidation beyond area + ATR buffer → SL ${__planCE.sl} (${__planCE.riskPips} pip). Targets RR (${__rrTxt}): TP1 ${__planCE.tp1} | TP2 ${__planCE.tp2} | TP3 ${__planCE.tp3}.`,
         thinking_steps: v269SyncThinkingSteps(aiRes.thinking_steps, 'id', __sumId),
         thinking_steps_en: v269SyncThinkingSteps(aiRes.thinking_steps_en, 'en', __sumEn),
       };
@@ -11903,6 +12007,85 @@ const _sharedKey = `sig_shared_v1:${ctx.symbol}:${style}:${_sharedBucket}${newsS
       _activeZoneId = __zRes.zone_id;
       _syncAudit = { single_source: __zRes.source === 'BOUNCE_AREA' ? 'bounce_area_real' : (__zRes.source === 'MARKET_MAP' ? 'market_map' : 'smc_live_zones'), zone_id: __zRes.zone_id, inside_zone: (__planCE.entry > __zRes.lo && __planCE.entry < __zRes.hi), htf_regime: _htfRegimeInfo.regime, rule_id: __finalRule };
     } catch (e) { console.error('[CE50-v269] gagal', e && e.message); }
+  }
+  // ===== v278 FINALIZER KETELITIAN ALWAYS-SIGNAL =====
+  // Satu titik penyesuaian conviction/label/dinding sebelum kartu & teks dibuat.
+  {
+    const _dirF = aiRes.signal === 'BUY' ? 1 : -1;
+    const _cfgF = v269StyleCfg(style);
+    let _conv = Number(aiRes.conviction);
+    if (!Number.isFinite(_conv) || _conv <= 0) _conv = 42;
+    const _pen = [];
+    const _htfTrends = (_cfgF.htfRef || []).map(tf => smcMap && smcMap[tf] ? String(smcMap[tf].swingTrend || '').toUpperCase() : '');
+    const _htfDir = _htfTrends.includes('BULLISH') && !_htfTrends.includes('BEARISH') ? 1 : _htfTrends.includes('BEARISH') && !_htfTrends.includes('BULLISH') ? -1 : 0;
+    const _mmBias = marketMapPayload && marketMapPayload.bias ? marketMapPayload.bias : null;
+    const _mmDir = _mmBias && _mmBias.dir === 'bull' ? 1 : _mmBias && _mmBias.dir === 'bear' ? -1 : 0;
+    const _macroDirF = /BULL/.test(String(newsBiasTxt || '')) ? 1 : /BEAR/.test(String(newsBiasTxt || '')) ? -1 : 0;
+    aiRes.counterTrend = !!(aiRes.counterTrend || (_htfDir !== 0 && _dirF !== _htfDir) || (_mmDir !== 0 && Math.abs(Number(_mmBias.score || 0)) >= 0.3 && _dirF !== _mmDir));
+    aiRes.counterMacro = _macroDirF !== 0 && _dirF !== _macroDirF;
+    if (aiRes.counterTrend) { _conv -= 12; _pen.push('counter-trend HTF -12'); }
+    if (aiRes.counterMacro) { _conv -= 8; _pen.push('counter-macro -8'); }
+    if (!usedAi) { _conv = Math.min(_conv, 62); _pen.push('fallback rule-based maks 62'); }
+    if (aiRes.setup_kind === 'PANTULAN_LTF') { _conv = Math.min(_conv - 6, 62); _pen.push('pantulan LTF maks 62'); }
+    if (aiRes.setup_kind === 'NEWS_STRATEGY') { _conv = Math.min(_conv, 60); _pen.push('news strategy maks 60'); }
+    if (aiRes.setup_kind === 'FALLBACK') { _conv = Math.min(_conv, 55); _pen.push('fallback maks 55'); }
+    if (Number.isFinite(Number(aiRes.zone_strength)) && Number(aiRes.zone_strength) < 45) { _conv -= 10; _pen.push('zona lemah -10'); }
+    if (Number(aiRes.zone_touches) >= 2) { _conv -= 6; _pen.push('zona tersentuh >=2x -6'); }
+    if (aiRes.entry_out_of_bounds) { _conv -= 6; _pen.push('jarak entry di luar batas style -6'); }
+    if (aiRes.convictionMissing) _pen.push('conviction AI hilang, dipakai 42');
+    if (ctx.newsPhase && ctx.newsPhase.calendarKnown === false && !newsSetupOn) { _conv -= 4; _pen.push('kalender news tidak diketahui -4'); aiRes.calendarUnknown = true; }
+    const _oc = ctx.recentOutcome;
+    if (_oc && _oc.dir === aiRes.signal && String(_oc.out || '').startsWith('SL') && Date.now() - Number(_oc.t || 0) < 4 * 3600000) { _conv -= 8; _pen.push('arah sama baru SL <4 jam -8'); aiRes.recentSlSameDir = true; }
+    // Dinding zona lawan dari market_map: TP dibatasi sebelum dinding.
+    try {
+      const _wantOpp = _dirF === 1 ? 'supply' : 'demand';
+      let _wall = null;
+      if (marketMapPayload && marketMapPayload.tf) {
+        for (const tk of Object.keys(marketMapPayload.tf)) {
+          const mt = marketMapPayload.tf[tk]; if (!mt || !mt.zona) continue;
+          for (const z of [...(mt.zona.di_dalam || []), ...(mt.zona.di_bawah || []), ...(mt.zona.di_atas || [])]) {
+            if (!z || z.peran !== _wantOpp || (z.kekuatan || 0) < 55) continue;
+            const edge = _dirF === 1 ? Number(z.bawah) : Number(z.atas);
+            if (!Number.isFinite(edge) || (_dirF === 1 ? edge <= aiRes.entry : edge >= aiRes.entry)) continue;
+            if (_wall == null || Math.abs(edge - aiRes.entry) < Math.abs(_wall - aiRes.entry)) _wall = edge;
+          }
+        }
+      }
+      if (_wall != null) {
+        const _riskF = Math.abs(aiRes.entry - aiRes.sl);
+        const _cap = _wall - _dirF * Math.max(ctx.pip * 2, atrRef * 0.08);
+        const _beyond = v => _dirF === 1 ? v > _cap : v < _cap;
+        let _capped = false;
+        if (_beyond(aiRes.tp3)) { aiRes.tp3 = f(_cap); _capped = true; }
+        if (_beyond(aiRes.tp2)) { aiRes.tp2 = f(_cap - _dirF * _riskF * 0.25); _capped = true; }
+        if (_beyond(aiRes.tp1)) { aiRes.tp1 = f(_cap - _dirF * _riskF * 0.5); _capped = true; }
+        if (_capped) {
+          if (_dirF === 1 ? aiRes.tp2 <= aiRes.tp1 : aiRes.tp2 >= aiRes.tp1) aiRes.tp2 = f(aiRes.tp1 + _dirF * Math.max(ctx.pip * 2, _riskF * 0.1));
+          if (_dirF === 1 ? aiRes.tp3 <= aiRes.tp2 : aiRes.tp3 >= aiRes.tp2) aiRes.tp3 = f(aiRes.tp2 + _dirF * Math.max(ctx.pip * 2, _riskF * 0.1));
+          aiRes.tpWallCapped = true; aiRes.tpWallPx = f(_wall);
+          _conv -= 5; _pen.push('TP dibatasi dinding zona lawan -5');
+        }
+      }
+    } catch {}
+    // Validasi market_map dipakai sungguhan (isu geometri/zona, bukan RR tetap).
+    try {
+      if (marketMapPayload && typeof mmValidateSignal === 'function') {
+        const _v = mmValidateSignal({ arah: aiRes.signal, orderType: aiRes.orderType, entry: aiRes.entry, sl: aiRes.sl, tp1: aiRes.tp1, tp2: aiRes.tp2, tp3: aiRes.tp3 }, { ...marketMapPayload, harga: Number(ctx.price) });
+        const _issues = (_v.issues || []).filter(x => !/RR/.test(x));
+        aiRes.mmValidation = { ok: _issues.length === 0, issues: _issues };
+        if (_issues.length) { _conv -= 6; _pen.push('validasi market_map: ' + _issues[0] + ' -6'); }
+      }
+    } catch {}
+    aiRes.conviction = Math.max(35, Math.min(92, Math.round(_conv)));
+    aiRes.convictionPenalties = _pen;
+    if (!aiRes.setup_kind) { aiRes.setup_kind = usedAi ? 'ZONA_UTAMA' : 'FALLBACK'; aiRes.setup_label = usedAi ? 'Zona Utama' : 'Fallback'; }
+    const _labels = [aiRes.setup_label];
+    if (aiRes.counterTrend) _labels.push('Counter-Trend');
+    if (!usedAi && aiRes.setup_kind !== 'FALLBACK') _labels.push('Fallback');
+    aiRes.setupLabels = [...new Set(_labels.filter(Boolean))];
+    if (_pen.length && aiRes.reason && !String(aiRes.reason).includes('[KETELITIAN]')) {
+      aiRes.reason = String(aiRes.reason) + ` [KETELITIAN] ${aiRes.setupLabels.join(' · ')} · conviction ${aiRes.conviction}/100 (${_pen.join('; ')}).`;
+    }
   }
   const thinkingStepsId = (Array.isArray(aiRes.thinking_steps) && aiRes.thinking_steps.length >= 4)
     ? aiRes.thinking_steps
@@ -11960,9 +12143,17 @@ const _sharedKey = `sig_shared_v1:${ctx.symbol}:${style}:${_sharedBucket}${newsS
     cancelDistPips: Math.max(150, Math.round(riskPips * 3.5)),
     pipDisplayScale: ctx.pipScale,
     conviction: aiRes.conviction,
+    setup_kind: aiRes.setup_kind || null,
+    setup_label: aiRes.setup_label || null,
+    setupLabels: aiRes.setupLabels || [],
+    counterTrend: !!aiRes.counterTrend,
+    counterMacro: !!aiRes.counterMacro,
+    convictionPenalties: aiRes.convictionPenalties || [],
+    calendarUnknown: !!aiRes.calendarUnknown,
+    tpWallCapped: !!aiRes.tpWallCapped,
     convictionLevel: lvl,
     confidence: lvl,
-    risk: aiRes.conviction >= 75 ? 'LOW' : aiRes.conviction >= 55 ? 'MEDIUM' : 'HIGH',
+    risk: (aiRes.counterTrend || aiRes.setup_kind === 'NEWS_STRATEGY' || aiRes.conviction < 55) ? 'HIGH' : aiRes.conviction >= 75 ? 'LOW' : 'MEDIUM',
     probability: prob.label,
     probabilityRange: prob,
     riskMultiplier: riskMult(aiRes.conviction),
@@ -12041,7 +12232,7 @@ const _sharedKey = `sig_shared_v1:${ctx.symbol}:${style}:${_sharedBucket}${newsS
       conviction: aiRes.conviction,
       setup: aiRes.setup,
       scenarioName: sigObj.scenarioName,
-      preReason: { id: reasonId, en: reasonEn, ai: true },
+      preReason: { id: reasonId, en: reasonEn, ai: usedAi },
     },
   };
 }
@@ -12651,7 +12842,7 @@ Balas HANYA JSON valid; tiap teks maks 1 kalimat:
     sessName: visSessName, fundCtx: null, summaryText: rawVisEn, lang: 'en'
   });
 
-  const conv = Math.max(45, Math.min(95, Math.round(Number(j.skor ?? j.conviction) || 68)));
+  const conv = Number.isFinite(Number(j.skor ?? j.conviction)) && Number(j.skor ?? j.conviction) > 0 ? Math.max(35, Math.min(92, Math.round(Number(j.skor ?? j.conviction)))) : 45; // v278 conviction hilang = rendah jujur
   const lvl = conv >= 78 ? 'HIGH' : conv >= 65 ? 'MEDIUM' : 'LOW';
   const riskLbl = conv >= 78 ? 'LOW' : conv >= 65 ? 'MEDIUM' : 'HIGH';
   const prob = estimateProbability(conv);
@@ -12833,7 +13024,9 @@ async function handleCandles(body, lang, res, isBot, email) {
   const key = symbol + '|' + style;
   const clientPrev = isValidStoredSig(body.prevSignal) ? body.prevSignal : null;
   let storePrev = await loadSignal(symbol, style);
-  if (!isBot && storePrev && storePrev.reasonSource !== 'AI_SMC_MAP') storePrev = null;
+  // v278: sticky menerima semua sinyal manual tersimpan (AI/fallback/news),
+  // label reasonSource tidak lagi membuang sinyal yang baru disimpan.
+  if (!isBot && storePrev && storePrev.source === 'bot-algorithm') storePrev = null;
   if (isBot && storePrev && storePrev.source !== 'bot-algorithm') storePrev = null;
   if (isBot && storePrev && storePrev.botStyle && storePrev.botStyle !== botStyle) storePrev = null;
   const __clientPrevVerified = !!(clientPrev && storePrev && clientPrev.signal === storePrev.signal
@@ -12872,6 +13065,7 @@ async function handleCandles(body, lang, res, isBot, email) {
     });
   }
   let out;
+  if (!isBot) { try { ctx.recentOutcome = await loadOutcome(key); } catch {} }
   const forceFresh = !!body.forceNew || !prev;
   try {
     if (!isBot) {
@@ -12904,7 +13098,11 @@ async function handleCandles(body, lang, res, isBot, email) {
     stories.set(ck, story);
     if (stories.size > 200) stories.delete(stories.keys().next().value);
   }
-  const signal = norm3TP({ ...out.signal, reason: lang === 'en' ? story.v.en : story.v.id, reasons: { id: story.v.id, en: story.v.en }, reasonSource: isBot ? 'BOT_ALGORITHM' : (f.vReason ? 'VISION_HYBRID' : (story.v.ai ? 'AI' : 'RULES')), aiReasoning: isBot ? false : (!!story.v.ai || !!f.vReason), ...(isBot ? { ai: false, source: 'bot-algorithm' } : {}) });
+  const signal = norm3TP({ ...out.signal, reason: lang === 'en' ? story.v.en : story.v.id, reasons: { id: story.v.id, en: story.v.en },
+    // v278: reasonSource/ai_used dari mesin sinyal dipertahankan (fallback tidak dilabeli AI).
+    reasonSource: isBot ? 'BOT_ALGORITHM' : (out.signal.reasonSource || (f.vReason ? 'VISION_HYBRID' : (story.v.ai ? 'AI_SMC_MAP' : 'FALLBACK_ENGINE'))),
+    aiReasoning: isBot ? false : (out.signal.ai_used != null ? !!out.signal.ai_used : (!!story.v.ai || !!f.vReason)),
+    ...(isBot ? { ai: false, source: 'bot-algorithm' } : {}) });
   {
     const __np = (typeof ctx !== 'undefined' && ctx && ctx.newsPhase) || { phase: 'NONE' };
     const __hasImp = __np.phase === 'PRE_SETUP' || __np.phase === 'MACRO';
@@ -12917,20 +13115,20 @@ async function handleCandles(body, lang, res, isBot, email) {
       : (__hasWarn
         ? ('Waspada katalis/risiko makro aktif' + (__np.title ? ' (' + __np.title + ')' : '') + ' → tetap gunakan lot terkontrol')
         : (signal.style === 'Intraday' ? 'Tidak ada rilis news aktif → Full Teknikal' : 'Tidak ada rilis news aktif → fokus teknikal'));
-    signal.ai_used = isBot ? false : !!signal.aiReasoning;
-    signal.thinking_source = isBot ? 'ALGORITHM' : (signal.aiReasoning ? 'AI' : 'FALLBACK');
+    signal.ai_used = isBot ? false : (out.signal.ai_used != null ? !!out.signal.ai_used : !!signal.aiReasoning);
+    signal.thinking_source = isBot ? 'ALGORITHM' : (signal.ai_used ? 'AI' : 'FALLBACK');
   }
-  // BUFFER ENTRY (LIMIT): garis pemicu 20% dari jarak entry ke SL (BUY di atas entry, SELL di bawah).
+  // BUFFER ENTRY (LIMIT) v278: fill = entry kartu (satu definisi di worker/bridge/frontend).
   // SL dan TP tetap dihitung dari entry utama.
   // Scalping manual TANPA buffer: order baru terisi saat harga benar-benar sampai di entry dalam zona.
   if (signal && !(signal.style === 'Scalping' && !isBot) && (signal.signal === 'BUY' || signal.signal === 'SELL') && String(signal.orderType || '').toUpperCase() === 'LIMIT' && Number(signal.entry) > 0 && Number(signal.sl) > 0) {
     const __e = Number(signal.entry);
     const __d = Math.abs(__e - Number(signal.sl));
-    const __b = signal.signal === 'BUY' ? __e + 0.2 * __d : __e - 0.2 * __d;
-    signal.entryBuffer = Number(__b.toFixed(5));
-    signal.bufferPct = 20;
-    signal.zoneLow = Math.min(__e, __b);
-    signal.zoneHigh = Math.max(__e, __b);
+    // v278 satu definisi fill: terisi saat harga mencapai entry kartu.
+    signal.entryBuffer = __e;
+    signal.bufferPct = 0;
+    signal.zoneLow = __e;
+    signal.zoneHigh = __e;
   }
   if (__npWinKey && ctx.receiverVerified) {
     try {
