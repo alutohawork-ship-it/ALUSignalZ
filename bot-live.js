@@ -71,8 +71,11 @@
   async function pollBot() {
     if (!isRunning) return;
     try {
-      const m1Data = window.currentM1Candles || []; 
+      const m1Data = window.currentM1Candles || [];
       const m5Data = window.currentM5Candles || [];
+      const m15Data = window.currentM15Candles || [];
+      const h1Data = window.currentH1Candles || [];
+      const h4Data = window.currentH4Candles || [];
       const livePrice = window.currentPrice || 0;
       const symbol = window.currentSymbol || 'XAUUSD';
 
@@ -90,8 +93,10 @@
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          mode: 'bot', symbol, price: livePrice,
-          candles: { m1: m1Data, m5: m5Data },
+          mode: 'bot', bot: true, auto: true, source: 'bot',
+          email: localStorage.getItem('alu_user_email'),
+          symbol, style: 'Scalping', price: livePrice, currentPrice: livePrice,
+          candles: { m1: m1Data, m5: m5Data, m15: m15Data, h1: h1Data, h4: h4Data },
           botConfig
         })
       });
@@ -99,9 +104,15 @@
       const data = await res.json();
 
       if (data.ok && data.signal) {
+        window.__botWaitArea = null;
         const thinkText = data.signal.thinking_steps ? data.signal.thinking_steps.join('\n\n') : 'Setup ditemukan.';
         typeWriter(UI.reasoningBox, thinkText, 15);
         addToHistory(data.signal);
+      } else if (data.status === 'WAIT') {
+        window.__botWaitArea = data.area || null;
+        const areaTxt = data.area ? ` Area ditunggu: ${data.area.label} ${data.area.lo}-${data.area.hi}.` : '';
+        typeWriter(UI.reasoningBox, 'WAIT · ' + (data.reason || 'Bot menunggu area kuat.') + areaTxt, 30);
+        if (typeof drawBotChart === 'function') drawBotChart();
       } else {
         typeWriter(UI.reasoningBox, data.reason || 'Bot memantau pasar...', 30);
       }

@@ -263,9 +263,15 @@
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           email: localStorage.getItem(K.email),
-          bot: !!auto, //[span_11](start_span)[span_11](end_span)
-          symbol: mk, style, price: livePx, currentPrice: livePx,
-          candles: { m1: rowsOf('1m'), m5: rowsOf('5m'), m15: rowsOf('15m') },
+          bot: !!auto,
+          symbol: mk,
+          // Bot: gaya konservatif lama dipetakan ke Intraday (bias H4, zona H1).
+          style: auto && style === 'Day Trading' ? 'Intraday' : style,
+          price: livePx, currentPrice: livePx,
+          // Bot mengirim candle HTF untuk gerbang area kuat; manual tidak berubah.
+          candles: auto
+            ? { m1: rowsOf('1m'), m5: rowsOf('5m'), m15: rowsOf('15m'), h1: rowsOf('1h'), h4: rowsOf('4h') }
+            : { m1: rowsOf('1m'), m5: rowsOf('5m'), m15: rowsOf('15m') },
           lang
         })
       });
@@ -283,8 +289,15 @@
 
     const data = res.data;
     if (!res.ok || !data || !data.ok) {
+      // WAIT bot: simpan area kuat yang ditunggu agar tergambar di chart bot.
+      if (auto && data && data.status === 'WAIT') {
+        window.__botWaitArea = data.area || null;
+        const areaTxt = data.area ? ` Area ditunggu: ${data.area.label} ${data.area.lo}-${data.area.hi}.` : '';
+        return { ok: false, wait: true, msg: 'WAIT · ' + (data.reason || 'Bot menunggu area kuat.') + areaTxt };
+      }
       return { ok: false, msg: (data && (data.message || data.reason || data.error || data.msg)) || 'Belum ada setup valid.' };
     }
+    if (auto) window.__botWaitArea = null;
 
     const sig = data.signal;
     const num = v => (v != null && Number.isFinite(Number(v)) ? Number(v) : null);
@@ -310,7 +323,8 @@
         confidence: o.confidence || sig.confidence,
         risk: o.risk || sig.risk,
         pip: (MARKETS[mk] && MARKETS[mk].pip) || 0.1,
-        hits: {},
+        hits: { tp1: null, tp2: null, tp3: null, sl: null },
+        area: o.area || sig.area || null,
         auto, px0: livePx,
         card: { reason: sig.reason, reasons: pickReasons(sig, lang), reasonLang: lang }
       };

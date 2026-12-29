@@ -1,6 +1,11 @@
 {
-  "name": "alusignalz-api",
-  "private": true,
-  "type": "module",
-  "scripts": { "start": "node server.js" }
+    "dependencies": {
+        "web-push": "^3.6.7"
+    },
+    "name": "alusignalz-api",
+    "private": true,
+    "scripts": {
+        "start": "node server.js"
+    },
+    "type": "module"
 }
