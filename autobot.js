@@ -292,7 +292,7 @@
       // WAIT bot: simpan area kuat yang ditunggu agar tergambar di chart bot.
       if (auto && data && data.status === 'WAIT') {
         window.__botWaitArea = data.area || null;
-        const areaTxt = data.area ? ` Area ditunggu: ${data.area.label} ${data.area.lo}-${data.area.hi}.` : '';
+        const areaTxt = data.area ? ` Area ditunggu: ${data.area.label || data.area.kind || 'KUAT'} ${data.area.lo}-${data.area.hi}${data.area.score != null ? ` · skor ${data.area.score}/100 (ambang ≥ 70)` : ''}.` : '';
         return { ok: false, wait: true, msg: 'WAIT · ' + (data.reason || 'Bot menunggu area kuat.') + areaTxt };
       }
       return { ok: false, msg: (data && (data.message || data.reason || data.error || data.msg)) || 'Belum ada setup valid.' };

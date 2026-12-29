@@ -3927,7 +3927,7 @@ async function runBotCycle() {
       if (data && data.status === 'WAIT') {
         window.__botWaitArea = data.area || null;
         sayBot('WAIT · ' + (data.reason || 'Bot menunggu area kuat.') +
-          (data.area ? ` Area ditunggu: ${data.area.label} ${data.area.lo}-${data.area.hi}.` : ''));
+          (data.area ? ` Area ditunggu: ${data.area.label || data.area.kind || 'KUAT'} ${data.area.lo}-${data.area.hi}${data.area.score != null ? ` · skor ${data.area.score}/100 (ambang ≥ 70)` : ''}.` : ''));
         if (typeof drawBotChart === 'function') drawBotChart();
         return;
       }

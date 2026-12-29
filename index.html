@@ -13611,7 +13611,7 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
       if (biasDir && biasDir === zDir) { score0 += 20; reasons0.push('searah bias ' + biasTf.toUpperCase()); }
       if (sweeps.length) { score0 += 15; reasons0.push('ada sweep likuiditas'); }
       if ((zDir > 0 && pd0 < 0.4) || (zDir < 0 && pd0 > 0.6)) { score0 += 10; reasons0.push(zDir > 0 ? 'area discount' : 'area premium'); }
-      waitArea = { kind: planZone.kind, lo: planZone.low, hi: planZone.high, score: score0,
+      waitArea = { kind: planZone.kind, dir: planZone.dir, tf: planZone.tf, lo: planZone.low, hi: planZone.high, score: score0,
         label: planZone.kind + ' ' + (isIntra ? 'Intraday' : 'Scalping') + ' skor ' + score0, reasons: reasons0 };
       if (!biasDir) { waitReason = 'WAIT · Bias ' + biasTf.toUpperCase() + ' belum jelas/data HTF belum cukup.'; planZone = null; }
       else if (structDir && structDir !== biasDir) { waitReason = 'WAIT · Struktur ' + structTf.toUpperCase() + ' melawan bias ' + biasTf.toUpperCase() + '.'; planZone = null; }
@@ -13647,6 +13647,7 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
       stats: { swings: swings.length, obs: freshObs.length, fvgs: fvgs.length, sweeps: sweeps.length, bos: hasBos, choch: hasChoch, lastEvent: lastType, lastBreakPrice: lastP, atr: atr, rr: RR, atrMultSl: ATRM },
       events: events, zones: allZones, setup: setup,
       status: setup ? 'SETUP' : 'WAIT', waitArea: waitArea, waitReason: waitReason,
+      biasTf: biasTf.toUpperCase(), biasDir: biasDir, structTf: structTf.toUpperCase(), structDir: structDir,
       scenarios: [
         scen('Reversal', 'REVERSAL', sweeps[0] ? (sweeps[0].bullishSweep ? 'BUY' : 'SELL') : 'ALL', scenario === 'REVERSAL', sweeps.length || hasChoch, (sweeps.length ? 1 : 0) + (hasChoch ? 1 : 0) + (freshObs.length ? 1 : 0), 3, [].concat(sweeps.length ? [] : ['Sweep'], hasChoch ? [] : ['CHoCH'], freshObs.length ? [] : ['OB'])),
         scen('Continuation', 'CONTINUATION', bosDir === 1 ? 'BUY' : bosDir === -1 ? 'SELL' : 'ALL', scenario === 'CONTINUATION', hasBos, (hasBos ? 1 : 0) + (allZones.length ? 1 : 0), 2, [].concat(hasBos ? [] : ['BOS'], allZones.length ? [] : ['OB/FVG'])),
@@ -13884,7 +13885,20 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
     if (srvValid() && ibData.setup && scanConfirmed()) return normPlan(ibData.setup, 'SERVER');
     return null;   // belum terkonfirmasi → tetap SCANNING (tidak ada signal "instan")
   }
-  function viewData() { return srvValid() && Array.isArray(ibData.scenarios) ? ibData : (ibLocal && ibLocal.symbol === ibPair && ibLocal.mode === ibMode ? ibLocal : null); }
+  function viewData() {
+    var loc = (ibLocal && ibLocal.symbol === ibPair && ibLocal.mode === ibMode) ? ibLocal : null;
+    if (srvValid() && Array.isArray(ibData.scenarios)) {
+      if (!loc) return ibData;
+      // Data map server tidak membawa waitArea/waitReason/skor: gabungkan rincian
+      // analisa lokal agar panel WAIT menampilkan area kuat + skor, bukan teks generik.
+      var merged = {}; for (var k in ibData) merged[k] = ibData[k];
+      merged.status = loc.status; merged.waitArea = loc.waitArea; merged.waitReason = loc.waitReason;
+      merged.biasTf = loc.biasTf; merged.biasDir = loc.biasDir; merged.structTf = loc.structTf; merged.structDir = loc.structDir;
+      merged.htfTrend = loc.htfTrend || ibData.htfTrend; merged.pdPos = loc.pdPos != null ? loc.pdPos : ibData.pdPos;
+      return merged;
+    }
+    return loc;
+  }
 
   // ───────── Render panel: signal, checklist, skenario ─────────
   function statusInfo(plan, px) {
@@ -13934,7 +13948,7 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
     $('bzTp1Val').textContent = fmtPx(plan.tp1);
     $('bzTp2Val').textContent = fmtPx(plan.tp2);
     $('bzTp3Val').textContent = fmtPx(plan.tp3);
-    box.textContent = plan.reason || 'Setup valid terdeteksi.';
+    box.textContent = (plan.reason || 'Setup valid terdeteksi.') + (plan.area && plan.area.score != null ? ' Skor area ' + plan.area.score + '/100 (ambang ≥ 70).' : '');
   }
   function chkRow(ok, label, detail) {
     return '<div class="flex items-center justify-between gap-2"><span class="' + (ok ? 'text-emerald-300' : 'text-gray-500') + '">' + (ok ? '✔' : '✖') + ' ' + label + '</span><span class="text-[8.5px] ' + (ok ? 'text-gray-300' : 'text-gray-500') + '">' + detail + '</span></div>';
@@ -13959,7 +13973,7 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
   function renderBotScenarios(d, plan) {
     var box = $('botInlineSetupBox'), panel = $('botScenarioPanel'), evBox = $('botInlineEvents'), tp = $('botTrendPill'), pd = $('botInlinePd');
     if (!ibRunning) return;
-    if (!d) { if (box && !plan) box.textContent = 'Bot aktif memantau ' + ibPair + '. Memuat candle Chart-Z...'; if (panel) panel.innerHTML = ''; return; }
+    if (!d) { if (tp) tp.textContent = 'WAIT'; if (box && !plan) box.textContent = 'WAIT · Bot aktif memantau ' + ibPair + '. Menunggu data candle untuk area kuat (skor ≥ 70)...'; if (panel) panel.innerHTML = ''; return; }
     var st = d.status || 'SCANNING', stats = d.stats || {};
     var stCls = st === 'SETUP' ? 'text-emerald-300' : st === 'FORMING' || st === 'WAIT' ? 'text-amber-300' : 'text-sky-300';
     var stTxt = st === 'SETUP' ? 'SETUP VALID' : st === 'WAIT' ? 'WAIT · TUNGGU AREA KUAT' : st === 'FORMING' ? 'SETUP TERBENTUK (belum ada entry)' : 'SCANNING';
@@ -13967,9 +13981,12 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
     if (tp) tp.textContent = d.htfTrend || 'LIVE';
     if (pd) pd.textContent = 'PD: ' + (d.pdPos != null ? d.pdPos + '%' : '--%');
     if (box && !plan) {
+      var biasTxt = d.biasTf ? 'Bias ' + d.biasTf + ': <b>' + (d.biasDir === 1 ? 'BULLISH (cari BUY)' : d.biasDir === -1 ? 'BEARISH (cari SELL)' : 'belum jelas') + '</b>' + (d.structTf ? ' · Struktur ' + d.structTf + ': ' + (d.structDir === 1 ? 'BULLISH' : d.structDir === -1 ? 'BEARISH' : 'netral') : '') : '';
       var waitTxt = st === 'WAIT'
-        ? '<div class="text-[9px] text-amber-300 mb-1">' + (d.waitReason || 'WAIT · Bot menunggu area kuat (skor ≥ 70).') +
-          (d.waitArea ? ' Area ditunggu: ' + (d.waitArea.label || d.waitArea.kind || 'KUAT') + ' ' + fmtPx(d.waitArea.lo) + '-' + fmtPx(d.waitArea.hi) + (d.waitArea.score != null ? ' · skor ' + d.waitArea.score + '/100' : '') + '.' : '') + '</div>'
+        ? '<div class="text-[9px] text-amber-300 mb-1">' + (d.waitReason || 'WAIT · Bot menunggu area kuat (skor ≥ 70).') + '</div>' +
+          (biasTxt ? '<div class="text-[9px] text-gray-300 mb-1">' + biasTxt + '</div>' : '') +
+          (d.waitArea ? '<div class="text-[9px] text-yellow-200 mb-1">Area kuat ditunggu: <b>' + (d.waitArea.kind || 'KUAT') + (d.waitArea.dir ? ' ' + d.waitArea.dir : '') + (d.waitArea.tf ? ' ' + d.waitArea.tf : '') + ' ' + fmtPx(d.waitArea.lo) + '–' + fmtPx(d.waitArea.hi) + '</b>' + (d.waitArea.score != null ? ' · skor area <b>' + d.waitArea.score + '/100</b> (ambang sinyal ≥ 70)' : '') + (d.waitArea.reasons && d.waitArea.reasons.length ? '<br><span class="text-gray-400">' + d.waitArea.reasons.join(' · ') + '</span>' : '') + '</div>'
+            : '<div class="text-[9px] text-gray-400 mb-1">Belum ada area kuat yang valid — bot menunggu zona OB/FVG fresh searah bias dengan skor ≥ 70.</div>')
         : '';
       box.innerHTML = '<div class="flex items-center justify-between mb-1"><span class="' + stCls + ' font-bold">' + stTxt + ' · ' + ibPair + '</span>' + src + '</div>' + waitTxt +
         '<div class="grid grid-cols-2 gap-x-2 gap-y-0.5 text-[9px] text-gray-300"><div>Trend: <b class="text-white">' + (d.htfTrend || '-') + '</b></div><div>ATR(14): <b class="text-white">' + (stats.atr != null ? fmtPx(stats.atr) : '--') + '</b></div>' +
@@ -14080,10 +14097,13 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
       // Data candle kosong/kurang/format rusak = WAIT menunggu data,
       // bukan PROMISE ERROR berulang tiap interval scan.
       if (seq === ibReqSeq && ibRunning) {
+        scanTick(null);   // siklus scan selesai (data belum siap) tetap dihitung
         var wbox = $('botInlineSetupBox');
-        if (wbox) wbox.textContent = 'WAIT · Menunggu data candle ' + reqPair + ' (' + (reqMode === 'intraday' ? 'H4/H1/M15/M5' : 'H1/M15/M5/M1') + ') untuk area kuat...';
+        if (wbox) wbox.textContent = 'WAIT · Menunggu data candle ' + reqPair + ' (' + (reqMode === 'intraday' ? 'H4/H1/M15/M5' : 'H1/M15/M5/M1') + ') untuk area kuat (skor ≥ 70)...';
+        var wtp = $('botTrendPill'); if (wtp) wtp.textContent = 'WAIT';
         var wbadge = $('botStateBadge');
-        if (wbadge) wbadge.textContent = '⏳ WAIT · MENUNGGU DATA';
+        if (wbadge) wbadge.textContent = '⏳ WAIT · MENUNGGU DATA #' + ibScan.count;
+        renderScanBox(null, null);
       }
     }
     var now = Date.now(), key = reqPair + '|' + reqMode;

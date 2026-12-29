@@ -102,7 +102,7 @@ async function runBotCycle() {
       window.__botWaitArea = json.area || null;
       const msg = document.getElementById('botMsg');
       if (msg) msg.textContent = 'WAIT · ' + (json.reason || 'Bot menunggu area kuat.') +
-        (json.area ? ` Area ditunggu: ${json.area.label} ${json.area.lo}-${json.area.hi}.` : '');
+        (json.area ? ` Area ditunggu: ${json.area.label || json.area.kind || 'KUAT'} ${json.area.lo}-${json.area.hi}${json.area.score != null ? ` · skor ${json.area.score}/100 (ambang ≥ 70)` : ''}.` : '');
       if (typeof drawBotChart === 'function') drawBotChart();
       return;
     }
