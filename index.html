@@ -727,7 +727,7 @@ function setAdminTab(t) {
               <div class="flex items-center gap-1.5">
                 <button id="botSoundBtn" onclick="toggleBotSound()" class="text-[9px] font-mono font-bold px-2 py-0.5 rounded border bg-emerald-500/20 text-emerald-300 border-emerald-500/50">🔊 SUARA: ON</button>
                 <button onclick="testBotAlert()" class="text-[9px] font-mono font-bold px-2 py-0.5 rounded border bg-slate-800 text-gray-300 border-slate-600">TES</button>
-                <button id="botInlineAutoBtn" onclick="toggleBotNotifBadge()" class="text-[9px] font-mono font-bold px-2.5 py-0.5 rounded border bg-red-500/20 text-red-300 border-red-500/40">🔕 NOTIF: OFF</button>
+                <button id="botInlineAutoBtn" onclick="toggleAutoSignalNotif()" class="text-[9px] font-mono font-bold px-2.5 py-0.5 rounded border bg-red-500/20 text-red-300 border-red-500/40">🔕 NOTIF: OFF</button>
               </div>
             </div>
 
@@ -762,6 +762,15 @@ function setAdminTab(t) {
                 <input type="checkbox" id="botSess" class="hidden">
 
                 <button id="botBtn" onclick="toggleInlineBotScanner()" class="w-full font-bold py-2 rounded-lg text-xs transition bg-emerald-600 hover:bg-emerald-500 text-white shadow-lg shadow-emerald-600/20">START SCANNER BOT</button>
+                <div class="bg-cardbg border border-emerald-500/30 rounded-xl p-2.5 space-y-1.5">
+                  <div class="flex items-center justify-between gap-1">
+                    <p class="text-[8.5px] font-bold text-emerald-300 tracking-wider uppercase">🔔 Notifikasi Signal (di luar aplikasi)</p>
+                    <button id="autoSigToggleBtn" type="button" onclick="toggleAutoSignalNotif()" class="text-[9px] font-mono font-bold px-2 py-0.5 rounded bg-panelborder text-gray-300 border border-panelborder whitespace-nowrap">🤖 AUTO SERVER: OFF</button>
+                  </div>
+                  <div id="botNotifStatus" class="text-[9px] font-mono text-gray-400 leading-relaxed">Memeriksa status notifikasi…</div>
+                  <button type="button" onclick="testBotServerPush()" class="w-full text-[8.5px] font-bold py-1.5 rounded bg-sky-500/15 text-sky-300 border border-sky-500/40 hover:bg-sky-500/25">TES PUSH SERVER KE HP INI</button>
+                  <p class="text-[8.5px] text-gray-500 leading-relaxed">Aktifkan <b>AUTO SERVER</b> + izinkan notifikasi, lalu aplikasi boleh ditutup — bot server tetap memindai dan mengirim pop-up sinyal. STOP scanner lokal tidak mematikan AUTO. Di Android paling andal lewat PWA terpasang (Tambahkan ke Layar Utama); APK saat ini belum punya push native.</p>
+                </div>
 
                 <!-- Card Informasi & Analisa Bot SMC -->
                 <div class="bg-cardbg border border-panelborder rounded-xl p-2.5 space-y-2 min-w-0">
@@ -2651,33 +2660,24 @@ function urlB64ToUint8(b64) {
   return Uint8Array.from([...raw].map(c => c.charCodeAt(0)));
 }
 async function enablePush(quiet) {
-  if (!('serviceWorker' in navigator) || !('PushManager' in window) || !('Notification' in window)) {
-    if (!quiet) alert('Browser ini tidak mendukung notifikasi push.');
-    return;
-  }
-  if (!quiet) {
-    const perm = await Notification.requestPermission();
-    if (perm !== 'granted') return alert('Izin notifikasi ditolak. Aktifkan lewat pengaturan situs Chrome.');
-  } else if (Notification.permission !== 'granted') {
-    return;
-  }
-  try {
-    const reg = await navigator.serviceWorker.register('/sw.js');
-    await navigator.serviceWorker.ready;
-    const k = await api('/api/push-key');
-    if (!k.ok || !k.data || !k.data.ok) { if (!quiet) alert((k.data && k.data.msg) || 'Kunci push belum siap.'); return; }
-    let sub = await reg.pushManager.getSubscription();
-    if (!sub) {
-      sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: urlB64ToUint8(k.data.key) });
-    }
-    const email = localStorage.getItem(K.email) || '';
-    const r = await post('/api/push-subscribe', { subscription: sub.toJSON(), email });
-    if (!quiet) alert((r.data && r.data.ok) ? 'Notifikasi aktif di perangkat ini.' : ((r.data && r.data.msg) || 'Gagal menyimpan langganan.'));
-  } catch (e) {
-    if (!quiet) alert('Gagal mengaktifkan notifikasi: ' + e.message);
+  // Satu sistem push aktif: OneSignal. Jalur VAPID lama dimatikan karena
+  // endpoint worker-nya disabled; tidak ada lagi kegagalan diam-diam.
+  if (!('Notification' in window)) { if (!quiet) alert('Browser ini tidak mendukung notifikasi.'); return; }
+  if (window.OneSignalDeferred && window.ONESIGNAL_APP_ID) {
+    window.OneSignalDeferred.push(async function (OneSignal) {
+      try {
+        var em = localStorage.getItem('alu_user_email') || '';
+        if (em && OneSignal.login) await OneSignal.login(em);
+        await OneSignal.Notifications.requestPermission();
+        await OneSignal.User.PushSubscription.optIn();
+        if (!quiet) alert('Notifikasi OneSignal aktif di perangkat ini.');
+        if (typeof window.__paintBotNotifStatus === 'function') window.__paintBotNotifStatus();
+      } catch (e) { if (!quiet) alert('Gagal mengaktifkan notifikasi: ' + e.message); }
+    });
+  } else if (!quiet) {
+    alert('OneSignal belum termuat. Muat ulang halaman lalu coba lagi.');
   }
 }
-setTimeout(() => enablePush(true), 4000);
 
 function toggleLang() {
   langMode = langMode === 'auto' ? 'id' : (langMode === 'id' ? 'en' : 'auto');
@@ -13006,7 +13006,7 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
     var btn = document.getElementById('autoSigToggleBtn');
     if (!btn) return;
     var on = getAutoEnabled();
-    btn.textContent = on ? '🤖 AUTO: ON' : '🤖 AUTO: OFF';
+    btn.textContent = on ? '🤖 AUTO SERVER: ON' : '🤖 AUTO SERVER: OFF';
     btn.className = on
       ? 'text-[9px] font-mono font-bold px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/50 hover:bg-emerald-500/30 transition whitespace-nowrap'
       : 'text-[9px] font-mono font-bold px-2 py-0.5 rounded bg-panelborder text-gray-300 border border-panelborder hover:border-emerald-400 transition whitespace-nowrap';
@@ -13024,17 +13024,18 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
           if (next) {
             await OneSignal.Notifications.requestPermission();
             await OneSignal.User.PushSubscription.optIn();
-          } else {
-            await OneSignal.User.PushSubscription.optOut();
           }
+          // AUTO OFF hanya mematikan registry server; langganan OneSignal
+          // dipertahankan agar TES PUSH tetap bisa diterima.
         } catch (_) {}
       });
     } else if (next && 'Notification' in window && Notification.permission === 'default') {
       try { await Notification.requestPermission(); } catch (_) {}
     }
     if (typeof window.srvBubble === 'function') {
-      window.srvBubble(next ? '🤖 Auto Signal Bot: ON (Scalping M1 & Intraday M5)' : '🤖 Auto Signal Bot: OFF');
+      window.srvBubble(next ? '🤖 AUTO SERVER ON — sinyal dikirim walau aplikasi ditutup' : '🤖 AUTO SERVER OFF — push sinyal server berhenti');
     }
+    if (typeof window.__paintBotNotifStatus === 'function') window.__paintBotNotifStatus();
     if (next) pollAutoNotifs();
   };
 
@@ -13246,7 +13247,7 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
 (function () {
   'use strict';
   // ───────── State tersimpan (tidak berubah saat keluar/masuk browser atau pindah tab) ─────────
-  var LS_PAIR = 'aluBotPair_v2', LS_MODE = 'aluBotMode_v2', LS_TF = 'aluBotTf_v2', RUN_KEY = 'aluAutoSigNotif_v2';
+  var LS_PAIR = 'aluBotPair_v2', LS_MODE = 'aluBotMode_v2', LS_TF = 'aluBotTf_v2', RUN_KEY = 'aluBotScannerRun_v1', AUTO_SRV_KEY = 'aluAutoSigNotif_v2';
   var ALL_TFS = ['1m', '5m', '15m', '30m', '1h', '4h'];
   function lsGet(k, d) { try { var v = localStorage.getItem(k); return v == null ? d : v; } catch (_) { return d; } }
   function lsSet(k, v) { try { localStorage.setItem(k, v); } catch (_) {} }
@@ -13377,10 +13378,11 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
     paintControls();
   };
   window.testBotAlert = function () {
-    unlockAudio(); enableNotifications();
+    unlockAudio();
     var was = ibSoundOn; ibSoundOn = true;
     notifyEvent('NEW', '', '🔔 TES NOTIFIKASI BOT', 'Jika Anda mendengar nada + melihat banner ini, suara & notifikasi aktif.', 'Test signal alert');
     ibSoundOn = was;
+    if (typeof window.testBotServerPush === 'function') window.testBotServerPush();
   };
 
   // ───────── Data candle (sumber sama dengan Chart-Z) ─────────
@@ -13418,12 +13420,7 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
         ? 'w-full font-bold py-2 rounded-lg text-xs transition bg-red-600 hover:bg-red-500 text-white shadow-lg shadow-red-600/20'
         : 'w-full font-bold py-2 rounded-lg text-xs transition bg-emerald-600 hover:bg-emerald-500 text-white shadow-lg shadow-emerald-600/20';
     }
-    if (nb) {
-      nb.textContent = ibRunning ? '🔔 NOTIF: ON' : '🔕 NOTIF: OFF';
-      nb.className = ibRunning
-        ? 'text-[9px] font-mono font-bold px-2.5 py-0.5 rounded border bg-emerald-500/20 text-emerald-300 border-emerald-500/50'
-        : 'text-[9px] font-mono font-bold px-2.5 py-0.5 rounded border bg-red-500/20 text-red-300 border-red-500/40';
-    }
+    paintNotifStatus();
     var sb = $('botSoundBtn');
     if (sb) {
       sb.textContent = ibSoundOn ? '🔊 SUARA: ON' : '🔇 SUARA: OFF';
@@ -13455,11 +13452,54 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
   }
 
   // ───────── Sinkron preferensi ke server (pair/mode/TF/ON-OFF) agar notif di luar browser konsisten ─────────
+  function autoServerOn() { return lsGet(AUTO_SRV_KEY, '0') === '1'; }
   function syncPrefToServer() {
+    // Registry server hanya mengikuti AUTO SERVER. STOP scanner lokal
+    // tidak lagi mematikan notifikasi di luar aplikasi.
     try {
-      if (typeof post === 'function') post('/api/auto-signal/toggle', { email: getEmail(), enabled: ibRunning, pair: ibPair, mode: ibMode, tf: ibChartTf });
+      if (typeof post === 'function') post('/api/auto-signal/toggle', { email: getEmail(), enabled: autoServerOn(), pair: ibPair, mode: ibMode, tf: ibChartTf });
     } catch (_) {}
+    paintNotifStatus();
   }
+  function paintNotifStatus() {
+    var el = $('botNotifStatus'); if (!el) return;
+    var perm = ('Notification' in window) ? Notification.permission : 'tidak didukung';
+    var permTxt = perm === 'granted' ? '✅ diizinkan' : perm === 'denied' ? '⛔ ditolak (aktifkan di pengaturan situs)' : '⏳ belum diminta';
+    var auto = autoServerOn();
+    el.innerHTML = 'Izin browser: ' + permTxt + '<br>Langganan OneSignal: <span id="botOsSub">memeriksa…</span><br>AUTO server (' + ibPair + ' · ' + ibMode + '): ' + (auto ? '✅ ON — pop-up tetap masuk walau aplikasi ditutup' : 'OFF — nyalakan AUTO SERVER untuk notifikasi di luar aplikasi');
+    var nb = $('botInlineAutoBtn');
+    if (nb) {
+      nb.textContent = auto ? '🔔 AUTO: ON' : '🔕 AUTO: OFF';
+      nb.className = auto
+        ? 'text-[9px] font-mono font-bold px-2.5 py-0.5 rounded border bg-emerald-500/20 text-emerald-300 border-emerald-500/50'
+        : 'text-[9px] font-mono font-bold px-2.5 py-0.5 rounded border bg-red-500/20 text-red-300 border-red-500/40';
+    }
+    if (window.OneSignalDeferred && window.ONESIGNAL_APP_ID) {
+      window.OneSignalDeferred.push(async function (OneSignal) {
+        try {
+          var sub = OneSignal.User && OneSignal.User.PushSubscription;
+          var opted = sub ? await sub.optedIn : false;
+          var t = document.getElementById('botOsSub');
+          if (t) t.textContent = opted ? '✅ terlangganan di perangkat ini' : 'belum terlangganan (nyalakan AUTO SERVER)';
+        } catch (_) { var t2 = document.getElementById('botOsSub'); if (t2) t2.textContent = 'tidak terbaca'; }
+      });
+    } else {
+      var t3 = document.getElementById('botOsSub'); if (t3) t3.textContent = 'SDK belum termuat';
+    }
+  }
+  window.__paintBotNotifStatus = paintNotifStatus;
+  window.testBotServerPush = async function () {
+    var email = getEmail();
+    if (!email) { alert('Login dulu untuk tes push server.'); return; }
+    try {
+      await enableNotifications();
+      var r = await post('/api/auto-signal/test-push', { email: email });
+      var d = r && r.data;
+      if (d && d.ok && !d.skipped) alert('Tes push terkirim dari server. Tutup aplikasi lalu periksa pop-up-nya.');
+      else alert('Tes push belum terkirim: ' + ((d && (d.msg || JSON.stringify(d.response || d.error || ''))) || 'respons server tidak dikenal'));
+    } catch (e) { alert('Tes push gagal: ' + e.message); }
+    paintNotifStatus();
+  };
   async function loadPrefFromServer() {
     try {
       var email = getEmail(); if (!email || typeof api !== 'function') return;
@@ -13470,7 +13510,8 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
       if (lsGet(LS_PAIR, '') === '' && (d.pair === 'XAUUSD' || d.pair === 'BTCUSD')) { ibPair = d.pair; lsSet(LS_PAIR, ibPair); changed = true; }
       if (lsGet(LS_MODE, '') === '' && (d.mode === 'scalping' || d.mode === 'intraday')) { ibMode = d.mode; lsSet(LS_MODE, ibMode); changed = true; }
       if (lsGet(LS_TF, '') === '' && ALL_TFS.indexOf(d.tf) > -1) { ibChartTf = d.tf; lsSet(LS_TF, ibChartTf); changed = true; }
-      if (lsGet(RUN_KEY, '') === '' && d.enabled) { ibRunning = true; lsSet(RUN_KEY, '1'); changed = true; }
+      lsSet(AUTO_SRV_KEY, d.enabled ? '1' : '0'); changed = true;
+      paintNotifStatus();
       if (changed) { paintControls(); window.refreshInlineBotMap(true); }
     } catch (_) {}
   }
@@ -14286,7 +14327,7 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
   }
   window.toggleInlineBotScanner = async function () {
     unlockAudio();
-    ibRunning = !ibRunning; lsSet(RUN_KEY, ibRunning ? '1' : '0'); lsSet('aluAutoNotif_v2', ibRunning ? '1' : '0');
+    ibRunning = !ibRunning; lsSet(RUN_KEY, ibRunning ? '1' : '0'); 
     if (ibRunning) { scanReset(); ibSrvPrimed = false; ibSrvPrev = {}; }
     paintControls(); syncPrefToServer();
     if (ibRunning) { enableNotifications(); playTone('INFO'); window.refreshInlineBotMap(true); } else { renderAll(); }
@@ -14619,7 +14660,7 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
   document.addEventListener('DOMContentLoaded', function () { bindInlineCanvas(); paintControls(); updateCountdown(); });
   window.addEventListener('load', function () {
     bindInlineCanvas(); paintControls(); renderHistory(); renderRunning(); window.refreshInlineBotMap(true);
-    loadPrefFromServer(); if (ibRunning) syncPrefToServer();   // server selalu tahu pair/mode terbaru
+    loadPrefFromServer();   // AUTO server dibaca dari server; scanner lokal tidak mengubah registry
   });
   window.addEventListener('resize', scheduleDraw);
   document.addEventListener('visibilitychange', function () {

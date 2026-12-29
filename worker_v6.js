@@ -6138,7 +6138,7 @@ const { monitorLTFStructure, calculatePreciseSL, LTF_TF } = __m['lib/ltf-dynamic
 const { renderSignalChart } = __m['lib/chart-render.js'];
 
 const config = { maxDuration: 60 };
-const VERSION = 'v273-bot-fix-candle-data';
+const VERSION = 'v274-bot-push-chain';
 const HYBRID = process.env.HYBRID_VISION !== '0';
 const TL_BASE = 'https://api.tickerlayer.com';
 
@@ -15568,6 +15568,46 @@ async function __autoAnalyzeDualMode(symbol, mode) {
   };
 }
 
+
+// Mesin bot server = evaluateBotAlgo yang sama dengan tab Bot (skor >=70,
+// WAIT tidak jadi sinyal, LIMIT + BUY/SELL NOW). Menggantikan
+// __autoAnalyzeDualMode lama untuk pembuatan sinyal server/push.
+async function __autoAnalyzeAlgo(symbol, mode) {
+  const isIntra = String(mode || 'scalping').toLowerCase() === 'intraday';
+  const style = isIntra ? 'Intraday' : 'Scalping';
+  const [m1, m5, m15, h1, h4] = await Promise.all([
+    __autoFetchCandles(symbol, '1m', 100), __autoFetchCandles(symbol, '5m', 100),
+    __autoFetchCandles(symbol, '15m', 100), __autoFetchCandles(symbol, '1h', 100),
+    __autoFetchCandles(symbol, '4h', 100),
+  ]);
+  const trig = isIntra ? m5 : m1;
+  const last = trig[trig.length - 1] || m5[m5.length - 1] || m15[m15.length - 1];
+  const price = last ? Number(last.c) : 0;
+  if (!(price > 0)) return { ok: false, status: 'WAIT', reason: 'Data candle server belum cukup.', setup: null };
+  const verdict = evaluateBotAlgo({ style, symbol, candles: { m1, m5, m15, h1, h4 }, price, pip: __autoPipSize(symbol) });
+  if (!verdict.ok) return { ok: false, status: 'WAIT', style, reason: verdict.reason, area: verdict.area || null, momentum: verdict.momentum || null, setup: null };
+  const dec = symbol === 'BTCUSD' || symbol === 'ETHUSD' || symbol === 'XAUUSD' ? 2 : 5;
+  const r = v => Number(Number(v).toFixed(dec));
+  const area = verdict.area || {};
+  const setup = {
+    symbol, mode: isIntra ? 'intraday' : 'scalping', style,
+    zoneTf: isIntra ? 'H1' : 'M15', confirmTf: isIntra ? 'M5' : 'M1',
+    scenario: 'BOT_ALGO', signal: verdict.signal,
+    execution: verdict.execution, orderType: verdict.orderType,
+    orderLabel: verdict.execution === 'NOW' ? verdict.signal + ' NOW' : verdict.signal + ' LIMIT',
+    inZone: verdict.execution === 'NOW', pending: verdict.execution !== 'NOW',
+    entry: r(verdict.entry), sl: r(verdict.sl), origSl: r(verdict.sl),
+    tp1: r(verdict.tp1), tp2: r(verdict.tp2), tp3: r(verdict.tp3),
+    zoneLow: area.lo != null ? r(area.lo) : r(verdict.entry),
+    zoneHigh: area.hi != null ? r(area.hi) : r(verdict.entry),
+    zoneLabel: area.label || ('Bot Area Kuat ' + style),
+    area: verdict.area || null, momentum: verdict.momentum || null,
+    score: area.score != null ? area.score : null, conviction: verdict.conviction,
+    ai: false, source: 'bot-algorithm', reason: verdict.reason,
+  };
+  return { ok: true, status: 'SIGNAL', style, setup };
+}
+
 async function __autoSendExternalPush(title, body, data, emails) {
   const appId = (process.env.ONESIGNAL_APP_ID || '').trim();
   const restKey = (process.env.ONESIGNAL_REST_KEY || '').trim();
@@ -15597,14 +15637,28 @@ async function __autoSendExternalPush(title, body, data, emails) {
 
 async function __autoSignalTestPushHandler(req, res) {
   if (req.method !== 'POST') return res.status(405).json({ ok: false, msg: 'Method not allowed' });
-  if (typeof __xAdmin === 'function' && !__xAdmin(req)) return res.status(401).json({ ok: false, msg: 'Akses admin ditolak.' });
-  const b = typeof req.body === 'string' ? JSON.parse(req.body) : (req.body || {});
-  const title = String(b.title || 'Signal Z XAUUSD [TEST]').slice(0, 120);
-  const body = String(b.body || 'Koneksi OneSignal Alu Signal Z berhasil! Push otomatis siap digunakan.').slice(0, 500);
-  const result = await __autoSendExternalPush(title, body, { type: 'TEST_PUSH' });
-  return res.status(200).json(result);
+  const b = typeof req.body === 'string' ? JSON.parse(req.body || '{}') : (req.body || {});
+  const isAdmin = typeof __xAdmin === 'function' && __xAdmin(req);
+  if (isAdmin) {
+    const title = String(b.title || 'Signal Z XAUUSD [TEST]').slice(0, 120);
+    const body = String(b.body || 'Koneksi OneSignal Alu Signal Z berhasil! Push otomatis siap digunakan.').slice(0, 500);
+    const result = await __autoSendExternalPush(title, body, { type: 'TEST_PUSH' });
+    return res.status(200).json(result);
+  }
+  // Per-user: hanya ke email login sendiri (sistem login email yang ada),
+  // rate-limit 1x/60 detik per email. Tanpa admin code di frontend.
+  const email = String(b.email || '').trim().toLowerCase();
+  if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return res.status(401).json({ ok: false, msg: 'Login dulu untuk tes notifikasi.' });
+  const rlKey = 'auto_bot_testpush_rl:' + email;
+  const last = Number(await __autoKvGet(rlKey)) || 0;
+  if (Date.now() - last < 60000) return res.status(429).json({ ok: false, msg: 'Tunggu 60 detik sebelum tes lagi.' });
+  await __autoKvSet(rlKey, Date.now(), 120);
+  const result = await __autoSendExternalPush(
+    '🔔 Tes Notifikasi ALUSignalZ',
+    'Push server aktif. Sinyal bot akan muncul seperti ini walau aplikasi ditutup.',
+    { type: 'TEST_PUSH', url: '/?tab=bot' }, [email]);
+  return res.status(200).json({ ...result, to: 'self' });
 }
-
 async function __autoPushNotice(title, body, meta) {
   const now = Date.now();
   const item = { id: now, title: String(title || '').slice(0, 120), body: String(body || '').slice(0, 1000), meta: meta || {}, created_at: new Date(now).toISOString() };
@@ -15728,11 +15782,12 @@ async function __autoBotScheduled(env) {
   for (const [sym, modeSet] of wanted) {
     for (const mode of modeSet) {
       if (list.some(s => s && s.symbol === sym && s.mode === mode && ['PENDING', 'RUNNING'].includes(s.status))) continue;
-      const analysis = await __autoAnalyzeDualMode(sym, mode);
+      const analysis = await __autoAnalyzeAlgo(sym, mode); // WAIT -> setup null, tidak ada push
       const st = analysis && analysis.setup;
       if (!st) continue;
       const stPip = __autoPipSize(sym);
       const dupe = list.some(s => s && s.symbol === st.symbol && s.mode === st.mode && s.scenario === st.scenario
+        && (s.execution || 'LIMIT') === (st.execution || 'LIMIT')
         && Math.abs((Number(s.zoneLow) || 0) - st.zoneLow) <= stPip * 3
         && nowMs - (Number(s.ts) || 0) < 60 * 60 * 1000);
       if (dupe) continue;
@@ -15740,15 +15795,18 @@ async function __autoBotScheduled(env) {
       id: `BOT_${mode.toUpperCase()}_${st.symbol}_${nowMs}`,
       symbol: st.symbol, mode: st.mode, style: st.style,
       zoneTf: st.zoneTf, confirmTf: st.confirmTf, scenario: st.scenario,
-      signal: st.signal, orderType: 'LIMIT', orderLabel: st.orderLabel,
+      signal: st.signal, execution: st.execution, orderType: st.orderType, orderLabel: st.orderLabel,
       entry: st.entry, sl: st.sl, origSl: st.origSl, tp1: st.tp1, tp2: st.tp2, tp3: st.tp3,
       zoneLow: st.zoneLow, zoneHigh: st.zoneHigh, zoneLabel: st.zoneLabel,
-      reason: st.reason, tpStage: 0, status: 'PENDING', ts: nowMs,
+      area: st.area || null, momentum: st.momentum || null, score: st.score, conviction: st.conviction,
+      ai: false, source: 'bot-algorithm',
+      reason: st.reason, tpStage: 0, status: st.execution === 'NOW' ? 'RUNNING' : 'PENDING',
+      filledTs: st.execution === 'NOW' ? nowMs : null, ts: nowMs,
     };
     list.push(sig);
     await __autoKvSet(__AUTO_ACTIVE_KEY, list.slice(-40), 7 * 86400);
     await __autoPushNotice(
-      `Signal Z ${sig.symbol} [${sig.style} · ${sig.scenario}]`,
+      `${sig.execution === 'NOW' ? (sig.signal + ' NOW') : (sig.signal + ' LIMIT')} ${sig.symbol} [${sig.style}]`,
       `${sig.orderLabel} (${sig.zoneTf} → ${sig.confirmTf})\nEntry: ${__autoFmtPrice(sig.entry, sig.symbol)}\nSL: ${__autoFmtPrice(sig.sl, sig.symbol)}\nTP1: ${__autoFmtPrice(sig.tp1, sig.symbol)} | TP2: ${__autoFmtPrice(sig.tp2, sig.symbol)} | Max TP: ${__autoFmtPrice(sig.tp3, sig.symbol)}\n${sig.reason}`,
       { type: 'NEW_SIGNAL', signalId: sig.id, symbol: sig.symbol, mode: sig.mode, signal: sig }
     );
@@ -15771,6 +15829,7 @@ async function __autoSignalMapHandler(req, res) {
     const symbol = __AUTO_SYMBOLS.includes(rawSym) ? rawSym : 'XAUUSD';
     const map = await __autoAnalyzeDualMode(symbol, mode);
     if (!map) return res.status(200).json({ ok: false, msg: 'Data candle belum cukup.' });
+    try { const algo = await __autoAnalyzeAlgo(symbol, mode); map.algoStatus = algo.status; map.algoReason = algo.reason || null; map.algoSetup = algo.setup || null; map.algoArea = algo.area || (algo.setup && algo.setup.area) || null; } catch {}
     // Sertakan sinyal aktif untuk mode terkait jika ada
     const list = (await __autoKvGet(__AUTO_ACTIVE_KEY)) || [];
     const active = list.slice().reverse().find(s => s && s.symbol === symbol && s.mode === mode && ['PENDING', 'RUNNING'].includes(s.status)) || null;
