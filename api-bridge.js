@@ -252,7 +252,8 @@
 
   // ── Pure Price Action & Pivot Map Engine (Tanpa Batas & Tanpa Indikator untuk AI + M1 Pemicu) ──
   function calcAvgCandleRange(bars, period) {
-    if (!bars || !bars.length) return 0;
+    bars = (Array.isArray(bars) ? bars : []).filter(function (b) { return b && Number.isFinite(Number(b.h)) && Number.isFinite(Number(b.l)); });
+    if (!bars.length) return 0;
     var n = Math.min(period || 14, bars.length);
     var sum = 0;
     for (var i = bars.length - n; i < bars.length; i++) {
@@ -302,9 +303,9 @@
   }
   function analyzeTfStructure(bars, tf, dec) {
     if (!Array.isArray(bars) || bars.length < 5) return null;
-    var clean = bars.map(function (b) {
+    var clean = bars.filter(function (b) { return b && typeof b === 'object'; }).map(function (b) {
       return { t: Number(b.t), o: Number(b.o), h: Number(b.h), l: Number(b.l), c: Number(b.c), v: Number(b.v || 0) };
-    }).filter(function (b) { return Number.isFinite(b.o) && Number.isFinite(b.c) && b.h >= b.l; });
+    }).filter(function (b) { return [b.o, b.h, b.l, b.c].every(Number.isFinite) && b.h >= b.l; });
     if (clean.length < 5) return null;
 
     var last = clean[clean.length - 1];
@@ -1081,8 +1082,11 @@
       return Promise.resolve(jsonResp({ ok: false, error: 'Worker rate limit cooldown (1027)' }, 429));
     }
 
+    var isBotReq = !!(parsedBody && (parsedBody.bot || parsedBody.auto || parsedBody.mode === 'bot' || parsedBody.source === 'bot'));
     var p;
-    if (isApi && u.indexOf('/api/generate') === 0 && parsedBody && !parsedBody.probe) {
+    if (isApi && u.indexOf('/api/generate') === 0 && parsedBody && !parsedBody.probe && !isBotReq) {
+      // Bot full algoritma tanpa API AI: payload candle bot tidak ditimpa enrich
+      // struktur AI dan tidak diaudit AI; kirim apa adanya ke worker.
       p = enrichGenerateRequest(parsedBody).then(function (enrichedBody) {
         return fetchWithFailover(u, Object.assign({}, o, { body: JSON.stringify(enrichedBody) }));
       }).catch(function () {
@@ -1129,7 +1133,7 @@
     }
 
     // Signal Z Double-Check sebelum hasil /api/generate dikembalikan ke UI (dilewati untuk request audit agar tidak loop)
-    if (isApi && u.indexOf('/api/generate') === 0 && parsedBody && !parsedBody.probe && !parsedBody.audit) {
+    if (isApi && u.indexOf('/api/generate') === 0 && parsedBody && !parsedBody.probe && !parsedBody.audit && !isBotReq) {
       p = p.then(function (r) {
         if (!r || !r.ok) return r;
         return r.clone().json().then(function (j) {

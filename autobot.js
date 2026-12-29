@@ -30,7 +30,7 @@
 
   /* ---------- util ---------- */
   function atr5() {
-    const r = seriesRows(BSYM, '5m').slice(-15);
+    const r = (seriesRows(BSYM, '5m') || []).filter(c => c && [c.o, c.h, c.l, c.c].every(v => Number.isFinite(Number(v)))).slice(-15);
     if (r.length < 5) return 0;
     let s = 0, n = 0;
     for (let i = 1; i < r.length; i++) {
@@ -252,7 +252,7 @@
     const auto = !!(opts && opts.auto);
     const mk = auto ? BSYM : market;
     const style = auto ? BOT.style : $('tradingStyleSelect').value;
-    const rowsOf = iv => seriesRows(mk, iv).slice(-300).map(c => ({ t: c.t, o: c.o, h: c.h, l: c.l, c: c.c }));
+    const rowsOf = iv => (seriesRows(mk, iv) || []).filter(c => c && [c.t, c.o, c.h, c.l, c.c].every(v => Number.isFinite(Number(v)))).slice(-300).map(c => ({ t: Number(c.t), o: Number(c.o), h: Number(c.h), l: Number(c.l), c: Number(c.c) }));
     const livePx = (prices[mk] && prices[mk].price) || 0;
 
     // PERBAIKAN: Tangkap response mentah untuk cek apakah JSON atau HTML
