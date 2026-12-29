@@ -13478,11 +13478,16 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
     rows = (rows || []).filter(function (c) { return c && [c.o, c.h, c.l, c.c].every(function (v) { return Number.isFinite(Number(v)); }); });
     if (rows.length < 10) return 0;
     var L = 2, lastH = null, lastL = null, trend = 0;
-    for (var i = L; i < rows.length; i++) {
+    // ci = i-L harus >= L agar rows[ci-j] ada; mulai i=L membuat ci=0 dan
+    // rows[-1].h crash (regresi v272: panel macet "menunggu data").
+    for (var i = L * 2; i < rows.length; i++) {
       var ci = i - L, c = rows[ci], isH = true, isL = true;
+      if (!c) continue;
       for (var j = 1; j <= L; j++) {
-        if (c.h <= rows[ci - j].h || c.h <= rows[ci + j].h) isH = false;
-        if (c.l >= rows[ci - j].l || c.l >= rows[ci + j].l) isL = false;
+        var nb = rows[ci - j], na = rows[ci + j];
+        if (!nb || !na) { isH = false; isL = false; break; }
+        if (c.h <= nb.h || c.h <= na.h) isH = false;
+        if (c.l >= nb.l || c.l >= na.l) isL = false;
       }
       if (isH) lastH = c.h;
       if (isL) lastL = c.l;
@@ -13490,6 +13495,19 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
       else if (lastL != null && rows[i].c < lastL) { trend = -1; lastL = null; }
     }
     return trend;
+  }
+  function botDataWaitText(pair, mode) {
+    var tfs = mode === 'intraday' ? [['H4', '4h'], ['H1', '1h'], ['M15', '15m'], ['M5', '5m']]
+      : [['H1', '1h'], ['M15', '15m'], ['M5', '5m'], ['M1', '1m']];
+    var parts = [], kurang = [];
+    tfs.forEach(function (x) {
+      var n = readChartZCandles(pair, x[1]).length;
+      parts.push(x[0] + ' ' + n);
+      if (n < 10) { kurang.push(x[0]); ensureSeries(pair, x[1]); }
+    });
+    return 'WAIT · Data candle ' + pair + ' (' + parts.join(' · ') + ')' +
+      (kurang.length ? ' — TF kurang: ' + kurang.join(', ') + ', scanner retry otomatis.' : ' — analisa belum menghasilkan setup, scanner tetap berjalan.') +
+      ' Area kuat hanya dirilis pada skor ≥ 70.';
   }
   function analyzeSmcEaLocal(pair, mode) {
     var isIntra = mode === 'intraday';
@@ -14156,7 +14174,8 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
   function resetView() { ibOffset = 0; ibVisible = 60; }
   function switchContext() {
     ibData = null; ibLocal = null; ibSrvKey = ''; ibOffset = 0; scanReset();
-    paintControls(); ensureSeries(ibPair, ibChartTf); ibLocal = analyzeSmcEaLocal(ibPair, ibMode);
+    paintControls(); ensureSeries(ibPair, ibChartTf);
+    try { ibLocal = analyzeSmcEaLocal(ibPair, ibMode); } catch (_) { ibLocal = null; }
     renderAll(); window.refreshInlineBotMap(true); syncPrefToServer();
   }
   window.setInlineBotPair = function (sym) {
@@ -14201,14 +14220,17 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
     try {
       paintControls(); ensureSeries(reqPair, ibChartTf);
       var loc = analyzeSmcEaLocal(reqPair, reqMode);
-      if (seq === ibReqSeq) { ibLocal = loc; scanTick(loc); journalCreate(loc); renderAll(); }
+      if (seq === ibReqSeq) {
+        ibLocal = loc; scanTick(loc); journalCreate(loc); renderAll();
+        if (!loc && ibRunning) { var wb0 = $('botInlineSetupBox'); if (wb0) wb0.textContent = botDataWaitText(reqPair, reqMode); }
+      }
     } catch (e) {
       // Data candle kosong/kurang/format rusak = WAIT menunggu data,
       // bukan PROMISE ERROR berulang tiap interval scan.
       if (seq === ibReqSeq && ibRunning) {
         scanTick(null);   // siklus scan selesai (data belum siap) tetap dihitung
         var wbox = $('botInlineSetupBox');
-        if (wbox) wbox.textContent = 'WAIT · Menunggu data candle ' + reqPair + ' (' + (reqMode === 'intraday' ? 'H4/H1/M15/M5' : 'H1/M15/M5/M1') + ') untuk area kuat (skor ≥ 70)...';
+        if (wbox) wbox.textContent = botDataWaitText(reqPair, reqMode);
         var wtp = $('botTrendPill'); if (wtp) wtp.textContent = 'WAIT';
         var wbadge = $('botStateBadge');
         if (wbadge) wbadge.textContent = '⏳ WAIT · MENUNGGU DATA #' + ibScan.count;

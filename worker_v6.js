@@ -6138,7 +6138,7 @@ const { monitorLTFStructure, calculatePreciseSL, LTF_TF } = __m['lib/ltf-dynamic
 const { renderSignalChart } = __m['lib/chart-render.js'];
 
 const config = { maxDuration: 60 };
-const VERSION = 'v272-bot-buy-sell-now';
+const VERSION = 'v273-bot-fix-candle-data';
 const HYBRID = process.env.HYBRID_VISION !== '0';
 const TL_BASE = 'https://api.tickerlayer.com';
 
@@ -11969,15 +11969,20 @@ function botAlgoAtr(rows, period = 14) {
   return a;
 }
 function botAlgoTrend(rows, L = 2) {
-  if (!rows || rows.length < L * 2 + 3) return 0;
+  rows = (Array.isArray(rows) ? rows : []).filter(c => c && [c.o, c.h, c.l, c.c].every(v => Number.isFinite(Number(v))));
+  if (rows.length < L * 2 + 3) return 0;
   let lastH = null, lastL = null, trend = 0;
-  for (let i = L; i < rows.length; i++) {
+  // ci = i-L harus >= L agar rows[ci-j] ada (i=L -> rows[-1] crash).
+  for (let i = L * 2; i < rows.length; i++) {
     const ci = i - L;
     const c = rows[ci];
     let isH = true, isL = true;
+    if (!c) continue;
     for (let j = 1; j <= L; j++) {
-      if (c.h <= rows[ci - j].h || c.h <= rows[ci + j].h) isH = false;
-      if (c.l >= rows[ci - j].l || c.l >= rows[ci + j].l) isL = false;
+      const nb = rows[ci - j], na = rows[ci + j];
+      if (!nb || !na) { isH = false; isL = false; break; }
+      if (c.h <= nb.h || c.h <= na.h) isH = false;
+      if (c.l >= nb.l || c.l >= na.l) isL = false;
     }
     if (isH) lastH = c.h;
     if (isL) lastL = c.l;
