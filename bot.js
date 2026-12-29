@@ -102,6 +102,7 @@ async function runBotCycle() {
       window.__botWaitArea = json.area || null;
       const msg = document.getElementById('botMsg');
       if (msg) msg.textContent = 'WAIT · ' + (json.reason || 'Bot menunggu area kuat.') +
+        (json.momentum ? (json.momentum.strong ? ` Momentum kuat (body ${json.momentum.bodyAtr}x ATR + BOS), syarat NOW yang kurang ada di alasan di atas.` : ` Momentum belum kuat: ${(json.momentum.missing || []).join('; ')}.`) : '') +
         (json.bias ? ` Bias: ${json.bias}.` : '') +
         (json.area ? ` Area kuat terdekat ditunggu: ${json.area.label || json.area.kind || 'KUAT'} ${json.area.lo}-${json.area.hi}${json.area.distPips != null ? ` · jarak ${json.area.distPips} pip` : ''}${json.area.score != null ? ` · skor ${json.area.score}/100 (ambang ≥ 70)` : ''}.` : ' Area belum terbentuk dari data candle saat ini.');
       if (typeof drawBotChart === 'function') drawBotChart();
@@ -116,16 +117,21 @@ async function runBotCycle() {
         key: 'XAUUSD', style: style, signal: sig.signal,
         dir: sig.signal === 'BUY' ? 1 : -1,
         mode: sig.orderType === 'LIMIT' ? 'LIMIT' : 'MARKET',
+        execution: sig.execution || (sig.orderType === 'LIMIT' ? 'LIMIT' : 'NOW'),
+        momentum: sig.momentum || null,
         entry: Number(sig.entry), sl: Number(sig.sl),
         tp1: Number(sig.tp1), tp2: Number(sig.tp2), tp3: Number(sig.tp3),
         status: sig.orderType === 'LIMIT' ? 'PENDING' : 'RUNNING',
         createdAt: Date.now(),
         area: sig.area || null,
+        orderLabel: sig.signal + ' ' + (sig.execution === 'NOW' ? 'NOW' : 'LIMIT'),
         hits: { tp1: null, tp2: null, tp3: null, sl: null }, pip: 0.1
       };
       if (typeof trades !== 'undefined') trades.push(trade);
       if (typeof activeId !== 'undefined') activeId = trade.id;
       if (typeof saveTrades === 'function') saveTrades();
+      const msg2 = document.getElementById('botMsg');
+      if (msg2) msg2.textContent = sig.signal + ' ' + (sig.execution === 'NOW' ? 'NOW (market, entry harga sekarang)' : 'LIMIT di area kuat') + ' @ ' + sig.entry + ' · SL ' + sig.sl + ' · TP1 ' + sig.tp1 + (sig.reason ? ' · ' + sig.reason : '');
       botStatsObj.total++;
       if (typeof renderAll === 'function') renderAll();
       playTradeAlert();

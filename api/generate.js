@@ -612,17 +612,21 @@ async function handleBot(body, lang, res) {
       status: 'WAIT', signal: null,
       reason: verdict.reason,
       area: verdict.area || null,
+      momentum: verdict.momentum || null,
     });
   }
 
+  const isNow = verdict.execution === 'NOW';
   const signal = {
     symbol,
     style,
-    status: 'PENDING',
-    state: 'LIMIT_PLACED',
+    status: isNow ? 'RUNNING' : 'PENDING',
+    state: isNow ? 'CONFIRMED' : 'LIMIT_PLACED',
     signal: verdict.signal,
-    orderType: 'LIMIT',
-    fill: 'LIMIT',
+    execution: isNow ? 'NOW' : 'LIMIT',
+    orderType: isNow ? 'MARKET' : 'LIMIT',
+    fill: isNow ? 'NOW' : 'LIMIT',
+    momentum: verdict.momentum || null,
     entry: f(verdict.entry),
     sl: f(verdict.sl),
     tp1: f(verdict.tp1),
@@ -630,7 +634,7 @@ async function handleBot(body, lang, res) {
     tp3: f(verdict.tp3),
     tpCount: 3,
     riskPips: Math.round(Math.abs(verdict.entry - verdict.sl) / pipVal),
-    setup: `Bot Area Kuat ${style}`,
+    setup: isNow ? `${verdict.signal} NOW Momentum Kuat ${style}` : `Bot Area Kuat ${style}`,
     zoneLabel: verdict.area ? verdict.area.label : '',
     zoneNote: verdict.reason.slice(0, 140),
     area: verdict.area || null,
@@ -646,7 +650,7 @@ async function handleBot(body, lang, res) {
     hits: newHits(),
     createdAt: Date.now(),
     lastTickAt: Date.now(),
-    filledAt: null,
+    filledAt: isNow ? Date.now() : null,
     expiresAt: Date.now() + (EXPMS[style] || 18e5),
     dec,
     pip: pipVal,

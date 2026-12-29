@@ -292,7 +292,7 @@
       // WAIT bot: simpan area kuat yang ditunggu agar tergambar di chart bot.
       if (auto && data && data.status === 'WAIT') {
         window.__botWaitArea = data.area || null;
-        const areaTxt = data.area ? ` Area ditunggu: ${data.area.label || data.area.kind || 'KUAT'} ${data.area.lo}-${data.area.hi}${data.area.score != null ? ` · skor ${data.area.score}/100 (ambang ≥ 70)` : ''}.` : '';
+        const areaTxt = (data.area ? ` Area ditunggu: ${data.area.label || data.area.kind || 'KUAT'} ${data.area.lo}-${data.area.hi}${data.area.score != null ? ` · skor ${data.area.score}/100 (ambang ≥ 70)` : ''}.` : '') + (data.momentum ? (data.momentum.strong ? ` Momentum kuat (body ${data.momentum.bodyAtr}x ATR + BOS), syarat NOW yang kurang ada di alasan di atas.` : ` Momentum belum kuat: ${(data.momentum.missing || []).join('; ')}.`) : '');
         return { ok: false, wait: true, msg: 'WAIT · ' + (data.reason || 'Bot menunggu area kuat.') + areaTxt };
       }
       return { ok: false, msg: (data && (data.message || data.reason || data.error || data.msg)) || 'Belum ada setup valid.' };
@@ -304,14 +304,17 @@
     const expireAfter = (auto && style === 'Scalping') ? PEND_MS : (EXPIRY_MS[style] || 4 * 3600 * 1000);
 
     const mkTrade = (o, forceLimit) => {
-      const isLimit = forceLimit || o.orderType === 'LIMIT' || o.mode === 'LIMIT';
+      const isLimit = forceLimit || o.execution === 'LIMIT' || o.orderType === 'LIMIT' || o.mode === 'LIMIT';
       return {
         id: Date.now().toString() + Math.random().toString(36).slice(2, 7),
         no: nextNo(), key: mk, style, signal: o.signal,
         dir: o.signal === 'BUY' ? 1 : -1,
         mode: isLimit ? 'LIMIT' : 'MARKET',
+        execution: isLimit ? 'LIMIT' : 'NOW',
+        momentum: o.momentum || sig.momentum || null,
+        orderLabel: o.signal + ' ' + (isLimit ? 'LIMIT' : 'NOW'),
         orderType: o.orderType || (isLimit ? 'LIMIT' : 'MARKET'),
-        fill: o.fill || 'LIMIT',
+        fill: o.fill || (isLimit ? 'LIMIT' : 'NOW'),
         entry: Number(o.entry), sl: Number(o.sl),
         tp1: num(o.tp1), tp2: num(o.tp2), tp3: num(o.tp3),
         status: (isLimit || o.status === 'PENDING') ? 'PENDING' : 'RUNNING',
