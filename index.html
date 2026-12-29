@@ -6978,10 +6978,16 @@ async function generateSignal() {
 
   btnText.textContent = 'Menganalisa...';
   btn.disabled = true;
+  const __szT0 = Date.now();
+  const __szTick = setInterval(() => {
+    const __s = Math.round((Date.now() - __szT0) / 1000);
+    btnText.textContent = (__s < 4 ? 'Menyiapkan data...' : __s < 22 ? 'AI menganalisa...' : 'Pemeriksaan akhir...') + ' ' + __s + ' dtk';
+  }, 1000);
 
   try {
     const style = $('tradingStyleSelect').value;
-    const rowsOf = iv => seriesRows(market, iv).slice(-300).map(c => ({ t: c.t, o: c.o, h: c.h, l: c.l, c: c.c }));
+    const __coreTfs = style === 'Swing' ? ['15m', '1h', '4h', '1d'] : style === 'Intraday' ? ['5m', '15m', '1h', '4h'] : ['1m', '5m', '15m', '1h'];
+    const rowsOf = iv => seriesRows(market, iv).slice(__coreTfs.includes(iv) ? -260 : -60).map(c => ({ t: c.t, o: c.o, h: c.h, l: c.l, c: c.c })); // v280: upload candle seperlunya per style
     const livePx = prices[market]?.price || 0;
 
     const _szCandles = {
@@ -7138,6 +7144,7 @@ async function generateSignal() {
     console.error(e);
     alert('Gagal generate sinyal: ' + e.message);
   } finally {
+    clearInterval(__szTick);
     btnText.textContent = originalText;
     btn.disabled = false;
   }
