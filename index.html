@@ -13655,20 +13655,92 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
       else if (biasDir !== zDir) { waitReason = 'WAIT · Area melawan bias ' + biasTf.toUpperCase() + '.'; planZone = null; }
       else if (score0 < 70) { waitReason = 'WAIT · Area terkuat baru skor ' + score0 + ' (< 70).'; planZone = null; }
     }
+    // ── Momentum kuat untuk BUY/SELL NOW (market) ──
+    // Displacement candle trigger terakhir searah bias: body >= 1.0x ATR trigger
+    // dan body/range >= 0.6, PLUS BOS: close menembus ekstrem 10 candle trigger
+    // sebelumnya. NOW hanya bila harga sudah > 0.75x ATR struktur melewati entry
+    // limit (limit tidak realistis), maks 2.5x ATR (anti-chasing), skor area >= 70,
+    // SL di balik impulse dalam batas per simbol, dan ruang ke likuiditas lawan >= 1R.
+    var atrStruct = calcEaAtr(structRows, ATRP) || atr;
+    var momentum = { strong: false, displacement: false, bos: false, bodyAtr: 0, bodyRatio: 0, missing: [] };
+    if (biasDir && entryRows.length >= 12) {
+      var lc = entryRows[entryRows.length - 1], bodyDir = (lc.c - lc.o) * biasDir, rng = lc.h - lc.l;
+      momentum.bodyAtr = atr > 0 ? Math.round(bodyDir / atr * 100) / 100 : 0;
+      momentum.bodyRatio = rng > 0 ? Math.round(Math.abs(lc.c - lc.o) / rng * 100) / 100 : 0;
+      momentum.displacement = momentum.bodyAtr >= 1.0 && momentum.bodyRatio >= 0.6;
+      var prior10 = entryRows.slice(-11, -1);
+      momentum.bos = biasDir > 0
+        ? lc.c > Math.max.apply(null, prior10.map(function (c) { return c.h; }))
+        : lc.c < Math.min.apply(null, prior10.map(function (c) { return c.l; }));
+      momentum.strong = momentum.displacement && momentum.bos;
+      if (!momentum.displacement) momentum.missing.push('displacement trigger belum kuat (body ' + momentum.bodyAtr + 'x ATR, perlu >= 1.0x & body/range >= 0.6)');
+      if (!momentum.bos) momentum.missing.push('BOS trigger 10 candle belum terjadi');
+    } else if (!biasDir) momentum.missing.push('bias ' + biasTf.toUpperCase() + ' belum jelas');
+    else momentum.missing.push('data candle trigger ' + entryTf.toUpperCase() + ' belum cukup');
+    // Harga sudah meninggalkan area sehingga tidak ada planZone limit, tetapi area
+    // terdekat searah bias skor >= 70 + momentum kuat = kandidat BUY/SELL NOW.
+    if (!planZone && momentum.strong && waitArea && waitArea.score >= 70 && biasDir &&
+        (waitArea.dir === 'BUY' ? 1 : -1) === biasDir && !(structDir && structDir !== biasDir)) {
+      planZone = { tf: waitArea.tf, kind: waitArea.kind, dir: waitArea.dir, low: waitArea.lo, high: waitArea.hi, time: 0 };
+      inZone = price >= planZone.low && price <= planZone.high;
+    }
     var setup = null;
     if (planZone) {
-      var dir = planZone.dir, entry = inZone ? price : (planZone.low + planZone.high) / 2;
-      var sl = dir === 'BUY' ? Math.min(entry - atr * ATRM, planZone.low - atr * 0.25) : Math.max(entry + atr * ATRM, planZone.high + atr * 0.25);
-      var risk = Math.abs(entry - sl), sg = dir === 'BUY' ? 1 : -1;
-      setup = {
-        symbol: pair, mode: mode, signal: dir, scenario: scenario, inZone: inZone, pending: !inZone,
-        orderLabel: dir + (inZone ? ' ' : ' LIMIT ') + planZone.kind + ' (' + planZone.tf + ')',
-        zoneLow: planZone.low, zoneHigh: planZone.high, zoneLabel: planZone.tf + ' ' + planZone.kind,
-        entry: entry, sl: sl, tp1: entry + sg * risk, tp2: entry + sg * risk * 1.5, tp3: entry + sg * risk * RR,
-        distPips: Math.abs(price - entry) / pip, ts: Date.now(),
-        area: waitArea, conviction: waitArea ? Math.min(92, waitArea.score) : 0,
-        reason: 'SMC_ICT_EA [' + scenario + '] · ' + planZone.tf + ' ' + planZone.kind + ' (' + fmtPx(planZone.low) + '–' + fmtPx(planZone.high) + ') · ' + (inZone ? 'harga sudah di zona' : 'menunggu harga retest ke zona') + ' · RR 1:' + RR
-      };
+      var dir = planZone.dir, sg = dir === 'BUY' ? 1 : -1;
+      var limitEntry = (planZone.low + planZone.high) / 2;
+      var pastLimitAtr = atrStruct > 0 ? sg * (price - limitEntry) / atrStruct : 0;
+      var wantNow = momentum.strong && pastLimitAtr > 0.75;
+      var slLim = pair === 'BTCUSD' ? (isIntra ? [100, 800] : [50, 300])
+        : pair === 'ETHUSD' ? (isIntra ? [60, 300] : [30, 120])
+        : (isIntra ? [35, 150] : [20, 60]);
+      if (wantNow && pastLimitAtr > 2.5) {
+        waitReason = 'WAIT · Momentum kuat tapi harga sudah extended ' + pastLimitAtr.toFixed(2) + 'x ATR dari area (maks 2.5x ATR) — tunggu pullback ke area ' + planZone.kind + ' ' + fmtPx(planZone.low) + '–' + fmtPx(planZone.high) + ' skor ' + (waitArea ? waitArea.score : 0) + '/100.';
+        planZone = null;
+      } else if (wantNow) {
+        var impulse = entryRows.slice(-6);
+        var nowSl = sg > 0
+          ? Math.min.apply(null, impulse.map(function (c) { return c.l; })) - atrStruct * 0.1
+          : Math.max.apply(null, impulse.map(function (c) { return c.h; })) + atrStruct * 0.1;
+        var nowRisk = Math.abs(price - nowSl);
+        if (nowRisk / pip < slLim[0]) { nowSl = price - sg * slLim[0] * pip; nowRisk = Math.abs(price - nowSl); }
+        var liqRoom = sg * ((sg > 0 ? rHi0 : rLo0) - price);
+        if (nowRisk / pip > slLim[1]) {
+          waitReason = 'WAIT · Momentum kuat, tetapi SL ' + dir + ' NOW ' + Math.round(nowRisk / pip) + ' pip melebihi batas ' + slLim[1] + ' pip — tunggu pullback ke area ' + fmtPx(planZone.low) + '–' + fmtPx(planZone.high) + '.';
+          planZone = null;
+        } else if (liqRoom > 0 && liqRoom < nowRisk) {
+          waitReason = 'WAIT · Momentum kuat, tetapi likuiditas lawan hanya ' + (liqRoom / nowRisk).toFixed(2) + 'R dari harga (TP1 perlu >= 1R) — tunggu pullback ke area ' + fmtPx(planZone.low) + '–' + fmtPx(planZone.high) + '.';
+          planZone = null;
+        } else {
+          setup = {
+            symbol: pair, mode: mode, signal: dir, scenario: scenario, inZone: false, pending: false,
+            execution: 'NOW', momentum: momentum,
+            orderLabel: dir + ' NOW ' + planZone.kind + ' (' + planZone.tf + ')',
+            zoneLow: planZone.low, zoneHigh: planZone.high, zoneLabel: planZone.tf + ' ' + planZone.kind,
+            entry: price, sl: nowSl, tp1: price + sg * nowRisk, tp2: price + sg * nowRisk * 1.5, tp3: price + sg * nowRisk * RR,
+            distPips: 0, ts: Date.now(),
+            area: waitArea, conviction: waitArea ? Math.min(92, waitArea.score) : 0,
+            reason: dir + ' NOW: momentum kuat (displacement body ' + momentum.bodyAtr + 'x ATR + BOS trigger), harga sudah ' + pastLimitAtr.toFixed(2) + 'x ATR melewati entry limit area ' + planZone.kind + ' skor ' + (waitArea ? waitArea.score : 0) + '/100 sehingga limit tidak realistis; entry harga sekarang, SL di balik impulse terakhir · RR 1:' + RR
+          };
+        }
+      }
+      if (planZone && !setup) {
+        var entry = inZone ? price : limitEntry;
+        var sl = dir === 'BUY' ? Math.min(entry - atr * ATRM, planZone.low - atr * 0.25) : Math.max(entry + atr * ATRM, planZone.high + atr * 0.25);
+        var risk = Math.abs(entry - sl);
+        setup = {
+          symbol: pair, mode: mode, signal: dir, scenario: scenario, inZone: inZone, pending: !inZone,
+          execution: 'LIMIT', momentum: momentum,
+          orderLabel: dir + ' LIMIT ' + planZone.kind + ' (' + planZone.tf + ')',
+          zoneLow: planZone.low, zoneHigh: planZone.high, zoneLabel: planZone.tf + ' ' + planZone.kind,
+          entry: entry, sl: sl, tp1: entry + sg * risk, tp2: entry + sg * risk * 1.5, tp3: entry + sg * risk * RR,
+          distPips: Math.abs(price - entry) / pip, ts: Date.now(),
+          area: waitArea, conviction: waitArea ? Math.min(92, waitArea.score) : 0,
+          reason: 'LIMIT SMC_ICT_EA [' + scenario + '] · ' + planZone.tf + ' ' + planZone.kind + ' (' + fmtPx(planZone.low) + '–' + fmtPx(planZone.high) + ') · ' + (inZone ? 'harga sudah di zona' : 'menunggu harga retest ke zona') + ' · RR 1:' + RR + (momentum.strong ? ' · Momentum kuat, tetapi harga masih dekat area sehingga limit tetap realistis.' : '')
+        };
+      }
+    }
+    if (!setup && momentum.strong && waitReason.indexOf('extended') < 0 && waitReason.indexOf('Momentum kuat') < 0) {
+      waitReason = 'WAIT · Momentum kuat (body ' + momentum.bodyAtr + 'x ATR + BOS), tetapi syarat BUY/SELL NOW belum lengkap: ' + waitReason.replace(/^WAIT · /, '');
     }
     var ref = areaRows.slice(-40), rHi = Math.max.apply(null, ref.map(function (c) { return c.h; })), rLo = Math.min.apply(null, ref.map(function (c) { return c.l; }));
     var scen = function (name, key, dirTxt, ready, forming, passed, total, missing) {
@@ -13680,7 +13752,7 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
       pdPos: Number((rHi > rLo ? ((price - rLo) / (rHi - rLo)) * 100 : 50).toFixed(1)), scenario: scenario,
       stats: { swings: swings.length, obs: freshObs.length, fvgs: fvgs.length, sweeps: sweeps.length, bos: hasBos, choch: hasChoch, lastEvent: lastType, lastBreakPrice: lastP, atr: atr, rr: RR, atrMultSl: ATRM },
       events: events, zones: allZones, setup: setup,
-      status: setup ? 'SETUP' : 'WAIT', waitArea: waitArea, waitReason: waitReason,
+      status: setup ? 'SETUP' : 'WAIT', waitArea: waitArea, waitReason: waitReason, momentum: momentum,
       biasTf: biasTf.toUpperCase(), biasDir: biasDir, structTf: structTf.toUpperCase(), structDir: structDir,
       scenarios: [
         scen('Reversal', 'REVERSAL', sweeps[0] ? (sweeps[0].bullishSweep ? 'BUY' : 'SELL') : 'ALL', scenario === 'REVERSAL', sweeps.length || hasChoch, (sweeps.length ? 1 : 0) + (hasChoch ? 1 : 0) + (freshObs.length ? 1 : 0), 3, [].concat(sweeps.length ? [] : ['Sweep'], hasChoch ? [] : ['CHoCH'], freshObs.length ? [] : ['OB'])),
@@ -13728,13 +13800,13 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
     if (j.some(function (r) { return r.symbol === st.symbol && r.mode === st.mode && (r.status === 'PENDING' || r.status === 'RUNNING'); })) return;
     if (j.some(function (r) { return r.symbol === st.symbol && r.mode === st.mode && r.scenario === st.scenario && Math.abs(r.zoneLow - st.zoneLow) <= pipOf(st.symbol) * 3 && Date.now() - r.ts < 3600000; })) return;
     if (srvCoversSetup(st)) return;
-    var now = Date.now(), imm = !!st.inZone;
+    var now = Date.now(), imm = !!st.inZone || st.execution === 'NOW';
     var rec = {
       id: 'L_' + st.mode.toUpperCase() + '_' + st.symbol + '_' + now, src: 'LOKAL', symbol: st.symbol, mode: st.mode,
       style: st.mode === 'intraday' ? 'Intraday' : 'Scalping', scenario: st.scenario, signal: st.signal, orderLabel: st.orderLabel,
       zoneLabel: st.zoneLabel, zoneLow: st.zoneLow, zoneHigh: st.zoneHigh,
       entry: +st.entry.toFixed(2), sl: +st.sl.toFixed(2), origSl: +st.sl.toFixed(2), tp1: +st.tp1.toFixed(2), tp2: +st.tp2.toFixed(2), tp3: +st.tp3.toFixed(2),
-      reason: st.reason, tpStage: 0, area: st.area || null,
+      reason: st.reason, tpStage: 0, area: st.area || null, execution: st.execution || 'LIMIT', momentum: st.momentum || null,
       hits: { tp1: null, tp2: null, tp3: null, sl: null },
       status: imm ? 'RUNNING' : 'PENDING', immediate: imm, ts: now, filledTs: imm ? now : 0
     };
@@ -13745,12 +13817,12 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
   function fmtTs(ts) { var d = new Date(ts); return ('0' + d.getHours()).slice(-2) + ':' + ('0' + d.getMinutes()).slice(-2); }
   function announceNew(r) {
     var rr = rrOf(r);
-    notifyEvent('NEW', r.id, '🔔 SIGNAL TERSEDIA · ' + r.symbol + ' ' + r.signal + (r.immediate ? '' : ' LIMIT') + ' [' + r.style + ']',
+    notifyEvent('NEW', r.id, '🔔 SIGNAL TERSEDIA · ' + r.symbol + ' ' + r.signal + ' ' + (r.execution === 'NOW' ? 'NOW' : 'LIMIT') + ' [' + r.style + ']',
       'Entry ' + fmtPx(r.entry) + '\nSL ' + fmtPx(r.sl) + ' · TP1 ' + fmtPx(r.tp1) + ' · TP2 ' + fmtPx(r.tp2) + ' · MAX ' + fmtPx(r.tp3) + '\nRR 1:' + rr.r3.toFixed(1) + ' · Risiko ' + rr.riskPips.toFixed(1) + ' pip',
       r.signal === 'BUY' ? 'New buy signal available' : 'New sell signal available');
   }
   function announceEntry(r) {
-    notifyEvent('ENTRY', r.id, '✅ ENTRY AKTIF · ' + r.symbol + ' ' + r.signal, 'Posisi berjalan @ ' + fmtPx(r.entry) + ' · SL ' + fmtPx(r.sl), 'Signal running');
+    notifyEvent('ENTRY', r.id, '✅ ENTRY AKTIF · ' + r.symbol + ' ' + r.signal + (r.execution === 'NOW' ? ' NOW' : ''), 'Posisi berjalan @ ' + fmtPx(r.entry) + ' · SL ' + fmtPx(r.sl), 'Signal running');
   }
   function closeRec(r, label, px, now) {
     r.status = 'CLOSED'; r.reason = label; r.closedTs = now;
@@ -13909,7 +13981,7 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
     return { id: s.id || (s.symbol + '_' + s.entry), symbol: s.symbol || ibPair, mode: s.mode || ibMode, style: s.style, signal: s.signal, scenario: s.scenario, orderLabel: s.orderLabel || s.signal,
       entry: +s.entry, sl: +s.sl, origSl: +(s.origSl != null ? s.origSl : s.sl), tp1: +s.tp1, tp2: +s.tp2, tp3: +s.tp3,
       zoneLow: s.zoneLow, zoneHigh: s.zoneHigh, status: st, src: src, reason: s.reason, tpStage: s.tpStage || 0, ts: Number(s.ts) || 0,
-      hits: s.hits || null, area: s.area || null };
+      hits: s.hits || null, area: s.area || null, execution: s.execution || (s.orderType === 'MARKET' ? 'NOW' : 'LIMIT'), momentum: s.momentum || null };
   }
   function currentPlan() {
     if (!ibRunning) return null;
@@ -13927,6 +13999,7 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
       // analisa lokal agar panel WAIT menampilkan area kuat + skor, bukan teks generik.
       var merged = {}; for (var k in ibData) merged[k] = ibData[k];
       merged.status = loc.status; merged.waitArea = loc.waitArea; merged.waitReason = loc.waitReason;
+      merged.momentum = loc.momentum;
       merged.biasTf = loc.biasTf; merged.biasDir = loc.biasDir; merged.structTf = loc.structTf; merged.structDir = loc.structDir;
       merged.htfTrend = loc.htfTrend || ibData.htfTrend; merged.pdPos = loc.pdPos != null ? loc.pdPos : ibData.pdPos;
       return merged;
@@ -13938,7 +14011,7 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
   function statusInfo(plan, px) {
     var pip = pipOf(ibPair), dist = px ? Math.abs(px - plan.entry) / pip : null;
     var dTxt = dist != null ? ' · jarak ' + dist.toFixed(1) + ' pip' : '';
-    if (plan.status === 'RUNNING') return { txt: '🟢 POSISI BERJALAN' + (plan.tpStage ? ' · TP' + plan.tpStage + ' tercapai' : ''), cls: 'text-emerald-300 bg-emerald-500/15 border-emerald-500/40' };
+    if (plan.status === 'RUNNING') return { txt: '🟢 POSISI BERJALAN' + (plan.execution === 'NOW' ? ' · ' + plan.signal + ' NOW' : '') + (plan.tpStage ? ' · TP' + plan.tpStage + ' tercapai' : ''), cls: 'text-emerald-300 bg-emerald-500/15 border-emerald-500/40' };
     if (plan.status === 'PENDING') return { txt: '⏳ LIMIT AKTIF — menunggu harga ke ' + fmtPx(plan.entry) + dTxt, cls: 'text-amber-300 bg-amber-500/15 border-amber-500/40' };
     if (plan.status === 'READY') return { txt: '✅ SIGNAL READY — entry sekarang di ' + fmtPx(plan.entry), cls: 'text-emerald-300 bg-emerald-500/15 border-emerald-500/40' };
     return { txt: '📍 RENCANA ' + plan.signal + ' LIMIT — tunggu retest ke zona' + dTxt, cls: 'text-sky-300 bg-sky-500/15 border-sky-500/40' };
@@ -13962,7 +14035,7 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
     var act = $('bzAction');
     if (act) {
       var dist = pxNow ? Math.abs(pxNow - plan.entry) / pipOf(ibPair) : null;
-      act.innerHTML = plan.status === 'RUNNING' ? '<b>POSISI SUDAH BERJALAN.</b> Pantau SL ' + fmtPx(plan.sl) + (plan.tpStage ? ' (sudah digeser, TP' + plan.tpStage + ' tercapai)' : '') + ' dan TP berikutnya.'
+      act.innerHTML = plan.status === 'RUNNING' ? '<b>POSISI SUDAH BERJALAN' + (plan.execution === 'NOW' ? ' (' + plan.signal + ' NOW, entry harga saat sinyal terbit)' : '') + '.</b> Pantau SL ' + fmtPx(plan.sl) + (plan.tpStage ? ' (sudah digeser, TP' + plan.tpStage + ' tercapai)' : '') + ' dan TP berikutnya.'
         : plan.status === 'READY' ? '<b>AKSI:</b> ' + plan.signal + ' sekarang (market) di ' + fmtPx(plan.entry) + ', pasang SL ' + fmtPx(plan.sl) + ' dan TP1 ' + fmtPx(plan.tp1) + '.'
         : '<b>AKSI:</b> pasang <b>' + plan.signal + ' LIMIT</b> di ' + fmtPx(plan.entry) + ' · SL ' + fmtPx(plan.sl) + ' · TP1 ' + fmtPx(plan.tp1) + '. Menunggu harga ' + (sg ? 'turun' : 'naik') + ' ke entry' + (dist != null ? ' (jarak ' + dist.toFixed(1) + ' pip)' : '') + '. Batal jika harga tembus ' + fmtPx(plan.origSl) + '.';
     }
@@ -13993,7 +14066,7 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
     var s = d.stats || {}, inZone = !!(plan && (plan.status === 'READY' || plan.status === 'RUNNING' || plan.status === 'PENDING'));
     var lastEv = s.lastEvent && s.lastEvent !== 'NONE' ? s.lastEvent + (s.lastBreakPrice != null ? ' @ ' + fmtPx(s.lastBreakPrice) : '') : 'belum ada break';
     var verdict = plan
-      ? (plan.status === 'RUNNING' ? 'Posisi sudah berjalan — pantau SL/TP di chart.' : plan.status === 'PENDING' || plan.status === 'PLAN' ? 'Semua syarat zona terpenuhi. Pasang LIMIT di Entry, tunggu harga retest.' : 'Semua syarat terpenuhi. Entry sekarang di area zona.')
+      ? (plan.status === 'RUNNING' ? (plan.execution === 'NOW' ? plan.signal + ' NOW sudah entry di harga sekarang — pantau SL/TP di chart.' : 'Posisi sudah berjalan — pantau SL/TP di chart.') : plan.status === 'PENDING' || plan.status === 'PLAN' ? 'Semua syarat zona terpenuhi. Pasang LIMIT di Entry, tunggu harga retest.' : 'Semua syarat terpenuhi. Entry sekarang di area zona.')
       : 'Belum ada setup valid — bot masih menunggu syarat yang bertanda ✖.';
     el.classList.remove('hidden');
     el.innerHTML = '<p class="text-[8.5px] font-extrabold text-sky-300 uppercase tracking-wider mb-1">Checklist Syarat Entry</p>' +
@@ -14020,6 +14093,7 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
       var waitTxt = st !== 'SETUP'
         ? '<div class="text-[9px] text-amber-300 mb-1">' + (d.waitReason || 'WAIT · Bot menunggu area kuat (skor ≥ 70).') + '</div>' +
           (biasTxt ? '<div class="text-[9px] text-gray-300 mb-1">' + biasTxt + '</div>' : '') +
+          (d.momentum ? '<div class="text-[9px] mb-1 ' + (d.momentum.strong ? 'text-emerald-300' : 'text-gray-400') + '">Momentum: <b>' + (d.momentum.strong ? 'KUAT (displacement body ' + d.momentum.bodyAtr + 'x ATR + BOS) — BUY/SELL NOW hanya bila harga > 0.75x ATR melewati entry limit, maks 2.5x ATR, skor ≥ 70, RR TP1 ≥ 1R' : 'belum kuat — ' + (d.momentum.missing || []).join('; ')) + '</b></div>' : '') +
           (d.waitArea ? '<div class="text-[9px] text-yellow-200 mb-1">Area kuat terdekat ditunggu: <b>' + (d.waitArea.kind || 'KUAT') + (d.waitArea.dir ? ' ' + d.waitArea.dir : '') + (d.waitArea.tf ? ' ' + d.waitArea.tf : '') + ' ' + fmtPx(d.waitArea.lo) + '–' + fmtPx(d.waitArea.hi) + '</b>' + (d.waitArea.distPips != null ? ' · jarak <b>' + d.waitArea.distPips + ' pip</b>' + (d.waitArea.distPct != null ? ' (' + d.waitArea.distPct + '%)' : '') + ' dari harga sekarang' : '') + (d.waitArea.score != null ? ' · skor area <b>' + d.waitArea.score + '/100</b> (ambang sinyal ≥ 70)' : '') + (d.waitArea.reasons && d.waitArea.reasons.length ? '<br><span class="text-gray-400">' + d.waitArea.reasons.join(' · ') + '</span>' : '') + '</div>'
             : '<div class="text-[9px] text-gray-400 mb-1">Zona belum terbentuk dari data candle saat ini — bot menunggu swing/zona OB/FVG/DEMAND/SUPPLY berikutnya searah bias ' + biasTfTxt + ' dengan skor ≥ 70.</div>')
         : '';
