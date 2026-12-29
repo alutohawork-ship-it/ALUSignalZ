@@ -4156,12 +4156,15 @@ function refreshCard() {
 
   const bs = $('badgeSetup');
   if (bs) {
-    bs.textContent = oco ? 'OCO Buy & Sell' : ((t.setupLabels && t.setupLabels.length ? t.setupLabels.join(' · ') + ' — ' : '') + (t.setup || '--'));
+    // v279: label utama tidak diulang bila setup sudah diawali label yang sama.
+    const _setupTxt = t.setup || '--';
+    const _lbls = (t.setupLabels && t.setupLabels.length ? t.setupLabels : []).filter(l => !_setupTxt.startsWith(l));
+    bs.textContent = oco ? 'OCO Buy & Sell' : ((_lbls.length ? _lbls.join(' · ') + ' — ' : '') + _setupTxt);
     bs.className = BADGE + 'bg-darkbg text-gray-300 border-panelborder';
   }
   const bc = $('badgeConf');
   if (bc) {
-    bc.textContent = 'CONFIDENCE ' + (t.confidence || '--');
+    bc.textContent = 'CONFIDENCE ' + (t.confidence || '--') + (Number.isFinite(Number(t.conviction)) && Number(t.conviction) > 0 ? ' · ' + Math.round(Number(t.conviction)) + '/100' : '');
     bc.className = BADGE + (CONF_CLS[t.confidence] || 'bg-darkbg text-gray-300 border-panelborder');
   }
   const br = $('badgeRisk');
