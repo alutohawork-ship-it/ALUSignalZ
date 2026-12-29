@@ -6949,13 +6949,7 @@ async function generateSignal() {
     const rowsOf = iv => seriesRows(market, iv).slice(-300).map(c => ({ t: c.t, o: c.o, h: c.h, l: c.l, c: c.c }));
     const livePx = prices[market]?.price || 0;
 
-    const payload = {
-      email: email,
-      symbol: market,
-      style: style,
-      price: livePx,
-      currentPrice: livePx,
-      candles: {
+    const _szCandles = {
         m1: rowsOf('1m'),
         m5: rowsOf('5m'),
         m15: rowsOf('15m'),
@@ -6963,7 +6957,23 @@ async function generateSignal() {
         h1: rowsOf('1h'),
         h4: rowsOf('4h'),
         d1: rowsOf('1d')
-      },
+      };
+    const _szTfMs = { m1: 6e4, m5: 3e5, m15: 9e5, m30: 18e5, h1: 36e5, h4: 144e5, d1: 864e5 };
+    const _szProv = {};
+    for (const _tf of Object.keys(_szCandles)) {
+      const _rows = _szCandles[_tf], _last = _rows[_rows.length - 1] || null;
+      const _t = _last ? (_last.t < 1e12 ? _last.t * 1000 : _last.t) : null;
+      _szProv[_tf] = { source: 'browser-chartz', count: _rows.length, lastTimestamp: _t ? new Date(_t).toISOString() : null, ageSec: _t ? Math.max(0, Math.round((Date.now() - _t) / 1000)) : null, forming: !!(_t && Date.now() < _t + _szTfMs[_tf]) };
+    }
+    const payload = {
+      email: email,
+      symbol: market,
+      style: style,
+      idempotencyKey: 'sz-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10),
+      candleProvenance: _szProv,
+      price: livePx,
+      currentPrice: livePx,
+      candles: _szCandles,
       lang: lang,
       forceNew: !activeTrade(),
       prevSignal: prevSignalOf(activeTrade()),
@@ -6981,9 +6991,14 @@ async function generateSignal() {
     if (!res.ok || !data || !data.ok) {
       stopThinkingInline();
       refreshCard();
-      alert(data?.reason || data?.error || data?.msg || 'Belum ada setup valid.');
+      const _dq = data && data.dataQuality;
+      const _dqTxt = _dq && ((_dq.missingCore || []).length || (_dq.staleCore || []).length)
+        ? '\nData kurang/basi: ' + [...(_dq.missingCore || []), ...(_dq.staleCore || [])].join(', ').toUpperCase()
+        : '';
+      alert((data?.reason || data?.error || data?.msg || 'Belum ada setup valid.') + _dqTxt);
       return;
     }
+    if (data.dataQuality) window.__szDataQuality = data.dataQuality;
 
     syncQuotaAfterGenerate(data);
     fetchUserStatus();

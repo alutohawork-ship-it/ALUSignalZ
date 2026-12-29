@@ -544,6 +544,39 @@
     });
     return lines.join('\n');
   }
+
+  // ── Receiver data SignalZ: merge candle, provenance, freshness ──
+  var RX_TF_MS = { m1: 6e4, m5: 3e5, m15: 9e5, m30: 18e5, h1: 36e5, h4: 144e5, d1: 864e5 };
+  function rxCleanRows(rows) {
+    var now = Date.now(), byT = {};
+    (Array.isArray(rows) ? rows : []).forEach(function (c) {
+      var r = Array.isArray(c) ? { t: Number(c[0]), o: Number(c[1]), h: Number(c[2]), l: Number(c[3]), c: Number(c[4]) }
+        : (c && typeof c === 'object' ? { t: Number(c.t != null ? c.t : c.time), o: Number(c.o != null ? c.o : c.open), h: Number(c.h != null ? c.h : c.high), l: Number(c.l != null ? c.l : c.low), c: Number(c.c != null ? c.c : c.close) } : null);
+      if (!r) return;
+      if (r.t > 0 && r.t < 1e12) r.t *= 1000;
+      if (![r.t, r.o, r.h, r.l, r.c].every(Number.isFinite)) return;
+      if (r.t > now + 60000) return; // timestamp masa depan dibuang
+      if (r.h < Math.max(r.o, r.c, r.l) || r.l > Math.min(r.o, r.c, r.h)) return;
+      byT[r.t] = r;
+    });
+    return Object.keys(byT).map(function (k) { return byT[k]; }).sort(function (a, b) { return a.t - b.t; });
+  }
+  function rxMergeRows(baseRows, freshRows) {
+    var byT = {};
+    rxCleanRows(baseRows).forEach(function (r) { byT[r.t] = r; });
+    rxCleanRows(freshRows).forEach(function (r) { byT[r.t] = r; }); // data fetch server menang pada timestamp sama
+    return Object.keys(byT).map(function (k) { return byT[k]; }).sort(function (a, b) { return a.t - b.t; }).slice(-300);
+  }
+  function rxProvenance(tf, rows, source) {
+    var clean = rxCleanRows(rows), last = clean[clean.length - 1] || null, now = Date.now();
+    return {
+      source: source || 'unknown', count: clean.length,
+      lastTimestamp: last ? new Date(last.t).toISOString() : null,
+      ageSec: last ? Math.max(0, Math.round((now - last.t) / 1000)) : null,
+      forming: !!(last && now < last.t + (RX_TF_MS[tf] || 6e4)),
+      closedCount: last && now < last.t + (RX_TF_MS[tf] || 6e4) ? Math.max(0, clean.length - 1) : clean.length
+    };
+  }
   function enrichGenerateRequest(reqBody) {
     if (!reqBody || typeof reqBody !== 'object') return Promise.resolve(reqBody);
     var sym = nsym(reqBody.symbol || reqBody.market || 'XAUUSD');
@@ -604,23 +637,34 @@
     reqs.push(fetchLive);
 
     var allWork = Promise.all(reqs).then(function (res) {
+      // Merge, bukan timpa: candle frontend semua TF dipertahankan (termasuk M30),
+      // hasil fetch bridge digabung per timestamp; gagal fetch tidak mengosongkan data sehat.
       var candlesByTf = {};
+      var candleProvenance = {};
+      var clientCandles = (reqBody && (reqBody.candles || reqBody.mtfCandles)) || {};
+      Object.keys(RX_TF_MS).forEach(function (tf) {
+        var rows = rxCleanRows(clientCandles[tf]);
+        if (rows.length) { candlesByTf[tf] = rows; candleProvenance[tf] = rxProvenance(tf, rows, 'browser-chartz'); }
+      });
       var structs = [];
       tfs.forEach(function (tf, i) {
-        var rows = res[i] && Array.isArray(res[i].candles) ? res[i].candles : [];
+        var fetched = res[i] && Array.isArray(res[i].candles) ? res[i].candles : [];
+        var rows = rxMergeRows(candlesByTf[tf] || [], fetched);
         if (rows.length) {
           candlesByTf[tf] = rows;
+          candleProvenance[tf] = rxProvenance(tf, rows, fetched.length ? ((res[i] && res[i].source) || 'server-biquote') + '+browser-merge' : 'browser-chartz');
           var s = analyzeTfStructure(rows, tf, dec);
           if (s) structs.push(s);
         }
       });
       if (stUp !== 'SWING') {
         var d1Only = res[tfs.length];
-        if (d1Only && Array.isArray(d1Only.candles) && d1Only.candles.length) candlesByTf.d1 = d1Only.candles;
+        var d1Rows = rxMergeRows(candlesByTf.d1 || [], d1Only && Array.isArray(d1Only.candles) ? d1Only.candles : []);
+        if (d1Rows.length) { candlesByTf.d1 = d1Rows; candleProvenance.d1 = rxProvenance('d1', d1Rows, d1Only && d1Only.candles && d1Only.candles.length ? 'server-biquote+browser-merge' : 'browser-chartz'); }
       }
       var liveRes = res[res.length - 1];
       var quotes = liveRes && Array.isArray(liveRes.quotes) ? liveRes.quotes : [];
-      var q = quotes.find(function (x) { return nsym(x && x.symbol) === sym; }) || quotes[0] || null;
+      var q = quotes.find(function (x) { return nsym(x && x.symbol) === sym; }) || null; // jangan pakai quote simbol lain
       var livePx = q && Number(q.bid) > 0
         ? (Number(q.ask) > 0 ? Number(((Number(q.bid) + Number(q.ask)) / 2).toFixed(dec)) : Number(q.bid))
         : (q && Number(q.price) > 0 ? Number(q.price) : null);
@@ -641,8 +685,8 @@
 
       var _usedChartZ = res.slice(0, reqs.length - 1).some(function (r) { return r && r.source === 'chartz-live'; });
       var out = Object.assign({}, reqBody, {
-        nocache: true,
-        bypassCache: true,
+        idempotencyKey: reqBody.idempotencyKey || ('sz-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10)),
+        candleProvenance: candleProvenance,
         noCandleLimit: true,
         detailedStructure: true,
         purePriceAction: true,
@@ -700,7 +744,7 @@
   function auditWithAI(j, reqBody, info) {
     var sg = j.signal;
     var note = 'Guard: sinyal awal ' + sg.signal + ' melawan arus ' + info.consDir + ' (skor ' + info.score + ') tanpa CHoCH valid di M1/M15. Audit analisa kamu: sebut kesalahan awalmu, lalu tentukan keputusan akhir.';
-    var body = Object.assign({}, reqBody, { audit: { note: note, original: { signal: sg.signal, entry: sg.entry, sl: sg.sl, tp1: sg.tp1 } } });
+    var body = Object.assign({}, reqBody, { idempotencyKey: reqBody.idempotencyKey ? String(reqBody.idempotencyKey) + ':audit' : undefined, audit: { note: note, original: { signal: sg.signal, entry: sg.entry, sl: sg.sl, tp1: sg.tp1 } } });
     return fetchWithFailover('/api/generate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
       .then(function (r) { return r.json(); })
       .then(function (a) {
@@ -1083,11 +1127,18 @@
     }
 
     var isBotReq = !!(parsedBody && (parsedBody.bot || parsedBody.auto || parsedBody.mode === 'bot' || parsedBody.source === 'bot'));
+    var finalGenerateBody = parsedBody;
+    if (isApi && u.indexOf('/api/generate') === 0 && parsedBody && !parsedBody.probe && !isBotReq && !parsedBody.idempotencyKey) {
+      parsedBody.idempotencyKey = 'sz-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10);
+      o = Object.assign({}, o, { body: JSON.stringify(parsedBody) });
+      finalGenerateBody = parsedBody;
+    }
     var p;
     if (isApi && u.indexOf('/api/generate') === 0 && parsedBody && !parsedBody.probe && !isBotReq) {
       // Bot full algoritma tanpa API AI: payload candle bot tidak ditimpa enrich
       // struktur AI dan tidak diaudit AI; kirim apa adanya ke worker.
       p = enrichGenerateRequest(parsedBody).then(function (enrichedBody) {
+        finalGenerateBody = enrichedBody;
         return fetchWithFailover(u, Object.assign({}, o, { body: JSON.stringify(enrichedBody) }));
       }).catch(function () {
         return fetchWithFailover(u, o);
@@ -1140,7 +1191,7 @@
           if (!j || !j.ok || !j.signal || (j.signal.signal !== 'BUY' && j.signal.signal !== 'SELL') || j.signal.status === 'STANDBY') {
             return r;
           }
-          return runSignalDoubleCheck(j, parsedBody).then(function (checked) {
+          return runSignalDoubleCheck(j, finalGenerateBody).then(function (checked) { // audit memakai payload final yang sama dengan AI pertama
             return new Response(JSON.stringify(checked), { status: r.status, headers: { 'content-type': 'application/json' } });
           });
         }, function () { return r; });
