@@ -6138,7 +6138,7 @@ const { monitorLTFStructure, calculatePreciseSL, LTF_TF } = __m['lib/ltf-dynamic
 const { renderSignalChart } = __m['lib/chart-render.js'];
 
 const config = { maxDuration: 60 };
-const VERSION = 'v278-signalz-always-precise';
+const VERSION = 'v279-signalz-sharpen';
 const HYBRID = process.env.HYBRID_VISION !== '0';
 const TL_BASE = 'https://api.tickerlayer.com';
 
@@ -6617,9 +6617,9 @@ function buildLiveLiq(smc) {
 // ── V269: UNIFIED STYLE CONFIG, TOP-DOWN HTF REGIME, CE 50% SINGLE-SOURCE ZONE & SHARED NEWS ENGINE ──
 const V269_STYLE_CFG = {
   // v278: buffer/SL/jarak entry berbasis ATR per style (berlaku XAU/BTC/ETH), bukan pip warisan gold.
-  Scalping: { primaryTf: 'M5',  nextTf: 'M15', allowedTfs: ['M5', 'M15', 'H1'], htfRef: ['M15', 'H1'], bufPips: 10, atrBuf: 0.18, slMinAtr: 0.6, slMaxAtr: 2.2, entryMinAtr: 0.15, entryMaxAtr: 2.0, ltfTfs: ['M1', 'M5'], bounceTfs: ['M1', 'M5', 'M15', 'H1'], rr: [1.5, 2.2, 3.0] },
-  Intraday: { primaryTf: 'M15', nextTf: 'H1',  allowedTfs: ['M15', 'H1', 'H4'], htfRef: ['H4', 'D1'],  bufPips: 20, atrBuf: 0.25, slMinAtr: 1.0, slMaxAtr: 3.5, entryMinAtr: 0.2, entryMaxAtr: 3.5, ltfTfs: ['M5', 'M15'], bounceTfs: ['M5', 'M15', 'H1', 'H4'], rr: [1.5, 2.5, 3.5] },
-  Swing:    { primaryTf: 'H4',  nextTf: 'D1',  allowedTfs: ['H4', 'D1', 'H1'],  htfRef: ['D1'],        bufPips: 40, atrBuf: 0.35, slMinAtr: 1.2, slMaxAtr: 5.0, entryMinAtr: 0.3, entryMaxAtr: 5.0, ltfTfs: ['M15', 'H1'], bounceTfs: ['M15', 'H1', 'H4', 'D1'], rr: [1.5, 2.5, 4.0] },
+  Scalping: { primaryTf: 'M5',  nextTf: 'M15', allowedTfs: ['M5', 'M15', 'H1'], htfRef: ['M15', 'H1'], bufPips: 10, atrBuf: 0.18, slMinAtr: 0.9, slMaxAtr: 2.2, entryMinAtr: 0.15, entryMaxAtr: 1.2, ltfTfs: ['M1', 'M5'], bounceTfs: ['M1', 'M5', 'M15', 'H1'], rr: [1.5, 2.2, 3.0] },
+  Intraday: { primaryTf: 'M15', nextTf: 'H1',  allowedTfs: ['M15', 'H1', 'H4'], htfRef: ['H4', 'D1'],  bufPips: 20, atrBuf: 0.25, slMinAtr: 1.15, slMaxAtr: 3.5, entryMinAtr: 0.2, entryMaxAtr: 2.5, ltfTfs: ['M5', 'M15'], bounceTfs: ['M5', 'M15', 'H1', 'H4'], rr: [1.5, 2.5, 3.5] },
+  Swing:    { primaryTf: 'H4',  nextTf: 'D1',  allowedTfs: ['H4', 'D1', 'H1'],  htfRef: ['D1'],        bufPips: 40, atrBuf: 0.35, slMinAtr: 1.35, slMaxAtr: 5.0, entryMinAtr: 0.3, entryMaxAtr: 3.5, ltfTfs: ['M15', 'H1'], bounceTfs: ['M15', 'H1', 'H4', 'D1'], rr: [1.5, 2.5, 4.0] },
 };
 
 function v269StyleCfg(style) {
@@ -7119,6 +7119,39 @@ function v269ResolveSingleSourceZone({ liveZones, fallbackZones = [], bounceZone
   const _isBounce = resolvedSource === 'BOUNCE_AREA' || (cfg.ltfTfs || []).includes(picked.tf) && picked.tf !== cfg.primaryTf;
   const _strength = Number(picked.kekuatan != null ? picked.kekuatan : picked.strength);
   const setup_kind = _isBounce ? 'PANTULAN_LTF' : 'ZONA_UTAMA';
+  const _mkCand = (z, srcOverride) => {
+    const zlo = Number(z.lo), zhi = Number(z.hi), zEntry = v269ZoneMid(z);
+    const zSrc = srcOverride || z.source || zoneSource;
+    const zBounce = zSrc === 'BOUNCE_AREA' || ((cfg.ltfTfs || []).includes(z.tf) && z.tf !== cfg.primaryTf);
+    const zKind = zBounce ? 'PANTULAN_LTF' : 'ZONA_UTAMA';
+    const zStr = Number(z.kekuatan != null ? z.kekuatan : z.strength);
+    return {
+      zone: z, entry: zEntry, lo: zlo, hi: zhi, source: zSrc,
+      rule_id: zSrc === 'BOUNCE_AREA' ? 'BOUNCE_AREA_REAL' : (z.tf === cfg.primaryTf ? 'MARKET_MAP_ZONE' : 'NEXT_ZONE'),
+      setup_kind: zKind, setup_label: zKind === 'PANTULAN_LTF' ? 'Pantulan LTF' : 'Zona Utama',
+      zone_strength: Number.isFinite(zStr) ? zStr : null,
+      zone_touches: Number.isFinite(Number(z.touches)) ? Number(z.touches) : null,
+      entry_dist_atr: _atr > 0 ? Number((Math.abs(zEntry - price) / _atr).toFixed(2)) : null,
+      entry_out_of_bounds: !_inDist(z),
+      zone_id: z.zone_id || `${z.tf}:${z.side}:${zlo.toFixed(4)}-${zhi.toFixed(4)}`
+    };
+  };
+  // v279: daftar kandidat berurutan always-signal untuk penggantian saat fatal:
+  // zona utama -> TF lanjutan -> zona lain searah -> pantulan LTF/struktural.
+  const _candSeen = new Set();
+  const _candidates = [];
+  const _pushCand = (z, src) => {
+    if (!z) return;
+    const c = _mkCand(z, src);
+    const key = c.zone_id + '|' + c.entry.toFixed(4);
+    if (_candSeen.has(key)) return;
+    _candSeen.add(key); _candidates.push(c);
+  };
+  _pushCand(picked, resolvedSource);
+  for (const z of primList) _pushCand(z);
+  for (const z of nextList) _pushCand(z);
+  for (const z of anyList) _pushCand(z);
+  for (const z of sortDist([...bounceValid])) _pushCand(z, 'BOUNCE_AREA');
   return {
     zone: picked, entry, lo, hi, source: resolvedSource, escalated, behindLiquidity, unswept_liq: unsweptLiq,
     rule_id: ruleId,
@@ -7128,8 +7161,37 @@ function v269ResolveSingleSourceZone({ liveZones, fallbackZones = [], bounceZone
     zone_touches: Number.isFinite(Number(picked.touches)) ? Number(picked.touches) : null,
     entry_dist_atr: _atr > 0 ? Number((Math.abs(entry - price) / _atr).toFixed(2)) : null,
     entry_out_of_bounds: !_inDist(picked),
-    zone_id: picked.zone_id || `${picked.tf}:${picked.side}:${lo.toFixed(4)}-${hi.toFixed(4)}`
+    zone_id: picked.zone_id || `${picked.tf}:${picked.side}:${lo.toFixed(4)}-${hi.toFixed(4)}`,
+    candidates: _candidates
   };
+}
+
+// v279: cek fatal satu plan. Fatal = kandidat gugur, bukan sekadar penalti,
+// selama masih ada kandidat alternatif yang lolos.
+function v279SlSafeMin(style, atrRef, pip) {
+  const cfg = v269StyleCfg(style);
+  const atr = atrRef > 0 ? atrRef : pip * 20;
+  return Math.max(pip * 3, atr * cfg.slMinAtr);
+}
+function v279FatalIssues({ dir, entry, sl, tp1, price, style, atrRef, pip, orderType }) {
+  const cfg = v269StyleCfg(style);
+  const atr = atrRef > 0 ? atrRef : pip * 20;
+  const issues = [];
+  const e = Number(entry), s = Number(sl), t1 = Number(tp1), px = Number(price);
+  if (![e, s, t1, px].every(Number.isFinite) || e <= 0 || px <= 0) return ['level tidak valid'];
+  const risk = Math.abs(e - s), rew = Math.abs(t1 - e);
+  if (dir === 1 ? !(s < e && e < t1) : !(s > e && e > t1)) issues.push('geometri SL/entry/TP rusak');
+  if (risk > 0 && rew / risk < 1) issues.push('RR TP1 di bawah 1:1');
+  if (risk < v279SlSafeMin(style, atr, pip)) issues.push('SL di bawah batas aman ATR ' + style);
+  if (risk > Math.max(v279SlSafeMin(style, atr, pip), atr * cfg.slMaxAtr)) issues.push('SL melebihi batas maksimum ATR ' + style);
+  if (String(orderType || 'LIMIT').toUpperCase() === 'LIMIT') {
+    if (dir === 1 ? e >= px : e <= px) issues.push('entry LIMIT salah sisi harga live');
+    if (dir === 1 ? px >= t1 : px <= t1) issues.push('harga live sudah melewati TP1 (entry terlalu jauh)');
+    const distAtr = Math.abs(e - px) / atr;
+    if (distAtr > cfg.entryMaxAtr) issues.push('jarak entry ' + distAtr.toFixed(2) + 'xATR melebihi batas ' + style + ' ' + cfg.entryMaxAtr + 'xATR');
+    if (distAtr < cfg.entryMinAtr) issues.push('jarak entry terlalu dekat harga live');
+  }
+  return issues;
 }
 
 function v269ComputeTradePlan({ dir, orderType, entry, zone, slBufferPx, rr, dec, pip, pipScale, riskTier = 'NORMAL', atrRef = 0, style = 'Intraday', wallPx = null }) {
@@ -10352,13 +10414,18 @@ function formatReasoningCard({ symbol = '', signal, orderType = 'LIMIT', entry, 
       ? (lang === 'en' ? 'Aligned' : 'Searah')
       : (lang === 'en' ? 'Counter-Macro' : 'Counter-Macro (Waspada)'));
   const alertTxt = fundCtx && fundCtx.highImpactWarning ? (lang === 'en' ? ' | High-Impact Alert' : ' | Waspada News/Geopolitik') : '';
-  const cleanSummary = syncReasonLevels(String(summaryText || ''), { entry, sl, tp1, tp2, tp3, dec }).replace(/\s+/g, ' ').trim().slice(0, 320) || (lang === 'en' ? 'Price reacting at key SMC structure & liquidity zone.' : 'Harga bereaksi di area struktur SMC & likuiditas utama.');
+  const _syncedSummary = syncReasonLevels(String(summaryText || ''), { entry, sl, tp1, tp2, tp3, dec }).replace(/\s+/g, ' ').trim();
+  // v279: segmen ketelitian dipisah jadi baris sendiri agar tidak terpotong slice ringkasan.
+  const _ketMatch = _syncedSummary.match(/\[(?:KETELITIAN|PRECISION)\][^]*$/);
+  const _ketTxt = _ketMatch ? _ketMatch[0].trim() : '';
+  const cleanSummary = (_ketTxt ? _syncedSummary.slice(0, _ketMatch.index).trim() : _syncedSummary).slice(0, 320) || (lang === 'en' ? 'Price reacting at key SMC structure & liquidity zone.' : 'Harga bereaksi di area struktur SMC & likuiditas utama.');
   if (lang === 'en') {
     return [
       `${symbol ? symbol + ' · ' : ''}${sig} ${ot} ${entry}`,
       `Session : ${sessName} (${style})`,
       `Macro Bias : ${macroBias} · ${regime} (${alignTxt})${alertTxt}`,
       `Overview : ${cleanSummary}`,
+      ...(_ketTxt ? [`Precision : ${_ketTxt}`] : []),
       `Entry Decision : ${sig} ${ot} @ ${entry} | SL ${sl} | TP1 ${tp1} | TP2 ${tp2} | TP3 ${tp3}`
     ].join('\n');
   }
@@ -10367,6 +10434,7 @@ function formatReasoningCard({ symbol = '', signal, orderType = 'LIMIT', entry, 
     `Sesi : ${sessName} (${style})`,
     `Arah Macro : ${macroBias} · ${regime} (${alignTxt})${alertTxt}`,
     `Garis Besar : ${cleanSummary}`,
+    ...(_ketTxt ? [`Ketelitian : ${_ketTxt}`] : []),
     `Keputusan Entry : ${sig} ${ot} @ ${entry} | SL ${sl} | TP1 ${tp1} | TP2 ${tp2} | TP3 ${tp3}`
   ].join('\n');
 }
@@ -12008,6 +12076,73 @@ const _sharedKey = `sig_shared_v1:${ctx.symbol}:${style}:${_sharedBucket}${newsS
       _syncAudit = { single_source: __zRes.source === 'BOUNCE_AREA' ? 'bounce_area_real' : (__zRes.source === 'MARKET_MAP' ? 'market_map' : 'smc_live_zones'), zone_id: __zRes.zone_id, inside_zone: (__planCE.entry > __zRes.lo && __planCE.entry < __zRes.hi), htf_regime: _htfRegimeInfo.regime, rule_id: __finalRule };
     } catch (e) { console.error('[CE50-v269] gagal', e && e.message); }
   }
+  // ===== v279 PENAJAMAN: fatal -> ganti kandidat alternatif dulu =====
+  // Always-signal tetap: setup fatal tidak diterbitkan dengan peringatan saja
+  // selama ada kandidat lain (zona utama lebih dekat / TF lanjutan / pantulan
+  // LTF) yang lolos cek fatal. Hanya bila semua fatal, kandidat paling tidak
+  // fatal diterbitkan berlabel jujur. News Strategy tidak diganti setup-nya,
+  // tetapi SL-nya sudah melewati batas aman ATR di v269ComputeTradePlan.
+  if (!newsSetupOn && (aiRes.signal === 'BUY' || aiRes.signal === 'SELL')) {
+    try {
+      const _dirS = aiRes.signal === 'BUY' ? 1 : -1;
+      const _cfgS2 = v269StyleCfg(style);
+      const _fatal0 = v279FatalIssues({ dir: _dirS, entry: aiRes.entry, sl: aiRes.sl, tp1: aiRes.tp1, price: Number(ctx.price), style, atrRef, pip: ctx.pip, orderType: aiRes.orderType });
+      if (_fatal0.length && String(aiRes.orderType || 'LIMIT').toUpperCase() === 'LIMIT') {
+        const _fbS = v269CollectFallbackZones(marketMapPayload, _cfgS2.allowedTfs);
+        const _boS = v269CollectBounceAreas({ marketMapPayload, smcMap, extraLevels, dir: _dirS, price: Number(ctx.price), allowedTfs: _cfgS2.bounceTfs, pip: ctx.pip, atrRef });
+        const _resS = v269ResolveSingleSourceZone({ liveZones: ctx.liveZones || [], fallbackZones: _fbS, bounceZones: _boS, liveLiq: ctx.liveLiq || [], dir: _dirS, price: Number(ctx.price), style, pip: ctx.pip, atrRef });
+        let _best = null;
+        for (const _cand of (_resS.candidates || [])) {
+          const _plan = v269ComputeTradePlan({ dir: _dirS, orderType: 'LIMIT', entry: _cand.entry, zone: _cand.zone, slBufferPx: atrRef * _cfgS2.atrBuf, rr: _cfgS2.rr, dec: ctx.dec, pip: ctx.pip, pipScale: ctx.pipScale, atrRef, style });
+          if (!_plan) continue;
+          const _iss = v279FatalIssues({ dir: _dirS, entry: _plan.entry, sl: _plan.sl, tp1: _plan.tp1, price: Number(ctx.price), style, atrRef, pip: ctx.pip, orderType: 'LIMIT' });
+          const _score = _iss.length * 100 + Math.abs(_plan.entry - Number(ctx.price)) / Math.max(atrRef, ctx.pip);
+          if (!_best || _score < _best.score) _best = { cand: _cand, plan: _plan, issues: _iss, score: _score };
+          if (_iss.length === 0) break;
+        }
+        if (_best && _best.issues.length < _fatal0.length) {
+          const _c = _best.cand, _pl = _best.plan;
+          const _srcTxt = _c.source === 'BOUNCE_AREA' ? 'Area Pantulan Struktural' : 'Worker market_map';
+          const _rangeTxt = `${_c.lo.toFixed(ctx.dec)}–${_c.hi.toFixed(ctx.dec)}`;
+          const _sumId = `${_pl.signal} LIMIT @ ${_pl.entry} | SL ${_pl.sl} (${_pl.riskPips} pip) | TP1 ${_pl.tp1} | TP2 ${_pl.tp2} | TP3 ${_pl.tp3} (Sumber: ${_srcTxt}).`;
+          const _sumEn = `${_pl.signal} LIMIT @ ${_pl.entry} | SL ${_pl.sl} (${_pl.riskPips} pip) | TP1 ${_pl.tp1} | TP2 ${_pl.tp2} | TP3 ${_pl.tp3} (Source: ${_srcTxt}).`;
+          aiRes = {
+            ...aiRes, ..._pl,
+            entryMode: _c.source === 'BOUNCE_AREA' ? 'BOUNCE_AREA' : 'CE_50',
+            ceZone: { lo: _c.lo, hi: _c.hi, tf: _c.zone.tf, zone_id: _c.zone_id, source: _c.source },
+            rule_id: _c.rule_id, zone_id: _c.zone_id,
+            setup: `${_c.setup_label} · ${style} · ${_c.zone.tf} ${_c.zone.kind || 'ZONE'}${_c.source === 'BOUNCE_AREA' ? ' [BOUNCE]' : ' CE 50%'} (${_rangeTxt})`,
+            setup_kind: _c.setup_kind, setup_label: _c.setup_label,
+            zone_strength: _c.zone_strength, zone_touches: _c.zone_touches,
+            entry_out_of_bounds: _c.entry_out_of_bounds, entry_dist_atr: _c.entry_dist_atr,
+            reason: `[PENAJAMAN] Setup awal gugur fatal (${_fatal0.join('; ')}), diganti kandidat alternatif terkuat ${_c.setup_label} ${_c.zone.tf} (${_rangeTxt}) dari ${_srcTxt}. Eksekusi ${_sumId}`,
+            reasonEn: `[SHARPENED] Initial setup failed fatal checks (${_fatal0.join('; ')}), replaced by strongest alternative ${_c.setup_label} ${_c.zone.tf} (${_rangeTxt}) from ${_srcTxt}. Execute ${_sumEn}`,
+            thinking_steps: v269SyncThinkingSteps(aiRes.thinking_steps, 'id', _sumId),
+            thinking_steps_en: v269SyncThinkingSteps(aiRes.thinking_steps_en, 'en', _sumEn),
+            sharpenedFromFatal: _fatal0, fatalIssues: _best.issues,
+          };
+          _activeRuleId = _c.rule_id; _activeZoneId = _c.zone_id;
+        } else {
+          aiRes.fatalIssues = _fatal0;
+        }
+      } else if (_fatal0.length) {
+        aiRes.fatalIssues = _fatal0;
+      }
+      // SL masih di bawah batas aman (mis. jalur MARKET/fallback): lebarkan ke
+      // batas aman ATR dan hitung ulang TP RR style, bukan hanya diperingatkan.
+      const _riskNow = Math.abs(Number(aiRes.entry) - Number(aiRes.sl));
+      const _slMinNow = v279SlSafeMin(style, atrRef, ctx.pip);
+      if (_riskNow > 0 && _riskNow < _slMinNow) {
+        const _rrS = _cfgS2.rr;
+        aiRes.sl = f(Number(aiRes.entry) - _dirS * _slMinNow);
+        aiRes.tp1 = f(Number(aiRes.entry) + _dirS * _slMinNow * _rrS[0]);
+        aiRes.tp2 = f(Number(aiRes.entry) + _dirS * _slMinNow * _rrS[1]);
+        aiRes.tp3 = f(Number(aiRes.entry) + _dirS * _slMinNow * _rrS[2]);
+        aiRes.slWidenedToSafeMin = true;
+        aiRes.fatalIssues = v279FatalIssues({ dir: _dirS, entry: aiRes.entry, sl: aiRes.sl, tp1: aiRes.tp1, price: Number(ctx.price), style, atrRef, pip: ctx.pip, orderType: aiRes.orderType });
+      }
+    } catch (e) { console.error('[v279-sharpen] gagal', e && e.message); }
+  }
   // ===== v278 FINALIZER KETELITIAN ALWAYS-SIGNAL =====
   // Satu titik penyesuaian conviction/label/dinding sebelum kartu & teks dibuat.
   {
@@ -12032,6 +12167,9 @@ const _sharedKey = `sig_shared_v1:${ctx.symbol}:${style}:${_sharedBucket}${newsS
     if (Number.isFinite(Number(aiRes.zone_strength)) && Number(aiRes.zone_strength) < 45) { _conv -= 10; _pen.push('zona lemah -10'); }
     if (Number(aiRes.zone_touches) >= 2) { _conv -= 6; _pen.push('zona tersentuh >=2x -6'); }
     if (aiRes.entry_out_of_bounds) { _conv -= 6; _pen.push('jarak entry di luar batas style -6'); }
+    if (Array.isArray(aiRes.sharpenedFromFatal) && aiRes.sharpenedFromFatal.length) { _conv -= 4; _pen.push('setup awal fatal diganti kandidat alternatif -4'); }
+    if (aiRes.slWidenedToSafeMin) _pen.push('SL dilebarkan ke batas aman ATR');
+    if (Array.isArray(aiRes.fatalIssues) && aiRes.fatalIssues.length) { _conv -= 12; _pen.push('fatal tersisa (semua kandidat fatal): ' + aiRes.fatalIssues.join(', ') + ' -12'); }
     if (aiRes.convictionMissing) _pen.push('conviction AI hilang, dipakai 42');
     if (ctx.newsPhase && ctx.newsPhase.calendarKnown === false && !newsSetupOn) { _conv -= 4; _pen.push('kalender news tidak diketahui -4'); aiRes.calendarUnknown = true; }
     const _oc = ctx.recentOutcome;
@@ -12079,12 +12217,19 @@ const _sharedKey = `sig_shared_v1:${ctx.symbol}:${style}:${_sharedBucket}${newsS
     aiRes.conviction = Math.max(35, Math.min(92, Math.round(_conv)));
     aiRes.convictionPenalties = _pen;
     if (!aiRes.setup_kind) { aiRes.setup_kind = usedAi ? 'ZONA_UTAMA' : 'FALLBACK'; aiRes.setup_label = usedAi ? 'Zona Utama' : 'Fallback'; }
+    // v279: satu label utama + penanda terpisah jelas (bukan dobel membingungkan).
     const _labels = [aiRes.setup_label];
     if (aiRes.counterTrend) _labels.push('Counter-Trend');
-    if (!usedAi && aiRes.setup_kind !== 'FALLBACK') _labels.push('Fallback');
+    if (!usedAi && aiRes.setup_kind !== 'FALLBACK') _labels.push('Sumber: Fallback');
+    if (Array.isArray(aiRes.fatalIssues) && aiRes.fatalIssues.length) _labels.push('Fatal Tersisa');
     aiRes.setupLabels = [...new Set(_labels.filter(Boolean))];
-    if (_pen.length && aiRes.reason && !String(aiRes.reason).includes('[KETELITIAN]')) {
-      aiRes.reason = String(aiRes.reason) + ` [KETELITIAN] ${aiRes.setupLabels.join(' · ')} · conviction ${aiRes.conviction}/100 (${_pen.join('; ')}).`;
+    // v279: ketelitian + conviction numerik selalu tampil utuh (baris sendiri di kartu).
+    const _penTxt = _pen.length ? _pen.join('; ') : 'tanpa penalti';
+    if (aiRes.reason && !String(aiRes.reason).includes('[KETELITIAN]')) {
+      aiRes.reason = String(aiRes.reason) + ` [KETELITIAN] ${aiRes.setupLabels.join(' · ')} · conviction ${aiRes.conviction}/100 (${_penTxt}).`;
+    }
+    if (aiRes.reasonEn && !String(aiRes.reasonEn).includes('[PRECISION]')) {
+      aiRes.reasonEn = String(aiRes.reasonEn) + ` [PRECISION] ${aiRes.setupLabels.join(' · ')} · conviction ${aiRes.conviction}/100 (${_penTxt}).`;
     }
   }
   const thinkingStepsId = (Array.isArray(aiRes.thinking_steps) && aiRes.thinking_steps.length >= 4)
@@ -12149,6 +12294,9 @@ const _sharedKey = `sig_shared_v1:${ctx.symbol}:${style}:${_sharedBucket}${newsS
     counterTrend: !!aiRes.counterTrend,
     counterMacro: !!aiRes.counterMacro,
     convictionPenalties: aiRes.convictionPenalties || [],
+    fatalIssues: aiRes.fatalIssues || [],
+    sharpenedFromFatal: aiRes.sharpenedFromFatal || [],
+    entryDistAtr: aiRes.entry_dist_atr != null ? aiRes.entry_dist_atr : null,
     calendarUnknown: !!aiRes.calendarUnknown,
     tpWallCapped: !!aiRes.tpWallCapped,
     convictionLevel: lvl,
