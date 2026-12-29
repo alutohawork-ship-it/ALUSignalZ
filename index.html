@@ -941,6 +941,7 @@ function setAdminTab(t) {
                 <span id="badgeConf" class="text-[8px] font-mono font-bold px-2 py-0.5 rounded border bg-darkbg text-gray-300 border-panelborder">CONFIDENCE --</span>
                 <span id="badgeRisk" class="text-[8px] font-mono font-bold px-2 py-0.5 rounded border bg-darkbg text-gray-300 border-panelborder">RISK --</span>
               </div>
+              <div id="szDataQuality" class="hidden text-left bg-darkbg/70 border border-panelborder rounded-lg px-2.5 py-1.5 text-[9px] font-mono text-gray-300 leading-relaxed"></div>
               <div class="pt-1">
                 <span class="inline-flex items-center gap-1.5 bg-darkbg border border-panelborder px-2.5 py-0.5 rounded-full text-[9px] text-gray-300 font-mono">
                   <span class="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span> LIVE <span id="cardLive" class="font-bold text-white">--.--</span>
@@ -1791,6 +1792,36 @@ function cleanReason(text) {
   return clean;
 }
 
+function szAgeTxt(sec) {
+  if (sec == null || !Number.isFinite(Number(sec))) return '?';
+  const n = Math.max(0, Math.round(Number(sec)));
+  if (n < 90) return n + ' dtk';
+  if (n < 5400) return Math.round(n / 60) + ' mnt';
+  return (n / 3600).toFixed(1).replace('.0', '') + ' jam';
+}
+function szDataQualityHtml(dq) {
+  if (!dq || typeof dq !== 'object') return '';
+  const tfs = dq.timeframes || {};
+  const core = (dq.coreTimeframes || []).map(x => String(x).toLowerCase());
+  const avail = (dq.availableTimeframes || []).join(' · ');
+  const ages = core.filter(tf => tfs[tf]).map(tf => tf.toUpperCase() + ' ' + szAgeTxt(tfs[tf].ageSec) + (tfs[tf].forming ? ' (forming)' : ''));
+  const sources = [...new Set(core.filter(tf => tfs[tf] && tfs[tf].source).map(tf => tfs[tf].source))].join(', ');
+  const bad = [...(dq.missingCore || []), ...(dq.staleCore || [])].map(x => String(x).toUpperCase());
+  const ok = dq.ok !== false && !bad.length;
+  const head = dq.verified ? '✅ Data terverifikasi server' : (ok ? '🟡 Data cukup, belum terverifikasi penuh' : '⚠️ Data kurang/basi');
+  const lines = [head + (avail ? ' · TF: ' + avail : '')];
+  if (ages.length) lines.push('Umur candle: ' + ages.join(' · '));
+  if (sources) lines.push('Sumber: ' + sources);
+  if (bad.length) lines.push('Kurang/basi: ' + [...new Set(bad)].join(', '));
+  return lines.map(esc).join('<br>');
+}
+function renderSzDataQuality(dq) {
+  const el = $('szDataQuality');
+  if (!el) return;
+  const html = szDataQualityHtml(dq || window.__szDataQuality);
+  el.innerHTML = html;
+  el.classList.toggle('hidden', !html);
+}
 function pickReasons(s, curLang) {
   const out = {};
   const obj = s.reasons || s.reason_i18n || {};
@@ -4138,6 +4169,7 @@ function refreshCard() {
     br.textContent = 'RISK ' + (t.risk || '--');
     br.className = BADGE + (RISK_CLS[t.risk] || 'bg-darkbg text-gray-300 border-panelborder');
   }
+  renderSzDataQuality(t.dataQuality || (t.card && t.card.dataQuality));
   setTxt('cardLive', priceTxt);
   const cra = $('cardReasonAction');
   if (cra) {
@@ -6855,7 +6887,7 @@ function showManualStandby(sig) {
     sv.classList.remove('hidden');
     sv.innerHTML = `<div class="text-left bg-darkbg border border-panelborder rounded-lg p-2.5 max-h-[60vh] overflow-y-auto">
       <p class="text-[9px] font-bold text-emerald-400 mb-1">🤖 AI REASONING · STANDBY</p>
-      <p class="text-[10px] font-mono text-gray-300 whitespace-pre-line leading-relaxed">${esc(text)}</p></div>`;
+      <p class="text-[10px] font-mono text-gray-300 whitespace-pre-line leading-relaxed">${esc(text)}</p>${szDataQualityHtml(window.__szDataQuality) ? `<p class="text-[9px] font-mono text-gray-400 leading-relaxed mt-2 pt-2 border-t border-panelborder">${szDataQualityHtml(window.__szDataQuality)}</p>` : ''}</div>`;
   }
 }
 
@@ -6990,11 +7022,13 @@ async function generateSignal() {
 
     if (!res.ok || !data || !data.ok) {
       stopThinkingInline();
+      if (data && data.dataQuality) window.__szDataQuality = data.dataQuality;
       refreshCard();
       const _dq = data && data.dataQuality;
       const _dqTxt = _dq && ((_dq.missingCore || []).length || (_dq.staleCore || []).length)
         ? '\nData kurang/basi: ' + [...(_dq.missingCore || []), ...(_dq.staleCore || [])].join(', ').toUpperCase()
         : '';
+      if (data && data.status === 'DATA_TIDAK_CUKUP') { showManualStandby({ reason: (data.reason || 'Data tidak cukup.') + _dqTxt }); return; }
       alert((data?.reason || data?.error || data?.msg || 'Belum ada setup valid.') + _dqTxt);
       return;
     }
@@ -7058,7 +7092,8 @@ async function generateSignal() {
         risk: o.risk || sig.risk,
         pip: MARKETS[market]?.pip || 0.1,
         hits: {},
-        card: { reason: cleanReason(sig.reason), reasons: pickReasons(sig, lang), reasonLang: lang }
+        dataQuality: data.dataQuality || window.__szDataQuality || null,
+        card: { reason: cleanReason(sig.reason), reasons: pickReasons(sig, lang), reasonLang: lang, dataQuality: data.dataQuality || window.__szDataQuality || null }
       };
     };
 
