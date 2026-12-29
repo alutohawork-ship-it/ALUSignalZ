@@ -1787,7 +1787,14 @@ function cleanReason(text) {
   if (!text) return 'Setup valid terdeteksi berdasarkan konfluensi struktur SMC/ICT.';
   let clean = String(text).trim();
   if (clean.length > 2000) {
+    // v282: segmen [AI-DIAGNOSA]/[KETELITIAN] di ekor reason wajib selamat dari pemotongan
+    const tail = [];
+    for (const tag of ['[AI-DIAGNOSA]', '[KETELITIAN]', '[PRECISION]']) {
+      const i = clean.indexOf(tag);
+      if (i >= 0) tail.push(clean.slice(i, clean.indexOf('\n', i) > i ? clean.indexOf('\n', i) : undefined));
+    }
     clean = clean.substring(0, 1995) + '...';
+    for (const t of tail) if (!clean.includes(t.slice(0, 20))) clean += '\n' + t;
   }
   return clean;
 }
@@ -6531,7 +6538,7 @@ window.__aluSetAiLamp = function(meta) {
       titleEl.textContent = 'FULL AI THINKING' + (mdl ? ' · ' + mdl : '');
     } else if (isAi === false) {
       titleEl.style.color = '#fbbf24';
-      titleEl.textContent = 'FALLBACK · RULE-BASED (AI OFF)';
+      titleEl.textContent = 'FALLBACK · RULE-BASED' + (m.ai_error ? ' — ' + [m.ai_error.stage, m.ai_error.status].filter(Boolean).join(' ') : '');
     } else {
       titleEl.style.color = '#c084fc';
       titleEl.textContent = 'AI SEDANG BERPIKIR';
@@ -7106,6 +7113,9 @@ async function generateSignal() {
         pip: MARKETS[market]?.pip || 0.1,
         hits: {},
         dataQuality: data.dataQuality || window.__szDataQuality || null,
+        ai_used: sig.ai_used != null ? !!sig.ai_used : null,
+        ai_error: sig.ai_error || null,
+        timing: sig.timing || null,
         card: { reason: cleanReason(sig.reason), reasons: pickReasons(sig, lang), reasonLang: lang, dataQuality: data.dataQuality || window.__szDataQuality || null }
       };
     };
