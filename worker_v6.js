@@ -6138,7 +6138,7 @@ const { monitorLTFStructure, calculatePreciseSL, LTF_TF } = __m['lib/ltf-dynamic
 const { renderSignalChart } = __m['lib/chart-render.js'];
 
 const config = { maxDuration: 60 };
-const VERSION = 'v269.3-intraday-no-m5-liq-limit';
+const VERSION = 'v270-bot-full-algorithm-no-ai';
 const HYBRID = process.env.HYBRID_VISION !== '0';
 const TL_BASE = 'https://api.tickerlayer.com';
 
@@ -7608,9 +7608,7 @@ function guardVision(v, ctx, style, b, live, sess) {
   };
 }
 
-const SYS_BOT = `Anda mentor bot scalper. Engine sudah memutuskan setup. Salin angka PERSIS. Tulis 2-3 kalimat: skenario, entry+SL, alasan NOW/LIMIT, conviction. Tanpa bullet.
-Balas HANYA JSON: {"id":"...","en":"..."}`;
-
+// Bot FULL ALGORITMA TANPA API AI: tidak ada prompt/model untuk jalur bot.
 async function reasonManual(f) {
   if (f.status === 'STANDBY') return { id: buildReason(f, false), en: buildReason(f, true), ai: false };
   if (f.vReason) {
@@ -7630,12 +7628,17 @@ async function reasonManual(f) {
   }
   return { id: buildReason(f, false), en: buildReason(f, true), ai: false };
 }
-async function reasonBot(f) {
+// Alasan bot ditulis algoritma sendiri, tanpa API AI sama sekali.
+function reasonBot(f) {
+  if (f && f.preReason && f.preReason.id) return { id: f.preReason.id, en: f.preReason.en || f.preReason.id, ai: false };
   const tp = [f.tp1, f.tp2, f.tp3].filter(isNum).map(Number).join(', ');
-  const id = f.status === 'STANDBY' ? 'Bot memantau ' + f.symbol + '.' : 'Bot ' + f.signal + ' @ ' + f.entry + ', SL ' + f.sl + ', TP ' + tp + '.';
-  const en = f.status === 'STANDBY' ? 'Bot scanning ' + f.symbol + '.' : 'Bot ' + f.signal + ' at ' + f.entry + ', SL ' + f.sl + ', TP ' + tp + '.';
-  const j = await aiJson(SYS_BOT, f, 8000);
-  if (j && typeof j.id === 'string' && typeof j.en === 'string') return { id: j.id, en: j.en, ai: true };
+  const area = f.area && f.area.label ? ' Area: ' + f.area.label + ' ' + f.area.lo + '-' + f.area.hi + '.' : '';
+  const id = (f.status === 'STANDBY' || f.status === 'WAIT')
+    ? 'WAIT · Bot algoritma memantau ' + f.symbol + '.' + area
+    : 'Bot algoritma ' + f.signal + ' @ ' + f.entry + ', SL ' + f.sl + ', TP ' + tp + '.' + area;
+  const en = (f.status === 'STANDBY' || f.status === 'WAIT')
+    ? 'WAIT · Algorithm bot scanning ' + f.symbol + '.' + area
+    : 'Algorithm bot ' + f.signal + ' at ' + f.entry + ', SL ' + f.sl + ', TP ' + tp + '.' + area;
   return { id, en, ai: false };
 }
 
@@ -11935,35 +11938,201 @@ const _sharedKey = `sig_shared_v1:${ctx.symbol}:${style}:${_sharedBucket}${newsS
   };
 }
 
-function runBot(ctx, d) {
-  const m1 = closed(d.m1, TFMS.m1), m5 = closed(d.m5, TFMS.m5), m15 = closed(d.m15, TFMS.m15);
-  let r = null;
-  try { r = runBotFlex({ m1, m5, m15 }, { price: ctx.price, dec: ctx.dec, pip: ctx.pip, symbol: ctx.symbol }); } catch {}
-  if (!r || !r.ok) {
-    try {
-      const ict = planBot({ m15, m5, price: ctx.price, sym: ctx.symbol, tNow: Date.now() });
-      if (ict && ict.status === 'limit') r = { ok: true, dir: ict.dir === 'BUY' ? 1 : -1, entry: ict.entry, sl: ict.sl, orderType: 'LIMIT', tier: 'ICT_POI', trigger: 'POI M15', bias: 'M15 ' + ict.dir };
-    } catch {}
+// ── BOT FULL ALGORITMA TANPA API AI (port lib/bot-core.js, tab Bot saja) ──
+// Scalping: bias H1, zona M15, struktur M5, trigger M1.
+// Intraday: bias H4, zona H1, struktur M15, trigger M5.
+// Skor area < 70 / bias tidak jelas / struktur melawan bias / data kurang /
+// SL di luar batas = WAIT + area yang ditunggu. Tidak ada aiJson di jalur ini.
+const BOT_ALGO_CFG = {
+  minZoneScore: 70,
+  minConviction: 65,
+  scalping: { biasTf: 'h1', zoneTf: 'm15', structTf: 'm5', maxSlPips: 60, minSlPips: 20 },
+  intraday: { biasTf: 'h4', zoneTf: 'h1', structTf: 'm15', maxSlPips: 150, minSlPips: 35 },
+};
+const BOT_ALGO_SL_LIMITS = {
+  BTCUSD: { scalping: { minSlPips: 50, maxSlPips: 300 }, intraday: { minSlPips: 100, maxSlPips: 800 } },
+  ETHUSD: { scalping: { minSlPips: 30, maxSlPips: 120 }, intraday: { minSlPips: 60, maxSlPips: 300 } },
+};
+function botAlgoAtr(rows, period = 14) {
+  if (!rows || rows.length < period + 1) return 0;
+  const tr = i => Math.max(rows[i].h - rows[i].l, Math.abs(rows[i].h - rows[i - 1].c), Math.abs(rows[i].l - rows[i - 1].c));
+  let a = 0;
+  for (let i = 1; i <= period; i++) a += tr(i);
+  a /= period;
+  for (let i = period + 1; i < rows.length; i++) a = (a * (period - 1) + tr(i)) / period;
+  return a;
+}
+function botAlgoTrend(rows, L = 2) {
+  if (!rows || rows.length < L * 2 + 3) return 0;
+  let lastH = null, lastL = null, trend = 0;
+  for (let i = L; i < rows.length; i++) {
+    const ci = i - L;
+    const c = rows[ci];
+    let isH = true, isL = true;
+    for (let j = 1; j <= L; j++) {
+      if (c.h <= rows[ci - j].h || c.h <= rows[ci + j].h) isH = false;
+      if (c.l >= rows[ci - j].l || c.l >= rows[ci + j].l) isL = false;
+    }
+    if (isH) lastH = c.h;
+    if (isL) lastL = c.l;
+    const cur = rows[i];
+    if (lastH != null && cur.c > lastH) { trend = 1; lastH = null; }
+    else if (lastL != null && cur.c < lastL) { trend = -1; lastL = null; }
   }
-  if (!r || !r.ok) return standby(ctx, 'Scalping', (r && r.reason) || 'Menunggu setup bot.');
-  const sessB = sessionOf(Date.now(), ctx.symbol);
-  const htB = internal(m15), itB = internal(m5), ltB = internal(m1);
-  const dirB = Number(r.dir) === 1 ? 1 : -1;
-  const eB = Number(r.entry), slB = Number(r.sl);
-  const distB = Math.abs(ctx.price - eB) / ctx.pip;
-  const momB = !!(ltB.fresh && ltB.dir === dirB);
-  const monB = monitorLTFStructure(m1, dirB, { lo: eB, hi: eB, pip: ctx.pip, f: ctx.f }, 'scalperbot');
-  const scenB = detectScenario({ ht: htB, it: itB, lt: ltB, chosen: null, verdict: 'NONE', sweepSess: null, rg: null, biasMode: 'NORMAL', dir: dirB, inside: distB < 2, distPip: distB, momentum: momB, preNews: false, sess: sessB });
-  const ordB = decideOrderType(scenB, { inside: distB < 2, distPip: distB, reject: false, momentum: momB, preNews: false, sess: sessB, ltfConfidence: monB.confidence });
-  const typeB = ordB.type;
-  let entryUse = eB;
-  if (typeB === 'MARKET') entryUse = ctx.price;
-  else if (distB > 60) return standby(ctx, 'Scalping', 'Entry bot ' + Math.round(distB) + ' pip dari harga (batas 60 pip).');
-  const risk = Math.abs(entryUse - slB) || bounds(entryUse, ctx, 'Scalping').min;
-  const p = { dir: dirB, entry: num(entryUse, ctx.price), sl: num(slB, ctx.price), type: typeB, tps: buildTPs(entryUse, dirB, risk), tpCount: 3, riskPips: ctx.dp(risk / ctx.pip), conviction: 60, setupType: { type: scenB.name || 'Supply & Demand', id: 'Bot ICT POI' }, scenario: scenB, orderReason: ordB.reason, cancelDistPips: 60, steps: [], zone: null, ltfConfidence: monB.confidence };
-  const s = sigOf(p, ctx, 'Scalping');
-  s.style = 'scalperbot'; s.tier = r.tier || 'EA'; s.expiresAt = Date.now() + 9e5;
-  const f = { symbol: ctx.symbol, style: 'scalperbot', status: s.status, signal: s.signal, orderType: s.orderType, entry: s.entry, sl: s.sl, tp1: s.tp1, tp2: s.tp2, tp3: s.tp3, tp4: null, tp5: null, trigger: r.trigger || null, bias: r.bias || 'netral', dec: ctx.dec, price: ctx.f(ctx.price), conviction: 60, convictionLevel: 'MEDIUM', probability: '55%', riskMultiplier: 0.65, setup: p.setupType.type, scenarioName: p.scenario.name, scenarioWhy: p.scenario.why, ltfConfidence: p.ltfConfidence, orderReason: p.orderReason, cancelDistPips: 60, tfSummary: ['M15/M5/M1 searah POI'], visionStatus: 'bot' };
+  return trend;
+}
+function botAlgoAreas(rows, dir, price) {
+  const a = botAlgoAtr(rows);
+  const isDisp = c => {
+    const body = Math.abs(c.c - c.o), range = c.h - c.l;
+    return a > 0 && range > 0 && body >= a && body / range >= 0.6;
+  };
+  const areas = [];
+  for (let i = 1; i < rows.length; i++) {
+    const c = rows[i];
+    const bull = c.c > c.o;
+    if ((dir > 0 ? bull : !bull) && isDisp(c)) {
+      for (let j = i - 1; j >= Math.max(0, i - 6); j--) {
+        const p = rows[j];
+        if (dir > 0 ? p.c < p.o : p.c > p.o) {
+          areas.push({ kind: 'OB', lo: p.l, hi: p.h, i: j, displacement: true });
+          break;
+        }
+      }
+    }
+    if (i < rows.length - 1) {
+      const prev = rows[i - 1], next = rows[i + 1];
+      if (dir > 0 && prev.h < next.l) areas.push({ kind: 'FVG', lo: prev.h, hi: next.l, i, displacement: isDisp(c) });
+      if (dir < 0 && prev.l > next.h) areas.push({ kind: 'FVG', lo: next.h, hi: prev.l, i, displacement: isDisp(c) });
+    }
+  }
+  return areas
+    .map(z => {
+      const after = rows.slice(z.i + 1);
+      const touches = after.filter(r => r.l <= z.hi && r.h >= z.lo).length;
+      const mitigated = after.some(r => dir > 0 ? r.c < z.lo : r.c > z.hi);
+      return { ...z, touches, fresh: touches === 0 && !mitigated, mitigated };
+    })
+    .filter(z => !z.mitigated && (dir > 0 ? z.hi < price : z.lo > price));
+}
+function botAlgoScore(z, dir, price, rangeHi, rangeLo) {
+  let score = 0;
+  const reasons = [];
+  if (z.fresh) { score += 25; reasons.push('zona fresh, belum tersentuh'); }
+  else if (z.touches === 1) { score += 8; reasons.push('zona sudah tersentuh 1x'); }
+  if (z.displacement) { score += 20; reasons.push('ada displacement'); }
+  if (z.kind === 'OB') { score += 10; reasons.push('order block'); }
+  score += 20; reasons.push('searah bias HTF');
+  const pos = rangeHi > rangeLo ? (price - rangeLo) / (rangeHi - rangeLo) : 0.5;
+  if ((dir > 0 && pos < 0.4) || (dir < 0 && pos > 0.6)) { score += 10; reasons.push(dir > 0 ? 'di area discount' : 'di area premium'); }
+  return { score, reasons };
+}
+function evaluateBotAlgo({ style = 'Scalping', symbol = 'XAUUSD', candles = {}, price, pip = 0.1 }) {
+  const base = style === 'Intraday' ? BOT_ALGO_CFG.intraday : BOT_ALGO_CFG.scalping;
+  const symLimits = (BOT_ALGO_SL_LIMITS[symbol] || {})[style === 'Intraday' ? 'intraday' : 'scalping'];
+  const cfg = symLimits ? { ...base, ...symLimits } : base;
+  const biasRows = candles[cfg.biasTf] || [];
+  const zoneRows = candles[cfg.zoneTf] || [];
+  const structRows = candles[cfg.structTf] || [];
+  const wait = (reason, area = null) => ({ ok: false, status: 'WAIT', style, reason, area });
+  if (!(price > 0) || biasRows.length < 30 || zoneRows.length < 30 || structRows.length < 30) {
+    return wait('Data candle HTF/zona/struktur belum cukup.');
+  }
+  const bias = botAlgoTrend(biasRows);
+  if (!bias) return wait('Bias HTF belum jelas, bot menunggu struktur.');
+  const struct = botAlgoTrend(structRows);
+  if (struct && struct !== bias) return wait('Struktur eksekusi melawan bias HTF, bot menunggu penyelarasan.');
+  const lookback = zoneRows.slice(-60);
+  const rangeHi = Math.max(...lookback.map(c => c.h));
+  const rangeLo = Math.min(...lookback.map(c => c.l));
+  const a = botAlgoAtr(structRows);
+  const areas = botAlgoAreas(zoneRows, bias, price)
+    .map(z => ({ ...z, ...botAlgoScore(z, bias, price, rangeHi, rangeLo) }))
+    .sort((x, y) => y.score - x.score || Math.abs(price - (x.lo + x.hi) / 2) - Math.abs(price - (y.lo + y.hi) / 2));
+  const best = areas[0] || null;
+  if (!best) return wait('Belum ada area pullback yang valid, bot menunggu.');
+  const areaInfo = {
+    kind: best.kind, lo: best.lo, hi: best.hi, score: best.score,
+    label: best.kind + ' ' + style + ' skor ' + best.score,
+    reasons: best.reasons,
+  };
+  if (best.score < BOT_ALGO_CFG.minZoneScore) {
+    return wait('Area terkuat baru skor ' + best.score + ' (< ' + BOT_ALGO_CFG.minZoneScore + '), bot menunggu area yang lebih kuat.', areaInfo);
+  }
+  const entry = bias > 0 ? best.hi - 0.4 * (best.hi - best.lo) : best.lo + 0.4 * (best.hi - best.lo);
+  const sl = bias > 0 ? best.lo - 0.1 * a : best.hi + 0.1 * a;
+  const slPips = Math.abs(entry - sl) / pip;
+  if (slPips > cfg.maxSlPips) return wait('SL area ' + Math.round(slPips) + ' pip melebihi batas ' + cfg.maxSlPips + ' pip, sinyal ditolak.', areaInfo);
+  if (slPips < cfg.minSlPips) return wait('SL area ' + Math.round(slPips) + ' pip terlalu sempit (< ' + cfg.minSlPips + '), sinyal ditolak.', areaInfo);
+  const risk = Math.abs(entry - sl);
+  const conviction = Math.min(92, best.score);
+  if (conviction < BOT_ALGO_CFG.minConviction) return wait('Conviction bot ' + conviction + ' di bawah ' + BOT_ALGO_CFG.minConviction + ', bot menunggu.', areaInfo);
+  return {
+    ok: true, status: 'SIGNAL', style,
+    signal: bias > 0 ? 'BUY' : 'SELL', orderType: 'LIMIT',
+    entry, sl,
+    tp1: entry + bias * risk, tp2: entry + bias * risk * 1.5, tp3: entry + bias * risk * 2,
+    conviction,
+    area: areaInfo,
+    reason: 'Area kuat ' + areaInfo.label + ': ' + best.reasons.join(', ') + '.',
+  };
+}
+
+function runBot(ctx, d, botStyle = 'Scalping') {
+  // FULL ALGORITMA: keputusan hanya dari evaluateBotAlgo, tanpa API AI.
+  const style = botStyle === 'Intraday' ? 'Intraday' : 'Scalping';
+  const candles = {
+    m1: closed(d.m1, TFMS.m1), m5: closed(d.m5, TFMS.m5), m15: closed(d.m15, TFMS.m15),
+    h1: closed(d.h1, TFMS.h1), h4: closed(d.h4, TFMS.h4),
+  };
+  const verdict = evaluateBotAlgo({ style, symbol: ctx.symbol, candles, price: ctx.price, pip: ctx.pip });
+  if (!verdict.ok) {
+    const out = standby(ctx, 'scalperbot', verdict.reason);
+    out.signal.status = 'WAIT';
+    out.signal.state = 'WAIT';
+    out.signal.area = verdict.area || null;
+    out.signal.ai = false;
+    out.signal.source = 'bot-algorithm';
+    out.facts = {
+      symbol: ctx.symbol, style: 'scalperbot', botStyle: style, status: 'WAIT',
+      why: verdict.reason, area: verdict.area || null, dec: ctx.dec, price: ctx.f(ctx.price),
+      preReason: { id: 'WAIT · ' + verdict.reason, en: 'WAIT · ' + verdict.reason, ai: false },
+    };
+    out.wait = true;
+    out.area = verdict.area || null;
+    out.reason = verdict.reason;
+    return out;
+  }
+  const dirB = verdict.signal === 'BUY' ? 1 : -1;
+  const risk = Math.abs(verdict.entry - verdict.sl);
+  const p = {
+    dir: dirB, entry: verdict.entry, sl: verdict.sl, type: 'LIMIT',
+    tps: [verdict.tp1, verdict.tp2, verdict.tp3], tpCount: 3,
+    riskPips: ctx.dp(risk / ctx.pip), conviction: verdict.conviction,
+    setupType: { type: 'Bot Area Kuat ' + style, id: verdict.area ? verdict.area.label : 'Bot Area Kuat' },
+    scenario: { id: 'BOT_ALGO', name: 'Bot Area Kuat ' + style, why: verdict.reason },
+    orderReason: verdict.reason, cancelDistPips: 150, steps: [], zone: null,
+  };
+  const s = sigOf(p, ctx, style);
+  s.style = 'scalperbot';
+  s.botStyle = style;
+  s.tier = 'BOT_ALGORITHM';
+  s.area = verdict.area || null;
+  s.zoneLabel = verdict.area ? verdict.area.label : '';
+  s.ai = false;
+  s.source = 'bot-algorithm';
+  s.expiresAt = Date.now() + (style === 'Intraday' ? 480 * 6e4 : 50 * 6e4);
+  const f = {
+    symbol: ctx.symbol, style: 'scalperbot', botStyle: style, status: s.status, signal: s.signal,
+    orderType: s.orderType, entry: s.entry, sl: s.sl, tp1: s.tp1, tp2: s.tp2, tp3: s.tp3, tp4: null, tp5: null,
+    area: verdict.area || null, dec: ctx.dec, price: ctx.f(ctx.price),
+    conviction: verdict.conviction, convictionLevel: s.convictionLevel,
+    setup: p.setupType.type, scenarioName: p.scenario.name, scenarioWhy: verdict.reason,
+    orderReason: verdict.reason, cancelDistPips: 150,
+    tfSummary: [style === 'Intraday' ? 'Bias H4, zona H1, struktur M15' : 'Bias H1, zona M15, struktur M5'],
+    visionStatus: 'bot-algorithm',
+    preReason: { id: verdict.reason, en: verdict.reason, ai: false },
+  };
   return { signal: s, facts: f };
 }
 
@@ -12376,6 +12545,7 @@ function normStyle(raw) {
 async function handleCandles(body, lang, res, isBot, email) {
   const symbol = normSymbol(body.symbol || body.pair || 'XAUUSD');
   let style = isBot ? 'scalperbot' : normStyle(body.style || body.mode);
+  const botStyle = /intraday|day/i.test(String(body.style || '')) ? 'Intraday' : 'Scalping';
   const dec = DEC[symbol] ?? 2;
   const pipScale = pipScaleOf(symbol);
   const pipVal = pipOf(symbol, dec);
@@ -12398,7 +12568,7 @@ async function handleCandles(body, lang, res, isBot, email) {
     }
   }
 
-  const need = isBot ? ['m1', 'm5', 'm15'] : (NEED[style] || NEED.Scalping);
+  const need = isBot ? ['m1', 'm5', 'm15', 'h1', 'h4'] : (NEED[style] || NEED.Scalping);
   await Promise.all(need.map(async tf => {
     const _minSkip = tf === 'd1' ? 40 : (body.chartZDirect ? 80 : 120);
     if (data[tf].length >= _minSkip) {
@@ -12475,6 +12645,8 @@ async function handleCandles(body, lang, res, isBot, email) {
   const clientPrev = isValidStoredSig(body.prevSignal) ? body.prevSignal : null;
   let storePrev = await loadSignal(symbol, style);
   if (!isBot && storePrev && storePrev.reasonSource !== 'AI_SMC_MAP') storePrev = null;
+  if (isBot && storePrev && storePrev.source !== 'bot-algorithm') storePrev = null;
+  if (isBot && storePrev && storePrev.botStyle && storePrev.botStyle !== botStyle) storePrev = null;
   const prev = pickPrev(clientPrev, storePrev);
   const restored = !clientPrev && !!storePrev;
   const life = lifecycle(prev, symbol, style, price, ctx.pip, data);
@@ -12486,7 +12658,7 @@ async function handleCandles(body, lang, res, isBot, email) {
   if (life && life.dead && String(life.out).startsWith('TP') && life.patch && life.patch.finished) {
     const fin = norm3TP(repairTPs({ ...life.prev, ...life.patch, sticky: true, finished: true }, ctx.f, ctx.pip));
     if (!fin.reason && fin.reasons) fin.reason = lang === 'en' ? (fin.reasons.en || fin.reasons.id) : (fin.reasons.id || fin.reasons.en);
-    return res.status(200).json({ ok: true, mode: isBot ? 'bot' : 'candles', symbol, style, price, signal: fin, diag: { version: VERSION, lifecycle: life.out, store: kvOn ? 'KV' : 'MEM' } });
+    return res.status(200).json({ ok: true, mode: isBot ? 'bot-algorithm' : 'candles', ...(isBot ? { ai: false, engine: 'bot-algorithm' } : {}), symbol, style, price, signal: fin, diag: { version: VERSION, ...(isBot ? { ai: false, engine: 'bot-algorithm' } : {}), lifecycle: life.out, store: kvOn ? 'KV' : 'MEM' } });
   }
   const __isOldNonNews = __bypassStickyForNews && !(life && life.prev && String(life.prev.rule_id || '').startsWith('NEWS_'));
   if (life && !life.dead && !body.forceNew && !__isOldNonNews) {
@@ -12494,7 +12666,7 @@ async function handleCandles(body, lang, res, isBot, email) {
     if (isValidStoredSig(managed)) {
       await saveSignal(managed);
       if (!managed.reason && managed.reasons) managed.reason = lang === 'en' ? (managed.reasons.en || managed.reasons.id) : (managed.reasons.id || managed.reasons.en);
-      return res.status(200).json({ ok: true, mode: isBot ? 'bot' : 'candles', symbol, style, price, signal: managed, diag: { version: VERSION, lifecycle: managed.state, tpHits: managed.tpHits, sticky: true, restored, store: kvOn ? 'KV' : 'MEM', vision: managed.visionStatus || 'sticky', visionModel: managed.visionModel || null } });
+      return res.status(200).json({ ok: true, mode: isBot ? 'bot-algorithm' : 'candles', ...(isBot ? { ai: false, engine: 'bot-algorithm' } : {}), symbol, style, price, signal: managed, diag: { version: VERSION, ...(isBot ? { ai: false, engine: 'bot-algorithm' } : {}), lifecycle: managed.state, tpHits: managed.tpHits, sticky: true, restored, store: kvOn ? 'KV' : 'MEM', vision: isBot ? 'bot-algorithm' : (managed.visionStatus || 'sticky'), visionModel: isBot ? null : (managed.visionModel || null) } });
     }
   }
 
@@ -12506,24 +12678,32 @@ async function handleCandles(body, lang, res, isBot, email) {
       const blockMsg = newsBlockMsg(ctx.newsPhase, style);
       if (blockMsg) out = standby(ctx, style, blockMsg);
     }
-    if (!out) out = isBot ? runBot(ctx, data) : await runManual(ctx, data, style, forceFresh, body);
+    if (!out) out = isBot ? runBot(ctx, data, botStyle) : await runManual(ctx, data, style, forceFresh, body);
   }
   catch (e) { console.error('[v238] engine error:', e.message, e.stack); out = standby(ctx, style, 'Engine error: ' + e.message); }
   if (!out || !out.signal) out = standby(ctx, style, 'Menunggu setup valid.');
 
-  if (isBot && out.signal.status !== 'STANDBY') { try { await markTrialBotUsed(email); } catch {} }
+  if (isBot && out.wait) {
+    return res.status(200).json({
+      ok: false, mode: 'bot-algorithm', ai: false, engine: 'bot-algorithm', version: VERSION,
+      symbol, style, botStyle, price, status: 'WAIT', signal: null,
+      reason: out.reason, area: out.area || null,
+      diag: { version: VERSION, ai: false, engine: 'bot-algorithm', status: 'WAIT', area: out.area || null, store: kvOn ? 'KV' : 'MEM' },
+    });
+  }
+  if (isBot && out.signal.status !== 'STANDBY' && out.signal.status !== 'WAIT') { try { await markTrialBotUsed(email); } catch {} }
   const f = out.facts || { symbol, style, status: 'STANDBY', why: '', steps: [], dec, price: ctx.f(price) };
   const ck = key + '|' + f.status + '|' + (f.signal || '') + '|' + (f.entry || '') + '|' + (f.tp1 || '') + '|' + (f.tp3 || '');
   let story = !forceFresh ? stories.get(ck) : null;
   if (f.preReason) {
     story = { t: Date.now(), v: f.preReason };
   } else if (!story || Date.now() - story.t > 12e4) {
-    const r = isBot ? await reasonBot(f) : await reasonManual(f);
+    const r = isBot ? reasonBot(f) : await reasonManual(f);
     story = { t: Date.now(), v: r };
     stories.set(ck, story);
     if (stories.size > 200) stories.delete(stories.keys().next().value);
   }
-  const signal = norm3TP({ ...out.signal, reason: lang === 'en' ? story.v.en : story.v.id, reasons: { id: story.v.id, en: story.v.en }, reasonSource: f.vReason ? 'VISION_HYBRID' : (story.v.ai ? 'AI' : 'RULES'), aiReasoning: !!story.v.ai || !!f.vReason });
+  const signal = norm3TP({ ...out.signal, reason: lang === 'en' ? story.v.en : story.v.id, reasons: { id: story.v.id, en: story.v.en }, reasonSource: isBot ? 'BOT_ALGORITHM' : (f.vReason ? 'VISION_HYBRID' : (story.v.ai ? 'AI' : 'RULES')), aiReasoning: isBot ? false : (!!story.v.ai || !!f.vReason), ...(isBot ? { ai: false, source: 'bot-algorithm' } : {}) });
   {
     const __np = (typeof ctx !== 'undefined' && ctx && ctx.newsPhase) || { phase: 'NONE' };
     const __hasImp = __np.phase === 'PRE_SETUP' || __np.phase === 'MACRO';
@@ -12536,8 +12716,8 @@ async function handleCandles(body, lang, res, isBot, email) {
       : (__hasWarn
         ? ('Waspada katalis/risiko makro aktif' + (__np.title ? ' (' + __np.title + ')' : '') + ' → tetap gunakan lot terkontrol')
         : (signal.style === 'Intraday' ? 'Tidak ada rilis news aktif → Full Teknikal' : 'Tidak ada rilis news aktif → fokus teknikal'));
-    signal.ai_used = !!signal.aiReasoning;
-    signal.thinking_source = signal.aiReasoning ? 'AI' : 'FALLBACK';
+    signal.ai_used = isBot ? false : !!signal.aiReasoning;
+    signal.thinking_source = isBot ? 'ALGORITHM' : (signal.aiReasoning ? 'AI' : 'FALLBACK');
   }
   // BUFFER ENTRY (LIMIT): garis pemicu 20% dari jarak entry ke SL (BUY di atas entry, SELL di bawah).
   // SL dan TP tetap dihitung dari entry utama.
@@ -12559,7 +12739,7 @@ async function handleCandles(body, lang, res, isBot, email) {
     } catch (e) { console.error('[news-window] simpan cache gagal', e && e.message); }
   }
   if (signal.status !== 'STANDBY') await saveSignal(signal);
-  return res.status(200).json({ ok: true, mode: isBot ? 'bot' : 'candles', symbol, style, price, signal, diag: { version: VERSION, status: signal.status, hybrid: !!signal.hybrid, vision: f.visionStatus || (signal.hybrid ? 'ok' : 'rule'), visionModel: f.visionModel || null, visionErr: lastVision.err || '', session: f.session || null, liquidity: f.liquidity || null, biasMode: f.biasMode || null, conviction: f.conviction || 0, setup: f.setup || null, scenario: f.scenarioName || null, tpCount: signal.tpCount || 0, chartTf: signal.chart ? signal.chart.tf : null, spanPips: signal.chart ? signal.chart.range.spanPips : null, store: kvOn ? 'KV' : 'MEM' } });
+  return res.status(200).json({ ok: true, mode: isBot ? 'bot-algorithm' : 'candles', ...(isBot ? { ai: false, engine: 'bot-algorithm' } : {}), symbol, style, ...(isBot ? { botStyle } : {}), price, signal, diag: { version: VERSION, ...(isBot ? { ai: false, engine: 'bot-algorithm' } : {}), status: signal.status, hybrid: isBot ? false : !!signal.hybrid, vision: isBot ? 'bot-algorithm' : (f.visionStatus || (signal.hybrid ? 'ok' : 'rule')), visionModel: isBot ? null : (f.visionModel || null), visionErr: lastVision.err || '', session: f.session || null, liquidity: f.liquidity || null, biasMode: f.biasMode || null, conviction: f.conviction || 0, setup: f.setup || null, scenario: f.scenarioName || null, tpCount: signal.tpCount || 0, chartTf: signal.chart ? signal.chart.tf : null, spanPips: signal.chart ? signal.chart.range.spanPips : null, store: kvOn ? 'KV' : 'MEM' } });
 }
 
 
@@ -12606,15 +12786,15 @@ __exp.default = async function handler(req, res) {
     const isBot = !!(body.auto || body.bot || body.mode === 'bot' || body.source === 'bot');
     const rawSym = String(body.symbol || body.pair || '').toUpperCase().trim();
     const hasImages = Array.isArray(body.images) && body.images.some(s => typeof s === 'string' && s.startsWith('data:image/'));
-    const isVis = hasImages || rawSym === 'VISION' || body.mode === 'vision';
+    const isVis = !isBot && (hasImages || rawSym === 'VISION' || body.mode === 'vision');
     const __isInternalCron = body.__internalCron === true;
     if (!__isInternalCron) {
       const acc = await checkAccess(email, isBot);
-      if (!acc.ok) return res.status(200).json({ ok: false, reason: 'Akses: ' + acc.key });
+      if (!acc.ok) return res.status(200).json({ ok: false, ...(isBot ? { mode: 'bot-algorithm', ai: false, engine: 'bot-algorithm', status: 'WAIT', signal: null } : {}), reason: 'Akses: ' + acc.key });
       {
         const qCl = await getClient(email);
         const qk = await __m['lib/quota.js'].quotaCheckMemo(qCl, email, body.lang === 'en' ? 'en' : 'id');
-        if (!qk.ok) return res.status(200).json({ ok: false, reason: qk.reason, quota: { used: qk.used, limit: qk.limit } });
+        if (!qk.ok) return res.status(200).json({ ok: false, ...(isBot ? { mode: 'bot-algorithm', ai: false, engine: 'bot-algorithm', status: 'WAIT', signal: null } : {}), reason: qk.reason, quota: { used: qk.used, limit: qk.limit } });
       }
     }
     const __rawJson = res.json.bind(res);

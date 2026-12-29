@@ -566,7 +566,10 @@ ATURAN WAJIB OUTPUT TAMBAHAN:
   return res.status(200).json({ ok: true, mode: 'manual', version: VERSION, signal });
 }
 
-// ── BOT (tab Bot saja): gerbang deterministik area kuat, WAIT adalah jawaban sah ──
+// ── BOT (tab Bot saja): FULL ALGORITMA TANPA API AI ──
+// Keputusan bot murni evaluateBot (lib/bot-core.js): tidak ada aiJson,
+// tidak ada fetch ke penyedia AI, dan jalur bot tidak jatuh ke handleManual.
+// Gerbang deterministik area kuat, WAIT adalah jawaban sah.
 // Scalping: bias H1, zona M15, struktur M5, trigger M1.
 // Intraday: bias H4, zona H1, struktur M15, trigger M5.
 // Jalur manual/non-bot tidak melewati fungsi ini dan tidak berubah.
@@ -605,7 +608,7 @@ async function handleBot(body, lang, res) {
   if (!verdict.ok) {
     // WAIT tidak mengonsumsi kuota (router hanya memotong kuota untuk sinyal BUY/SELL).
     return res.status(200).json({
-      ok: false, mode: 'bot', version: VERSION,
+      ok: false, mode: 'bot-algorithm', ai: false, engine: 'bot-algorithm', version: VERSION,
       status: 'WAIT', signal: null,
       reason: verdict.reason,
       area: verdict.area || null,
@@ -631,6 +634,8 @@ async function handleBot(body, lang, res) {
     zoneLabel: verdict.area ? verdict.area.label : '',
     zoneNote: verdict.reason.slice(0, 140),
     area: verdict.area || null,
+    ai: false,
+    source: 'bot-algorithm',
     conviction: verdict.conviction,
     convictionLevel: verdict.conviction >= 75 ? 'HIGH' : 'MEDIUM',
     confidence: verdict.conviction >= 75 ? 'HIGH' : 'MEDIUM',
@@ -647,7 +652,7 @@ async function handleBot(body, lang, res) {
     pip: pipVal,
   };
 
-  return res.status(200).json({ ok: true, mode: 'bot', version: VERSION, status: 'SIGNAL', signal });
+  return res.status(200).json({ ok: true, mode: 'bot-algorithm', ai: false, engine: 'bot-algorithm', version: VERSION, status: 'SIGNAL', signal });
 }
 
 // ── ROUTER ──
@@ -670,11 +675,11 @@ export default async function handler(req, res) {
     const hasImages = Array.isArray(body.images) && body.images.some(s => typeof s === 'string' && s.startsWith('data:image/'));
 
     const acc = await checkAccess(email, isBot);
-    if (!acc.ok) return res.status(200).json({ ok: false, reason: 'Akses: ' + acc.key });
+    if (!acc.ok) return res.status(200).json({ ok: false, ...(isBot ? { mode: 'bot-algorithm', ai: false, engine: 'bot-algorithm', status: 'WAIT', signal: null } : {}), reason: 'Akses: ' + acc.key });
 
     const qCl = await getClient(email);
     const qk = await quotaCheck(qCl, email, lang);
-    if (!qk.ok) return res.status(200).json({ ok: false, reason: qk.reason, quota: { used: qk.used, limit: qk.limit } });
+    if (!qk.ok) return res.status(200).json({ ok: false, ...(isBot ? { mode: 'bot-algorithm', ai: false, engine: 'bot-algorithm', status: 'WAIT', signal: null } : {}), reason: qk.reason, quota: { used: qk.used, limit: qk.limit } });
 
     const __rawJson = res.json.bind(res);
     res.json = async function (payload) {
