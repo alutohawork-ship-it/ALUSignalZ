@@ -315,6 +315,7 @@ if (window.tailwind) tailwind.config = { darkMode: 'class', theme: { extend: { c
               <span id="badgeConf" class="text-[8px] font-mono font-bold px-2 py-0.5 rounded border bg-darkbg text-gray-300 border-panelborder">CONFIDENCE --</span>
               <span id="badgeRisk" class="text-[8px] font-mono font-bold px-2 py-0.5 rounded border bg-darkbg text-gray-300 border-panelborder">RISK --</span>
             </div>
+            <div id="szDataQuality" class="hidden text-left bg-darkbg/70 border border-panelborder rounded-lg px-2.5 py-1.5 text-[9px] font-mono text-gray-300 leading-relaxed"></div>
             <div class="pt-1">
               <span class="inline-flex items-center gap-1.5 bg-darkbg border border-panelborder px-2.5 py-0.5 rounded-full text-[9px] text-gray-300 font-mono">
                 <span class="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span> LIVE <span id="cardLive" class="font-bold text-white">--.--</span>
@@ -734,6 +735,36 @@ const toMs = v => {
   return Number.isFinite(d) ? d : NaN;
 };
 
+function szAgeTxt(sec) {
+  if (sec == null || !Number.isFinite(Number(sec))) return '?';
+  const n = Math.max(0, Math.round(Number(sec)));
+  if (n < 90) return n + ' dtk';
+  if (n < 5400) return Math.round(n / 60) + ' mnt';
+  return (n / 3600).toFixed(1).replace('.0', '') + ' jam';
+}
+function szDataQualityHtml(dq) {
+  if (!dq || typeof dq !== 'object') return '';
+  const tfs = dq.timeframes || {};
+  const core = (dq.coreTimeframes || []).map(x => String(x).toLowerCase());
+  const avail = (dq.availableTimeframes || []).join(' · ');
+  const ages = core.filter(tf => tfs[tf]).map(tf => tf.toUpperCase() + ' ' + szAgeTxt(tfs[tf].ageSec) + (tfs[tf].forming ? ' (forming)' : ''));
+  const sources = [...new Set(core.filter(tf => tfs[tf] && tfs[tf].source).map(tf => tfs[tf].source))].join(', ');
+  const bad = [...(dq.missingCore || []), ...(dq.staleCore || [])].map(x => String(x).toUpperCase());
+  const ok = dq.ok !== false && !bad.length;
+  const head = dq.verified ? '✅ Data terverifikasi server' : (ok ? '🟡 Data cukup, belum terverifikasi penuh' : '⚠️ Data kurang/basi');
+  const lines = [head + (avail ? ' · TF: ' + avail : '')];
+  if (ages.length) lines.push('Umur candle: ' + ages.join(' · '));
+  if (sources) lines.push('Sumber: ' + sources);
+  if (bad.length) lines.push('Kurang/basi: ' + [...new Set(bad)].join(', '));
+  return lines.map(esc).join('<br>');
+}
+function renderSzDataQuality(dq) {
+  const el = $('szDataQuality');
+  if (!el) return;
+  const html = szDataQualityHtml(dq || window.__szDataQuality);
+  el.innerHTML = html;
+  el.classList.toggle('hidden', !html);
+}
 function cleanReason(text) {
   if (!text) return 'Setup valid terdeteksi berdasarkan konfluensi struktur SMC/ICT.';
   let clean = String(text).trim();
@@ -2119,6 +2150,7 @@ function refreshCard() {
   const br = $('badgeRisk');
   br.textContent = 'RISK ' + (t.risk || '--');
   br.className = BADGE + (RISK_CLS[t.risk] || 'bg-darkbg text-gray-300 border-panelborder');
+  renderSzDataQuality(t.dataQuality || (t.card && t.card.dataQuality));
   setTxt('cardLive', priceTxt);
   setTxt('cardReason', standbyNote ? standbyNote : cleanReason(reasonFor(t)));
 
