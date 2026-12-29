@@ -3215,13 +3215,19 @@ const ser = (k, iv) => {
 };
 
 function parseCandles(r) {
-  if (!(r.ok && r.data && Array.isArray(r.data.candles))) return [];
+  if (!(r && r.ok && r.data && Array.isArray(r.data.candles))) return [];
+  // Normalisasi satu tempat: terima objek {t,o,h,l,c}/{time,open,high,low,close}
+  // maupun array [t,o,h,l,c]; elemen null/undefined/rusak dibuang, bukan crash .h.
   return r.data.candles
-    .map(c => ({
-      t: toMs(c.openTime ?? c.time ?? c.t),
-      o: Number(c.open ?? c.o), h: Number(c.high ?? c.h), l: Number(c.low ?? c.l), c: Number(c.close ?? c.c)
-    }))
-    .filter(c => [c.t, c.o, c.h, c.l, c.c].every(Number.isFinite))
+    .map(c => {
+      if (Array.isArray(c)) return { t: toMs(c[0]), o: Number(c[1]), h: Number(c[2]), l: Number(c[3]), c: Number(c[4]) };
+      if (!c || typeof c !== 'object') return null;
+      return {
+        t: toMs(c.openTime ?? c.time ?? c.t),
+        o: Number(c.open ?? c.o), h: Number(c.high ?? c.h), l: Number(c.low ?? c.l), c: Number(c.close ?? c.c)
+      };
+    })
+    .filter(c => c && [c.t, c.o, c.h, c.l, c.c].every(Number.isFinite))
     .sort((a, b) => a.t - b.t);
 }
 
@@ -3237,20 +3243,27 @@ function fetchSeries(k, iv, force) {
   if (!email) return Promise.resolve();
 
   s.p = (async () => {
-    const syms = CSYM[k] ? [CSYM[k]] : [...new Set([workingSym[k], ...MARKETS[k].aliases.slice(0, 2)].filter(Boolean))];
-    let got = null, why = '';
-    for (const sym of syms) {
-      const r = await post('/api/candles', { value: email, email: email, mode: 'candles', allowAnySymbol: true, nocache: !!force, symbol: sym, interval: iv, limit: iv === '1m' ? CANDLE_LIMIT_1M : CANDLE_LIMIT });
-      const rows = parseCandles(r);
-      if (rows.length >= 10) { got = rows; CSYM[k] = sym; break; }
-      why = r.network ? 'koneksi gagal' : `HTTP ${r.status || 0}, ${rows.length} candle`;
-    }
-    if (got) {
-      s.rows = got; s.at = Date.now(); s.ver++; s.err = ''; s.errLog = ''; s.retryAt = 0;
-    } else {
-      s.err = 'XBTFX REST: ' + (why || 'data kosong');
+    try {
+      const syms = CSYM[k] ? [CSYM[k]] : [...new Set([workingSym[k], ...((MARKETS[k] && MARKETS[k].aliases) || []).slice(0, 2)].filter(Boolean))];
+      let got = null, why = '';
+      for (const sym of syms) {
+        const r = await post('/api/candles', { value: email, email: email, mode: 'candles', allowAnySymbol: true, nocache: !!force, symbol: sym, interval: iv, limit: iv === '1m' ? CANDLE_LIMIT_1M : CANDLE_LIMIT });
+        const rows = parseCandles(r);
+        if (rows.length >= 10) { got = rows; CSYM[k] = sym; break; }
+        why = r && r.network ? 'koneksi gagal' : `HTTP ${(r && r.status) || 0}, ${rows.length} candle`;
+      }
+      if (got) {
+        s.rows = got; s.at = Date.now(); s.ver++; s.err = ''; s.errLog = ''; s.retryAt = 0;
+      } else {
+        s.err = 'XBTFX REST: ' + (why || 'data kosong');
+        s.retryAt = Date.now() + 30000;
+        await fetchExt(k, iv);
+      }
+    } catch (e) {
+      // Jangan pernah reject: pemanggil bot/pump tidak selalu memasang catch,
+      // rejection berulang inilah yang tampil sebagai banner PROMISE ERROR.
+      s.err = 'Candle: ' + ((e && e.message) || e);
       s.retryAt = Date.now() + 30000;
-      await fetchExt(k, iv);
     }
   })().finally(() => { s.p = null; });
   return s.p;
@@ -3277,17 +3290,24 @@ function srcOf(k, iv) {
 
 function seriesRows(k, iv) {
   if (k === 'VISION') return [];
-  const out = baseRows(k, iv).map(r => ({ ...r }));
-  const local = (candles[k] && candles[k][TF_MIN[iv]]) || [];
+  // Guard elemen rusak (null/undefined/format lama dari localStorage):
+  // candle tidak valid dibuang di sini agar .h/.l tidak pernah dibaca dari undefined.
+  const valid = c => c && [c.t, c.o, c.h, c.l, c.c].every(v => Number.isFinite(Number(v)));
+  const out = (baseRows(k, iv) || []).filter(valid).map(r => ({ t: Number(r.t), o: Number(r.o), h: Number(r.h), l: Number(r.l), c: Number(r.c) }));
+  const localRaw = (candles[k] && candles[k][TF_MIN[iv]]) || [];
+  const local = Array.isArray(localRaw) ? localRaw : [];
   for (const c of local) {
+    if (!c || typeof c !== 'object') continue;
+    const ct = Number(c.time ?? c.t), co = Number(c.open ?? c.o), ch = Number(c.high ?? c.h), cl = Number(c.low ?? c.l), cc = Number(c.close ?? c.c);
+    if (![ct, co, ch, cl, cc].every(Number.isFinite)) continue;
     const last = out[out.length - 1];
-    if (last && c.time === last.t) {
-      last.h = Math.max(last.h, c.high);
-      last.l = Math.min(last.l, c.low);
-      last.c = c.close;
-    } else if (!last || c.time > last.t) {
-      const o = last && c.time - last.t === TF_MIN[iv] * 60000 ? last.c : c.open;
-      out.push({ t: c.time, o, h: Math.max(o, c.high), l: Math.min(o, c.low), c: c.close });
+    if (last && ct === last.t) {
+      last.h = Math.max(last.h, ch);
+      last.l = Math.min(last.l, cl);
+      last.c = cc;
+    } else if (!last || ct > last.t) {
+      const o = last && ct - last.t === TF_MIN[iv] * 60000 ? last.c : co;
+      out.push({ t: ct, o, h: Math.max(o, ch), l: Math.min(o, cl), c: cc });
     }
   }
   return out;
@@ -3318,7 +3338,7 @@ function pump() {
   }
   if (!pick) return;
   pumping = true;
-  fetchSeries(pick.k, pick.iv, false).finally(() => { pumping = false; });
+  fetchSeries(pick.k, pick.iv, false).catch(() => {}).finally(() => { pumping = false; });
 }
 
 function loadTrades() {
@@ -7490,7 +7510,7 @@ async function runBotCycle() {
     const styleRaw = styleEl ? styleEl.value : 'Scalping';
     const style = /intraday|day/i.test(styleRaw) ? 'Intraday' : 'Scalping';
     await Promise.all(['1m', '5m', '15m', '1h', '4h'].map(iv => fetchSeries(sym, iv, false).catch(() => {})));
-    const rowsOf = iv => seriesRows(sym, iv).slice(-300).map(c => ({ t: c.t, o: c.o, h: c.h, l: c.l, c: c.c }));
+    const rowsOf = iv => seriesRows(sym, iv).filter(c => c && [c.t, c.o, c.h, c.l, c.c].every(v => Number.isFinite(Number(v)))).slice(-300).map(c => ({ t: Number(c.t), o: Number(c.o), h: Number(c.h), l: Number(c.l), c: Number(c.c) }));
     const res = await post('/api/generate', {
       email, bot: true, auto: true, source: 'bot',
       symbol: sym, style, price: livePx, currentPrice: livePx,
@@ -13355,14 +13375,14 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
     try {
       if (typeof seriesRows !== 'function') return [];
       var rows = seriesRows(sym, tf);
-      return Array.isArray(rows) ? rows.filter(function (c) { return c && isFinite(c.o) && isFinite(c.h) && isFinite(c.l) && isFinite(c.c); }) : [];
+      return Array.isArray(rows) ? rows.filter(function (c) { return c && [c.t, c.o, c.h, c.l, c.c].every(function (v) { return Number.isFinite(Number(v)); }); }) : [];
     } catch (_) { return []; }
   }
   function readChartZCandles(sym, tf) {
     return allRowsFor(sym, tf).slice(-110).map(function (c) { return { t: Number(c.t || 0), o: +c.o, h: +c.h, l: +c.l, c: +c.c }; });
   }
   function ensureSeries(sym, tf) {
-    try { if (typeof fetchSeries === 'function') fetchSeries(sym, tf); } catch (_) {}
+    try { if (typeof fetchSeries === 'function') { var p = fetchSeries(sym, tf); if (p && p.catch) p.catch(function () {}); } } catch (_) {}
   }
   function getLivePrice(sym) {
     try { if (typeof prices !== 'undefined' && prices[sym] && isFinite(Number(prices[sym].price))) return Number(prices[sym].price); } catch (_) {}
@@ -13444,7 +13464,8 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
 
   // ───────── Analisa lokal (port SMC_ICT_EA) + rencana LIMIT bila harga belum masuk zona ─────────
   function calcEaAtr(rows, period) {
-    if (!rows || rows.length < period + 2) return 0;
+    rows = (rows || []).filter(function (c) { return c && [c.o, c.h, c.l, c.c].every(function (v) { return Number.isFinite(Number(v)); }); });
+    if (rows.length < period + 2) return 0;
     var sum = 0;
     for (var i = rows.length - period; i < rows.length; i++) {
       var c = rows[i], p = rows[i - 1];
@@ -13454,7 +13475,8 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
   }
   function botTrendOf(rows) {
     // Tren struktur: close menembus swing terkonfirmasi terakhir.
-    if (!rows || rows.length < 10) return 0;
+    rows = (rows || []).filter(function (c) { return c && [c.o, c.h, c.l, c.c].every(function (v) { return Number.isFinite(Number(v)); }); });
+    if (rows.length < 10) return 0;
     var L = 2, lastH = null, lastL = null, trend = 0;
     for (var i = L; i < rows.length; i++) {
       var ci = i - L, c = rows[ci], isH = true, isL = true;
@@ -13939,13 +13961,17 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
     if (!ibRunning) return;
     if (!d) { if (box && !plan) box.textContent = 'Bot aktif memantau ' + ibPair + '. Memuat candle Chart-Z...'; if (panel) panel.innerHTML = ''; return; }
     var st = d.status || 'SCANNING', stats = d.stats || {};
-    var stCls = st === 'SETUP' ? 'text-emerald-300' : st === 'FORMING' ? 'text-amber-300' : 'text-sky-300';
-    var stTxt = st === 'SETUP' ? 'SETUP VALID' : st === 'FORMING' ? 'SETUP TERBENTUK (belum ada entry)' : 'SCANNING';
+    var stCls = st === 'SETUP' ? 'text-emerald-300' : st === 'FORMING' || st === 'WAIT' ? 'text-amber-300' : 'text-sky-300';
+    var stTxt = st === 'SETUP' ? 'SETUP VALID' : st === 'WAIT' ? 'WAIT · TUNGGU AREA KUAT' : st === 'FORMING' ? 'SETUP TERBENTUK (belum ada entry)' : 'SCANNING';
     var src = d.source === 'LOCAL' ? '<span class="text-[8px] px-1 py-0.5 rounded bg-sky-500/20 text-sky-300 border border-sky-500/30">LIVE LOKAL</span>' : '<span class="text-[8px] px-1 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">SERVER SYNC</span>';
     if (tp) tp.textContent = d.htfTrend || 'LIVE';
     if (pd) pd.textContent = 'PD: ' + (d.pdPos != null ? d.pdPos + '%' : '--%');
     if (box && !plan) {
-      box.innerHTML = '<div class="flex items-center justify-between mb-1"><span class="' + stCls + ' font-bold">' + stTxt + ' · ' + ibPair + '</span>' + src + '</div>' +
+      var waitTxt = st === 'WAIT'
+        ? '<div class="text-[9px] text-amber-300 mb-1">' + (d.waitReason || 'WAIT · Bot menunggu area kuat (skor ≥ 70).') +
+          (d.waitArea ? ' Area ditunggu: ' + (d.waitArea.label || d.waitArea.kind || 'KUAT') + ' ' + fmtPx(d.waitArea.lo) + '-' + fmtPx(d.waitArea.hi) + (d.waitArea.score != null ? ' · skor ' + d.waitArea.score + '/100' : '') + '.' : '') + '</div>'
+        : '';
+      box.innerHTML = '<div class="flex items-center justify-between mb-1"><span class="' + stCls + ' font-bold">' + stTxt + ' · ' + ibPair + '</span>' + src + '</div>' + waitTxt +
         '<div class="grid grid-cols-2 gap-x-2 gap-y-0.5 text-[9px] text-gray-300"><div>Trend: <b class="text-white">' + (d.htfTrend || '-') + '</b></div><div>ATR(14): <b class="text-white">' + (stats.atr != null ? fmtPx(stats.atr) : '--') + '</b></div>' +
         '<div>Order Blocks: <b class="text-sky-300">' + (stats.obs || 0) + '</b></div><div>FVG: <b class="text-emerald-300">' + (stats.fvgs || 0) + '</b></div></div>';
     }
@@ -14046,9 +14072,20 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
 
   window.refreshInlineBotMap = async function (force) {
     var seq = ++ibReqSeq, reqPair = ibPair, reqMode = ibMode;
-    paintControls(); ensureSeries(reqPair, ibChartTf);
-    var loc = analyzeSmcEaLocal(reqPair, reqMode);
-    if (seq === ibReqSeq) { ibLocal = loc; scanTick(loc); journalCreate(loc); renderAll(); }
+    try {
+      paintControls(); ensureSeries(reqPair, ibChartTf);
+      var loc = analyzeSmcEaLocal(reqPair, reqMode);
+      if (seq === ibReqSeq) { ibLocal = loc; scanTick(loc); journalCreate(loc); renderAll(); }
+    } catch (e) {
+      // Data candle kosong/kurang/format rusak = WAIT menunggu data,
+      // bukan PROMISE ERROR berulang tiap interval scan.
+      if (seq === ibReqSeq && ibRunning) {
+        var wbox = $('botInlineSetupBox');
+        if (wbox) wbox.textContent = 'WAIT · Menunggu data candle ' + reqPair + ' (' + (reqMode === 'intraday' ? 'H4/H1/M15/M5' : 'H1/M15/M5/M1') + ') untuk area kuat...';
+        var wbadge = $('botStateBadge');
+        if (wbadge) wbadge.textContent = '⏳ WAIT · MENUNGGU DATA';
+      }
+    }
     var now = Date.now(), key = reqPair + '|' + reqMode;
     if (!force && ibSrvKey === key && now - ibSrvAt < 10000) return;   // server maksimal tiap 10 dtk
     ibSrvAt = now; ibSrvKey = key;

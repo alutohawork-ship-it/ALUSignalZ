@@ -6138,7 +6138,7 @@ const { monitorLTFStructure, calculatePreciseSL, LTF_TF } = __m['lib/ltf-dynamic
 const { renderSignalChart } = __m['lib/chart-render.js'];
 
 const config = { maxDuration: 60 };
-const VERSION = 'v270-bot-full-algorithm-no-ai';
+const VERSION = 'v271-bot-fix-reading-h';
 const HYBRID = process.env.HYBRID_VISION !== '0';
 const TL_BASE = 'https://api.tickerlayer.com';
 
@@ -6383,8 +6383,12 @@ const pickPrev = (a, b) => {
 
 function clean(rows) {
   if (!Array.isArray(rows)) return [];
-  return rows.map(c => ({ t: Number(c.t ?? c.time), o: Number(c.o ?? c.open), h: Number(c.h ?? c.high), l: Number(c.l ?? c.low), c: Number(c.c ?? c.close) }))
-    .filter(c => [c.t, c.o, c.h, c.l, c.c].every(Number.isFinite)).sort((a, b) => a.t - b.t);
+  // Elemen null/undefined/format array [t,o,h,l,c] dinormalisasi, bukan crash .h.
+  return rows.map(c => {
+    if (Array.isArray(c)) return { t: Number(c[0]), o: Number(c[1]), h: Number(c[2]), l: Number(c[3]), c: Number(c[4]) };
+    if (!c || typeof c !== 'object') return null;
+    return { t: Number(c.t ?? c.time), o: Number(c.o ?? c.open), h: Number(c.h ?? c.high), l: Number(c.l ?? c.low), c: Number(c.c ?? c.close) };
+  }).filter(c => c && [c.t, c.o, c.h, c.l, c.c].every(Number.isFinite)).sort((a, b) => a.t - b.t);
 }
 async function tlRows(sym, tf, need) {
   const sp = TFSPAN[tf];
@@ -12031,9 +12035,9 @@ function evaluateBotAlgo({ style = 'Scalping', symbol = 'XAUUSD', candles = {}, 
   const base = style === 'Intraday' ? BOT_ALGO_CFG.intraday : BOT_ALGO_CFG.scalping;
   const symLimits = (BOT_ALGO_SL_LIMITS[symbol] || {})[style === 'Intraday' ? 'intraday' : 'scalping'];
   const cfg = symLimits ? { ...base, ...symLimits } : base;
-  const biasRows = candles[cfg.biasTf] || [];
-  const zoneRows = candles[cfg.zoneTf] || [];
-  const structRows = candles[cfg.structTf] || [];
+  const biasRows = clean(candles[cfg.biasTf]);
+  const zoneRows = clean(candles[cfg.zoneTf]);
+  const structRows = clean(candles[cfg.structTf]);
   const wait = (reason, area = null) => ({ ok: false, status: 'WAIT', style, reason, area });
   if (!(price > 0) || biasRows.length < 30 || zoneRows.length < 30 || structRows.length < 30) {
     return wait('Data candle HTF/zona/struktur belum cukup.');
@@ -15195,13 +15199,17 @@ async function __autoFetchCandles(symbol, interval, limit) {
     await ch(req, res);
     const arr = (out && (out.candles || out.data || out.values)) || [];
     if (!Array.isArray(arr)) return [];
-    return arr.map(c => ({
-      t: Number(c.t || c.time || c.timestamp || 0),
-      o: Number(c.o != null ? c.o : c.open),
-      h: Number(c.h != null ? c.h : c.high),
-      l: Number(c.l != null ? c.l : c.low),
-      c: Number(c.c != null ? c.c : c.close),
-    })).filter(c => Number.isFinite(c.o) && Number.isFinite(c.h) && Number.isFinite(c.l) && Number.isFinite(c.c));
+    return arr.map(c => {
+      if (Array.isArray(c)) return { t: Number(c[0] || 0), o: Number(c[1]), h: Number(c[2]), l: Number(c[3]), c: Number(c[4]) };
+      if (!c || typeof c !== 'object') return null;
+      return {
+        t: Number(c.t || c.time || c.timestamp || 0),
+        o: Number(c.o != null ? c.o : c.open),
+        h: Number(c.h != null ? c.h : c.high),
+        l: Number(c.l != null ? c.l : c.low),
+        c: Number(c.c != null ? c.c : c.close),
+      };
+    }).filter(c => c && Number.isFinite(c.o) && Number.isFinite(c.h) && Number.isFinite(c.l) && Number.isFinite(c.c));
   } catch { return []; }
 }
 

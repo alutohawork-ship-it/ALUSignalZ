@@ -1547,13 +1547,14 @@ const ser = (k, iv) => {
 };
 
 function parseCandles(r) {
-  if (!(r.ok && r.data && Array.isArray(r.data.candles))) return [];
+  if (!(r && r.ok && r.data && Array.isArray(r.data.candles))) return [];
   return r.data.candles
-    .map(c => ({
-      t: toMs(c.openTime ?? c.time ?? c.t),
-      o: Number(c.open ?? c.o), h: Number(c.high ?? c.h), l: Number(c.low ?? c.l), c: Number(c.close ?? c.c)
-    }))
-    .filter(c => [c.t, c.o, c.h, c.l, c.c].every(Number.isFinite))
+    .map(c => {
+      if (Array.isArray(c)) return { t: toMs(c[0]), o: Number(c[1]), h: Number(c[2]), l: Number(c[3]), c: Number(c[4]) };
+      if (!c || typeof c !== 'object') return null;
+      return { t: toMs(c.openTime ?? c.time ?? c.t), o: Number(c.open ?? c.o), h: Number(c.high ?? c.h), l: Number(c.low ?? c.l), c: Number(c.close ?? c.c) };
+    })
+    .filter(c => c && [c.t, c.o, c.h, c.l, c.c].every(Number.isFinite))
     .sort((a, b) => a.t - b.t);
 }
 
@@ -1569,20 +1570,25 @@ function fetchSeries(k, iv, force) {
   if (!email) return Promise.resolve();
 
   s.p = (async () => {
-    const syms = CSYM[k] ? [CSYM[k]] : [...new Set([workingSym[k], ...MARKETS[k].aliases.slice(0, 2)].filter(Boolean))];
-    let got = null, why = '';
-    for (const sym of syms) {
-      const r = await post('/api/candles', { value: email, email: email, symbol: sym, interval: iv, limit: iv === '1m' ? CANDLE_LIMIT_1M : CANDLE_LIMIT });
-      const rows = parseCandles(r);
-      if (rows.length >= 10) { got = rows; CSYM[k] = sym; break; }
-      why = r.network ? 'koneksi gagal' : `HTTP ${r.status || 0}, ${rows.length} candle`;
-    }
-    if (got) {
-      s.rows = got; s.at = Date.now(); s.ver++; s.err = ''; s.errLog = ''; s.retryAt = 0;
-    } else {
-      s.err = 'XBTFX REST: ' + (why || 'data kosong');
+    try {
+      const syms = CSYM[k] ? [CSYM[k]] : [...new Set([workingSym[k], ...((MARKETS[k] && MARKETS[k].aliases) || []).slice(0, 2)].filter(Boolean))];
+      let got = null, why = '';
+      for (const sym of syms) {
+        const r = await post('/api/candles', { value: email, email: email, symbol: sym, interval: iv, limit: iv === '1m' ? CANDLE_LIMIT_1M : CANDLE_LIMIT });
+        const rows = parseCandles(r);
+        if (rows.length >= 10) { got = rows; CSYM[k] = sym; break; }
+        why = r && r.network ? 'koneksi gagal' : `HTTP ${(r && r.status) || 0}, ${rows.length} candle`;
+      }
+      if (got) {
+        s.rows = got; s.at = Date.now(); s.ver++; s.err = ''; s.errLog = ''; s.retryAt = 0;
+      } else {
+        s.err = 'XBTFX REST: ' + (why || 'data kosong');
+        s.retryAt = Date.now() + 30000;
+        await fetchExt(k, iv);
+      }
+    } catch (e) {
+      s.err = 'Candle: ' + ((e && e.message) || e);
       s.retryAt = Date.now() + 30000;
-      await fetchExt(k, iv);
     }
   })().finally(() => { s.p = null; });
   return s.p;
@@ -1630,16 +1636,21 @@ function srcOf(k, iv) {
 
 function seriesRows(k, iv) {
   if (k === 'VISION') return [];
-  const out = baseRows(k, iv).map(r => ({ ...r }));
-  const local = (candles[k] && candles[k][TF_MIN[iv]]) || [];
+  const valid = c => c && [c.t, c.o, c.h, c.l, c.c].every(v => Number.isFinite(Number(v)));
+  const out = (baseRows(k, iv) || []).filter(valid).map(r => ({ t: Number(r.t), o: Number(r.o), h: Number(r.h), l: Number(r.l), c: Number(r.c) }));
+  const localRaw = (candles[k] && candles[k][TF_MIN[iv]]) || [];
+  const local = Array.isArray(localRaw) ? localRaw : [];
   for (const c of local) {
+    if (!c || typeof c !== 'object') continue;
+    const ct = Number(c.time ?? c.t), co = Number(c.open ?? c.o), ch = Number(c.high ?? c.h), cl = Number(c.low ?? c.l), cc = Number(c.close ?? c.c);
+    if (![ct, co, ch, cl, cc].every(Number.isFinite)) continue;
     const last = out[out.length - 1];
-    if (last && c.time === last.t) {
-      last.h = Math.max(last.h, c.high);
-      last.l = Math.min(last.l, c.low);
-      last.c = c.close;
-    } else if (!last || c.time > last.t) {
-      out.push({ t: c.time, o: c.open, h: c.high, l: c.low, c: c.close });
+    if (last && ct === last.t) {
+      last.h = Math.max(last.h, ch);
+      last.l = Math.min(last.l, cl);
+      last.c = cc;
+    } else if (!last || ct > last.t) {
+      out.push({ t: ct, o: co, h: ch, l: cl, c: cc });
     }
   }
   return out;
@@ -1670,7 +1681,7 @@ function pump() {
   }
   if (!pick) return;
   pumping = true;
-  fetchSeries(pick.k, pick.iv, false).finally(() => { pumping = false; });
+  fetchSeries(pick.k, pick.iv, false).catch(() => {}).finally(() => { pumping = false; });
 }
 
 function loadTrades() {
@@ -3889,7 +3900,7 @@ async function runBotCycle() {
   try {
     sayBot('Memindai SMA20 dan struktur M1...');
     const style = 'Scalping';
-    const rowsOf = iv => seriesRows('XAUUSD', iv).slice(-300).map(c => ({ t: c.t, o: c.o, h: c.h, l: c.l, c: c.c }));
+    const rowsOf = iv => seriesRows('XAUUSD', iv).filter(c => c && [c.t, c.o, c.h, c.l, c.c].every(v => Number.isFinite(Number(v)))).slice(-300).map(c => ({ t: Number(c.t), o: Number(c.o), h: Number(c.h), l: Number(c.l), c: Number(c.c) }));
 
     const res = await post('/api/generate', {
       email: email,

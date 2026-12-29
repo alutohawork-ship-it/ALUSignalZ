@@ -80,7 +80,7 @@ async function runBotCycle() {
   if (!email) return;
   const style = document.getElementById('botStyle') ? document.getElementById('botStyle').value : 'Scalping';
   const livePx = (typeof prices !== 'undefined' && prices['XAUUSD']) ? prices['XAUUSD'].price : 0;
-  const rowsOf = iv => (typeof seriesRows === 'function') ? seriesRows('XAUUSD', iv).slice(-300).map(c => ({ t: c.t, o: c.o, h: c.h, l: c.l, c: c.c })) : [];
+  const rowsOf = iv => (typeof seriesRows === 'function') ? (seriesRows('XAUUSD', iv) || []).filter(c => c && [c.t, c.o, c.h, c.l, c.c].every(v => Number.isFinite(Number(v)))).slice(-300).map(c => ({ t: Number(c.t), o: Number(c.o), h: Number(c.h), l: Number(c.l), c: Number(c.c) })) : [];
   
   const payload = {
     email: email,
