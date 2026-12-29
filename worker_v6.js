@@ -6138,7 +6138,7 @@ const { monitorLTFStructure, calculatePreciseSL, LTF_TF } = __m['lib/ltf-dynamic
 const { renderSignalChart } = __m['lib/chart-render.js'];
 
 const config = { maxDuration: 60 };
-const VERSION = 'v271-bot-fix-reading-h';
+const VERSION = 'v272-bot-buy-sell-now';
 const HYBRID = process.env.HYBRID_VISION !== '0';
 const TL_BASE = 'https://api.tickerlayer.com';
 
@@ -11950,8 +11950,10 @@ const _sharedKey = `sig_shared_v1:${ctx.symbol}:${style}:${_sharedBucket}${newsS
 const BOT_ALGO_CFG = {
   minZoneScore: 70,
   minConviction: 65,
-  scalping: { biasTf: 'h1', zoneTf: 'm15', structTf: 'm5', maxSlPips: 60, minSlPips: 20 },
-  intraday: { biasTf: 'h4', zoneTf: 'h1', structTf: 'm15', maxSlPips: 150, minSlPips: 35 },
+  // BUY/SELL NOW (market): hanya momentum kuat + limit tidak realistis.
+  now: { minBodyAtr: 1.0, minBodyRatio: 0.6, bosLookback: 10, limitDistAtr: 0.75, maxExtendedAtr: 2.5, minRrTp1: 1.0 },
+  scalping: { biasTf: 'h1', zoneTf: 'm15', structTf: 'm5', triggerTf: 'm1', maxSlPips: 60, minSlPips: 20 },
+  intraday: { biasTf: 'h4', zoneTf: 'h1', structTf: 'm15', triggerTf: 'm5', maxSlPips: 150, minSlPips: 35 },
 };
 const BOT_ALGO_SL_LIMITS = {
   BTCUSD: { scalping: { minSlPips: 50, maxSlPips: 300 }, intraday: { minSlPips: 100, maxSlPips: 800 } },
@@ -12031,6 +12033,24 @@ function botAlgoScore(z, dir, price, rangeHi, rangeLo) {
   if ((dir > 0 && pos < 0.4) || (dir < 0 && pos > 0.6)) { score += 10; reasons.push(dir > 0 ? 'di area discount' : 'di area premium'); }
   return { score, reasons };
 }
+function botAlgoMomentum(rows, dir) {
+  const a = botAlgoAtr(rows);
+  const last = rows && rows[rows.length - 1];
+  if (!last || !(a > 0) || rows.length < BOT_ALGO_CFG.now.bosLookback + 2) {
+    return { strong: false, displacement: false, bos: false, bodyAtr: 0, bodyRatio: 0, missing: ['data trigger belum cukup'] };
+  }
+  const body = (last.c - last.o) * dir;
+  const range = last.h - last.l;
+  const bodyAtr = body / a;
+  const bodyRatio = range > 0 ? Math.abs(last.c - last.o) / range : 0;
+  const displacement = bodyAtr >= BOT_ALGO_CFG.now.minBodyAtr && bodyRatio >= BOT_ALGO_CFG.now.minBodyRatio;
+  const prior = rows.slice(-(BOT_ALGO_CFG.now.bosLookback + 1), -1);
+  const bos = dir > 0 ? last.c > Math.max(...prior.map(c => c.h)) : last.c < Math.min(...prior.map(c => c.l));
+  const missing = [];
+  if (!displacement) missing.push('displacement trigger belum kuat (body ' + bodyAtr.toFixed(2) + 'x ATR, perlu >= ' + BOT_ALGO_CFG.now.minBodyAtr + 'x & body/range >= ' + BOT_ALGO_CFG.now.minBodyRatio + ')');
+  if (!bos) missing.push('BOS trigger ' + BOT_ALGO_CFG.now.bosLookback + ' candle belum terjadi');
+  return { strong: displacement && bos, displacement, bos, bodyAtr: Math.round(bodyAtr * 100) / 100, bodyRatio: Math.round(bodyRatio * 100) / 100, missing };
+}
 function evaluateBotAlgo({ style = 'Scalping', symbol = 'XAUUSD', candles = {}, price, pip = 0.1 }) {
   const base = style === 'Intraday' ? BOT_ALGO_CFG.intraday : BOT_ALGO_CFG.scalping;
   const symLimits = (BOT_ALGO_SL_LIMITS[symbol] || {})[style === 'Intraday' ? 'intraday' : 'scalping'];
@@ -12038,7 +12058,8 @@ function evaluateBotAlgo({ style = 'Scalping', symbol = 'XAUUSD', candles = {}, 
   const biasRows = clean(candles[cfg.biasTf]);
   const zoneRows = clean(candles[cfg.zoneTf]);
   const structRows = clean(candles[cfg.structTf]);
-  const wait = (reason, area = null) => ({ ok: false, status: 'WAIT', style, reason, area });
+  const triggerRows = clean(candles[cfg.triggerTf]).length >= 15 ? clean(candles[cfg.triggerTf]) : structRows;
+  const wait = (reason, area = null, momentum = null) => ({ ok: false, status: 'WAIT', style, reason, area, momentum });
   if (!(price > 0) || biasRows.length < 30 || zoneRows.length < 30 || structRows.length < 30) {
     return wait('Data candle HTF/zona/struktur belum cukup.');
   }
@@ -12050,35 +12071,64 @@ function evaluateBotAlgo({ style = 'Scalping', symbol = 'XAUUSD', candles = {}, 
   const rangeHi = Math.max(...lookback.map(c => c.h));
   const rangeLo = Math.min(...lookback.map(c => c.l));
   const a = botAlgoAtr(structRows);
+  const momentum = botAlgoMomentum(triggerRows, bias);
   const areas = botAlgoAreas(zoneRows, bias, price)
     .map(z => ({ ...z, ...botAlgoScore(z, bias, price, rangeHi, rangeLo) }))
     .sort((x, y) => y.score - x.score || Math.abs(price - (x.lo + x.hi) / 2) - Math.abs(price - (y.lo + y.hi) / 2));
   const best = areas[0] || null;
-  if (!best) return wait('Belum ada area pullback yang valid, bot menunggu.');
+  if (!best) return wait(momentum.strong ? 'Momentum kuat terdeteksi, tetapi belum ada area kuat skor >= ' + BOT_ALGO_CFG.minZoneScore + ' untuk BUY/SELL NOW, bot menunggu.' : 'Belum ada area pullback yang valid, bot menunggu.', null, momentum);
   const areaInfo = {
     kind: best.kind, lo: best.lo, hi: best.hi, score: best.score,
     label: best.kind + ' ' + style + ' skor ' + best.score,
     reasons: best.reasons,
   };
   if (best.score < BOT_ALGO_CFG.minZoneScore) {
-    return wait('Area terkuat baru skor ' + best.score + ' (< ' + BOT_ALGO_CFG.minZoneScore + '), bot menunggu area yang lebih kuat.', areaInfo);
+    return wait((momentum.strong ? 'Momentum kuat, tetapi ' : '') + 'area terkuat baru skor ' + best.score + ' (< ' + BOT_ALGO_CFG.minZoneScore + '), bot menunggu area yang lebih kuat.', areaInfo, momentum);
   }
-  const entry = bias > 0 ? best.hi - 0.4 * (best.hi - best.lo) : best.lo + 0.4 * (best.hi - best.lo);
-  const sl = bias > 0 ? best.lo - 0.1 * a : best.hi + 0.1 * a;
-  const slPips = Math.abs(entry - sl) / pip;
-  if (slPips > cfg.maxSlPips) return wait('SL area ' + Math.round(slPips) + ' pip melebihi batas ' + cfg.maxSlPips + ' pip, sinyal ditolak.', areaInfo);
-  if (slPips < cfg.minSlPips) return wait('SL area ' + Math.round(slPips) + ' pip terlalu sempit (< ' + cfg.minSlPips + '), sinyal ditolak.', areaInfo);
-  const risk = Math.abs(entry - sl);
+  const limitEntry = bias > 0 ? best.hi - 0.4 * (best.hi - best.lo) : best.lo + 0.4 * (best.hi - best.lo);
+  const limitSl = bias > 0 ? best.lo - 0.1 * a : best.hi + 0.1 * a;
+  const pastLimitAtr = a > 0 ? (bias * (price - limitEntry)) / a : 0;
   const conviction = Math.min(92, best.score);
-  if (conviction < BOT_ALGO_CFG.minConviction) return wait('Conviction bot ' + conviction + ' di bawah ' + BOT_ALGO_CFG.minConviction + ', bot menunggu.', areaInfo);
+  if (conviction < BOT_ALGO_CFG.minConviction) return wait('Conviction bot ' + conviction + ' di bawah ' + BOT_ALGO_CFG.minConviction + ', bot menunggu.', areaInfo, momentum);
+  if (momentum.strong && pastLimitAtr > BOT_ALGO_CFG.now.limitDistAtr) {
+    if (pastLimitAtr > BOT_ALGO_CFG.now.maxExtendedAtr) {
+      return wait('Momentum kuat tapi harga sudah extended ' + pastLimitAtr.toFixed(2) + 'x ATR dari area (maks ' + BOT_ALGO_CFG.now.maxExtendedAtr + 'x ATR), tunggu pullback ke area ' + areaInfo.kind + ' ' + best.lo + '–' + best.hi + ' skor ' + best.score + '/100.', areaInfo, momentum);
+    }
+    const entry = price;
+    const impulse = triggerRows.slice(-6);
+    let sl = bias > 0 ? Math.min(...impulse.map(c => c.l)) - 0.1 * a : Math.max(...impulse.map(c => c.h)) + 0.1 * a;
+    let slPips = Math.abs(entry - sl) / pip;
+    if (slPips < cfg.minSlPips) { sl = entry - bias * cfg.minSlPips * pip; slPips = cfg.minSlPips; }
+    if (slPips > cfg.maxSlPips) return wait('Momentum kuat, tetapi SL NOW ' + Math.round(slPips) + ' pip melebihi batas ' + cfg.maxSlPips + ' pip, bot menunggu pullback ke area ' + best.lo + '–' + best.hi + '.', areaInfo, momentum);
+    const risk = Math.abs(entry - sl);
+    const liq = bias > 0 ? rangeHi : rangeLo;
+    const liqRoom = bias * (liq - entry);
+    if (liqRoom > 0 && liqRoom < risk * BOT_ALGO_CFG.now.minRrTp1) {
+      return wait('Momentum kuat, tetapi likuiditas lawan hanya ' + (liqRoom / risk).toFixed(2) + 'R dari harga (TP1 perlu >= ' + BOT_ALGO_CFG.now.minRrTp1 + 'R), bot menunggu pullback ke area ' + best.lo + '–' + best.hi + '.', areaInfo, momentum);
+    }
+    return {
+      ok: true, status: 'SIGNAL', style,
+      signal: bias > 0 ? 'BUY' : 'SELL', execution: 'NOW', orderType: 'MARKET',
+      entry, sl,
+      tp1: entry + bias * risk, tp2: entry + bias * risk * 1.5, tp3: entry + bias * risk * 2,
+      conviction,
+      area: areaInfo, momentum,
+      reason: (bias > 0 ? 'BUY' : 'SELL') + ' NOW: momentum kuat (displacement body ' + momentum.bodyAtr + 'x ATR + BOS trigger), harga sudah ' + pastLimitAtr.toFixed(2) + 'x ATR melewati entry limit area ' + areaInfo.label + ' sehingga limit tidak realistis; entry harga sekarang, SL di balik impulse terakhir.',
+    };
+  }
+  const entry = limitEntry, sl = limitSl;
+  const slPips = Math.abs(entry - sl) / pip;
+  if (slPips > cfg.maxSlPips) return wait('SL area ' + Math.round(slPips) + ' pip melebihi batas ' + cfg.maxSlPips + ' pip, sinyal ditolak.', areaInfo, momentum);
+  if (slPips < cfg.minSlPips) return wait('SL area ' + Math.round(slPips) + ' pip terlalu sempit (< ' + cfg.minSlPips + '), sinyal ditolak.', areaInfo, momentum);
+  const risk = Math.abs(entry - sl);
   return {
     ok: true, status: 'SIGNAL', style,
-    signal: bias > 0 ? 'BUY' : 'SELL', orderType: 'LIMIT',
+    signal: bias > 0 ? 'BUY' : 'SELL', execution: 'LIMIT', orderType: 'LIMIT',
     entry, sl,
     tp1: entry + bias * risk, tp2: entry + bias * risk * 1.5, tp3: entry + bias * risk * 2,
     conviction,
-    area: areaInfo,
-    reason: 'Area kuat ' + areaInfo.label + ': ' + best.reasons.join(', ') + '.',
+    area: areaInfo, momentum,
+    reason: 'LIMIT di area kuat ' + areaInfo.label + ': ' + best.reasons.join(', ') + '.' + (momentum.strong ? ' Momentum kuat, tetapi harga masih dekat area sehingga limit tetap realistis.' : ''),
   };
 }
 
@@ -12095,40 +12145,44 @@ function runBot(ctx, d, botStyle = 'Scalping') {
     out.signal.status = 'WAIT';
     out.signal.state = 'WAIT';
     out.signal.area = verdict.area || null;
+    out.signal.momentum = verdict.momentum || null;
     out.signal.ai = false;
     out.signal.source = 'bot-algorithm';
     out.facts = {
       symbol: ctx.symbol, style: 'scalperbot', botStyle: style, status: 'WAIT',
-      why: verdict.reason, area: verdict.area || null, dec: ctx.dec, price: ctx.f(ctx.price),
+      why: verdict.reason, area: verdict.area || null, momentum: verdict.momentum || null, dec: ctx.dec, price: ctx.f(ctx.price),
       preReason: { id: 'WAIT · ' + verdict.reason, en: 'WAIT · ' + verdict.reason, ai: false },
     };
     out.wait = true;
     out.area = verdict.area || null;
+    out.momentum = verdict.momentum || null;
     out.reason = verdict.reason;
     return out;
   }
   const dirB = verdict.signal === 'BUY' ? 1 : -1;
   const risk = Math.abs(verdict.entry - verdict.sl);
   const p = {
-    dir: dirB, entry: verdict.entry, sl: verdict.sl, type: 'LIMIT',
+    dir: dirB, entry: verdict.entry, sl: verdict.sl, type: verdict.execution === 'NOW' ? 'MARKET' : 'LIMIT',
     tps: [verdict.tp1, verdict.tp2, verdict.tp3], tpCount: 3,
     riskPips: ctx.dp(risk / ctx.pip), conviction: verdict.conviction,
-    setupType: { type: 'Bot Area Kuat ' + style, id: verdict.area ? verdict.area.label : 'Bot Area Kuat' },
-    scenario: { id: 'BOT_ALGO', name: 'Bot Area Kuat ' + style, why: verdict.reason },
-    orderReason: verdict.reason, cancelDistPips: 150, steps: [], zone: null,
+    setupType: { type: (verdict.execution === 'NOW' ? verdict.signal + ' NOW Momentum Kuat ' : 'Bot Area Kuat ') + style, id: verdict.area ? verdict.area.label : 'Bot Area Kuat' },
+    scenario: { id: 'BOT_ALGO', name: (verdict.execution === 'NOW' ? verdict.signal + ' NOW ' : 'Bot Area Kuat ') + style, why: verdict.reason },
+    orderReason: verdict.reason, cancelDistPips: verdict.execution === 'NOW' ? 0 : 150, steps: [], zone: null,
   };
   const s = sigOf(p, ctx, style);
   s.style = 'scalperbot';
   s.botStyle = style;
   s.tier = 'BOT_ALGORITHM';
   s.area = verdict.area || null;
+  s.execution = verdict.execution || 'LIMIT';
+  s.momentum = verdict.momentum || null;
   s.zoneLabel = verdict.area ? verdict.area.label : '';
   s.ai = false;
   s.source = 'bot-algorithm';
   s.expiresAt = Date.now() + (style === 'Intraday' ? 480 * 6e4 : 50 * 6e4);
   const f = {
     symbol: ctx.symbol, style: 'scalperbot', botStyle: style, status: s.status, signal: s.signal,
-    orderType: s.orderType, entry: s.entry, sl: s.sl, tp1: s.tp1, tp2: s.tp2, tp3: s.tp3, tp4: null, tp5: null,
+    orderType: s.orderType, execution: s.execution, momentum: verdict.momentum || null, entry: s.entry, sl: s.sl, tp1: s.tp1, tp2: s.tp2, tp3: s.tp3, tp4: null, tp5: null,
     area: verdict.area || null, dec: ctx.dec, price: ctx.f(ctx.price),
     conviction: verdict.conviction, convictionLevel: s.convictionLevel,
     setup: p.setupType.type, scenarioName: p.scenario.name, scenarioWhy: verdict.reason,
