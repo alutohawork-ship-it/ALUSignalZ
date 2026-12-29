@@ -7945,6 +7945,40 @@ window.addEventListener('load', async () => {
     setTimeout(() => { if (typeof refreshCard === 'function') refreshCard(); }, 0);
   }
 
+  // Sinkronkan angka berlabel Entry/SL/TP di teks ke level final kartu.
+  // Regex harus menangkap angka utuh (3557.27 / 3,557.27 / 3.557,27),
+  // bukan 3 digit pertama yang menyisakan duplikat desimal.
+  function syncSignalTextLevelsCard(sig, dec) {
+    if (!sig) return;
+    const num = '(?:[0-9]{1,3}(?:,[0-9]{3})+(?:\\.[0-9]+)?|[0-9]{1,3}(?:\\.[0-9]{3})+(?:,[0-9]+)?|[0-9]+(?:[.,][0-9]+)?)';
+    const d = Number.isInteger(dec) ? dec : 2;
+    const sync = (text) => {
+      let out = String(text || '');
+      const put = (label, val) => {
+        if (val == null || !Number.isFinite(Number(val))) return;
+        out = out.replace(new RegExp('\\b(' + label + ')(\\s*(?:@|:|=)?\\s*)(' + num + ')(?![0-9]|[.,][0-9])', 'gi'), (m, a, b) => a + b + Number(val).toFixed(d));
+      };
+      put('TP1', sig.tp1); put('TP2', sig.tp2); put('TP3', sig.tp3);
+      put('SL', sig.sl); put('Stop Loss', sig.sl);
+      put('Entry', sig.entry);
+      if (Number.isFinite(Number(sig.entry))) {
+        out = out.replace(new RegExp('\\b(BUY|SELL)(\\s+(?:LIMIT|MARKET|NOW)\\s*@\\s*)(' + num + ')(?![0-9]|[.,][0-9])', 'gi'), (m, a, b) => a + b + Number(sig.entry).toFixed(d));
+      }
+      return out;
+    };
+    if (typeof sig.reason === 'string') sig.reason = sync(sig.reason);
+    if (typeof sig.reasonEn === 'string') sig.reasonEn = sync(sig.reasonEn);
+    if (sig.reasons && typeof sig.reasons === 'object') {
+      if (typeof sig.reasons.id === 'string') sig.reasons.id = sync(sig.reasons.id);
+      if (typeof sig.reasons.en === 'string') sig.reasons.en = sync(sig.reasons.en);
+    }
+    if (Array.isArray(sig.thinking_steps)) sig.thinking_steps = sig.thinking_steps.map(sync);
+    if (sig.thinking_steps_i18n && typeof sig.thinking_steps_i18n === 'object') {
+      if (Array.isArray(sig.thinking_steps_i18n.id)) sig.thinking_steps_i18n.id = sig.thinking_steps_i18n.id.map(sync);
+      if (Array.isArray(sig.thinking_steps_i18n.en)) sig.thinking_steps_i18n.en = sig.thinking_steps_i18n.en.map(sync);
+    }
+  }
+
   function validateSignalAgainstLivePrice(data) {
     const sig = data && data.signal;
     if (!sig || (sig.signal !== 'BUY' && sig.signal !== 'SELL')) return { checkStep: '', revised: false };
@@ -8016,6 +8050,8 @@ window.addEventListener('load', async () => {
         sig.reasons.en = sig.reasonEn;
       }
     }
+    // Level final ditetapkan di sini: teks harus sama persis dengan kartu.
+    syncSignalTextLevelsCard(sig, dec);
     return { checkStep, revised };
   }
 

@@ -6138,7 +6138,7 @@ const { monitorLTFStructure, calculatePreciseSL, LTF_TF } = __m['lib/ltf-dynamic
 const { renderSignalChart } = __m['lib/chart-render.js'];
 
 const config = { maxDuration: 60 };
-const VERSION = 'v276-signalz-card-dataquality';
+const VERSION = 'v277-signalz-level-sync';
 const HYBRID = process.env.HYBRID_VISION !== '0';
 const TL_BASE = 'https://api.tickerlayer.com';
 
@@ -10254,20 +10254,27 @@ async function getWorkerFundamentalContext({ symbol, style = 'intraday' }) {
 
 // Level final (setelah guard) adalah satu-satunya level yang boleh tampil:
 // angka berlabel Entry/SL/TP di narasi AI ditulis ulang ke nilai final.
-function syncReasonLevels(text, { entry, sl, tp1, tp2, tp3 }) {
+function syncReasonLevels(text, { entry, sl, tp1, tp2, tp3, dec }) {
   let out = String(text || '');
-  const num = '[0-9]{1,3}(?:[.,][0-9]{3})*(?:[.,][0-9]+)?|[0-9]+(?:[.,][0-9]+)?';
+  // Urutan alternatif penting: format ribuan dulu, lalu desimal polos.
+  // Pola lama menangkap 3 digit pertama angka 4 digit (355 dari 3557.27)
+  // sehingga sisa "7.27" menempel di belakang nilai pengganti.
+  const num = '(?:[0-9]{1,3}(?:,[0-9]{3})+(?:\\.[0-9]+)?|[0-9]{1,3}(?:\\.[0-9]{3})+(?:,[0-9]+)?|[0-9]+(?:[.,][0-9]+)?)';
+  const d = Number.isInteger(dec) ? dec : 2;
+  const fmt = v => Number(v).toFixed(d);
   const put = (label, val) => {
     if (val == null || !Number.isFinite(Number(val))) return;
-    out = out.replace(new RegExp('\\b(' + label + ')(\\s*(?:@|:|=)?\\s*)(' + num + ')', 'gi'), (m, a, b) => a + b + val);
+    out = out.replace(new RegExp('\\b(' + label + ')(\\s*(?:@|:|=)?\\s*)(' + num + ')(?![0-9]|[.,][0-9])', 'gi'), (m, a, b) => a + b + fmt(val));
   };
   put('TP1', tp1); put('TP2', tp2); put('TP3', tp3);
   put('SL', sl); put('Stop Loss', sl);
   put('Entry', entry);
-  out = out.replace(new RegExp('\\b(BUY|SELL)(\\s+(?:LIMIT|MARKET|NOW)\\s*@\\s*)(' + num + ')', 'gi'), (m, a, b) => a + b + entry);
+  if (entry != null && Number.isFinite(Number(entry))) {
+    out = out.replace(new RegExp('\\b(BUY|SELL)(\\s+(?:LIMIT|MARKET|NOW)\\s*@\\s*)(' + num + ')(?![0-9]|[.,][0-9])', 'gi'), (m, a, b) => a + b + fmt(entry));
+  }
   return out;
 }
-function formatReasoningCard({ symbol = '', signal, orderType = 'LIMIT', entry, sl, tp1, tp2, tp3, style = 'Intraday', sessName = 'GLOBAL', fundCtx = null, summaryText = '', lang = 'id' }) {
+function formatReasoningCard({ symbol = '', signal, orderType = 'LIMIT', entry, sl, tp1, tp2, tp3, dec, style = 'Intraday', sessName = 'GLOBAL', fundCtx = null, summaryText = '', lang = 'id' }) {
   const sig = String(signal || 'BUY').toUpperCase();
   const ot = String(orderType || 'LIMIT').toUpperCase();
   const macroBias = fundCtx ? fundCtx.bias : 'NEUTRAL';
@@ -10278,7 +10285,7 @@ function formatReasoningCard({ symbol = '', signal, orderType = 'LIMIT', entry, 
       ? (lang === 'en' ? 'Aligned' : 'Searah')
       : (lang === 'en' ? 'Counter-Macro' : 'Counter-Macro (Waspada)'));
   const alertTxt = fundCtx && fundCtx.highImpactWarning ? (lang === 'en' ? ' | High-Impact Alert' : ' | Waspada News/Geopolitik') : '';
-  const cleanSummary = syncReasonLevels(String(summaryText || ''), { entry, sl, tp1, tp2, tp3 }).replace(/\s+/g, ' ').trim().slice(0, 320) || (lang === 'en' ? 'Price reacting at key SMC structure & liquidity zone.' : 'Harga bereaksi di area struktur SMC & likuiditas utama.');
+  const cleanSummary = syncReasonLevels(String(summaryText || ''), { entry, sl, tp1, tp2, tp3, dec }).replace(/\s+/g, ' ').trim().slice(0, 320) || (lang === 'en' ? 'Price reacting at key SMC structure & liquidity zone.' : 'Harga bereaksi di area struktur SMC & likuiditas utama.');
   if (lang === 'en') {
     return [
       `${symbol ? symbol + ' · ' : ''}${sig} ${ot} ${entry}`,
@@ -11905,7 +11912,7 @@ const _sharedKey = `sig_shared_v1:${ctx.symbol}:${style}:${_sharedBucket}${newsS
     : buildFallbackStepsEn();
   const _chartZSource = (reqBody && reqBody.chartSource === 'CHARTZ_LIVE_SMC') ? 'CHARTZ_LIVE_SMC' : ((reqBody && reqBody.chartZDirect) ? 'CHARTZ_LIVE_BRIDGE' : 'WORKER_FEED');
   const _scanTf = String((reqBody && reqBody.scanTf) || '');
-  const __lvlFinal = { entry: aiRes.entry, sl: aiRes.sl, tp1: aiRes.tp1, tp2: aiRes.tp2, tp3: aiRes.tp3 };
+  const __lvlFinal = { entry: aiRes.entry, sl: aiRes.sl, tp1: aiRes.tp1, tp2: aiRes.tp2, tp3: aiRes.tp3, dec: ctx.dec };
   const thinkingStepsIdSync = thinkingStepsId.map(x => syncReasonLevels(x, __lvlFinal));
   const thinkingStepsEnSync = thinkingStepsEn.map(x => syncReasonLevels(x, __lvlFinal));
   const thinkingSteps = ctx.lang === 'en' ? thinkingStepsEnSync : thinkingStepsIdSync;
