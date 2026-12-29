@@ -66,7 +66,7 @@
     // Level yang digambar: ENTRY, SL, TP1-3 (TP4 & TP5 tidak digambar)
     const L = showLv ? [
       { label: 'ENTRY', main: true, v: t.entry, c: '#93c5fd', bg: 'rgba(147,197,253,.14)', dash: [] },
-      { label: slLabel(t), v: effSL(t), c: '#f87171', bg: 'rgba(248,113,113,.14)', dash: [4, 4], hit: t.result === 'SL' },
+      { label: slLabel(t), v: effSL(t), c: '#f87171', bg: 'rgba(248,113,113,.14)', dash: [4, 4], hit: !!(t.hits && t.hits.sl) || t.result === 'SL' },
       { label: 'TP1', v: t.tp1, c: '#34d399', bg: 'rgba(52,211,153,.14)', dash: [4, 4], hit: !!(t.hits && t.hits.tp1) },
       { label: 'TP2', v: t.tp2, c: '#34d399', bg: 'rgba(52,211,153,.14)', dash: [4, 4], hit: !!(t.hits && t.hits.tp2) },
       { label: 'TP3', v: t.tp3, c: '#38bdf8', bg: 'rgba(56,189,248,.14)', dash: [4, 4], hit: !!(t.hits && t.hits.tp3) },

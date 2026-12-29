@@ -3411,7 +3411,11 @@ function checkTrades(k, p) {
 
 function evalTrade(t, p, lo = p, hi = p, now = Date.now()) {
   if (t.key === 'VISION' || t.status === 'CLOSED') return false;
-  if (!t.hits) t.hits = {};
+  // Bentuk hits tunggal tab Bot: { tp1, tp2, tp3, sl } berisi { at, price } | null.
+  t.hits = { tp1: null, tp2: null, tp3: null, sl: null, ...(t.hits || {}) };
+  for (const k of ['tp1', 'tp2', 'tp3', 'sl']) {
+    if (typeof t.hits[k] === 'number') t.hits[k] = { at: t.hits[k], price: t[k] != null ? t[k] : t.sl };
+  }
   const d = t.dir;
   const eps = (t.pip || MARKETS[t.key].pip) * 0.5;
 
@@ -3581,7 +3585,13 @@ window.addEventListener('online', resumeCatchUpDebounced);
 window.addEventListener('focus', resumeCatchUpDebounced);
 
 function closeTrade(t, result, exitPrice) {
-  Object.assign(t, { status: 'CLOSED', result, exitPrice, closedAt: Date.now() });
+  const closedAt = Date.now();
+  Object.assign(t, { status: 'CLOSED', result, exitPrice, closedAt });
+  if (t.src === 'bot') {
+    t.hits = { tp1: null, tp2: null, tp3: null, sl: null, ...(t.hits || {}) };
+    if (result === 'SL' && !t.hits.sl) t.hits.sl = { at: closedAt, price: exitPrice };
+    window.__botWaitArea = null;
+  }
   t.maxTp = maxHit(t);
   const wp = pnlPips(t);
   t.pips = wp != null ? wp : pipsOf(t, recapPrice(t) ?? exitPrice);
@@ -5406,14 +5416,17 @@ function drawBotMap(cv, cx, t, k) {
   const viewRows = focus ? rows.slice(-LIVE_FOCUS_N) : rows;
   const { vis, slot, xOfT } = layoutX(viewRows, plotL, plotR, tfMs);
 
-  const showLv = !!t && (t.status !== 'CLOSED' || t.id === window.__botExplicitViewId);
+  // Setelah hit SL/Max TP (CLOSED) visual entry/SL/TP hilang sampai sinyal baru.
+  const showLv = !!t && t.status !== 'CLOSED';
+  const botHits = (t && t.hits) || {};
   const L = showLv ? [
     { label: 'ENTRY', main: true, v: t.entry, c: '#93c5fd', bg: 'rgba(147,197,253,.14)', dash: [] },
-    { label: slLabel(t), v: effSL(t), c: '#f87171', bg: 'rgba(248,113,113,.14)', dash: [4, 4], hit: t.result === 'SL' },
-    { label: (t.tp2 == null && t.tp3 == null) ? 'TP' : 'TP1', v: t.tp1, c: '#34d399', bg: 'rgba(52,211,153,.14)', dash: [4, 4], hit: !!t.hits.tp1 },
-    { label: 'TP2', v: t.tp2, c: '#34d399', bg: 'rgba(52,211,153,.14)', dash: [4, 4], hit: !!t.hits.tp2 },
-    { label: 'TP3', v: t.tp3, c: '#38bdf8', bg: 'rgba(56,189,248,.14)', dash: [4, 4], hit: !!t.hits.tp3 }
+    { label: slLabel(t), v: effSL(t), c: '#f87171', bg: 'rgba(248,113,113,.14)', dash: [4, 4], hit: !!botHits.sl || t.result === 'SL' },
+    { label: (t.tp2 == null && t.tp3 == null) ? 'TP' : 'TP1', v: t.tp1, c: '#34d399', bg: 'rgba(52,211,153,.14)', dash: [4, 4], hit: !!botHits.tp1 },
+    { label: 'TP2', v: t.tp2, c: '#34d399', bg: 'rgba(52,211,153,.14)', dash: [4, 4], hit: !!botHits.tp2 },
+    { label: 'TP3', v: t.tp3, c: '#38bdf8', bg: 'rgba(56,189,248,.14)', dash: [4, 4], hit: !!botHits.tp3 }
   ].filter(l => Number.isFinite(l.v)) : [];
+  const botArea = showLv ? (t.area || null) : (window.__botWaitArea || null);
 
   const cisdAtr = typeof calcBotAtr === 'function' ? calcBotAtr(rows, 14) : 0;
   const cisdList = (cisdAtr > 0 && typeof scanCisdPowerList === 'function') ? scanCisdPowerList(rows, cisdAtr, Math.min(40, Math.max(12, vis.length))) : [];
@@ -5426,6 +5439,10 @@ function drawBotMap(cv, cx, t, k) {
   });
   if (live != null) { if (live < lo) lo = live; if (live > hi) hi = live; }
   if (showLv) L.forEach(l => { if (l.v < lo) lo = l.v; if (l.v > hi) hi = l.v; });
+  if (botArea && Number.isFinite(botArea.lo) && Number.isFinite(botArea.hi)) {
+    if (botArea.lo < lo) lo = botArea.lo;
+    if (botArea.hi > hi) hi = botArea.hi;
+  }
 
   if (!Number.isFinite(lo) || !Number.isFinite(hi)) { lo = 0; hi = 1; }
   if (!(hi - lo > 0)) { const dd = Math.abs(hi) * 0.001 || 1; lo -= dd; hi += dd; }
@@ -5433,6 +5450,24 @@ function drawBotMap(cv, cx, t, k) {
   lo -= pad; hi += pad;
 
   const yOf = p => plotT + (1 - (p - lo) / (hi - lo)) * plotH;
+
+  // Kotak area kuat bot (tampil saat WAIT maupun sinyal aktif, Android + desktop).
+  if (botArea && Number.isFinite(botArea.lo) && Number.isFinite(botArea.hi)) {
+    const y1 = yOf(botArea.hi), y2 = yOf(botArea.lo);
+    cx.save();
+    cx.fillStyle = 'rgba(250,204,21,.14)';
+    cx.fillRect(plotL, Math.min(y1, y2), plotR - plotL, Math.max(2, Math.abs(y2 - y1)));
+    cx.strokeStyle = 'rgba(250,204,21,.8)';
+    cx.setLineDash([4, 3]);
+    cx.strokeRect(plotL, Math.min(y1, y2), plotR - plotL, Math.max(2, Math.abs(y2 - y1)));
+    cx.setLineDash([]);
+    cx.font = 'bold 8px ui-monospace, monospace';
+    cx.fillStyle = '#facc15';
+    cx.textAlign = 'left';
+    cx.textBaseline = 'bottom';
+    cx.fillText('AREA ' + (botArea.label || 'KUAT'), plotL + 4, Math.min(y1, y2) - 2);
+    cx.restore();
+  }
 
   // Gambar garis CISD Power EA (PB / REV / Abu-abu) & Sweep
   for (const cs of []) {
@@ -5595,8 +5630,7 @@ function botPair() {
 function drawBotChart() { if (typeof window.__drawInlineSmcBotChart === 'function') return window.__drawInlineSmcBotChart();
   if (!isBotView()) return;
   const liveB = botLiveTrade();
-  const expB = window.__botExplicitViewId ? botTrades().find(x => x.id === window.__botExplicitViewId) : null;
-  const activeBotSig = liveB || expB || null;
+  const activeBotSig = liveB || null;
   const sym = activeBotSig ? activeBotSig.key : botPair();
   drawBotMap(bcv, bcx, activeBotSig, sym);
 }
@@ -7449,42 +7483,60 @@ async function runBotCycle() {
     if (displayRows(sym, '1m').length < 26 && !ser(sym, '1m').p) {
       fetchSeries(sym, '1m', false).catch(() => {});
     }
-    const execMode = 'NOW';
-    const rr = $('botRR') ? $('botRR').value : 'AUTO';
-    const scan = runPureSmcBotScan(sym, livePx, execMode, rr);
-
-    if (scan.status !== 'SIGNAL') {
-      sayBot(scan.msg);
-      sayReason(scan.reason);
+    // Gerbang area kuat di server: WAIT adalah jawaban sah, bot tidak asal sinyal.
+    const email = localStorage.getItem(K.email);
+    if (!email) { sayBot('WAIT · Login dulu agar bot bisa memindai area kuat.'); return; }
+    const styleEl = $('botStyle');
+    const styleRaw = styleEl ? styleEl.value : 'Scalping';
+    const style = /intraday|day/i.test(styleRaw) ? 'Intraday' : 'Scalping';
+    await Promise.all(['1m', '5m', '15m', '1h', '4h'].map(iv => fetchSeries(sym, iv, false).catch(() => {})));
+    const rowsOf = iv => seriesRows(sym, iv).slice(-300).map(c => ({ t: c.t, o: c.o, h: c.h, l: c.l, c: c.c }));
+    const res = await post('/api/generate', {
+      email, bot: true, auto: true, source: 'bot',
+      symbol: sym, style, price: livePx, currentPrice: livePx,
+      candles: { m1: rowsOf('1m'), m5: rowsOf('5m'), m15: rowsOf('15m'), h1: rowsOf('1h'), h4: rowsOf('4h') },
+      lang
+    });
+    const data = res.data;
+    if (!data || !data.ok) {
+      if (data && data.status === 'WAIT') {
+        window.__botWaitArea = data.area || null;
+        sayBot('WAIT · ' + (data.reason || 'Bot menunggu area kuat.'));
+        sayReason(data.area ? `Area ditunggu: ${data.area.label} ${data.area.lo}-${data.area.hi}. ${(data.area.reasons || []).join(', ')}` : (data.reason || ''));
+        drawBotChart();
+        return;
+      }
+      sayBot((data && (data.reason || data.msg)) || 'Bot menunggu area kuat.');
       return;
     }
-
-    if (window.__botLastSignalBarT === scan.barT) { sayBot('Menunggu candle M1 berikutnya untuk pending baru...'); return; }
-    const ocoId = 'oco_' + Date.now().toString(36);
-    const made = scan.plans.map(p => ({
+    window.__botWaitArea = null;
+    const sig = data.signal;
+    const made = [{
       id: 'bot_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
-      src: 'bot', rr: null, no: nextNo(), key: sym, style: 'Scalping', signal: p.signal,
-      dir: p.signal === 'BUY' ? 1 : -1,
-      mode: 'STOP', orderType: 'STOP', fill: 'STOP', ocoId,
-      entry: p.entry, sl: p.sl, tp1: p.tp1, tp2: null, tp3: null,
-      status: 'PENDING', createdAt: Date.now(), expiresAt: scan.expiresAt, zone: null,
-      zoneLabel: scan.zoneLabel || '', zoneNote: scan.setup || '',
-      setup: scan.setup || 'EA Dynamic Pending M1', confidence: 'HIGH', risk: 'CONTROLLED',
+      src: 'bot', rr: null, no: nextNo(), key: sym, style, signal: sig.signal,
+      dir: sig.signal === 'BUY' ? 1 : -1,
+      mode: 'LIMIT', orderType: 'LIMIT', fill: 'LIMIT',
+      entry: Number(sig.entry), sl: Number(sig.sl),
+      tp1: Number(sig.tp1), tp2: Number(sig.tp2), tp3: Number(sig.tp3),
+      status: 'PENDING', createdAt: Date.now(),
+      expiresAt: sig.expiresAt || (Date.now() + (style === 'Intraday' ? 8 * 3600000 : 50 * 60000)),
+      zone: null, area: sig.area || null,
+      zoneLabel: sig.zoneLabel || '', zoneNote: sig.zoneNote || '',
+      setup: sig.setup || 'Bot Area Kuat', confidence: sig.confidence || 'MEDIUM', risk: 'CONTROLLED',
       pip: (MARKETS[sym] && MARKETS[sym].pip) || (sym === 'BTCUSD' ? 1 : 0.1),
-      hits: {},
-      card: { reason: scan.reason, reasons: { id: scan.reasonId || scan.reason, en: scan.reasonEn || scan.reason }, reasonLang: lang }
-    }));
-    window.__botLastSignalBarT = scan.barT;
+      hits: { tp1: null, tp2: null, tp3: null, sl: null },
+      card: { reason: sig.reason, reasons: { id: sig.reason, en: sig.reasonEn || sig.reason }, reasonLang: lang }
+    }];
     for (const t of made) trades.push(t);
     window.__botExplicitViewId = null;
     botActiveId = made[0].id;
     saveTrades();
     renderAll();
     playTradeAlert();
-    const voiceText = made.length > 1 ? 'SET BUY STOP / SELL STOP' : (made[0].signal === 'BUY' ? 'SET BUY STOP' : 'SET SELL STOP');
+    const voiceText = made[0].signal === 'BUY' ? 'SET BUY LIMIT' : 'SET SELL LIMIT';
     if (typeof window.__aluBotSpeak === 'function') window.__aluBotSpeak(voiceText);
     sayBot(`⚡ ${voiceText} · ${made.map(t => t.signal + ' @ ' + fmt(t.entry)).join(' | ')}`);
-    sayReason(scan.reason);
+    sayReason(sig.reason || '');
 
     if ($('botMode') && $('botMode').value === 'once') {
       stopBot(`Mode sekali: scanner bot berhenti setelah sinyal ${voiceText}.`);
@@ -7499,8 +7551,7 @@ async function runBotCycle() {
 function refreshBotPanel() {
   if (!isBotView()) return;
   const liveB = botLiveTrade();
-  const expB = window.__botExplicitViewId ? botTrades().find(x => x.id === window.__botExplicitViewId) : null;
-  const t = liveB || expB || null;
+  const t = liveB || null;
   const st = $('botTradeStatus'), pnl = $('botPnl'), live = $('botLive'), lv = $('botLevels');
   if (!st || !pnl || !live || !lv) return;
 
@@ -13401,15 +13452,43 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
     }
     return sum / period;
   }
+  function botTrendOf(rows) {
+    // Tren struktur: close menembus swing terkonfirmasi terakhir.
+    if (!rows || rows.length < 10) return 0;
+    var L = 2, lastH = null, lastL = null, trend = 0;
+    for (var i = L; i < rows.length; i++) {
+      var ci = i - L, c = rows[ci], isH = true, isL = true;
+      for (var j = 1; j <= L; j++) {
+        if (c.h <= rows[ci - j].h || c.h <= rows[ci + j].h) isH = false;
+        if (c.l >= rows[ci - j].l || c.l >= rows[ci + j].l) isL = false;
+      }
+      if (isH) lastH = c.h;
+      if (isL) lastL = c.l;
+      if (lastH != null && rows[i].c > lastH) { trend = 1; lastH = null; }
+      else if (lastL != null && rows[i].c < lastL) { trend = -1; lastL = null; }
+    }
+    return trend;
+  }
   function analyzeSmcEaLocal(pair, mode) {
     var isIntra = mode === 'intraday';
-    var areaTf = isIntra ? '1h' : '15m', entryTf = isIntra ? '5m' : '1m';
+    // Scalping: bias H1, zona M15, struktur M5, trigger M1.
+    // Intraday: bias H4, zona H1, struktur M15, trigger M5.
+    var biasTf = isIntra ? '4h' : '1h';
+    var areaTf = isIntra ? '1h' : '15m';
+    var structTf = isIntra ? '15m' : '5m';
+    var entryTf = isIntra ? '5m' : '1m';
+    var biasRows = readChartZCandles(pair, biasTf);
+    var structRows = readChartZCandles(pair, structTf);
     var areaRows = readChartZCandles(pair, areaTf), entryRows = readChartZCandles(pair, entryTf);
+    if (biasRows.length < 30) ensureSeries(pair, biasTf);
+    if (structRows.length < 30) ensureSeries(pair, structTf);
     if (!areaRows.length) ensureSeries(pair, areaTf);
     if (!entryRows.length) ensureSeries(pair, entryTf);
     if (areaRows.length < 12) areaRows = entryRows.length >= 12 ? entryRows : [];
     if (entryRows.length < 12) entryRows = areaRows;
     if (areaRows.length < 10) return null;
+    var biasDir = botTrendOf(biasRows);
+    var structDir = botTrendOf(structRows);
 
     var SWL = 10, OBR = 20, FVGL = 15, LIQL = 20, ATRP = 14, ATRM = 2.0, RR = 2.0;
     var pip = pipOf(pair), price = entryRows[entryRows.length - 1].c;
@@ -13493,6 +13572,33 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
       cands.sort(function (a, b) { return Math.abs((a.low + a.high) / 2 - price) - Math.abs((b.low + b.high) / 2 - price); });
       planZone = cands[0] || null;
     }
+    // Skor area kuat 0-100; di bawah 70 bot WAIT, tidak asal memberi sinyal.
+    var waitArea = null, waitReason = '';
+    if (planZone) {
+      var zDir = planZone.dir === 'BUY' ? 1 : -1;
+      var ref0 = areaRows.slice(-60);
+      var rHi0 = Math.max.apply(null, ref0.map(function (c) { return c.h; }));
+      var rLo0 = Math.min.apply(null, ref0.map(function (c) { return c.l; }));
+      var pd0 = rHi0 > rLo0 ? (price - rLo0) / (rHi0 - rLo0) : 0.5;
+      var touches0 = areaRows.filter(function (r) { return r.t > (planZone.time || 0) && r.l <= planZone.high && r.h >= planZone.low; }).length;
+      var score0 = 0, reasons0 = [];
+      if (touches0 === 0) { score0 += 25; reasons0.push('zona fresh'); }
+      else if (touches0 === 1) { score0 += 8; reasons0.push('zona tersentuh 1x'); }
+      if (planZone.kind === 'OB') { score0 += 30; reasons0.push('order block + displacement'); }
+      else { score0 += 10; reasons0.push('fair value gap'); }
+      if (biasDir && biasDir === zDir) { score0 += 20; reasons0.push('searah bias ' + biasTf.toUpperCase()); }
+      if (sweeps.length) { score0 += 15; reasons0.push('ada sweep likuiditas'); }
+      if ((zDir > 0 && pd0 < 0.4) || (zDir < 0 && pd0 > 0.6)) { score0 += 10; reasons0.push(zDir > 0 ? 'area discount' : 'area premium'); }
+      waitArea = { kind: planZone.kind, lo: planZone.low, hi: planZone.high, score: score0,
+        label: planZone.kind + ' ' + (isIntra ? 'Intraday' : 'Scalping') + ' skor ' + score0, reasons: reasons0 };
+      if (!biasDir) { waitReason = 'WAIT · Bias ' + biasTf.toUpperCase() + ' belum jelas/data HTF belum cukup.'; planZone = null; }
+      else if (structDir && structDir !== biasDir) { waitReason = 'WAIT · Struktur ' + structTf.toUpperCase() + ' melawan bias ' + biasTf.toUpperCase() + '.'; planZone = null; }
+      else if (biasDir !== zDir) { waitReason = 'WAIT · Area melawan bias ' + biasTf.toUpperCase() + '.'; planZone = null; }
+      else if (score0 < 70) { waitReason = 'WAIT · Area terkuat baru skor ' + score0 + ' (< 70).'; planZone = null; }
+      else waitArea.score = score0;
+    } else {
+      waitReason = 'WAIT · Belum ada area pullback yang valid.';
+    }
     var setup = null;
     if (planZone) {
       var dir = planZone.dir, entry = inZone ? price : (planZone.low + planZone.high) / 2;
@@ -13504,6 +13610,7 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
         zoneLow: planZone.low, zoneHigh: planZone.high, zoneLabel: planZone.tf + ' ' + planZone.kind,
         entry: entry, sl: sl, tp1: entry + sg * risk, tp2: entry + sg * risk * 1.5, tp3: entry + sg * risk * RR,
         distPips: Math.abs(price - entry) / pip, ts: Date.now(),
+        area: waitArea, conviction: waitArea ? Math.min(92, waitArea.score) : 0,
         reason: 'SMC_ICT_EA [' + scenario + '] · ' + planZone.tf + ' ' + planZone.kind + ' (' + fmtPx(planZone.low) + '–' + fmtPx(planZone.high) + ') · ' + (inZone ? 'harga sudah di zona' : 'menunggu harga retest ke zona') + ' · RR 1:' + RR
       };
     }
@@ -13516,7 +13623,8 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
       htfTrend: trendDir === 1 ? 'BULLISH' : trendDir === -1 ? 'BEARISH' : 'SIDEWAYS',
       pdPos: Number((rHi > rLo ? ((price - rLo) / (rHi - rLo)) * 100 : 50).toFixed(1)), scenario: scenario,
       stats: { swings: swings.length, obs: freshObs.length, fvgs: fvgs.length, sweeps: sweeps.length, bos: hasBos, choch: hasChoch, lastEvent: lastType, lastBreakPrice: lastP, atr: atr, rr: RR, atrMultSl: ATRM },
-      events: events, zones: allZones, setup: setup, status: setup ? 'SETUP' : (scenario !== 'NONE' ? 'FORMING' : 'SCANNING'),
+      events: events, zones: allZones, setup: setup,
+      status: setup ? 'SETUP' : 'WAIT', waitArea: waitArea, waitReason: waitReason,
       scenarios: [
         scen('Reversal', 'REVERSAL', sweeps[0] ? (sweeps[0].bullishSweep ? 'BUY' : 'SELL') : 'ALL', scenario === 'REVERSAL', sweeps.length || hasChoch, (sweeps.length ? 1 : 0) + (hasChoch ? 1 : 0) + (freshObs.length ? 1 : 0), 3, [].concat(sweeps.length ? [] : ['Sweep'], hasChoch ? [] : ['CHoCH'], freshObs.length ? [] : ['OB'])),
         scen('Continuation', 'CONTINUATION', bosDir === 1 ? 'BUY' : bosDir === -1 ? 'SELL' : 'ALL', scenario === 'CONTINUATION', hasBos, (hasBos ? 1 : 0) + (allZones.length ? 1 : 0), 2, [].concat(hasBos ? [] : ['BOS'], allZones.length ? [] : ['OB/FVG'])),
@@ -13569,7 +13677,9 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
       style: st.mode === 'intraday' ? 'Intraday' : 'Scalping', scenario: st.scenario, signal: st.signal, orderLabel: st.orderLabel,
       zoneLabel: st.zoneLabel, zoneLow: st.zoneLow, zoneHigh: st.zoneHigh,
       entry: +st.entry.toFixed(2), sl: +st.sl.toFixed(2), origSl: +st.sl.toFixed(2), tp1: +st.tp1.toFixed(2), tp2: +st.tp2.toFixed(2), tp3: +st.tp3.toFixed(2),
-      reason: st.reason, tpStage: 0, status: imm ? 'RUNNING' : 'PENDING', immediate: imm, ts: now, filledTs: imm ? now : 0
+      reason: st.reason, tpStage: 0, area: st.area || null,
+      hits: { tp1: null, tp2: null, tp3: null, sl: null },
+      status: imm ? 'RUNNING' : 'PENDING', immediate: imm, ts: now, filledTs: imm ? now : 0
     };
     j.push(rec); jSave(j);
     announceNew(rec);
@@ -13587,6 +13697,8 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
   }
   function closeRec(r, label, px, now) {
     r.status = 'CLOSED'; r.reason = label; r.closedTs = now;
+    r.hits = { tp1: null, tp2: null, tp3: null, sl: null, ...(r.hits || {}) };
+    if (label === 'SL' && !r.hits.sl) r.hits.sl = { at: now, price: px };
     r.pips = (label === 'CANCEL' || label === 'EXPIRED') ? 0 : pipsFor(r, px);
   }
   function journalTick() {
@@ -13602,21 +13714,34 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
         else if (now - r.ts > 4 * 3600000) { closeRec(r, 'EXPIRED', px, now); ch = true; notifyEvent('INFO', r.id, '⌛ EXPIRED · ' + r.symbol, 'Limit ' + fmtPx(r.entry) + ' tidak tersentuh.', ''); }
         return;
       }
-      if (buy ? px <= r.sl : px >= r.sl) {
-        var lab = r.tpStage === 0 ? 'SL' : 'BE SL+';
-        closeRec(r, lab, r.sl, now); ch = true;
-        notifyEvent(r.pips >= 0 ? 'TP' : 'SL', r.id + '_end', (r.pips >= 0 ? '✅ ' : '🛑 ') + r.symbol + ' Hit ' + lab + ' ' + (r.pips >= 0 ? '+' : '') + r.pips + ' pip', r.orderLabel, r.pips >= 0 ? 'Closed in profit' : 'Stop loss hit');
-        return;
-      }
+      // Evaluasi dari hi/lo candle M1 sejak fill agar wick TP/SL tidak terlewat
+      // saat tab tertutup/ter-throttle; harga live tetap ikut dihitung.
+      r.hits = { tp1: null, tp2: null, tp3: null, sl: null, ...(r.hits || {}) };
+      var scanFrom = r.scanTs || r.filledTs || 0;
+      var m1rows = readChartZCandles(r.symbol, '1m').filter(function (c) { return c.t + 60000 > scanFrom; });
+      r.scanTs = now; ch = true;
+      var hiPx = px, loPx = px;
+      m1rows.forEach(function (c) { if (c.h > hiPx) hiPx = c.h; if (c.l < loPx) loPx = c.l; });
+      var bestPx = buy ? hiPx : loPx, worstPx = buy ? loPx : hiPx;
       [[1, r.tp1], [2, r.tp2], [3, r.tp3]].forEach(function (lv) {
-        if (r.status !== 'RUNNING' || (r.tpStage || 0) >= lv[0] || !(buy ? px >= lv[1] : px <= lv[1])) return;
+        if ((r.tpStage || 0) >= lv[0] || !(buy ? bestPx >= lv[1] : bestPx <= lv[1])) return;
         r.tpStage = lv[0]; ch = true;
+        r.hits['tp' + lv[0]] = { at: now, price: lv[1] };
         var p = pipsFor(r, lv[1]);
         if (lv[0] === 1) r.sl = +(r.entry + (buy ? 1 : -1) * pipOf(r.symbol) * 3).toFixed(2);
         else if (lv[0] === 2) r.sl = r.tp1;
-        if (lv[0] === 3) { closeRec(r, 'MAX TP', lv[1], now); }
         notifyEvent('TP', r.id + '_tp' + lv[0], '🎯 ' + r.symbol + ' ' + (lv[0] === 3 ? 'MAX TP' : 'TP' + lv[0]) + ' tercapai +' + p + ' pip', lv[0] === 3 ? 'Selesai di MAX TP' : 'SL digeser ke ' + fmtPx(r.sl), lv[0] === 3 ? 'Max take profit' : 'Take profit ' + lv[0]);
       });
+      var stopPx = r.tpStage >= 2 ? r.tp1 : r.tpStage >= 1 ? r.sl : r.origSl;
+      if (r.tpStage >= 3 && !(buy ? worstPx <= r.origSl : worstPx >= r.origSl)) {
+        closeRec(r, 'MAX TP', r.tp3, now); ch = true; return;
+      }
+      if (buy ? worstPx <= stopPx : worstPx >= stopPx) {
+        var lab = r.tpStage === 0 ? 'SL' : 'BE SL+';
+        closeRec(r, lab, stopPx, now); ch = true;
+        notifyEvent(r.pips >= 0 ? 'TP' : 'SL', r.id + '_end', (r.pips >= 0 ? '✅ ' : '🛑 ') + r.symbol + ' Hit ' + lab + ' ' + (r.pips >= 0 ? '+' : '') + r.pips + ' pip', r.orderLabel, r.pips >= 0 ? 'Closed in profit' : 'Stop loss hit');
+        return;
+      }
     });
     if (ch) { jSave(j); renderAll(); }
   }
@@ -13633,7 +13758,8 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
       if (!x || !x.id || ids[x.id]) return;
       out.push({ id: x.id, src: 'SERVER', symbol: x.symbol, mode: x.mode, style: x.style, scenario: x.scenario, signal: x.signal, orderLabel: x.orderLabel,
         entry: +x.entry, sl: +x.sl, origSl: +(x.origSl != null ? x.origSl : x.sl), tp1: +x.tp1, tp2: +x.tp2, tp3: +x.tp3, tpStage: x.tpStage || 0,
-        status: x.status, reason: x.reason, pips: x.pips, ts: Number(x.ts) || 0, filledTs: x.filledTs, closedTs: x.closedTs });
+        status: x.status, reason: x.reason, pips: x.pips, ts: Number(x.ts) || 0, filledTs: x.filledTs, closedTs: x.closedTs,
+        hits: x.hits || null, area: x.area || null });
     });
     return out.sort(function (a, b) { return b.ts - a.ts; });
   }
@@ -13654,6 +13780,14 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
   window.setBotHistFilter = function (f) { ibHistFilter = f; lsSet('aluBotHistFilter_v1', f); renderHistory(); };
   function modeTag(m) { return m === 'intraday' ? '<span class="px-1 rounded bg-violet-500/20 text-violet-300">INTRA</span>' : '<span class="px-1 rounded bg-sky-500/20 text-sky-300">SCALP</span>'; }
   function rrChip(r) { var q = rrOf(r); return '<span class="text-yellow-300">RR 1:' + q.r1.toFixed(1) + ' / 1:' + q.r2.toFixed(1) + ' / 1:' + q.r3.toFixed(1) + '</span>'; }
+  function hitCheckTxt(r) {
+    var h = r.hits || {}, out = [];
+    if (h.tp1 || (r.tpStage || 0) >= 1) out.push('✓TP1');
+    if (h.tp2 || (r.tpStage || 0) >= 2) out.push('✓TP2');
+    if (h.tp3 || (r.tpStage || 0) >= 3) out.push('✓MAX TP');
+    if (h.sl || r.reason === 'SL') out.push('✓SL');
+    return out.length ? ' <span class="text-emerald-300 font-bold">' + out.join(' ') + '</span>' : '';
+  }
   function renderRunning() {
     var box = $('botRunList'), cnt = $('botRunCount'); if (!box) return;
     var list = allSignals().filter(function (r) { return r.status === 'RUNNING' || r.status === 'PENDING'; });
@@ -13663,7 +13797,7 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
       if (r.status === 'RUNNING' && px) { var pp = pipsFor(r, px); live = '<span class="' + (pp >= 0 ? 'text-emerald-300' : 'text-rose-300') + ' font-bold">' + (pp >= 0 ? '+' : '') + pp + ' pip</span>'; }
       var stt = r.status === 'RUNNING' ? '<span class="px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 font-bold">🟢 RUNNING' + (r.tpStage ? ' · TP' + r.tpStage : '') + '</span>' : '<span class="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/40 font-bold">⏳ LIMIT</span>';
       return '<div class="bg-darkbg border border-emerald-500/30 rounded-lg p-1.5 space-y-0.5"><div class="flex justify-between items-center"><span class="font-bold ' + (r.signal === 'BUY' ? 'text-emerald-300' : 'text-rose-300') + '">' + r.symbol + ' ' + r.signal + ' ' + modeTag(r.mode) + '</span>' + stt + '</div>' +
-        '<div class="text-[8px] text-gray-400">E ' + fmtPx(r.entry) + ' | SL ' + fmtPx(r.sl) + ' | TP1 ' + fmtPx(r.tp1) + ' | MAX ' + fmtPx(r.tp3) + '</div>' +
+        '<div class="text-[8px] text-gray-400">E ' + fmtPx(r.entry) + ' | SL ' + fmtPx(r.sl) + ' | TP1 ' + fmtPx(r.tp1) + ' | MAX ' + fmtPx(r.tp3) + hitCheckTxt(r) + '</div>' +
         '<div class="flex justify-between text-[8px]">' + rrChip(r) + live + '</div></div>';
     }).join('') : 'Belum ada signal berjalan.';
   }
@@ -13683,7 +13817,7 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
       var x = resultOf(r), col = x === 'WIN' ? 'text-emerald-300' : x === 'LOSS' ? 'text-rose-300' : 'text-gray-400';
       var lab = x === 'VOID' ? (r.reason || 'VOID') : x + ' · ' + (r.reason || '');
       return '<div class="bg-darkbg border border-panelborder rounded-lg p-1.5 space-y-0.5"><div class="flex justify-between items-center"><span class="font-bold ' + (r.signal === 'BUY' ? 'text-emerald-300' : 'text-rose-300') + '">' + r.symbol + ' ' + r.signal + ' ' + modeTag(r.mode) + '</span><span class="font-bold ' + col + '">' + lab + (x === 'VOID' ? '' : ' ' + (Number(r.pips) >= 0 ? '+' : '') + (Number(r.pips) || 0) + 'p') + '</span></div>' +
-        '<div class="text-[8px] text-gray-400">E ' + fmtPx(r.entry) + ' | SL ' + fmtPx(r.origSl) + ' | MAX ' + fmtPx(r.tp3) + ' · ' + fmtTs(r.ts) + '</div><div class="text-[8px]">' + rrChip(r) + '</div></div>';
+        '<div class="text-[8px] text-gray-400">E ' + fmtPx(r.entry) + ' | SL ' + fmtPx(r.origSl) + ' | MAX ' + fmtPx(r.tp3) + ' · ' + fmtTs(r.ts) + hitCheckTxt(r) + '</div><div class="text-[8px]">' + rrChip(r) + '</div></div>';
     }).join('') : 'Belum ada riwayat signal. Signal yang selesai (TP/SL) tercatat di sini otomatis.';
   }
   // diff snapshot server → notifikasi saat ada signal baru / entry / TP / SL
@@ -13717,7 +13851,8 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
     if (fresh) st = 'READY';
     return { id: s.id || (s.symbol + '_' + s.entry), symbol: s.symbol || ibPair, mode: s.mode || ibMode, style: s.style, signal: s.signal, scenario: s.scenario, orderLabel: s.orderLabel || s.signal,
       entry: +s.entry, sl: +s.sl, origSl: +(s.origSl != null ? s.origSl : s.sl), tp1: +s.tp1, tp2: +s.tp2, tp3: +s.tp3,
-      zoneLow: s.zoneLow, zoneHigh: s.zoneHigh, status: st, src: src, reason: s.reason, tpStage: s.tpStage || 0, ts: Number(s.ts) || 0 };
+      zoneLow: s.zoneLow, zoneHigh: s.zoneHigh, status: st, src: src, reason: s.reason, tpStage: s.tpStage || 0, ts: Number(s.ts) || 0,
+      hits: s.hits || null, area: s.area || null };
   }
   function currentPlan() {
     if (!ibRunning) return null;
@@ -14058,6 +14193,11 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
     vis.forEach(function (c) { if (c.l < lo2) lo2 = c.l; if (c.h > hi2) hi2 = c.h; });
     if (live != null) { if (live < lo2) lo2 = live; if (live > hi2) hi2 = live; }
     if (plan) [plan.entry, plan.sl, plan.tp1, plan.tp2, plan.tp3].forEach(function (v) { if (isFinite(v)) { if (v < lo2) lo2 = v; if (v > hi2) hi2 = v; } });
+    var botWaitArea = plan ? (plan.area || null) : ((ibLocal && ibLocal.waitArea) || window.__botWaitArea || null);
+    if (botWaitArea && isFinite(botWaitArea.lo) && isFinite(botWaitArea.hi)) {
+      if (botWaitArea.lo < lo2) lo2 = botWaitArea.lo;
+      if (botWaitArea.hi > hi2) hi2 = botWaitArea.hi;
+    }
     if (!(hi2 - lo2 > 0)) { lo2 -= 1; hi2 += 1; }
     var pad = (hi2 - lo2) * 0.08; lo2 -= pad; hi2 += pad;
     var yOf = function (p) { return plotT + (1 - (p - lo2) / (hi2 - lo2)) * plotH; };
@@ -14094,6 +14234,14 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
     var srvZ = srvValid() && Array.isArray(ibData.zones) ? ibData.zones.filter(function (z) { return !z.mitigated; }) : [];
     det.zones.forEach(function (z) { zoneBox(z, false); });
     srvZ.forEach(function (z) { zoneBox(z, true); });
+    // Kotak area kuat bot: tampil saat WAIT maupun sinyal aktif (Android + desktop).
+    if (botWaitArea && isFinite(botWaitArea.lo) && isFinite(botWaitArea.hi)) {
+      var ay1 = yOf(botWaitArea.hi), ay2 = yOf(botWaitArea.lo), atop = Math.min(ay1, ay2), ah = Math.max(2, Math.abs(ay2 - ay1));
+      cx.fillStyle = 'rgba(250,204,21,.14)'; cx.fillRect(plotL, atop, plotR - plotL, ah);
+      cx.strokeStyle = 'rgba(250,204,21,.85)'; cx.setLineDash([4, 3]); cx.strokeRect(plotL + .5, atop + .5, plotR - plotL - 1, ah - 1); cx.setLineDash([]);
+      cx.font = 'bold 8px ui-monospace, monospace'; cx.textAlign = 'left'; cx.textBaseline = 'bottom'; cx.fillStyle = '#facc15';
+      cx.fillText((plan ? 'AREA ' : 'WAIT · AREA ') + (botWaitArea.label || 'KUAT'), plotL + 4, atop - 2);
+    }
 
     // Candle
     var bodyW = Math.max(1.5, slot * 0.62); cx.lineWidth = 1;
@@ -14136,12 +14284,17 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
       var xs = clampX(xI(Math.max(0, vis.length - 14))), yE = yOf(plan.entry), yS = yOf(plan.sl), yT = yOf(plan.tp3);
       cx.fillStyle = 'rgba(52,211,153,.09)'; cx.fillRect(xs, Math.min(yE, yT), plotR - xs, Math.abs(yT - yE));
       cx.fillStyle = 'rgba(248,113,113,.11)'; cx.fillRect(xs, Math.min(yE, yS), plotR - xs, Math.abs(yS - yE));
-      var lv = [['ENTRY', plan.entry, '#93c5fd', [], 1.6], ['SL', plan.sl, '#f87171', [5, 3], 1.2], ['TP1', plan.tp1, '#34d399', [5, 3], 1.1], ['TP2', plan.tp2, '#34d399', [5, 3], 1.1], ['MAX TP', plan.tp3, '#facc15', [5, 3], 1.2]];
+      var planHits = plan.hits || {};
+      var lv = [['ENTRY', plan.entry, '#93c5fd', [], 1.6, false],
+        ['SL', plan.sl, '#f87171', [5, 3], 1.2, !!planHits.sl],
+        ['TP1', plan.tp1, '#34d399', [5, 3], 1.1, !!planHits.tp1 || (plan.tpStage || 0) >= 1],
+        ['TP2', plan.tp2, '#34d399', [5, 3], 1.1, !!planHits.tp2 || (plan.tpStage || 0) >= 2],
+        ['MAX TP', plan.tp3, '#facc15', [5, 3], 1.2, !!planHits.tp3 || (plan.tpStage || 0) >= 3]];
       cx.font = 'bold 8px ui-monospace, monospace'; cx.textAlign = 'left'; cx.textBaseline = 'bottom';
       lv.forEach(function (l) {
         var y = yOf(l[1]); cx.strokeStyle = l[2]; cx.lineWidth = l[4]; cx.setLineDash(l[3]); cx.beginPath(); cx.moveTo(xs, y); cx.lineTo(plotR, y); cx.stroke(); cx.setLineDash([]);
-        cx.fillStyle = l[2]; cx.fillText(l[0] === 'ENTRY' ? (plan.signal + ' ' + (plan.status === 'RUNNING' ? 'ENTRY' : 'LIMIT')) : l[0], xs + 3, y - 1);
-        tags.push({ text: l[0] + ' ' + fmtPx(l[1]), c: l[2], y: y });
+        cx.fillStyle = l[2]; cx.fillText((l[5] ? '✓ ' : '') + (l[0] === 'ENTRY' ? (plan.signal + ' ' + (plan.status === 'RUNNING' ? 'ENTRY' : 'LIMIT')) : l[0]), xs + 3, y - 1);
+        tags.push({ text: (l[5] ? '✓ ' : '') + l[0] + ' ' + fmtPx(l[1]), c: l[2], y: y });
       });
     }
     cx.restore();

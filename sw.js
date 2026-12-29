@@ -1,6 +1,6 @@
 importScripts("https://cdn.onesignal.com/sdks/web/v16/OneSignalSDK.sw.js");
 
-const CACHE_NAME = 'alu-signal-z-v7';
+const CACHE_NAME = 'alu-signal-z-v8';
 const STATIC_ASSETS = ['/manifest.json', '/icon-192.png'];
 
 self.addEventListener('install', (event) => {
@@ -42,5 +42,43 @@ self.addEventListener('fetch', (event) => {
         return res;
       })
       .catch(() => caches.match(event.request))
+  );
+});
+
+// Web Push VAPID (tab Bot): tampilkan pop-up walau terminal tidak dibuka.
+// Catatan: OneSignal di atas tetap dipertahankan; dua sistem push ini
+// perlu dipilih salah satu di kemudian hari agar tidak dobel.
+self.addEventListener('push', (event) => {
+  let data = {};
+  try { data = event.data ? event.data.json() : {}; } catch (e) {
+    data = { title: 'Alu Signal Z', body: event.data ? event.data.text() : '' };
+  }
+  const title = data.title || 'Alu Signal Z';
+  const options = {
+    body: data.body || '',
+    icon: '/icon-192.png',
+    badge: '/icon-192.png',
+    tag: data.tag || 'alusignalz-signal',
+    renotify: true,
+    requireInteraction: true, // pop-up bertahan sampai disentuh, seperti WhatsApp
+    vibrate: [200, 100, 200],
+    data: { url: data.url || '/?tab=bot' },
+  };
+  event.waitUntil(self.registration.showNotification(title, options));
+});
+
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+  const url = (event.notification.data && event.notification.data.url) || '/?tab=bot';
+  event.waitUntil(
+    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clients) => {
+      for (const client of clients) {
+        if ('focus' in client) {
+          client.navigate(url);
+          return client.focus();
+        }
+      }
+      return self.clients.openWindow(url);
+    })
   );
 });

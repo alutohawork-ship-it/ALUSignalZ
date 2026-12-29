@@ -3,6 +3,7 @@ import { checkAccess, getClient } from '../lib/access.js';
 import { quotaCheck, quotaConsume } from '../lib/quota-v2.js';
 import { SYS_MANUAL, guardManualAI } from '../lib/framework-manual.js';
 import { planScalping, planIntraday, planSwing } from '../lib/mtf-engine.js';
+import { evaluateBot, guardBotSignal, newHits } from '../lib/bot-core.js';
 
 export const config = { maxDuration: 60 };
 const VERSION = 'v252';
@@ -565,6 +566,90 @@ ATURAN WAJIB OUTPUT TAMBAHAN:
   return res.status(200).json({ ok: true, mode: 'manual', version: VERSION, signal });
 }
 
+// ── BOT (tab Bot saja): gerbang deterministik area kuat, WAIT adalah jawaban sah ──
+// Scalping: bias H1, zona M15, struktur M5, trigger M1.
+// Intraday: bias H4, zona H1, struktur M15, trigger M5.
+// Jalur manual/non-bot tidak melewati fungsi ini dan tidak berubah.
+async function handleBot(body, lang, res) {
+  const symbol = normSymbol(body.symbol || body.pair || 'XAUUSD');
+  const rawStyle = String(body.style || '').toLowerCase();
+  const style = (rawStyle.includes('intraday') || rawStyle.includes('day')) ? 'Intraday' : 'Scalping';
+  const dec = DEC[symbol] ?? 2;
+  const pipVal = pipOf(symbol, dec);
+  const f = v => Number(num(v, 0).toFixed(dec));
+
+  const data = {};
+  for (const tf of ['m1', 'm5', 'm15', 'm30', 'h1', 'h4', 'd1']) {
+    const inc = (body.candles || {})[tf] || [];
+    data[tf] = (Array.isArray(inc) ? inc : []).map(c => ({
+      t: Number(c.t ?? c.time),
+      o: Number(c.o ?? c.open),
+      h: Number(c.h ?? c.high),
+      l: Number(c.l ?? c.low),
+      c: Number(c.c ?? c.close),
+    })).filter(c => [c.o, c.h, c.l, c.c].every(Number.isFinite));
+  }
+
+  let price = Number(body.price ?? body.currentPrice ?? body.livePrice ?? body.last ?? 0);
+  if (!(price > 0)) {
+    for (const tf of ['m1', 'm5', 'm15', 'h1', 'h4']) {
+      if (data[tf].length) { price = data[tf][data[tf].length - 1].c; break; }
+    }
+  }
+
+  const verdict = guardBotSignal(evaluateBot({
+    style, symbol, candles: data, price, pip: pipVal,
+    newsBlock: body.newsBlock === true,
+  }));
+
+  if (!verdict.ok) {
+    // WAIT tidak mengonsumsi kuota (router hanya memotong kuota untuk sinyal BUY/SELL).
+    return res.status(200).json({
+      ok: false, mode: 'bot', version: VERSION,
+      status: 'WAIT', signal: null,
+      reason: verdict.reason,
+      area: verdict.area || null,
+    });
+  }
+
+  const signal = {
+    symbol,
+    style,
+    status: 'PENDING',
+    state: 'LIMIT_PLACED',
+    signal: verdict.signal,
+    orderType: 'LIMIT',
+    fill: 'LIMIT',
+    entry: f(verdict.entry),
+    sl: f(verdict.sl),
+    tp1: f(verdict.tp1),
+    tp2: f(verdict.tp2),
+    tp3: f(verdict.tp3),
+    tpCount: 3,
+    riskPips: Math.round(Math.abs(verdict.entry - verdict.sl) / pipVal),
+    setup: `Bot Area Kuat ${style}`,
+    zoneLabel: verdict.area ? verdict.area.label : '',
+    zoneNote: verdict.reason.slice(0, 140),
+    area: verdict.area || null,
+    conviction: verdict.conviction,
+    convictionLevel: verdict.conviction >= 75 ? 'HIGH' : 'MEDIUM',
+    confidence: verdict.conviction >= 75 ? 'HIGH' : 'MEDIUM',
+    reason: verdict.reason,
+    reasonEn: verdict.reason,
+    reasons: { id: verdict.reason, en: verdict.reason },
+    thinking_steps: [verdict.reason],
+    hits: newHits(),
+    createdAt: Date.now(),
+    lastTickAt: Date.now(),
+    filledAt: null,
+    expiresAt: Date.now() + (EXPMS[style] || 18e5),
+    dec,
+    pip: pipVal,
+  };
+
+  return res.status(200).json({ ok: true, mode: 'bot', version: VERSION, status: 'SIGNAL', signal });
+}
+
 // ── ROUTER ──
 export default async function handler(req, res) {
   res.setHeader('Access-Control-Allow-Origin', '*');
@@ -622,6 +707,9 @@ export default async function handler(req, res) {
       return __rawJson(payload);
     };
 
+    if (isBot) {
+      return await handleBot(body, lang, res);
+    }
     if (hasImages || body.symbol === 'VISION' || body.mode === 'vision') {
       return await handleVision(body, lang, res);
     }

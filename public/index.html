@@ -1763,7 +1763,10 @@ function checkTrades(k, p) {
 
 function evalTrade(t, p, lo = p, hi = p, now = Date.now()) {
   if (t.key === 'VISION' || t.status === 'CLOSED') return false;
-  if (!t.hits) t.hits = {};
+  t.hits = { tp1: null, tp2: null, tp3: null, sl: null, ...(t.hits || {}) };
+  for (const k of ['tp1', 'tp2', 'tp3', 'sl']) {
+    if (typeof t.hits[k] === 'number') t.hits[k] = { at: t.hits[k], price: t[k] != null ? t[k] : t.sl };
+  }
   const d = t.dir;
   const eps = (t.pip || MARKETS[t.key].pip) * 0.5;
 
@@ -1881,7 +1884,13 @@ window.addEventListener('online', resumeCatchUp);
 window.addEventListener('focus', resumeCatchUp);
 
 function closeTrade(t, result, exitPrice) {
-  Object.assign(t, { status: 'CLOSED', result, exitPrice, closedAt: Date.now() });
+  const closedAt = Date.now();
+  Object.assign(t, { status: 'CLOSED', result, exitPrice, closedAt });
+  if (t.src === 'bot') {
+    t.hits = { tp1: null, tp2: null, tp3: null, sl: null, ...(t.hits || {}) };
+    if (result === 'SL' && !t.hits.sl) t.hits.sl = { at: closedAt, price: exitPrice };
+    window.__botWaitArea = null;
+  }
   t.maxTp = maxHit(t);
   const wp = pnlPips(t);
   t.pips = wp != null ? wp : pipsOf(t, recapPrice(t) ?? exitPrice);
@@ -2763,13 +2772,15 @@ function drawBotMap(cv, cx, t, k) {
   }
 
   const showLv = !!t && t.status !== 'CLOSED';
+  const botHits = (t && t.hits) || {};
   const L = showLv ? [
     { label: 'ENTRY', main: true, v: t.entry, c: '#93c5fd', bg: 'rgba(147,197,253,.14)', dash: [] },
-    { label: slLabel(t), v: effSL(t), c: '#f87171', bg: 'rgba(248,113,113,.14)', dash: [4, 4], hit: t.result === 'SL' },
-    { label: 'TP1', v: t.tp1, c: '#34d399', bg: 'rgba(52,211,153,.14)', dash: [4, 4], hit: !!t.hits.tp1 },
-    { label: 'TP2', v: t.tp2, c: '#34d399', bg: 'rgba(52,211,153,.14)', dash: [4, 4], hit: !!t.hits.tp2 },
-    { label: 'TP3', v: t.tp3, c: '#38bdf8', bg: 'rgba(56,189,248,.14)', dash: [4, 4], hit: !!t.hits.tp3 }
+    { label: slLabel(t), v: effSL(t), c: '#f87171', bg: 'rgba(248,113,113,.14)', dash: [4, 4], hit: !!botHits.sl || t.result === 'SL' },
+    { label: 'TP1', v: t.tp1, c: '#34d399', bg: 'rgba(52,211,153,.14)', dash: [4, 4], hit: !!botHits.tp1 },
+    { label: 'TP2', v: t.tp2, c: '#34d399', bg: 'rgba(52,211,153,.14)', dash: [4, 4], hit: !!botHits.tp2 },
+    { label: 'TP3', v: t.tp3, c: '#38bdf8', bg: 'rgba(56,189,248,.14)', dash: [4, 4], hit: !!botHits.tp3 }
   ].filter(l => Number.isFinite(l.v)) : [];
+  const botArea = showLv ? (t.area || null) : (window.__botWaitArea || null);
 
   let lo = Infinity, hi = -Infinity;
   vis.forEach(c => {
@@ -2780,6 +2791,10 @@ function drawBotMap(cv, cx, t, k) {
   });
   if (live != null) { if (live < lo) lo = live; if (live > hi) hi = live; }
   if (showLv) L.forEach(l => { if (l.v < lo) lo = l.v; if (l.v > hi) hi = l.v; });
+  if (botArea && Number.isFinite(botArea.lo) && Number.isFinite(botArea.hi)) {
+    if (botArea.lo < lo) lo = botArea.lo;
+    if (botArea.hi > hi) hi = botArea.hi;
+  }
 
   if (!Number.isFinite(lo) || !Number.isFinite(hi)) { lo = 0; hi = 1; }
   if (!(hi - lo > 0)) { const dd = Math.abs(hi) * 0.001 || 1; lo -= dd; hi += dd; }
@@ -2787,6 +2802,23 @@ function drawBotMap(cv, cx, t, k) {
   lo -= pad; hi += pad;
 
   const yOf = p => plotT + (1 - (p - lo) / (hi - lo)) * plotH;
+
+  if (botArea && Number.isFinite(botArea.lo) && Number.isFinite(botArea.hi)) {
+    const y1 = yOf(botArea.hi), y2 = yOf(botArea.lo);
+    cx.save();
+    cx.fillStyle = 'rgba(250,204,21,.14)';
+    cx.fillRect(plotL, Math.min(y1, y2), plotR - plotL, Math.max(2, Math.abs(y2 - y1)));
+    cx.strokeStyle = 'rgba(250,204,21,.8)';
+    cx.setLineDash([4, 3]);
+    cx.strokeRect(plotL, Math.min(y1, y2), plotR - plotL, Math.max(2, Math.abs(y2 - y1)));
+    cx.setLineDash([]);
+    cx.font = 'bold 8px ui-monospace, monospace';
+    cx.fillStyle = '#facc15';
+    cx.textAlign = 'left';
+    cx.textBaseline = 'bottom';
+    cx.fillText('AREA ' + (botArea.label || 'KUAT'), plotL + 4, Math.min(y1, y2) - 2);
+    cx.restore();
+  }
 
   if (smcData.status === 'ok') {
     smcData.fvgs.forEach(z => {
@@ -3001,9 +3033,9 @@ function drawLiveMap(cv, cx, t, k) {
   const L = showLv ? [
     { label: pre + 'ENTRY', main: true, v: t.entry, c: '#93c5fd', bg: 'rgba(147,197,253,.14)', dash: [] },
     { label: pre + slLabel(t), v: effSL(t), c: '#f87171', bg: 'rgba(248,113,113,.14)', dash: [4, 4], hit: t.result === 'SL' },
-    { label: pre + 'TP1', v: t.tp1, c: '#34d399', bg: 'rgba(52,211,153,.14)', dash: [4, 4], hit: !!t.hits.tp1 },
-    { label: pre + 'TP2', v: t.tp2, c: '#34d399', bg: 'rgba(52,211,153,.14)', dash: [4, 4], hit: !!t.hits.tp2 },
-    { label: pre + 'TP3', v: t.tp3, c: '#38bdf8', bg: 'rgba(56,189,248,.14)', dash: [4, 4], hit: !!t.hits.tp3 }
+    { label: pre + 'TP1', v: t.tp1, c: '#34d399', bg: 'rgba(52,211,153,.14)', dash: [4, 4], hit: !!(t.hits && t.hits.tp1) },
+    { label: pre + 'TP2', v: t.tp2, c: '#34d399', bg: 'rgba(52,211,153,.14)', dash: [4, 4], hit: !!(t.hits && t.hits.tp2) },
+    { label: pre + 'TP3', v: t.tp3, c: '#38bdf8', bg: 'rgba(56,189,248,.14)', dash: [4, 4], hit: !!(t.hits && t.hits.tp3) }
   ].filter(l => Number.isFinite(l.v)) : [];
 
   // Rentang harga: candle yang tampil + harga live + seluruh level (SL sampai TP3)
@@ -3865,7 +3897,7 @@ async function runBotCycle() {
       style: style,
       price: livePx,
       currentPrice: livePx,
-      candles: { m1: rowsOf('1m'), m5: rowsOf('5m') },
+      candles: { m1: rowsOf('1m'), m5: rowsOf('5m'), m15: rowsOf('15m'), h1: rowsOf('1h'), h4: rowsOf('4h') },
       lang: lang,
       auto: true,
       source: 'bot'
@@ -3881,6 +3913,13 @@ async function runBotCycle() {
     }
 
     if (!(res.ok && data && data.ok)) {
+      if (data && data.status === 'WAIT') {
+        window.__botWaitArea = data.area || null;
+        sayBot('WAIT · ' + (data.reason || 'Bot menunggu area kuat.') +
+          (data.area ? ` Area ditunggu: ${data.area.label} ${data.area.lo}-${data.area.hi}.` : ''));
+        if (typeof drawBotChart === 'function') drawBotChart();
+        return;
+      }
       const why = errOf(res, 'Mencari setup konfluensi optimal...');
       if (data && data.serverCrash) {
         showAiReason('Bot sedang melakukan sinkronisasi ulang dengan server. Pemindaian otomatis tetap berjalan...');
@@ -3927,7 +3966,8 @@ async function runBotCycle() {
       confidence: sig.confidence || 'MEDIUM',
       risk: sig.risk || 'HIGH',
       pip: 0.1,
-      hits: {},
+      area: sig.area || null,
+      hits: { tp1: null, tp2: null, tp3: null, sl: null },
       card: { reason: cleanReason(sig.reason), reasons: pickReasons(sig, lang), reasonLang: lang }
     };
 

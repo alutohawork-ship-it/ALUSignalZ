@@ -84,18 +84,30 @@ async function runBotCycle() {
   
   const payload = {
     email: email,
+    bot: true,
+    auto: true,
+    source: 'bot',
     symbol: 'XAUUSD',
-    style: style,
+    style: style === 'Day Trading' ? 'Intraday' : style,
     price: livePx,
     currentPrice: livePx,
-    candles: { m1: rowsOf('1m'), m5: rowsOf('5m'), m15: rowsOf('15m') },
+    candles: { m1: rowsOf('1m'), m5: rowsOf('5m'), m15: rowsOf('15m'), h1: rowsOf('1h'), h4: rowsOf('4h') },
     lang: typeof lang !== 'undefined' ? lang : 'id'
   };
 
   try {
     const res = await fetch('/api/generate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
     const json = await res.json();
+    if (json && json.status === 'WAIT') {
+      window.__botWaitArea = json.area || null;
+      const msg = document.getElementById('botMsg');
+      if (msg) msg.textContent = 'WAIT · ' + (json.reason || 'Bot menunggu area kuat.') +
+        (json.area ? ` Area ditunggu: ${json.area.label} ${json.area.lo}-${json.area.hi}.` : '');
+      if (typeof drawBotChart === 'function') drawBotChart();
+      return;
+    }
     if (res.ok && json && json.ok) {
+      window.__botWaitArea = null;
       const sig = json.signal;
       const trade = {
         id: 'bot_' + Math.random().toString(36).slice(2, 9),
@@ -107,7 +119,8 @@ async function runBotCycle() {
         tp1: Number(sig.tp1), tp2: Number(sig.tp2), tp3: Number(sig.tp3),
         status: sig.orderType === 'LIMIT' ? 'PENDING' : 'RUNNING',
         createdAt: Date.now(),
-        hits: {}, pip: 0.1
+        area: sig.area || null,
+        hits: { tp1: null, tp2: null, tp3: null, sl: null }, pip: 0.1
       };
       if (typeof trades !== 'undefined') trades.push(trade);
       if (typeof activeId !== 'undefined') activeId = trade.id;
