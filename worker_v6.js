@@ -6138,7 +6138,7 @@ const { monitorLTFStructure, calculatePreciseSL, LTF_TF } = __m['lib/ltf-dynamic
 const { renderSignalChart } = __m['lib/chart-render.js'];
 
 const config = { maxDuration: 60 };
-const VERSION = 'v281-signalz-ai-diagnosis';
+const VERSION = 'v282-signalz-frontend-ai';
 const HYBRID = process.env.HYBRID_VISION !== '0';
 const TL_BASE = 'https://api.tickerlayer.com';
 
@@ -7572,16 +7572,30 @@ async function aiJson(sys, obj, ms, opts = {}) {
       const left = end - Date.now();
       if (left < 2500) { lastAiErr = lastAiErr || { status: 'timeout', model: m, msg: 'waktu habis sebelum AI membalas' }; return null; }
       try {
-        const r = await httpJson(AI_BASE + '/chat/completions', {
-          method: 'POST',
-          headers: { Authorization: 'Bearer ' + k, 'Content-Type': 'application/json' },
-          body: JSON.stringify({ model: lockModel(m), max_tokens: opts.maxTokens || 1400, temperature: 0, messages: [{ role: 'system', content: sys }, { role: 'user', content: JSON.stringify(obj) }] }),
-        }, Math.min(22000, left));
-        if (!r.ok) {
+        // v282: model gateway baru bisa menolak max_tokens/temperature (400)
+        // seperti jalur vision; coba varian body sebelum menyerah ke fallback.
+        const _msgs = [{ role: 'system', content: sys }, { role: 'user', content: JSON.stringify(obj) }];
+        const _variants = [
+          { model: lockModel(m), max_completion_tokens: opts.maxTokens || 1400, messages: _msgs },
+          { model: lockModel(m), max_tokens: opts.maxTokens || 1400, temperature: 0, messages: _msgs },
+          { model: lockModel(m), messages: _msgs },
+        ];
+        let r = null;
+        for (const _vb of _variants) {
+          const _left2 = end - Date.now();
+          if (_left2 < 2500) break;
+          r = await httpJson(AI_BASE + '/chat/completions', {
+            method: 'POST',
+            headers: { Authorization: 'Bearer ' + k, 'Content-Type': 'application/json' },
+            body: JSON.stringify(_vb),
+          }, Math.min(22000, _left2));
+          if (r.ok) break;
           lastAiErr = { status: r.status, stage: 'ai-gateway', model: m, base: AI_BASE, msg: String(r.data?.error?.message || r.data?.message || r.text || '').slice(0, 160) };
-          // v280: retry kunci lain hanya error transien/auth; prompt sama tidak diulang untuk error permanen.
-          if (![401, 403, 408, 429, 500, 502, 503, 504].includes(Number(r.status))) return null;
-          await new Promise(res => setTimeout(res, 400));
+          if (![400, 401, 403, 408, 422, 429, 500, 502, 503, 504].includes(Number(r.status))) break;
+          await new Promise(res => setTimeout(res, 300));
+        }
+        if (!r || !r.ok) {
+          if (r && ![401, 403, 408, 429, 500, 502, 503, 504].includes(Number(r.status))) return null;
           continue;
         }
         const _ch = r.data?.choices?.[0] || {};
