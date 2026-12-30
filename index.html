@@ -8099,6 +8099,13 @@ window.addEventListener('load', async () => {
       if (Number.isFinite(Number(sig.entry))) {
         out = out.replace(new RegExp('\\b(BUY|SELL)(\\s+(?:LIMIT|MARKET|NOW)\\s*@\\s*)(' + num + ')(?![0-9]|[.,][0-9])', 'gi'), (m, a, b) => a + b + Number(sig.entry).toFixed(d));
       }
+      // v289: baris keputusan dibangkitkan ulang dari level final kartu.
+      if ((sig.signal === 'BUY' || sig.signal === 'SELL') && [sig.entry, sig.sl, sig.tp1, sig.tp2, sig.tp3].every(v => Number.isFinite(Number(v)))) {
+        const fmt = v => Number(v).toFixed(d);
+        const ot = String(sig.orderType || 'LIMIT').toUpperCase();
+        out = out.replace(/^.*\bKeputusan Entry\s*:.*$/gmi, `Keputusan Entry : ${sig.signal} ${ot} @ ${fmt(sig.entry)} | SL ${fmt(sig.sl)} | TP1 ${fmt(sig.tp1)} | TP2 ${fmt(sig.tp2)} | TP3 ${fmt(sig.tp3)}`);
+        out = out.replace(/^.*\bEntry Decision\s*:.*$/gmi, `Entry Decision : ${sig.signal} ${ot} @ ${fmt(sig.entry)} | SL ${fmt(sig.sl)} | TP1 ${fmt(sig.tp1)} | TP2 ${fmt(sig.tp2)} | TP3 ${fmt(sig.tp3)}`);
+      }
       return out;
     };
     if (typeof sig.reason === 'string') sig.reason = sync(sig.reason);

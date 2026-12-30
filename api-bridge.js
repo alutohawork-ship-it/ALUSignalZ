@@ -806,6 +806,7 @@
         var ns = a && a.ok && a.signal ? a.signal : null;
         if (ns && (ns.signal === 'BUY' || ns.signal === 'SELL') && Number(ns.entry) > 0 && Number(ns.sl) > 0) {
           ensureAiDiagnosis(ns, 'worker-audit', 'AI audit tidak menjawab; sinyal fallback diterbitkan.');
+          syncSignalTextLevels(ns, Number.isInteger(ns.dec) ? ns.dec : decOfSym(nsym(ns.symbol || (reqBody && reqBody.symbol) || 'XAUUSD'))); // v289
           syncConvictionText(ns);
           if (a.quota) j.quota = a.quota;
           return { ok: true, mode: j.mode, version: j.version, signal: ns, quota: j.quota };
@@ -841,6 +842,24 @@
   function syncSignalTextLevels(sg, dec) {
     if (!sg) return;
     var lv = { entry: sg.entry, sl: sg.sl, tp1: sg.tp1, tp2: sg.tp2, tp3: sg.tp3 };
+    // v289: baris keputusan dibangkitkan ulang dari level final kartu.
+    var _rebuild = function (text) {
+      var out = syncReasonLevelsBridge(text, lv, dec);
+      if ((sg.signal === 'BUY' || sg.signal === 'SELL') && [lv.entry, lv.sl, lv.tp1, lv.tp2, lv.tp3].every(function (v) { return Number.isFinite(Number(v)); })) {
+        var d = Number.isInteger(dec) ? dec : 2;
+        var fmt = function (v) { return Number(v).toFixed(d); };
+        var ot = String(sg.orderType || 'LIMIT').toUpperCase();
+        out = out.replace(/^.*\bKeputusan Entry\s*:.*$/gmi, 'Keputusan Entry : ' + sg.signal + ' ' + ot + ' @ ' + fmt(lv.entry) + ' | SL ' + fmt(lv.sl) + ' | TP1 ' + fmt(lv.tp1) + ' | TP2 ' + fmt(lv.tp2) + ' | TP3 ' + fmt(lv.tp3));
+        out = out.replace(/^.*\bEntry Decision\s*:.*$/gmi, 'Entry Decision : ' + sg.signal + ' ' + ot + ' @ ' + fmt(lv.entry) + ' | SL ' + fmt(lv.sl) + ' | TP1 ' + fmt(lv.tp1) + ' | TP2 ' + fmt(lv.tp2) + ' | TP3 ' + fmt(lv.tp3));
+      }
+      return out;
+    };
+    if (typeof sg.reason === 'string') sg.reason = _rebuild(sg.reason);
+    if (typeof sg.reasonEn === 'string') sg.reasonEn = _rebuild(sg.reasonEn);
+    if (sg.reasons && typeof sg.reasons === 'object') {
+      if (typeof sg.reasons.id === 'string') sg.reasons.id = _rebuild(sg.reasons.id);
+      if (typeof sg.reasons.en === 'string') sg.reasons.en = _rebuild(sg.reasons.en);
+    }
     if (typeof sg.reason === 'string') sg.reason = syncReasonLevelsBridge(sg.reason, lv, dec);
     if (typeof sg.reasonEn === 'string') sg.reasonEn = syncReasonLevelsBridge(sg.reasonEn, lv, dec);
     if (sg.reasons && typeof sg.reasons === 'object') {

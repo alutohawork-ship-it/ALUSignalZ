@@ -6138,7 +6138,7 @@ const { monitorLTFStructure, calculatePreciseSL, LTF_TF } = __m['lib/ltf-dynamic
 const { renderSignalChart } = __m['lib/chart-render.js'];
 
 const config = { maxDuration: 60 };
-const VERSION = 'v288-signalz-no-stale-fallback';
+const VERSION = 'v289-signalz-reasoning-low';
 const HYBRID = process.env.HYBRID_VISION !== '0';
 const TL_BASE = 'https://api.tickerlayer.com';
 
@@ -7614,7 +7614,7 @@ function standby(ctx, style, why, steps = []) {
 // buang bertahap duplikasi/zona/candle/teks sampai di bawah cap. Field inti
 // keputusan dipertahankan; pemangkasan terakhir membuang subfield terbesar
 // non-inti satu per satu sehingga cap benar-benar tercapai (bukan perkiraan).
-function capPayloadChars(payload, cap = 29500) {
+function capPayloadChars(payload, cap = 15000) {
   const size = () => { try { return JSON.stringify(payload).length; } catch { return Infinity; } };
   const before = size();
   if (before <= cap) return before;
@@ -7647,6 +7647,14 @@ function capPayloadChars(payload, cap = 29500) {
     for (const k of ['live_area_map', 'market_map', 'structure', 'liquidity_pools', 'session_levels', 'pro_trend_consensus']) shrinkKey(k, maxArr, maxStr);
     if (size() > cap) { payload.smc_live_zones = (payload.smc_live_zones || []).slice(0, 3); }
   }
+  // v289: cap agresif ±15k scalping. Candle/momentum inti ikut diringkas
+  // (momentum closed tetap ada, hanya lebih pendek) sebelum jaminan cap.
+  if (size() > cap && payload.recent_ohlc) for (const tf of Object.keys(payload.recent_ohlc)) {
+    if (Array.isArray(payload.recent_ohlc[tf])) payload.recent_ohlc[tf] = payload.recent_ohlc[tf].slice(-3);
+  }
+  if (size() > cap) shrinkKey('live_candles_momentum', 2, 100);
+  if (size() > cap) shrinkKey('data_quality', 2, 100);
+  if (size() > cap) { payload.fundamental_map = payload.fundamental_map ? { bias: payload.fundamental_map.bias, regime: payload.fundamental_map.regime, high_impact_warning: payload.fundamental_map.high_impact_warning } : null; payload.candle_structure_map = null; payload.smc_map = null; }
   // 4) Jaminan cap: buang subfield non-inti terbesar satu per satu.
   const core = new Set(['symbol', 'style', 'live_price', 'data_quality', 'news_phase', 'session', 'atr_ref', 'pdh', 'pdl', 'pivot_levels', 'macro_regime', 'live_candles_momentum', 'recent_ohlc']);
   for (let guard = 0; guard < 300 && size() > cap; guard++) {
@@ -7666,6 +7674,11 @@ function capPayloadChars(payload, cap = 29500) {
       if (sub) delete v[sub]; else payload[worstKey] = null;
     } else payload[worstKey] = null;
   }
+  if (size() > cap && payload.recent_ohlc) for (const tf of Object.keys(payload.recent_ohlc)) {
+    if (Array.isArray(payload.recent_ohlc[tf])) payload.recent_ohlc[tf] = payload.recent_ohlc[tf].slice(-2);
+  }
+  if (size() > cap) shrinkKey('live_candles_momentum', 1, 60);
+  if (size() > cap) shrinkKey('recent_ohlc', 2, 60);
   payload.payload_cap = { cap, chars_before: before, trimmed: true };
   return size();
 }
@@ -7717,13 +7730,19 @@ async function aiJson(sys, obj, ms, opts = {}) {
         // v282: model gateway baru bisa menolak max_tokens/temperature (400)
         // seperti jalur vision; coba varian body sebelum menyerah ke fallback.
         const _msgs = [{ role: 'system', content: _sysUse }, { role: 'user', content: JSON.stringify(obj) }];
+        // v289: reasoning rendah agar model reasoning menjawab sebelum timeout.
+        // Bila gateway menolak parameter (400/422), varian berikutnya tanpa
+        // parameter itu memakai kunci yang sama sebelum pindah kunci/fallback.
+        const _effort = opts.reasoningEffort === undefined ? 'low' : opts.reasoningEffort;
         const _variants = [
+          ...(_effort ? [{ model: lockModel(m), max_completion_tokens: _maxTokens, reasoning_effort: _effort, messages: _msgs, __effort: _effort }] : []),
           { model: lockModel(m), max_completion_tokens: _maxTokens, messages: _msgs },
           { model: lockModel(m), max_tokens: _maxTokens, temperature: 0, messages: _msgs },
           { model: lockModel(m), messages: _msgs },
         ];
         let r = null;
-        for (const _vb of _variants) {
+        for (const _vb0 of _variants) {
+          const { __effort, ..._vb } = _vb0;
           const _left2 = Math.min(end, _attemptEnd) - Date.now();
           if (_left2 < 2500) break;
           r = await httpJson(_ke.base + '/chat/completions', {
@@ -7731,8 +7750,9 @@ async function aiJson(sys, obj, ms, opts = {}) {
             headers: { Authorization: 'Bearer ' + k, 'Content-Type': 'application/json' },
             body: JSON.stringify(_vb),
           }, _left2);
-          if (r.ok) break;
-          lastAiErr = { status: r.status, stage: 'ai-gateway', model: m, base: _ke.base, keyEnv: _ke.env, msg: String(r.data?.error?.message || r.data?.message || r.text || '').slice(0, 160) };
+          if (r.ok) { r.__effort = __effort || null; break; }
+          if (__effort && [400, 422].includes(Number(r.status))) _keyAttempts.push(_ke.env + '@' + _ke.host + ':reasoning-' + __effort + '-ditolak-' + r.status);
+          lastAiErr = { status: r.status, stage: 'ai-gateway', model: m, base: _ke.base, keyEnv: _ke.env, reasoningEffort: __effort || null, msg: String(r.data?.error?.message || r.data?.message || r.text || '').slice(0, 160) };
           // 401/403 = kunci ini ditolak di base pasangannya; varian body dengan
           // kunci sama tidak menolong. Catat env@host lalu langsung kunci berikut.
           if ([401, 403].includes(Number(r.status))) break;
@@ -7753,7 +7773,7 @@ async function aiJson(sys, obj, ms, opts = {}) {
         txt = txt.replace(/```(?:json)?/gi, '').replace(/```/g, '');
         const a = txt.indexOf('{'), b = txt.lastIndexOf('}');
         if (a >= 0 && b > a) {
-          try { const _j = JSON.parse(txt.slice(a, b + 1)); _j.__finishReason = _ch.finish_reason || null; _lastGoodKeyEnv = _ke.env; return _j; }
+          try { const _j = JSON.parse(txt.slice(a, b + 1)); _j.__finishReason = _ch.finish_reason || null; _j.__reasoningEffort = r.__effort || null; _lastGoodKeyEnv = _ke.env; return _j; }
           catch (e) {
             if (_ch.finish_reason === 'length' && _retry === 0 && Math.min(end, _attemptEnd) - Date.now() > 6000) {
               _keyAttempts.push(_ke.env + '@' + _ke.host + ':truncated-retry');
@@ -10594,6 +10614,35 @@ function syncReasonLevels(text, { entry, sl, tp1, tp2, tp3, dec }) {
   }
   return out;
 }
+
+// v289: baris Keputusan Entry dibangkitkan ulang dari level final kartu,
+// bukan sekadar regex label, agar TP teks tidak pernah beda/salah sisi.
+function rebuildDecisionLine(text, s) {
+  if (!s || (s.signal !== 'BUY' && s.signal !== 'SELL')) return String(text || '');
+  const d = Number.isInteger(s.dec) ? s.dec : 2;
+  const fmt = v => Number(v).toFixed(d);
+  if (![s.entry, s.sl, s.tp1, s.tp2, s.tp3].every(v => Number.isFinite(Number(v)))) return String(text || '');
+  const ot = String(s.orderType || 'LIMIT').toUpperCase();
+  let out = String(text || '');
+  out = out.replace(/^.*\bKeputusan Entry\s*:.*$/gmi, `Keputusan Entry : ${s.signal} ${ot} @ ${fmt(s.entry)} | SL ${fmt(s.sl)} | TP1 ${fmt(s.tp1)} | TP2 ${fmt(s.tp2)} | TP3 ${fmt(s.tp3)}`);
+  out = out.replace(/^.*\bEntry Decision\s*:.*$/gmi, `Entry Decision : ${s.signal} ${ot} @ ${fmt(s.entry)} | SL ${fmt(s.sl)} | TP1 ${fmt(s.tp1)} | TP2 ${fmt(s.tp2)} | TP3 ${fmt(s.tp3)}`);
+  return syncReasonLevels(out, { entry: s.entry, sl: s.sl, tp1: s.tp1, tp2: s.tp2, tp3: s.tp3, dec: d });
+}
+function syncSignalReasonLevels(s) {
+  if (!s || typeof s !== 'object') return s;
+  if (typeof s.reason === 'string') s.reason = rebuildDecisionLine(s.reason, s);
+  if (typeof s.reasonEn === 'string') s.reasonEn = rebuildDecisionLine(s.reasonEn, s);
+  if (s.reasons && typeof s.reasons === 'object') {
+    if (typeof s.reasons.id === 'string') s.reasons.id = rebuildDecisionLine(s.reasons.id, s);
+    if (typeof s.reasons.en === 'string') s.reasons.en = rebuildDecisionLine(s.reasons.en, s);
+  }
+  if (Array.isArray(s.thinking_steps)) s.thinking_steps = s.thinking_steps.map(x => rebuildDecisionLine(x, s));
+  if (s.thinking_steps_i18n && typeof s.thinking_steps_i18n === 'object') {
+    if (Array.isArray(s.thinking_steps_i18n.id)) s.thinking_steps_i18n.id = s.thinking_steps_i18n.id.map(x => rebuildDecisionLine(x, s));
+    if (Array.isArray(s.thinking_steps_i18n.en)) s.thinking_steps_i18n.en = s.thinking_steps_i18n.en.map(x => rebuildDecisionLine(x, s));
+  }
+  return s;
+}
 function formatReasoningCard({ symbol = '', signal, orderType = 'LIMIT', entry, sl, tp1, tp2, tp3, dec, style = 'Intraday', sessName = 'GLOBAL', fundCtx = null, summaryText = '', lang = 'id' }) {
   const sig = String(signal || 'BUY').toUpperCase();
   const ot = String(orderType || 'LIMIT').toUpperCase();
@@ -12057,14 +12106,16 @@ const _sharedKey = `sig_shared_v1:${ctx.symbol}:${style}:${_sharedBucket}${newsS
     const __t0 = Date.now();
     // v287: cap payload ditegakkan sebelum tool-loop/AI; payloadChars adalah
     // ukuran JSON final yang benar-benar dikirim (target <30000 scalping).
-    __timing.payloadChars = capPayloadChars(payloadAI, 29500);
+    const __payloadCap = style === 'Swing' ? 23000 : style === 'Intraday' ? 19000 : 15000; // v289
+    __timing.payloadChars = capPayloadChars(payloadAI, __payloadCap);
+    __timing.payloadCap = __payloadCap;
     __timing.promptChars = SYS_SIGNAL.length;
     let aiRaw = null;
     if (!__audit && String(process.env.AI_TOOL_MODE || 'off').toLowerCase() === 'on') { // v280: tool-loop multi-ronde default mati, payload sudah lengkap
       aiRaw = await aiToolLoop(SYS_SIGNAL + AI_TOOL_SUFFIX, payloadAI, aiToolDefs(), makeAiToolExec(ctx, d, smcMap, f), Math.floor(SCAN_BUDGET_MS * 0.7)).catch(() => null);
       if (aiRaw) delete aiRaw.__toolCalls;
     }
-    if (!aiRaw) aiRaw = await aiJson(__audit ? SYS_SIGNAL + SYS_AUDIT_SUFFIX : SYS_SIGNAL, payloadAI, Math.max(4000, SCAN_BUDGET_MS - (Date.now() - __t0)), { maxTokens: __audit ? 3500 : 6000 }); // v287: ruang reasoning+JSON, 1400 terpotong live
+    if (!aiRaw) aiRaw = await aiJson(__audit ? SYS_SIGNAL + SYS_AUDIT_SUFFIX : SYS_SIGNAL, payloadAI, Math.max(4000, SCAN_BUDGET_MS - (Date.now() - __t0)), { maxTokens: __audit ? 3500 : 6000, reasoningEffort: 'low' }); // v287: ruang reasoning+JSON, 1400 terpotong live
     __timing.aiMs = Date.now() - __t0;
     aiErr = aiRaw ? null : lastAiErr;
     aiRes = guardManualAI_v255(aiRaw, mCtx, style, smcMap, marketMapPayload, { pdh, pdl, pivot_levels, poolsSummary, proTrendConsensus: ctx.receiverVerified ? (reqBody && reqBody.proTrendConsensus) : null });
@@ -12466,6 +12517,7 @@ const _sharedKey = `sig_shared_v1:${ctx.symbol}:${style}:${_sharedBucket}${newsS
     keyEnv: (aiErr && aiErr.keyEnv) || null,
     keysTried: (aiErr && aiErr.keysTried) ?? null,
     keyAttempts: (aiErr && aiErr.keyAttempts) || [],
+    reasoningEffort: (aiErr && aiErr.reasoningEffort) || 'low',
     base: (aiErr && aiErr.base) || AI_BASE,
   };
   const __aiDiag = usedAi ? '' : ('\n[AI-DIAGNOSA] ' + [__aiDiagnosis.stage, __aiDiagnosis.status, __aiDiagnosis.message, 'model ' + __aiDiagnosis.model, __aiDiagnosis.aiMs != null ? 'aiMs ' + __aiDiagnosis.aiMs : null, __aiDiagnosis.payloadChars != null ? 'payload ' + __aiDiagnosis.payloadChars + ' char' : null, __aiDiagnosis.keyAttempts && __aiDiagnosis.keyAttempts.length ? 'kunci gagal: ' + __aiDiagnosis.keyAttempts.join(', ') : null].filter(Boolean).join(' · '));
@@ -13522,6 +13574,7 @@ async function handleCandles(body, lang, res, isBot, email) {
     signal.previous = false;
     signal.ageSec = 0;
     signal.sourceLabel = isBot ? 'Bot Algoritma' : (signal.ai_used ? 'AI' : 'Fallback');
+    if (!isBot) syncSignalReasonLevels(signal); // v289: TP/SL teks = level final kartu setelah norm3TP
   }
   // BUFFER ENTRY (LIMIT) v278: fill = entry kartu (satu definisi di worker/bridge/frontend).
   // SL dan TP tetap dihitung dari entry utama.
