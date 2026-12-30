@@ -878,10 +878,10 @@
     var sg = j.signal;
     // v288: sinyal sebelumnya (sticky AI sangat baru) tidak diaudit/dipenalti
     // ulang; sumber + umur dipertahankan apa adanya sampai kartu.
-    if (sg.sticky || sg.previous) {
-      sg.previous = true;
+    if (sg.newsPlanLocked || sg.sticky || sg.previous) { // v291: plan news terkunci tidak diaudit ulang agar level/conviction sama semua user
+      sg.previous = sg.newsPlanLocked ? false : true; // v291
       sg.sourceLabel = sg.sourceLabel || (sg.ai_used === true ? 'AI' : 'Fallback');
-      ensureAiDiagnosis(sg, 'sticky', 'Sinyal sebelumnya dari fallback rule-based.');
+      if (!sg.newsPlanLocked) ensureAiDiagnosis(sg, 'sticky', 'Sinyal sebelumnya dari fallback rule-based.');
       return Promise.resolve(j);
     }
     if (!sg.generatedAt) sg.generatedAt = sg.createdAt || Date.now();
