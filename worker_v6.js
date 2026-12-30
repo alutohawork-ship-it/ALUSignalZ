@@ -6138,7 +6138,7 @@ const { monitorLTFStructure, calculatePreciseSL, LTF_TF } = __m['lib/ltf-dynamic
 const { renderSignalChart } = __m['lib/chart-render.js'];
 
 const config = { maxDuration: 60 };
-const VERSION = 'v286-signalz-vision-budget';
+const VERSION = 'v287-signalz-ai-output';
 const HYBRID = process.env.HYBRID_VISION !== '0';
 const TL_BASE = 'https://api.tickerlayer.com';
 
@@ -7609,6 +7609,67 @@ function standby(ctx, style, why, steps = []) {
   };
 }
 
+
+// v287: cap keras payload AI. Ukur JSON final yang benar-benar dikirim, lalu
+// buang bertahap duplikasi/zona/candle/teks sampai di bawah cap. Field inti
+// keputusan dipertahankan; pemangkasan terakhir membuang subfield terbesar
+// non-inti satu per satu sehingga cap benar-benar tercapai (bukan perkiraan).
+function capPayloadChars(payload, cap = 29500) {
+  const size = () => { try { return JSON.stringify(payload).length; } catch { return Infinity; } };
+  const before = size();
+  if (before <= cap) return before;
+  const prune = (v, maxArr, maxStr, depth = 0) => {
+    if (typeof v === 'string') return v.length > maxStr ? v.slice(0, maxStr) : v;
+    if (Array.isArray(v)) return v.slice(0, maxArr).map(x => prune(x, maxArr, maxStr, depth + 1));
+    if (v && typeof v === 'object' && depth < 6) {
+      const o = {};
+      for (const [k, x] of Object.entries(v)) o[k] = prune(x, maxArr, maxStr, depth + 1);
+      return o;
+    }
+    return v;
+  };
+  const shrinkKey = (k, maxArr, maxStr) => { if (payload[k] != null) payload[k] = prune(payload[k], maxArr, maxStr); };
+  // 1) Duplikasi peta dan teks panjang dulu.
+  payload.smc_map = null;
+  if (size() > cap) payload.candle_structure_map = null;
+  if (size() > cap && payload.fundamental_map) payload.fundamental_map = { ...payload.fundamental_map, summary: String(payload.fundamental_map.summary || '').slice(0, 300) };
+  if (size() > cap) { payload.smc_live_zones = (payload.smc_live_zones || []).slice(0, 6); payload.smc_live_liquidity = (payload.smc_live_liquidity || []).slice(0, 3); }
+  // 2) Candle ringkas bertahap (momentum tetap di live_candles_momentum).
+  for (const keep of [8, 6, 4]) {
+    if (size() <= cap) break;
+    if (payload.recent_ohlc) for (const tf of Object.keys(payload.recent_ohlc)) {
+      if (Array.isArray(payload.recent_ohlc[tf])) payload.recent_ohlc[tf] = payload.recent_ohlc[tf].slice(-keep);
+    }
+  }
+  // 3) Peta besar dipangkas array/teksnya, bukan dibuang utuh.
+  for (const [maxArr, maxStr] of [[3, 180], [2, 120], [1, 80]]) {
+    if (size() <= cap) break;
+    for (const k of ['live_area_map', 'market_map', 'structure', 'liquidity_pools', 'session_levels', 'pro_trend_consensus']) shrinkKey(k, maxArr, maxStr);
+    if (size() > cap) { payload.smc_live_zones = (payload.smc_live_zones || []).slice(0, 3); }
+  }
+  // 4) Jaminan cap: buang subfield non-inti terbesar satu per satu.
+  const core = new Set(['symbol', 'style', 'live_price', 'data_quality', 'news_phase', 'session', 'atr_ref', 'pdh', 'pdl', 'pivot_levels', 'macro_regime', 'live_candles_momentum', 'recent_ohlc']);
+  for (let guard = 0; guard < 300 && size() > cap; guard++) {
+    let worstKey = null, worstSize = 0;
+    for (const k of Object.keys(payload)) {
+      if (core.has(k) || payload[k] == null) continue;
+      const n = JSON.stringify(payload[k]).length;
+      if (n > worstSize) { worstSize = n; worstKey = k; }
+    }
+    if (!worstKey) break;
+    const v = payload[worstKey];
+    if (Array.isArray(v) && v.length) v.pop();
+    else if (typeof v === 'string') payload[worstKey] = v.slice(0, Math.floor(v.length / 2));
+    else if (v && typeof v === 'object') {
+      let sub = null, subSize = 0;
+      for (const k of Object.keys(v)) { const n = JSON.stringify(v[k]).length; if (n > subSize) { subSize = n; sub = k; } }
+      if (sub) delete v[sub]; else payload[worstKey] = null;
+    } else payload[worstKey] = null;
+  }
+  payload.payload_cap = { cap, chars_before: before, trimmed: true };
+  return size();
+}
+
 let lastAiErr = null; // penyebab terakhir AI gagal (dikirim ke UI sebagai ai_error)
 async function aiJson(sys, obj, ms, opts = {}) {
   lastAiErr = null;
@@ -7626,7 +7687,7 @@ async function aiJson(sys, obj, ms, opts = {}) {
     return null;
   };
   for (const m of AI_MODELS) {
-    for (let _ki = 0; _ki < _entries.length; _ki++) {
+    keyLoop: for (let _ki = 0; _ki < _entries.length; _ki++) {
       const _ke = _entries[_ki];
       const k = _ke.key;
       const left = end - Date.now();
@@ -7645,13 +7706,20 @@ async function aiJson(sys, obj, ms, opts = {}) {
       const _reserve = _isPrimary && _entries.length > 1 ? 3000 : 0;
       const _cap = _isPrimary ? left : Math.min(15000, left);
       const _attemptEnd = Date.now() + Math.max(3500, Math.min(_cap, left - _reserve));
+      // v287: model reasoning gpt-6.2-sol terpotong di 1400 token (finish
+      // length). Token awal besar; bila tetap truncated, retry SEKALI dengan
+      // kunci yang sama, token lebih besar, dan instruksi output ultra-ringkas
+      // sebelum pindah kunci/fallback.
+      let _maxTokens = opts.maxTokens || 5000;
+      let _sysUse = sys;
+      for (let _retry = 0; _retry < 2; _retry++) {
       try {
         // v282: model gateway baru bisa menolak max_tokens/temperature (400)
         // seperti jalur vision; coba varian body sebelum menyerah ke fallback.
-        const _msgs = [{ role: 'system', content: sys }, { role: 'user', content: JSON.stringify(obj) }];
+        const _msgs = [{ role: 'system', content: _sysUse }, { role: 'user', content: JSON.stringify(obj) }];
         const _variants = [
-          { model: lockModel(m), max_completion_tokens: opts.maxTokens || 1400, messages: _msgs },
-          { model: lockModel(m), max_tokens: opts.maxTokens || 1400, temperature: 0, messages: _msgs },
+          { model: lockModel(m), max_completion_tokens: _maxTokens, messages: _msgs },
+          { model: lockModel(m), max_tokens: _maxTokens, temperature: 0, messages: _msgs },
           { model: lockModel(m), messages: _msgs },
         ];
         let r = null;
@@ -7674,7 +7742,7 @@ async function aiJson(sys, obj, ms, opts = {}) {
         if (!r || !r.ok) {
           _keyAttempts.push(_ke.env + '@' + _ke.host + ':' + (r ? r.status : 'timeout'));
           if (!r && !lastAiErr) lastAiErr = { status: 'timeout', stage: 'ai-gateway', model: m, base: _ke.base, keyEnv: _ke.env, msg: 'AI tidak membalas dalam budget kunci ini' };
-          continue;
+          continue keyLoop;
         }
         const _ch = r.data?.choices?.[0] || {};
         const _msg = _ch.message || {};
@@ -7686,11 +7754,24 @@ async function aiJson(sys, obj, ms, opts = {}) {
         const a = txt.indexOf('{'), b = txt.lastIndexOf('}');
         if (a >= 0 && b > a) {
           try { const _j = JSON.parse(txt.slice(a, b + 1)); _j.__finishReason = _ch.finish_reason || null; _lastGoodKeyEnv = _ke.env; return _j; }
-          catch (e) { _keyAttempts.push(_ke.env + '@' + _ke.host + ':parse'); lastAiErr = { status: 'parse', stage: 'ai-parse', model: m, base: _ke.base, keyEnv: _ke.env, finishReason: _ch.finish_reason || null, msg: 'AI membalas teks yang bukan JSON valid (' + txt.length + ' char)' }; continue; }
+          catch (e) {
+            if (_ch.finish_reason === 'length' && _retry === 0 && Math.min(end, _attemptEnd) - Date.now() > 6000) {
+              _keyAttempts.push(_ke.env + '@' + _ke.host + ':truncated-retry');
+              _maxTokens = Math.min(9000, Math.max(7000, _maxTokens * 2));
+              _sysUse = sys + '\nOUTPUT ULANG ULTRA-RINGKAS: balas HANYA satu objek JSON valid sesuai skema, tanpa markdown/narasi. reason maks 240 karakter, reasonEn maks 180, thinking_steps tepat 4 item maks 120 karakter per item, thinking_steps_en tepat 4 item maks 90 karakter per item.';
+              continue;
+            }
+            _keyAttempts.push(_ke.env + '@' + _ke.host + ':parse'); lastAiErr = { status: 'parse', stage: 'ai-parse', model: m, base: _ke.base, keyEnv: _ke.env, finishReason: _ch.finish_reason || null, msg: 'AI membalas teks yang bukan JSON valid (' + txt.length + ' char)' }; continue keyLoop; }
         } else {
+          if (_ch.finish_reason === 'length' && _retry === 0 && Math.min(end, _attemptEnd) - Date.now() > 6000) {
+            _keyAttempts.push(_ke.env + '@' + _ke.host + ':truncated-retry');
+            _maxTokens = Math.min(9000, Math.max(7000, _maxTokens * 2));
+            _sysUse = sys + '\nOUTPUT ULANG ULTRA-RINGKAS: balas HANYA satu objek JSON valid sesuai skema, tanpa markdown/narasi. reason maks 240 karakter, reasonEn maks 180, thinking_steps tepat 4 item maks 120 karakter per item, thinking_steps_en tepat 4 item maks 90 karakter per item.';
+            continue;
+          }
           _keyAttempts.push(_ke.env + '@' + _ke.host + ':' + (_ch.finish_reason === 'length' ? 'truncated' : 'no-json'));
           lastAiErr = { status: _ch.finish_reason === 'length' ? 'truncated' : 'no-json', stage: 'ai-parse', model: m, base: _ke.base, keyEnv: _ke.env, finishReason: _ch.finish_reason || null, msg: _ch.finish_reason === 'length' ? 'Output AI terpotong max_tokens sebelum JSON selesai' : 'AI tidak mengembalikan objek JSON (content ' + txt.length + ' char)' };
-          continue;
+          continue keyLoop;
         }
       } catch (e) {
         // Abort/timeout satu kunci dicatat lalu lanjut kunci berikutnya selama
@@ -7698,7 +7779,9 @@ async function aiJson(sys, obj, ms, opts = {}) {
         const _em = String(e?.message || e);
         _keyAttempts.push(_ke.env + '@' + _ke.host + ':' + (/abort|timeout/i.test(_em) ? 'timeout' : 'exception'));
         lastAiErr = { status: 'exception', stage: 'ai-gateway', model: m, base: _ke.base, keyEnv: _ke.env, msg: _em.slice(0, 160) };
-        continue;
+        continue keyLoop;
+      }
+      break; // retry loop selesai tanpa hasil parse -> kunci berikutnya
       }
     }
   }
@@ -10861,7 +10944,7 @@ const SYS_AUDIT_SUFFIX = `
 MODE AUDIT (WAJIB): Kamu sedang mengaudit analisa awalmu sendiri. Guard mendeteksi sinyal awal melawan arus tanpa CHoCH valid.
 - Periksa ulang candle live (M1, M5, M15) dan sebut kesalahan spesifik analisa awalmu (level, candle, atau struktur).
 - Jika kesalahanmu nyata, ubah keputusan. Jika analisamu benar, pertahankan dan jelaskan kenapa guard keliru.
-- Isi "reason" dengan format singkat: "Kesalahan awal: ... | Audit: ... | Keputusan: ..." (maksimal 3 kalimat, tanpa bertele-tele).
+- Isi "reason" dengan format singkat: "Kesalahan awal: ... | Audit: ... | Keputusan: ..." (maksimal 360 karakter, tanpa bertele-tele).
 - Keputusan akhir adalah keputusanmu sendiri, bukan hasil aturan guard.`;
 
 // ===== AMD SESI (Asia = akumulasi, London = manipulasi, NY = distribusi) =====
@@ -11401,7 +11484,7 @@ FORMAT OUTPUT (HANYA JSON valid):
   const __sigMode = String(process.env.SIGNAL_PROMPT_MODE || 'split').trim().toLowerCase();
   const __rxAvail = (ctx.dataQuality && ctx.dataQuality.availableTimeframes) || [];
   const __alwaysRules = '\nATURAN ALWAYS-SIGNAL (keputusan pemilik, wajib): SignalZ request on demand selalu memberi SATU sinyal terkuat yang tersedia, tidak ada WAIT/STANDBY. Urutan pencarian: (1) zona utama style, (2) zona TF lanjutan searah, (3) pantulan LTF (scalping M1/M5, intraday M5/M15, swing M15/H1) dari swing/OB/FVG + konfirmasi momentum candle closed. Setup cadangan wajib dilabeli Pantulan LTF di setup/reason dengan conviction lebih rendah, tidak boleh disamarkan jadi zona utama. Melawan bias HTF/makro wajib dilabeli COUNTER-TREND dan conviction diturunkan. News dialihkan ke strategi intraday khusus berlabel News Strategy.';
-  const __rxRules = __alwaysRules + '\nATURAN RECEIVER DATA (wajib): TF yang tersedia hanya ' + (__rxAvail.join(', ') || 'tidak ada') + ' sesuai data_quality. Hanya bahas TF/data itu; data yang tidak ada (termasuk spread, volume, SMT, TF di luar daftar) wajib ditulis Tidak tersedia dan dilarang dikarang. Candle forming:true belum close dan tidak boleh disebut momentum/BOS/CHoCH terkonfirmasi. Zona verified:false/strength:null adalah petunjuk browser belum terverifikasi, bukan zona kuat. Sebut data yang kurang/basi dari data_quality di thinking_steps. OUTPUT RINGKAS: thinking_steps maksimal 5 item pendek, reason maksimal 3 kalimat, reasonEn maksimal 2 kalimat, thinking_steps_en maksimal 5 item pendek.';
+  const __rxRules = __alwaysRules + '\nATURAN RECEIVER DATA (wajib): TF yang tersedia hanya ' + (__rxAvail.join(', ') || 'tidak ada') + ' sesuai data_quality. Hanya bahas TF/data itu; data yang tidak ada (termasuk spread, volume, SMT, TF di luar daftar) wajib ditulis Tidak tersedia dan dilarang dikarang. Candle forming:true belum close dan tidak boleh disebut momentum/BOS/CHoCH terkonfirmasi. Zona verified:false/strength:null adalah petunjuk browser belum terverifikasi, bukan zona kuat. Sebut data yang kurang/basi dari data_quality di thinking_steps. OUTPUT RINGKAS WAJIB (JSON saja, tanpa markdown/narasi di luar JSON, field hanya sesuai skema): setup maks 80 karakter, reason maks 280 karakter (2 kalimat), reasonEn maks 220 karakter, thinking_steps tepat 4 item maks 160 karakter per item, thinking_steps_en tepat 4 item maks 120 karakter per item, entry_trigger bila ada maks 120 karakter. Jangan menulis ulang seluruh data payload di output.';
   const SYS_SIGNAL = (__sigMode === 'legacy' ? SYS_PROMPT
     : (__npPhase !== 'NONE' || __fundWarn ? SYS_NEWS : SYS_TECH)) + __rxRules;
   const SIGNAL_PROMPT_KIND = __sigMode === 'legacy' ? 'legacy' : (SYS_SIGNAL === SYS_NEWS ? 'news' : 'tech');
@@ -11970,20 +12053,16 @@ const _sharedKey = `sig_shared_v1:${ctx.symbol}:${style}:${_sharedBucket}${newsS
       };
     }
     const __t0 = Date.now();
+    // v287: cap payload ditegakkan sebelum tool-loop/AI; payloadChars adalah
+    // ukuran JSON final yang benar-benar dikirim (target <30000 scalping).
+    __timing.payloadChars = capPayloadChars(payloadAI, 29500);
+    __timing.promptChars = SYS_SIGNAL.length;
     let aiRaw = null;
     if (!__audit && String(process.env.AI_TOOL_MODE || 'off').toLowerCase() === 'on') { // v280: tool-loop multi-ronde default mati, payload sudah lengkap
       aiRaw = await aiToolLoop(SYS_SIGNAL + AI_TOOL_SUFFIX, payloadAI, aiToolDefs(), makeAiToolExec(ctx, d, smcMap, f), Math.floor(SCAN_BUDGET_MS * 0.7)).catch(() => null);
       if (aiRaw) delete aiRaw.__toolCalls;
     }
-    // v286: cap keras payload agar gateway tidak timeout membaca ~49 ribu char.
-    // Buang duplikasi dulu (smc_map ~ market_map/live_area_map), lalu teks panjang.
-    if (JSON.stringify(payloadAI).length > 30000) payloadAI.smc_map = null;
-    if (JSON.stringify(payloadAI).length > 30000) payloadAI.candle_structure_map = null;
-    if (JSON.stringify(payloadAI).length > 30000 && payloadAI.fundamental_map) payloadAI.fundamental_map = { ...payloadAI.fundamental_map, summary: String(payloadAI.fundamental_map.summary || '').slice(0, 300) };
-    if (JSON.stringify(payloadAI).length > 30000) payloadAI.smc_live_zones = (payloadAI.smc_live_zones || []).slice(0, 6);
-    __timing.payloadChars = JSON.stringify(payloadAI).length;
-    __timing.promptChars = SYS_SIGNAL.length;
-    if (!aiRaw) aiRaw = await aiJson(__audit ? SYS_SIGNAL + SYS_AUDIT_SUFFIX : SYS_SIGNAL, payloadAI, Math.max(4000, SCAN_BUDGET_MS - (Date.now() - __t0)), { maxTokens: __audit ? 1000 : 1400 }); // v286: output ringkas
+    if (!aiRaw) aiRaw = await aiJson(__audit ? SYS_SIGNAL + SYS_AUDIT_SUFFIX : SYS_SIGNAL, payloadAI, Math.max(4000, SCAN_BUDGET_MS - (Date.now() - __t0)), { maxTokens: __audit ? 3500 : 6000 }); // v287: ruang reasoning+JSON, 1400 terpotong live
     __timing.aiMs = Date.now() - __t0;
     aiErr = aiRaw ? null : lastAiErr;
     aiRes = guardManualAI_v255(aiRaw, mCtx, style, smcMap, marketMapPayload, { pdh, pdl, pivot_levels, poolsSummary, proTrendConsensus: ctx.receiverVerified ? (reqBody && reqBody.proTrendConsensus) : null });
