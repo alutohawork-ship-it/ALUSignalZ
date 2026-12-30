@@ -6138,7 +6138,7 @@ const { monitorLTFStructure, calculatePreciseSL, LTF_TF } = __m['lib/ltf-dynamic
 const { renderSignalChart } = __m['lib/chart-render.js'];
 
 const config = { maxDuration: 60 };
-const VERSION = 'v287-signalz-ai-output';
+const VERSION = 'v288-signalz-no-stale-fallback';
 const HYBRID = process.env.HYBRID_VISION !== '0';
 const TL_BASE = 'https://api.tickerlayer.com';
 
@@ -12040,7 +12040,9 @@ const _sharedKey = `sig_shared_v1:${ctx.symbol}:${style}:${_sharedBucket}${newsS
         const _slHit = _cAi.signal === 'BUY' ? (_px <= _cAi.sl) : (_px >= _cAi.sl);
         const _tpHit = _cAi.signal === 'BUY' ? (_px >= _cAi.tp1) : (_px <= _cAi.tp1);
         const _drifted = Math.abs(_px - Number(_cAi.entry)) > atrRef * 1.5;
-        if (!_slHit && !_tpHit && !_drifted && _cachedSig.usedAi) { aiRes = _cAi; usedAi = true; } // v281: cache fallback lama tidak disajikan sebagai hasil baru
+        const _sharedAgeMs = Date.now() - (Number(_cachedSig.ts) || 0);
+        const _sharedFreshMs = style === 'Swing' ? 900000 : style === 'Intraday' ? 300000 : 120000;
+        if (!_slHit && !_tpHit && !_drifted && _cachedSig.usedAi && _sharedAgeMs >= 0 && _sharedAgeMs <= _sharedFreshMs) { aiRes = _cAi; usedAi = true; } // v288: shared cache hanya AI sangat baru
       }
     } catch {}
   }
@@ -13371,8 +13373,11 @@ async function handleCandles(body, lang, res, isBot, email) {
           let __cached = null;
           try { __cached = __hit ? JSON.parse(__hit) : null; } catch {}
           const __vChk = __cached ? v269IsNewsLockValid(__cached, price) : { valid: false, reason: 'miss' };
-          if (__cached && __vChk.valid && ctx.receiverVerified) {
-            return res.status(200).json({ ok: true, mode: 'candles', symbol, style, price, signal: __cached, dataQuality: ctx.dataQuality, diag: { version: VERSION, newsWindow: true, newsCache: true, newsRev: __cached.newsRev || 1, newsEvent: __npw.title, minutesToNews: __npw.minutesToNews, dataQuality: ctx.dataQuality } });
+          // v288: cache news hanya hasil AI; fallback lama tidak disajikan sebagai hasil baru.
+          if (__cached && __vChk.valid && ctx.receiverVerified && __cached.ai_used === true) {
+            const __newsAgeSec = Math.max(0, Math.round((Date.now() - (Number(__cached.generatedAt) || Number(__cached.createdAt) || Date.now())) / 1000));
+            const __newsSig = { ...__cached, sticky: true, previous: true, ageSec: __newsAgeSec, generatedAt: Number(__cached.generatedAt) || Number(__cached.createdAt) || null, sourceLabel: 'AI' };
+            return res.status(200).json({ ok: true, mode: 'candles', symbol, style, price, signal: __newsSig, dataQuality: ctx.dataQuality, diag: { version: VERSION, newsWindow: true, newsCache: true, previous: true, ageSec: __newsAgeSec, source: 'AI', newsRev: __cached.newsRev || 1, newsEvent: __npw.title, minutesToNews: __npw.minutesToNews, dataQuality: ctx.dataQuality } });
           }
           if (__cached && !__vChk.valid) {
             globalThis.__newsRevBump = (globalThis.__newsRevBump || 0) + 1;
@@ -13403,16 +13408,35 @@ async function handleCandles(body, lang, res, isBot, email) {
   }
   if (life && life.dead && String(life.out).startsWith('TP') && life.patch && life.patch.finished) {
     const fin = norm3TP(repairTPs({ ...life.prev, ...life.patch, sticky: true, finished: true }, ctx.f, ctx.pip));
+    fin.previous = true;
+    fin.generatedAt = Number(fin.generatedAt) || Number(fin.createdAt) || null;
+    fin.ageSec = fin.generatedAt ? Math.max(0, Math.round((Date.now() - fin.generatedAt) / 1000)) : null;
+    fin.sourceLabel = isBot ? 'Bot Algoritma' : (fin.ai_used === true ? 'AI' : 'Fallback');
     if (!fin.reason && fin.reasons) fin.reason = lang === 'en' ? (fin.reasons.en || fin.reasons.id) : (fin.reasons.id || fin.reasons.en);
     return res.status(200).json({ ok: true, mode: isBot ? 'bot-algorithm' : 'candles', ...(isBot ? { ai: false, engine: 'bot-algorithm' } : {}), symbol, style, price, signal: fin, diag: { version: VERSION, ...(isBot ? { ai: false, engine: 'bot-algorithm' } : {}), lifecycle: life.out, store: kvOn ? 'KV' : 'MEM' } });
   }
   const __isOldNonNews = __bypassStickyForNews && !(life && life.prev && String(life.prev.rule_id || '').startsWith('NEWS_'));
-  if (life && !life.dead && !body.forceNew && !__isOldNonNews) {
+  // v288: klik generate manual selalu mencoba AI segar. Sticky manual hanya
+  // untuk sinyal AI yang masih sangat baru; fallback lama tidak pernah
+  // disajikan sebagai hasil generate baru. Bot tidak diubah.
+  const __prevGenAt = prev ? (Number(prev.generatedAt) || Number(prev.createdAt) || 0) : 0;
+  const __prevAgeMs = __prevGenAt > 0 ? Date.now() - __prevGenAt : Infinity;
+  const __stickyFreshMs = style === 'Swing' ? 900000 : style === 'Intraday' ? 300000 : 120000;
+  const __stickyAllowed = isBot || !!(prev && prev.ai_used === true && __prevAgeMs >= 0 && __prevAgeMs <= __stickyFreshMs && !body.audit);
+  if (life && !life.dead && !body.forceNew && !__isOldNonNews && __stickyAllowed) {
     const managed = norm3TP(repairTPs({ ...life.prev, ...life.patch, sticky: true }, ctx.f, ctx.pip));
     if (isValidStoredSig(managed)) {
+      managed.previous = true;
+      managed.generatedAt = Number(managed.generatedAt) || Number(managed.createdAt) || null;
+      managed.ageSec = managed.generatedAt ? Math.max(0, Math.round((Date.now() - managed.generatedAt) / 1000)) : null;
+      managed.sourceLabel = isBot ? 'Bot Algoritma' : (managed.ai_used === true ? 'AI' : 'Fallback');
+      if (!isBot && managed.ai_used === false && !managed.aiDiagnosis) {
+        managed.aiDiagnosis = { stage: 'sticky', status: 'previous-fallback', message: 'Sinyal sebelumnya dari fallback rule-based.', model: LOCKED_MODEL, aiMs: null, payloadChars: null };
+        if (!managed.ai_error) managed.ai_error = { ...managed.aiDiagnosis, msg: managed.aiDiagnosis.message };
+      }
       await saveSignal(managed);
       if (!managed.reason && managed.reasons) managed.reason = lang === 'en' ? (managed.reasons.en || managed.reasons.id) : (managed.reasons.id || managed.reasons.en);
-      return res.status(200).json({ ok: true, mode: isBot ? 'bot-algorithm' : 'candles', ...(isBot ? { ai: false, engine: 'bot-algorithm' } : {}), symbol, style, price, signal: managed, diag: { version: VERSION, ...(isBot ? { ai: false, engine: 'bot-algorithm' } : {}), lifecycle: managed.state, tpHits: managed.tpHits, sticky: true, restored, store: kvOn ? 'KV' : 'MEM', vision: isBot ? 'bot-algorithm' : (managed.visionStatus || 'sticky'), visionModel: isBot ? null : (managed.visionModel || null) } });
+      return res.status(200).json({ ok: true, mode: isBot ? 'bot-algorithm' : 'candles', ...(isBot ? { ai: false, engine: 'bot-algorithm' } : {}), symbol, style, price, signal: managed, dataQuality: ctx.dataQuality, diag: { version: VERSION, ...(isBot ? { ai: false, engine: 'bot-algorithm' } : {}), lifecycle: managed.state, tpHits: managed.tpHits, sticky: true, previous: true, ageSec: managed.ageSec, source: managed.sourceLabel, restored, store: kvOn ? 'KV' : 'MEM', vision: isBot ? 'bot-algorithm' : (managed.visionStatus || 'sticky'), visionModel: isBot ? null : (managed.visionModel || null) } });
     }
   }
 
@@ -13427,7 +13451,7 @@ async function handleCandles(body, lang, res, isBot, email) {
   }
   let out;
   if (!isBot) { try { ctx.recentOutcome = await loadOutcome(key); } catch {} }
-  const forceFresh = !!body.forceNew || !prev;
+  const forceFresh = !!body.forceNew || !prev || (!isBot && !__stickyAllowed); // v288: fallback/tua -> AI segar, lewati shared cache
   try {
     if (!isBot) {
       ctx.newsPhase = ctx.newsPhase || await newsPhaseFor(ctx.symbol, body.tzOffsetMin);
@@ -13493,6 +13517,11 @@ async function handleCandles(body, lang, res, isBot, email) {
       if (!signal.ai_error) signal.ai_error = { ...signal.aiDiagnosis, msg: signal.aiDiagnosis.message };
     }
     if (signal.ai_used) signal.aiDiagnosis = null;
+    // v288: kartu hasil generate selalu membawa sumber + timestamp generate.
+    signal.generatedAt = Number(signal.generatedAt) || Number(signal.createdAt) || Date.now();
+    signal.previous = false;
+    signal.ageSec = 0;
+    signal.sourceLabel = isBot ? 'Bot Algoritma' : (signal.ai_used ? 'AI' : 'Fallback');
   }
   // BUFFER ENTRY (LIMIT) v278: fill = entry kartu (satu definisi di worker/bridge/frontend).
   // SL dan TP tetap dihitung dari entry utama.
@@ -13584,14 +13613,22 @@ __exp.default = async function handler(req, res) {
       if (!__hit && kvOn) {
         try { const __raw = await kvCmd(['GET', __idemKey]); if (__raw) __hit = { val: JSON.parse(__raw), exp: Date.now() + 600000 }; } catch {}
       }
-      if (__hit && __hit.val) return res.status(200).json({ ...__hit.val, idempotentReplay: true });
+      // v288: idempotency hanya klik ganda hitungan detik untuk hasil AI;
+      // replay fallback/lama (termasuk entri KV sebelum v281) tidak disajikan.
+      if (__hit && __hit.val) {
+        const __hs = __hit.val.signal || {};
+        const __hAgeMs = Date.now() - (Number(__hs.generatedAt) || Number(__hs.createdAt) || 0);
+        if (__hs.ai_used === true && __hAgeMs >= 0 && __hAgeMs <= 30000) return res.status(200).json({ ...__hit.val, idempotentReplay: true });
+        __rxIdemMem.delete(__idemKey);
+        if (kvOn) { try { await kvCmd(['DEL', __idemKey]); } catch {} }
+      }
     }
     const __rawJson = res.json.bind(res);
     res.json = async (payload) => {
       if (__idemKey && payload && payload.ok && payload.signal && payload.signal.ai_used !== false) { // v281: fallback tidak dikunci idempotency
         try {
-          __rxIdemMem.set(__idemKey, { val: payload, exp: Date.now() + 600000 });
-          if (kvOn) await kvCmd(['SET', __idemKey, JSON.stringify(payload), 'EX', '600']);
+          __rxIdemMem.set(__idemKey, { val: payload, exp: Date.now() + 30000 });
+          if (kvOn) await kvCmd(['SET', __idemKey, JSON.stringify(payload), 'EX', '30']);
         } catch {}
       }
       let consume = false;
