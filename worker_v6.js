@@ -6162,7 +6162,7 @@ const { monitorLTFStructure, calculatePreciseSL, LTF_TF } = __m['lib/ltf-dynamic
 const { renderSignalChart } = __m['lib/chart-render.js'];
 
 const config = { maxDuration: 60 };
-const VERSION = 'v297-bot-feed-stable';
+const VERSION = 'v298-bot-feed-nearest';
 const HYBRID = process.env.HYBRID_VISION !== '0';
 const TL_BASE = 'https://api.tickerlayer.com';
 
@@ -12978,7 +12978,7 @@ function evaluateBotAlgo({ style = 'Scalping', symbol = 'XAUUSD', candles = {}, 
     const liqRoom = dir * ((dir > 0 ? rangeHi : rangeLo) - entry);
     if (slPips <= cfg.maxSlPips && !(liqRoom > 0 && liqRoom < risk * BOT_ALGO_CFG.now.minRrTp1)) {
       return {
-        ok: true, status: 'SIGNAL', style, candidate: false, setupLabel,
+        ok: true, status: 'SIGNAL', style, candidate: false, setupLabel, price, atrStruct: a, maxDistAtr,
         signal: dir > 0 ? 'BUY' : 'SELL', execution: 'NOW', orderType: 'MARKET',
         entry, sl,
         tp1: entry + dir * risk, tp2: entry + dir * risk * 1.5, tp3: entry + dir * risk * 2,
@@ -12992,7 +12992,7 @@ function evaluateBotAlgo({ style = 'Scalping', symbol = 'XAUUSD', candles = {}, 
     ? 'Kandidat Pantulan Terdekat (bukan area kuat): ' + (biasNeutral ? 'bias HTF netral, pantulan LTF; ' : '') + (structAgainst ? 'struktur melawan bias HTF; ' : '') + 'zona ' + areaInfo.label + ' skor ' + best.score + '/100 (< ' + BOT_ALGO_CFG.minZoneScore + '), jarak entry ' + areaInfo.distPips + ' pip (' + areaInfo.distAtr + 'x ATR, batas ' + maxDistAtr + 'x ATR) dari harga. ' + best.reasons.join(', ') + '.'
     : 'LIMIT di area kuat ' + areaInfo.label + ': ' + best.reasons.join(', ') + '.' + (momentum.strong ? ' Momentum kuat, tetapi harga masih dekat area sehingga limit tetap realistis.' : '');
   return {
-    ok: true, status: 'SIGNAL', style, candidate, setupLabel,
+    ok: true, status: 'SIGNAL', style, candidate, setupLabel, price, atrStruct: a, maxDistAtr,
     signal: dir > 0 ? 'BUY' : 'SELL', execution: 'LIMIT', orderType: 'LIMIT',
     entry, sl,
     tp1: entry + dir * risk, tp2: entry + dir * risk * 1.5, tp3: entry + dir * risk * 2,
@@ -16201,6 +16201,13 @@ async function __tgRunScheduled(env) {
     if (!priceCache[sig.symbol]) priceCache[sig.symbol] = await __tgFetchLivePrice(sig.symbol);
     const px = priceCache[sig.symbol];
     if (!px) continue;
+    // v298: label jarak sinyal pending dihitung ulang dari harga live
+    // tiap scan, bukan angka statis saat sinyal terbit.
+    if (sig.status === 'PENDING') {
+      sig.distPips = Math.round(Math.abs(px - sig.entry) / __autoPipSize(sig.symbol) * 10) / 10;
+      if (sig.atrStruct > 0) sig.distAtr = Math.round(Math.abs(px - sig.entry) / sig.atrStruct * 100) / 100;
+      changed = true;
+    }
     const isBuy = sig.signal === 'BUY';
 
     if (sig.status === 'PENDING') {
@@ -16892,6 +16899,7 @@ async function __autoAnalyzeAlgo(symbol, mode) {
     zoneLabel: area.label || ((verdict.candidate ? 'Kandidat Pantulan Terdekat ' : 'Bot Area Kuat ') + style),
     area: verdict.area || null, momentum: verdict.momentum || null,
     distPips: area.distPips != null ? area.distPips : null, distAtr: area.distAtr != null ? area.distAtr : null,
+    atrStruct: verdict.atrStruct || null, maxDistAtr: verdict.maxDistAtr || area.maxDistAtr || null, price,
     score: area.score != null ? area.score : null, conviction: verdict.conviction,
     ai: false, source: 'bot-algorithm', reason: verdict.reason,
   };
@@ -17099,22 +17107,49 @@ async function __autoBotScheduled(env) {
         __st.perPair[pairKey] = { status: (analysis && analysis.status) || 'LOADING', candleCounts: counts, reason };
         continue;
       }
+      let replacedDistance = false;
       if (activeSig) {
-        if (st.candidate) { __st.skipped.push(pairKey + ':kandidat-lama'); __st.perPair[pairKey] = { status: 'kandidat-lama', candleCounts: counts, reason: 'kandidat pending dipertahankan' }; continue; } // kandidat lama dipertahankan
+        // v298: kandidat pending lama yang jarak entry-nya dari live kini
+        // melewati batas v297 (scalping >3x / intraday >4x ATR struktur)
+        // kedaluwarsa dan diganti kandidat terdekat baru pada scan ini.
+        // Sinyal RUNNING tidak pernah diganti (tidak sampai sini).
+        const atrNow = Number(st.atrStruct) || Number(activeSig.atrStruct) || 0;
+        const maxDistNow = Number(st.maxDistAtr) || (mode === 'intraday' ? 4 : 3);
+        const oldDistAtr = atrNow > 0 && st.price > 0 ? Math.abs(st.price - activeSig.entry) / atrNow : 0;
+        if (activeSig.candidate && activeSig.status === 'PENDING' && oldDistAtr > maxDistNow) {
+          activeSig.status = 'CLOSED'; activeSig.reason = 'DIGANTI-JARAK'; activeSig.pips = 0; activeSig.closedTs = nowMs;
+          activeSig.distPips = Math.round(Math.abs(st.price - activeSig.entry) / __autoPipSize(sym) * 10) / 10;
+          activeSig.distAtr = Math.round(oldDistAtr * 100) / 100;
+          list = await __autoSaveActive(list);
+          replacedDistance = true;
+          __st.skipped.push(pairKey + ':diganti-jarak (' + oldDistAtr.toFixed(2) + 'x ATR > ' + maxDistNow + 'x ATR)');
+        } else if (st.candidate) {
+          // Kandidat lama masih dalam batas jarak: perbarui label jaraknya
+          // dari harga live scan ini, lalu pertahankan.
+          if (st.price > 0) {
+            activeSig.distPips = Math.round(Math.abs(st.price - activeSig.entry) / __autoPipSize(sym) * 10) / 10;
+            if (atrNow > 0) { activeSig.distAtr = Math.round(oldDistAtr * 100) / 100; activeSig.atrStruct = atrNow; }
+            activeSig.maxDistAtr = maxDistNow;
+            list = await __autoSaveActive(list);
+          }
+          __st.skipped.push(pairKey + ':kandidat-lama'); __st.perPair[pairKey] = { status: 'kandidat-lama', candleCounts: counts, reason: 'kandidat pending dalam batas jarak dipertahankan' }; continue;
+        }
         // Gap anti-spam per simbol+mode: hanya di sini, saat pair sudah
         // punya sinyal aktif dan sinyal sebelumnya benar-benar terbit.
         // Feed pair kosong (sinyal pertama) tidak pernah sampai sini.
-        const lastPublish = Number(await __autoKvGet(__AUTO_PUBLISH_GAP_PREFIX + sym + ':' + mode)) || 0;
-        if (nowMs - lastPublish < __AUTO_MIN_GAP_MS) { __st.skipped.push(pairKey + ':gap-anti-spam'); __st.perPair[pairKey] = { status: 'gap-anti-spam', candleCounts: counts, reason: 'jeda terbit per pair, kandidat lama dipertahankan' }; continue; }
-        activeSig.status = 'CLOSED'; activeSig.reason = 'REPLACED_STRONG'; activeSig.pips = 0; activeSig.closedTs = nowMs;
-        list = await __autoSaveActive(list);
+        if (!replacedDistance) {
+          const lastPublish = Number(await __autoKvGet(__AUTO_PUBLISH_GAP_PREFIX + sym + ':' + mode)) || 0;
+          if (nowMs - lastPublish < __AUTO_MIN_GAP_MS) { __st.skipped.push(pairKey + ':gap-anti-spam'); __st.perPair[pairKey] = { status: 'gap-anti-spam', candleCounts: counts, reason: 'jeda terbit per pair, kandidat lama dipertahankan' }; continue; }
+          activeSig.status = 'CLOSED'; activeSig.reason = 'REPLACED_STRONG'; activeSig.pips = 0; activeSig.closedTs = nowMs;
+          list = await __autoSaveActive(list);
+        }
       }
       const stPip = __autoPipSize(sym);
       const dupe = list.some(s => s && s.symbol === st.symbol && s.mode === st.mode && s.scenario === st.scenario
         && (s.execution || 'LIMIT') === (st.execution || 'LIMIT')
         && Math.abs((Number(s.zoneLow) || 0) - st.zoneLow) <= stPip * 3
         && nowMs - (Number(s.ts) || 0) < 60 * 60 * 1000);
-      if (dupe) { __st.skipped.push(pairKey + ':duplikat-1jam'); __st.perPair[pairKey] = { status: 'duplikat-1jam', candleCounts: counts, reason: 'zona sama dalam 1 jam' }; continue; }
+      if (dupe && !replacedDistance) { __st.skipped.push(pairKey + ':duplikat-1jam'); __st.perPair[pairKey] = { status: 'duplikat-1jam', candleCounts: counts, reason: 'zona sama dalam 1 jam' }; continue; }
     const sig = {
       id: `BOT_${mode.toUpperCase()}_${st.symbol}_${nowMs}`,
       symbol: st.symbol, mode: st.mode, style: st.style,
@@ -17123,6 +17158,7 @@ async function __autoBotScheduled(env) {
       entry: st.entry, sl: st.sl, origSl: st.origSl, tp1: st.tp1, tp2: st.tp2, tp3: st.tp3,
       zoneLow: st.zoneLow, zoneHigh: st.zoneHigh, zoneLabel: st.zoneLabel,
       candidate: !!st.candidate, setupLabel: st.setupLabel || null, distPips: st.distPips != null ? st.distPips : null, distAtr: st.distAtr != null ? st.distAtr : null,
+      atrStruct: st.atrStruct || null, maxDistAtr: st.maxDistAtr || null,
       area: st.area || null, momentum: st.momentum || null, score: st.score, conviction: st.conviction,
       ai: false, source: 'bot-algorithm',
       reason: st.reason, tpStage: 0, status: st.execution === 'NOW' ? 'RUNNING' : 'PENDING',
@@ -17164,7 +17200,10 @@ async function __autoBotSignalsHandler(req, res) {
     return res.status(200).json({
       ok: true, stale: true,
       signals: Array.isArray(c.signals) ? c.signals.slice().reverse() : [],
-      status: c.status || { lastRunAt: c.at || null, error: 'KV baca feed gagal: ' + readError, perPair: {}, skipped: ['kv-read-error'] },
+      // v298: error baca hanya dicatat heartbeat internal (kvReadError),
+      // tidak ditampilkan sebagai pesan error ke user; snapshot valid
+      // terakhir tetap disajikan dan diperbarui di belakang.
+      status: { ...(c.status || { lastRunAt: c.at || null, perPair: {}, skipped: [] }), kvReadError: readError },
     });
   }
   // Self-healing: bila cron dashboard tidak jalan (status basi >2 menit)
