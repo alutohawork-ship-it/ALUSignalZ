@@ -6162,7 +6162,7 @@ const { monitorLTFStructure, calculatePreciseSL, LTF_TF } = __m['lib/ltf-dynamic
 const { renderSignalChart } = __m['lib/chart-render.js'];
 
 const config = { maxDuration: 60 };
-const VERSION = 'v293-bot-bounce-candidate';
+const VERSION = 'v294-bot-feed-toast';
 const HYBRID = process.env.HYBRID_VISION !== '0';
 const TL_BASE = 'https://api.tickerlayer.com';
 
@@ -14481,6 +14481,7 @@ __exp.macroDashboardHandler = __xMacroDashboardHandler;
 __exp.macroReleasesHandler = macroReleasesHandler;
 __exp.config = config;
 __exp.getWorkerFundamentalContext = getWorkerFundamentalContext;
+__exp.evaluateBotAlgo = evaluateBotAlgo;
 return __exp;
 })();
 __m['api/clients.js'] = (() => {
@@ -16278,6 +16279,9 @@ async function __tgRunScheduled(env) {
   await __tgKvSet(__TG_ATTEMPT_KEY, nowMs, 3600);
 
   const generateHandler = __m['api/generate.js'].default;
+// evaluateBotAlgo hidup di modul api/generate.js; tanpa impor ini mesin
+// bot server melempar ReferenceError tiap cron dan feed tetap kosong.
+const evaluateBotAlgo = __m['api/generate.js'].evaluateBotAlgo;
   let genOut = null;
   const fakeReq = { method: 'POST', headers: {}, query: {}, body: { __internalCron: true, symbol: 'XAUUSD', style, lang: 'id', mode: 'telegram_auto' } };
   const fakeRes = {
@@ -16333,14 +16337,27 @@ const __AUTO_NOTIFS_KEY = 'auto_bot_notifs_v2';
 const __AUTO_LOCK_KEY = 'auto_bot_run_lock_v2';
 const __AUTO_ATTEMPT_KEY = 'auto_bot_last_attempt_v2';
 const __AUTO_GLOBAL_CFG_KEY = 'auto_bot_global_cfg_v2';
+const __AUTO_STATUS_KEY = 'auto_bot_status_v2';
 const __AUTO_PENDING_EXPIRE_MS = 4 * 60 * 60 * 1000;
 const __AUTO_MIN_GAP_MS = 50 * 1000;
 const __AUTO_SYMBOL = 'XAUUSD';
 const __AUTO_SYMBOLS = ['XAUUSD', 'BTCUSD'];
 
+// __xKv hidup di modul api/settings.js (di luar scope modul ini), jadi
+// helper KV bot server memakai implementasi lokal yang membaca env
+// secara dinamis. Sebelumnya semua baca/tulis KV bot gagal diam-diam.
+async function __autoKvRaw(arr) {
+  const url = (process.env.KV_REST_API_URL || process.env.UPSTASH_REDIS_REST_URL || '').replace(/\/+$/, '');
+  const tok = process.env.KV_REST_API_TOKEN || process.env.UPSTASH_REDIS_REST_TOKEN || '';
+  if (!url || !tok) throw new Error('KV env belum terisi');
+  const r = await fetch(url, { method: 'POST', headers: { Authorization: 'Bearer ' + tok, 'Content-Type': 'application/json' }, body: JSON.stringify(arr), signal: AbortSignal.timeout(5000) });
+  const j = await r.json();
+  if (j && j.error) throw new Error(String(j.error));
+  return j ? j.result : null;
+}
 async function __autoKvGet(key) {
   try {
-    const r = await __xKv(['GET', key]);
+    const r = await __autoKvRaw(['GET', key]);
     if (r == null || r === '') return null;
     if (typeof r === 'string') { try { return JSON.parse(r); } catch { return r; } }
     return r;
@@ -16349,15 +16366,15 @@ async function __autoKvGet(key) {
 async function __autoKvSet(key, val, ttlSec) {
   const s = typeof val === 'string' ? val : JSON.stringify(val);
   try {
-    if (ttlSec) await __xKv(['SET', key, s, 'EX', String(ttlSec)]);
-    else await __xKv(['SET', key, s]);
+    if (ttlSec) await __autoKvRaw(['SET', key, s, 'EX', String(ttlSec)]);
+    else await __autoKvRaw(['SET', key, s]);
     return true;
   } catch { return false; }
 }
 async function __autoKvSetNX(key, val, ttlSec) {
   const s = typeof val === 'string' ? val : JSON.stringify(val);
   try {
-    const r = await __xKv(['SET', key, s, 'EX', String(ttlSec || 180), 'NX']);
+    const r = await __autoKvRaw(['SET', key, s, 'EX', String(ttlSec || 180), 'NX']);
     return r === 'OK';
   } catch { return null; }
 }
@@ -16814,9 +16831,10 @@ async function __autoPushNotice(title, body, meta) {
   const now = Date.now();
   const item = { id: now, title: String(title || '').slice(0, 120), body: String(body || '').slice(0, 1000), meta: meta || {}, created_at: new Date(now).toISOString() };
   try {
-    const notices = await __xGetNotices();
+    let notices = await __autoKvGet('notices:list');
+    if (!Array.isArray(notices)) notices = [];
     notices.unshift({ id: item.id, title: item.title, body: item.body, created_at: item.created_at });
-    await __xSetNotices(notices.slice(0, 50));
+    await __autoKvSet('notices:list', notices.slice(0, 50));
   } catch {}
   try {
     let q = await __autoKvGet(__AUTO_NOTIFS_KEY);
@@ -16855,7 +16873,9 @@ async function __autoBotScheduled(env) {
   if (gotLock === false) return;
 
   const cfg = (await __autoKvGet(__AUTO_GLOBAL_CFG_KEY)) || { enabled: true, mode: 'both' };
-  if (cfg.enabled === false) return;
+  const __st = { lastRunAt: nowMs, cfgEnabled: cfg.enabled !== false, kvOk: true, published: [], skipped: [], error: null };
+  const __saveStatus = async () => { try { await __autoKvSet(__AUTO_STATUS_KEY, __st, 7 * 86400); } catch {} };
+  if (cfg.enabled === false) { __st.skipped.push('cfg-off'); await __saveStatus(); return; }
 
   let list = await __autoKvGet(__AUTO_ACTIVE_KEY);
   if (!Array.isArray(list)) list = [];
@@ -16913,35 +16933,31 @@ async function __autoBotScheduled(env) {
   if (changed) await __autoKvSet(__AUTO_ACTIVE_KEY, list.slice(-40), 7 * 86400);
 
   const lastAttempt = Number(await __autoKvGet(__AUTO_ATTEMPT_KEY)) || 0;
-  if (nowMs - lastAttempt < __AUTO_MIN_GAP_MS) return;
+  if (nowMs - lastAttempt < __AUTO_MIN_GAP_MS) { __st.skipped.push('gap-anti-spam'); await __saveStatus(); return; }
   await __autoKvSet(__AUTO_ATTEMPT_KEY, nowMs, 3600);
 
   const baseModes = cfg.mode === 'scalping' ? ['scalping'] : cfg.mode === 'intraday' ? ['intraday'] : ['scalping', 'intraday'];
   const regUsers = (await __autoGetUsers()).filter(u => u && u.enabled);
-  const wanted = new Map();   // pair -> Set(mode)
-  if (regUsers.length) {
-    for (const u of regUsers) {
-      const p = String(u.pair || 'XAUUSD').toUpperCase();
-      if (!__AUTO_SYMBOLS.includes(p)) continue;
-      if (!wanted.has(p)) wanted.set(p, new Set());
-      const ms = u.mode === 'intraday' ? ['intraday'] : u.mode === 'scalping' ? ['scalping'] : ['scalping', 'intraday'];
-      ms.forEach(m => wanted.get(p).add(m));
-    }
-  } else {
-    for (const p of __AUTO_SYMBOLS) wanted.set(p, new Set(baseModes));
-  }
+  __st.registryEnabled = regUsers.length;
+  // Feed bersifat global: server selalu memindai semua simbol+mode agar
+  // feed tidak kosong hanya karena registry AUTO user menunjuk pair/mode
+  // lain. Target push tetap hanya user yang pair/mode-nya cocok.
+  const wanted = new Map();
+  for (const p of __AUTO_SYMBOLS) wanted.set(p, new Set(baseModes));
   for (const [sym, modeSet] of wanted) {
     for (const mode of modeSet) {
       // Anti-spam: satu sinyal aktif per simbol+mode. Kandidat pantulan yang
       // masih PENDING hanya diganti bila area kuat muncul; kandidat baru
       // tidak mengganti kandidat lama tiap menit.
       const activeSig = list.find(s => s && s.symbol === sym && s.mode === mode && ['PENDING', 'RUNNING'].includes(s.status));
-      if (activeSig && !(activeSig.candidate && activeSig.status === 'PENDING')) continue;
-      const analysis = await __autoAnalyzeAlgo(sym, mode); // LOADING -> setup null, tidak ada push
+      if (activeSig && !(activeSig.candidate && activeSig.status === 'PENDING')) { __st.skipped.push(sym + '/' + mode + ':aktif'); continue; }
+      let analysis = null;
+      try { analysis = await __autoAnalyzeAlgo(sym, mode); }
+      catch (e) { __st.error = String((e && e.message) || e); __st.skipped.push(sym + '/' + mode + ':error'); continue; }
       const st = analysis && analysis.setup;
-      if (!st) continue;
+      if (!st) { __st.skipped.push(sym + '/' + mode + ':' + ((analysis && analysis.status) || 'LOADING')); continue; }
       if (activeSig) {
-        if (st.candidate) continue; // kandidat lama dipertahankan
+        if (st.candidate) { __st.skipped.push(sym + '/' + mode + ':kandidat-lama'); continue; } // kandidat lama dipertahankan
         activeSig.status = 'CLOSED'; activeSig.reason = 'REPLACED_STRONG'; activeSig.pips = 0; activeSig.closedTs = nowMs;
         await __autoKvSet(__AUTO_ACTIVE_KEY, list.slice(-40), 7 * 86400);
       }
@@ -16950,7 +16966,7 @@ async function __autoBotScheduled(env) {
         && (s.execution || 'LIMIT') === (st.execution || 'LIMIT')
         && Math.abs((Number(s.zoneLow) || 0) - st.zoneLow) <= stPip * 3
         && nowMs - (Number(s.ts) || 0) < 60 * 60 * 1000);
-      if (dupe) continue;
+      if (dupe) { __st.skipped.push(sym + '/' + mode + ':duplikat-1jam'); continue; }
     const sig = {
       id: `BOT_${mode.toUpperCase()}_${st.symbol}_${nowMs}`,
       symbol: st.symbol, mode: st.mode, style: st.style,
@@ -16965,6 +16981,7 @@ async function __autoBotScheduled(env) {
       filledTs: st.execution === 'NOW' ? nowMs : null, ts: nowMs,
     };
     list.push(sig);
+    __st.published.push(sym + '/' + mode + (sig.candidate ? ':kandidat' : ':kuat'));
     await __autoKvSet(__AUTO_ACTIVE_KEY, list.slice(-40), 7 * 86400);
     await __autoPushNotice(
       `${sig.candidate ? 'Kandidat Pantulan Terdekat · ' : ''}${sig.execution === 'NOW' ? (sig.signal + ' NOW') : (sig.signal + ' LIMIT')} ${sig.symbol} [${sig.style}]`,
@@ -16973,11 +16990,23 @@ async function __autoBotScheduled(env) {
     );
     }
   }
+  await __saveStatus();
 }
 
+let __autoScanInFlight = false;
 async function __autoBotSignalsHandler(req, res) {
+  let status = await __autoKvGet(__AUTO_STATUS_KEY);
+  // Self-healing: bila cron dashboard tidak jalan (status basi >2 menit),
+  // buka feed memicu satu scan server (tetap dikunci lock+gap anti-spam).
+  const stale = !status || !status.lastRunAt || Date.now() - Number(status.lastRunAt) > 120000;
+  if (stale && !__autoScanInFlight) {
+    __autoScanInFlight = true;
+    try { await __autoBotScheduled(null); } catch (e) { status = { lastRunAt: Date.now(), error: String((e && e.message) || e), skipped: ['scan-error'] }; }
+    __autoScanInFlight = false;
+    status = (await __autoKvGet(__AUTO_STATUS_KEY)) || status;
+  }
   const list = await __autoKvGet(__AUTO_ACTIVE_KEY);
-  return res.status(200).json({ ok: true, signals: Array.isArray(list) ? list.slice().reverse() : [] });
+  return res.status(200).json({ ok: true, signals: Array.isArray(list) ? list.slice().reverse() : [], status: status || null });
 }
 async function __autoSignalLatestHandler(req, res) {
   const q = await __autoKvGet(__AUTO_NOTIFS_KEY);
