@@ -6162,7 +6162,7 @@ const { monitorLTFStructure, calculatePreciseSL, LTF_TF } = __m['lib/ltf-dynamic
 const { renderSignalChart } = __m['lib/chart-render.js'];
 
 const config = { maxDuration: 60 };
-const VERSION = 'v294-bot-feed-toast';
+const VERSION = 'v295-bot-server-candles';
 const HYBRID = process.env.HYBRID_VISION !== '0';
 const TL_BASE = 'https://api.tickerlayer.com';
 
@@ -16320,6 +16320,13 @@ __m['src/index.js'] = (() => {
 const __exp = {};
 // Adapter Cloudflare Worker: handler gaya Vercel (req, res) -> Response.
 const candlesHandler = __m['api/candles.js'].default;
+// v295: evaluateBotAlgo + candle Biquote langsung dari modul asalnya.
+// Mesin bot server tidak boleh memanggil handler HTTP candle (wajib
+// POST+email akses) — panggilan GET lama selalu ditolak 405 sehingga
+// candle server selalu kosong dan feed selalu LOADING.
+const evaluateBotAlgo = __m['api/generate.js'].evaluateBotAlgo;
+const __autoFetchFallbackCandles = __m['api/candles.js'].fetchFallbackCandles;
+const __autoFetchLiveSnapshot = __m['api/candles.js'].fetchFallbackLiveSnapshot;
 const loginHandler = __m['api/login.js'].default;
 const userInfoHandler = __m['api/user-info.js'].default;
 const generateHandler = __m['api/generate.js'].default;
@@ -16341,7 +16348,7 @@ const __AUTO_STATUS_KEY = 'auto_bot_status_v2';
 const __AUTO_PENDING_EXPIRE_MS = 4 * 60 * 60 * 1000;
 const __AUTO_MIN_GAP_MS = 50 * 1000;
 const __AUTO_SYMBOL = 'XAUUSD';
-const __AUTO_SYMBOLS = ['XAUUSD', 'BTCUSD'];
+const __AUTO_SYMBOLS = ['XAUUSD', 'BTCUSD', 'ETHUSD'];
 
 // __xKv hidup di modul api/settings.js (di luar scope modul ini), jadi
 // helper KV bot server memakai implementasi lokal yang membaca env
@@ -16409,22 +16416,15 @@ function __autoBeSlPrice(sig) {
   return sig.signal === 'BUY' ? Number(sig.entry) + plus : Number(sig.entry) - plus;
 }
 
-async function __autoFetchCandles(symbol, interval, limit) {
+const __AUTO_TF_KEY = { '1m': 'm1', '5m': 'm5', '15m': 'm15', '30m': 'm30', '1h': 'h1', '4h': 'h4', '1d': 'd1', m1: 'm1', m5: 'm5', m15: 'm15', m30: 'm30', h1: 'h1', h4: 'h4', d1: 'd1' };
+async function __autoFetchCandlesDiag(symbol, interval, limit) {
+  const tfKey = __AUTO_TF_KEY[String(interval || '').toLowerCase()];
+  if (!tfKey) return { rows: [], source: 'tf-tidak-valid:' + interval };
+  if (typeof __autoFetchFallbackCandles !== 'function') return { rows: [], source: 'fetchFallbackCandles-tidak-tersedia' };
   try {
-    const ch = __m['api/candles.js'] && __m['api/candles.js'].default;
-    if (typeof ch !== 'function') return [];
-    let out = null;
-    const req = { method: 'GET', headers: {}, query: { symbol, interval, limit: String(limit || 90) } };
-    const res = {
-      status() { return res; }, setHeader() { return res; },
-      json(o) { out = o; return res; },
-      send(o) { try { out = typeof o === 'string' ? JSON.parse(o) : o; } catch { out = null; } return res; },
-      end() { return res; },
-    };
-    await ch(req, res);
-    const arr = (out && (out.candles || out.data || out.values)) || [];
-    if (!Array.isArray(arr)) return [];
-    return arr.map(c => {
+    const fb = await __autoFetchFallbackCandles(symbol, tfKey, Math.max(60, Number(limit) || 100));
+    const arr = (fb && Array.isArray(fb.rows)) ? fb.rows : [];
+    const rows = arr.map(c => {
       if (Array.isArray(c)) return { t: Number(c[0] || 0), o: Number(c[1]), h: Number(c[2]), l: Number(c[3]), c: Number(c[4]) };
       if (!c || typeof c !== 'object') return null;
       return {
@@ -16434,10 +16434,27 @@ async function __autoFetchCandles(symbol, interval, limit) {
         l: Number(c.l != null ? c.l : c.low),
         c: Number(c.c != null ? c.c : c.close),
       };
-    }).filter(c => c && Number.isFinite(c.o) && Number.isFinite(c.h) && Number.isFinite(c.l) && Number.isFinite(c.c));
-  } catch { return []; }
+    }).filter(c => c && Number.isFinite(c.o) && Number.isFinite(c.h) && Number.isFinite(c.l) && Number.isFinite(c.c) && c.c > 0)
+      .sort((a, b) => a.t - b.t);
+    return { rows, source: (fb && fb.source) || 'biquote' };
+  } catch (e) {
+    return { rows: [], source: 'error:' + String((e && e.message) || e).slice(0, 80) };
+  }
 }
-
+async function __autoFetchCandles(symbol, interval, limit) {
+  return (await __autoFetchCandlesDiag(symbol, interval, limit)).rows;
+}
+async function __autoLivePrice(symbol) {
+  try {
+    if (typeof __autoFetchLiveSnapshot !== 'function') return null;
+    const rows = await __autoFetchLiveSnapshot([symbol]);
+    const r = (rows || []).find(x => x && String(x.symbol || '').toUpperCase() === String(symbol).toUpperCase()) || (rows || [])[0];
+    if (!r) return null;
+    const bid = Number(r.bid), ask = Number(r.ask);
+    if (bid > 0 && ask > 0) return (bid + ask) / 2;
+    return bid > 0 ? bid : null;
+  } catch { return null; }
+}
 function __autoSwings(candles, left = 2, right = 2) {
   const hs = [], ls = [];
   for (let i = left; i < candles.length - right; i++) {
@@ -16742,17 +16759,21 @@ async function __autoAnalyzeDualMode(symbol, mode) {
 async function __autoAnalyzeAlgo(symbol, mode) {
   const isIntra = String(mode || 'scalping').toLowerCase() === 'intraday';
   const style = isIntra ? 'Intraday' : 'Scalping';
-  const [m1, m5, m15, h1, h4] = await Promise.all([
-    __autoFetchCandles(symbol, '1m', 100), __autoFetchCandles(symbol, '5m', 100),
-    __autoFetchCandles(symbol, '15m', 100), __autoFetchCandles(symbol, '1h', 100),
-    __autoFetchCandles(symbol, '4h', 100),
+  const [d1m, d5m, d15m, d1h, d4h] = await Promise.all([
+    __autoFetchCandlesDiag(symbol, '1m', 100), __autoFetchCandlesDiag(symbol, '5m', 100),
+    __autoFetchCandlesDiag(symbol, '15m', 100), __autoFetchCandlesDiag(symbol, '1h', 100),
+    __autoFetchCandlesDiag(symbol, '4h', 100),
   ]);
+  const m1 = d1m.rows, m5 = d5m.rows, m15 = d15m.rows, h1 = d1h.rows, h4 = d4h.rows;
+  const candleCounts = { m1: m1.length, m5: m5.length, m15: m15.length, h1: h1.length, h4: h4.length };
+  const candleDiag = 'candle m1=' + m1.length + ' m5=' + m5.length + ' m15=' + m15.length + ' h1=' + h1.length + ' h4=' + h4.length
+    + ' (perlu >=30 bias/zona/struktur) sumber ' + [d1m.source, d5m.source, d15m.source, d1h.source, d4h.source].filter((v, i, a) => a.indexOf(v) === i).join('/');
   const trig = isIntra ? m5 : m1;
   const last = trig[trig.length - 1] || m5[m5.length - 1] || m15[m15.length - 1];
   const price = last ? Number(last.c) : 0;
-  if (!(price > 0)) return { ok: false, status: 'LOADING', reason: 'Data candle server belum cukup.', setup: null };
+  if (!(price > 0)) return { ok: false, status: 'LOADING', reason: 'Harga/candle server kosong: ' + candleDiag, candleCounts, setup: null };
   const verdict = evaluateBotAlgo({ style, symbol, candles: { m1, m5, m15, h1, h4 }, price, pip: __autoPipSize(symbol) });
-  if (!verdict.ok) return { ok: false, status: 'LOADING', style, reason: verdict.reason, area: verdict.area || null, momentum: verdict.momentum || null, setup: null };
+  if (!verdict.ok) return { ok: false, status: 'LOADING', style, reason: (verdict.reason || 'Data candle belum cukup') + ' · ' + candleDiag, candleCounts, area: verdict.area || null, momentum: verdict.momentum || null, setup: null };
   const dec = symbol === 'BTCUSD' || symbol === 'ETHUSD' || symbol === 'XAUUSD' ? 2 : 5;
   const r = v => Number(Number(v).toFixed(dec));
   const area = verdict.area || {};
@@ -16885,7 +16906,7 @@ async function __autoBotScheduled(env) {
   for (const sig of list) {
     if (!sig || !['PENDING', 'RUNNING'].includes(sig.status)) continue;
     if (!(sig.symbol in priceCache)) {
-      priceCache[sig.symbol] = (typeof __tgFetchLivePrice === 'function' ? await __tgFetchLivePrice(sig.symbol) : null);
+      priceCache[sig.symbol] = await __autoLivePrice(sig.symbol);
     }
     const px = priceCache[sig.symbol];
     if (!px) continue;
@@ -16955,7 +16976,7 @@ async function __autoBotScheduled(env) {
       try { analysis = await __autoAnalyzeAlgo(sym, mode); }
       catch (e) { __st.error = String((e && e.message) || e); __st.skipped.push(sym + '/' + mode + ':error'); continue; }
       const st = analysis && analysis.setup;
-      if (!st) { __st.skipped.push(sym + '/' + mode + ':' + ((analysis && analysis.status) || 'LOADING')); continue; }
+      if (!st) { __st.skipped.push(sym + '/' + mode + ':' + ((analysis && analysis.status) || 'LOADING') + (analysis && analysis.reason ? ' (' + String(analysis.reason).slice(0, 160) + ')' : '')); continue; }
       if (activeSig) {
         if (st.candidate) { __st.skipped.push(sym + '/' + mode + ':kandidat-lama'); continue; } // kandidat lama dipertahankan
         activeSig.status = 'CLOSED'; activeSig.reason = 'REPLACED_STRONG'; activeSig.pips = 0; activeSig.closedTs = nowMs;
