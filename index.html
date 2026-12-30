@@ -942,6 +942,7 @@ function setAdminTab(t) {
                 <span id="badgeRisk" class="text-[8px] font-mono font-bold px-2 py-0.5 rounded border bg-darkbg text-gray-300 border-panelborder">RISK --</span>
               </div>
               <div id="szDataQuality" class="hidden text-left bg-darkbg/70 border border-panelborder rounded-lg px-2.5 py-1.5 text-[9px] font-mono text-gray-300 leading-relaxed"></div>
+              <div id="szSourceLine" class="hidden text-left bg-darkbg/70 border border-panelborder rounded-lg px-2.5 py-1.5 text-[9px] font-mono text-gray-300 leading-relaxed"></div>
               <div id="szAiDiagnosis" class="hidden text-left bg-amber-500/10 border border-amber-500/40 rounded-lg px-2.5 py-1.5 text-[9px] font-mono text-amber-200 leading-relaxed"></div>
               <div class="pt-1">
                 <span class="inline-flex items-center gap-1.5 bg-darkbg border border-panelborder px-2.5 py-0.5 rounded-full text-[9px] text-gray-300 font-mono">
@@ -1855,6 +1856,26 @@ function renderSzAiDiagnosis(t) {
   const el = $('szAiDiagnosis');
   if (!el) return;
   const html = szAiDiagnosisHtml(t);
+  el.innerHTML = html;
+  el.classList.toggle('hidden', !html);
+}
+// v288: kartu selalu membawa sumber AI/Fallback + timestamp generate;
+// sinyal lama yang ditampilkan lagi dilabeli Sinyal sebelumnya + umur.
+function szSourceHtml(t) {
+  if (!t || t.src === 'bot') return '';
+  const src = t.sourceLabel || (t.ai_used === true ? 'AI' : t.ai_used === false ? 'Fallback' : null);
+  if (!src) return '';
+  const genAt = Number(t.generatedAt) || Number(t.createdAt) || null;
+  const ageSec = t.ageSec != null ? Number(t.ageSec) : (genAt ? Math.max(0, Math.round((Date.now() - genAt) / 1000)) : null);
+  const parts = ['Sumber: ' + src];
+  if (genAt) parts.push('Generate ' + new Date(genAt).toLocaleTimeString(lang === 'id' ? 'id-ID' : 'en-US', { hour12: false }));
+  if (t.previous || t.sticky) parts.push('Sinyal sebelumnya' + (ageSec != null ? ' · umur ' + szAgeTxt(ageSec) : ''));
+  return esc(parts.join(' · '));
+}
+function renderSzSourceLine(t) {
+  const el = $('szSourceLine');
+  if (!el) return;
+  const html = szSourceHtml(t);
   el.innerHTML = html;
   el.classList.toggle('hidden', !html);
 }
@@ -4235,6 +4256,7 @@ function refreshCard() {
     br.className = BADGE + (RISK_CLS[t.risk] || 'bg-darkbg text-gray-300 border-panelborder');
   }
   renderSzDataQuality(t.dataQuality || (t.card && t.card.dataQuality));
+  renderSzSourceLine(t); // v288: sumber + timestamp/umur sinyal
   renderSzAiDiagnosis(t); // v283: fallback wajib berdiagnosa di kartu
   setTxt('cardLive', priceTxt);
   const cra = $('cardReasonAction');
@@ -6965,6 +6987,7 @@ function prevSignalOf(t) {
     signal: t.signal, symbol: t.key, style: t.style,
     entry: t.entry, sl: t.sl, tp1: t.tp1,
     expiresAt: t.expiresAt, createdAt: t.createdAt,
+    generatedAt: t.generatedAt || t.createdAt, ai_used: t.ai_used != null ? !!t.ai_used : null,
     invalidLevel: t.invalidLevel ?? null,
   };
 }
@@ -7069,6 +7092,12 @@ async function generateSignal() {
       const _t = _last ? (_last.t < 1e12 ? _last.t * 1000 : _last.t) : null;
       _szProv[_tf] = { source: 'browser-chartz', count: _rows.length, lastTimestamp: _t ? new Date(_t).toISOString() : null, ageSec: _t ? Math.max(0, Math.round((Date.now() - _t) / 1000)) : null, forming: !!(_t && Date.now() < _t + _szTfMs[_tf]) };
     }
+    // v288: klik generate selalu mencoba AI segar kecuali sinyal AI aktif
+    // masih sangat baru; fallback aktif tidak mengunci generate berikutnya.
+    const __at288 = activeTrade();
+    const __freshMs288 = style === 'Swing' ? 900000 : style === 'Intraday' ? 300000 : 120000;
+    const __atAge288 = __at288 ? Date.now() - (Number(__at288.generatedAt) || Number(__at288.createdAt) || 0) : Infinity;
+    const __forceNew288 = !__at288 || __at288.ai_used !== true || !(__atAge288 >= 0 && __atAge288 <= __freshMs288);
     const payload = {
       email: email,
       symbol: market,
@@ -7079,7 +7108,7 @@ async function generateSignal() {
       currentPrice: livePx,
       candles: _szCandles,
       lang: lang,
-      forceNew: !activeTrade(),
+      forceNew: __forceNew288,
       prevSignal: prevSignalOf(activeTrade()),
       chartSource: 'CHARTZ_LIVE_SMC',
       scanPair: market,
@@ -7114,7 +7143,26 @@ async function generateSignal() {
       if (typeof renderSmcLiveAreaBadge === 'function') renderSmcLiveAreaBadge(true);
     }
     standbyNote = null;
-    if (sig && sig.sticky) { stopThinkingInline(); renderAll(); return; }
+    if (sig && sig.sticky) {
+      stopThinkingInline();
+      const __match288 = trades.find(x => x.src !== 'bot' && x.key === market && x.style === style && x.status !== 'CLOSED'
+        && x.signal === sig.signal && Math.abs(Number(x.entry) - Number(sig.entry)) < 1e-9);
+      if (__match288) {
+        __match288.previous = true;
+        __match288.sticky = true;
+        __match288.generatedAt = sig.generatedAt || sig.createdAt || __match288.generatedAt || __match288.createdAt;
+        __match288.ageSec = sig.ageSec != null ? sig.ageSec : null;
+        __match288.sourceLabel = sig.sourceLabel || (__match288.ai_used === true ? 'AI' : 'Fallback');
+        if (sig.ai_used != null) __match288.ai_used = !!sig.ai_used;
+        if (sig.aiDiagnosis) __match288.aiDiagnosis = sig.aiDiagnosis;
+        if (sig.ai_error) __match288.ai_error = sig.ai_error;
+        if (data.dataQuality) __match288.dataQuality = data.dataQuality;
+        activeId = __match288.id;
+        saveTrades(); renderAll(); return;
+      }
+      // Tidak ada trade lokal yang cocok: tampilkan sebagai kartu berlabel
+      // Sinyal sebelumnya lewat jalur pembuatan trade di bawah.
+    }
     const resSym = norm(sig && (sig.symbol || sig.pair || data.symbol || market));
     if (sig && resSym && resSym !== norm(market)) {
       stopThinkingInline();
@@ -7171,6 +7219,11 @@ async function generateSignal() {
         hits: {},
         dataQuality: data.dataQuality || window.__szDataQuality || null,
         ai_used: sig.ai_used != null ? !!sig.ai_used : null,
+        generatedAt: sig.generatedAt || sig.createdAt || Date.now(),
+        previous: !!(sig.previous || sig.sticky),
+        sticky: !!sig.sticky,
+        ageSec: sig.ageSec != null ? sig.ageSec : null,
+        sourceLabel: sig.sourceLabel || (sig.ai_used === true ? 'AI' : sig.ai_used === false ? 'Fallback' : null),
         ai_error: sig.ai_error || null,
         aiDiagnosis: sig.aiDiagnosis || null, // v283: tersimpan bersama trade/history
         timing: sig.timing || null,

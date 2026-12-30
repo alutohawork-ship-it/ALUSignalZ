@@ -799,7 +799,7 @@
     var __auditT0 = Date.now();
     var sg = j.signal;
     var note = 'Guard: sinyal awal ' + sg.signal + ' melawan arus ' + info.consDir + ' (skor ' + info.score + ') tanpa CHoCH valid di M1/M15. Audit analisa kamu: sebut kesalahan awalmu, lalu tentukan keputusan akhir.';
-    var body = Object.assign({}, reqBody, { idempotencyKey: reqBody.idempotencyKey ? String(reqBody.idempotencyKey) + ':audit' : undefined, audit: { note: note, original: { signal: sg.signal, entry: sg.entry, sl: sg.sl, tp1: sg.tp1 } } });
+    var body = Object.assign({}, reqBody, { forceNew: true, idempotencyKey: reqBody.idempotencyKey ? String(reqBody.idempotencyKey) + ':audit' : undefined, audit: { note: note, original: { signal: sg.signal, entry: sg.entry, sl: sg.sl, tp1: sg.tp1 } } }); // v288: audit tidak boleh sticky
     var __auditCall = fetchWithFailover('/api/generate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
       .then(function (r) { return r.json(); })
       .then(function (a) {
@@ -857,6 +857,17 @@
   function runSignalDoubleCheck(j, reqBody) {
     if (!j || !j.ok || !j.signal) return Promise.resolve(j);
     var sg = j.signal;
+    // v288: sinyal sebelumnya (sticky AI sangat baru) tidak diaudit/dipenalti
+    // ulang; sumber + umur dipertahankan apa adanya sampai kartu.
+    if (sg.sticky || sg.previous) {
+      sg.previous = true;
+      sg.sourceLabel = sg.sourceLabel || (sg.ai_used === true ? 'AI' : 'Fallback');
+      ensureAiDiagnosis(sg, 'sticky', 'Sinyal sebelumnya dari fallback rule-based.');
+      return Promise.resolve(j);
+    }
+    if (!sg.generatedAt) sg.generatedAt = sg.createdAt || Date.now();
+    sg.previous = false;
+    sg.sourceLabel = sg.sourceLabel || (sg.ai_used === true ? 'AI' : sg.ai_used === false ? 'Fallback' : null);
     var dir = String(sg.signal || '').toUpperCase();
     if ((dir !== 'BUY' && dir !== 'SELL') || sg.status === 'STANDBY' || sg.finished) return Promise.resolve(j);
     var entry = Number(sg.entry), sl = Number(sg.sl), tp1 = Number(sg.tp1);
