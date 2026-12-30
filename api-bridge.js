@@ -1369,7 +1369,11 @@
           if (!j || !j.ok || !j.signal || (j.signal.signal !== 'BUY' && j.signal.signal !== 'SELL') || j.signal.status === 'STANDBY') {
             return r;
           }
-          return runSignalDoubleCheck(j, finalGenerateBody).then(function (checked) { // audit memakai payload final yang sama dengan AI pertama
+          // v317: double-check dibatasi 20 dtk; lambat/gagal tidak menahan kartu.
+          return Promise.race([
+            runSignalDoubleCheck(j, finalGenerateBody),
+            new Promise(function (resolve) { setTimeout(function () { resolve(j); }, 20000); })
+          ]).then(function (checked) { // audit memakai payload final yang sama dengan AI pertama
             return new Response(JSON.stringify(checked), { status: r.status, headers: { 'content-type': 'application/json' } });
           });
         }, function () { return r; });
