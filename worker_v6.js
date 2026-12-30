@@ -6162,7 +6162,7 @@ const { monitorLTFStructure, calculatePreciseSL, LTF_TF } = __m['lib/ltf-dynamic
 const { renderSignalChart } = __m['lib/chart-render.js'];
 
 const config = { maxDuration: 60 };
-const VERSION = 'v295-bot-server-candles';
+const VERSION = 'v296-bot-feed-gap';
 const HYBRID = process.env.HYBRID_VISION !== '0';
 const TL_BASE = 'https://api.tickerlayer.com';
 
@@ -16342,7 +16342,11 @@ const generateHandler = __m['api/generate.js'].default;
 const __AUTO_ACTIVE_KEY = 'auto_bot_signals_v2';
 const __AUTO_NOTIFS_KEY = 'auto_bot_notifs_v2';
 const __AUTO_LOCK_KEY = 'auto_bot_run_lock_v2';
-const __AUTO_ATTEMPT_KEY = 'auto_bot_last_attempt_v2';
+// v296: gap anti-spam BUKAN lagi timestamp attempt global yang ditulis
+// sebelum scan (scan gagal/LOADING ikut mengunci semua simbol+mode dan
+// sinyal pertama ikut tertahan). Gap kini per simbol+mode dan hanya
+// ditulis setelah sinyal benar-benar terbit.
+const __AUTO_PUBLISH_GAP_PREFIX = 'auto_bot_last_publish_v3:';
 const __AUTO_GLOBAL_CFG_KEY = 'auto_bot_global_cfg_v2';
 const __AUTO_STATUS_KEY = 'auto_bot_status_v2';
 const __AUTO_PENDING_EXPIRE_MS = 4 * 60 * 60 * 1000;
@@ -16794,7 +16798,7 @@ async function __autoAnalyzeAlgo(symbol, mode) {
     score: area.score != null ? area.score : null, conviction: verdict.conviction,
     ai: false, source: 'bot-algorithm', reason: verdict.reason,
   };
-  return { ok: true, status: 'SIGNAL', style, setup };
+  return { ok: true, status: 'SIGNAL', style, setup, candleCounts, candleDiag };
 }
 
 async function __autoSendExternalPush(title, body, data, emails) {
@@ -16894,7 +16898,7 @@ async function __autoBotScheduled(env) {
   if (gotLock === false) return;
 
   const cfg = (await __autoKvGet(__AUTO_GLOBAL_CFG_KEY)) || { enabled: true, mode: 'both' };
-  const __st = { lastRunAt: nowMs, cfgEnabled: cfg.enabled !== false, kvOk: true, published: [], skipped: [], error: null };
+  const __st = { lastRunAt: nowMs, cfgEnabled: cfg.enabled !== false, kvOk: true, published: [], skipped: [], perPair: {}, error: null };
   const __saveStatus = async () => { try { await __autoKvSet(__AUTO_STATUS_KEY, __st, 7 * 86400); } catch {} };
   if (cfg.enabled === false) { __st.skipped.push('cfg-off'); await __saveStatus(); return; }
 
@@ -16953,10 +16957,10 @@ async function __autoBotScheduled(env) {
   }
   if (changed) await __autoKvSet(__AUTO_ACTIVE_KEY, list.slice(-40), 7 * 86400);
 
-  const lastAttempt = Number(await __autoKvGet(__AUTO_ATTEMPT_KEY)) || 0;
-  if (nowMs - lastAttempt < __AUTO_MIN_GAP_MS) { __st.skipped.push('gap-anti-spam'); await __saveStatus(); return; }
-  await __autoKvSet(__AUTO_ATTEMPT_KEY, nowMs, 3600);
-
+  // v296: tidak ada lagi gap global sebelum scan. Scan selalu jalan;
+  // gap anti-spam diperiksa per simbol+mode tepat sebelum terbit dan
+  // hanya berlaku bila pair itu sudah punya sinyal aktif (feed pair
+  // tidak kosong), jadi sinyal pertama tidak pernah tertahan gap.
   const baseModes = cfg.mode === 'scalping' ? ['scalping'] : cfg.mode === 'intraday' ? ['intraday'] : ['scalping', 'intraday'];
   const regUsers = (await __autoGetUsers()).filter(u => u && u.enabled);
   __st.registryEnabled = regUsers.length;
@@ -16970,15 +16974,27 @@ async function __autoBotScheduled(env) {
       // Anti-spam: satu sinyal aktif per simbol+mode. Kandidat pantulan yang
       // masih PENDING hanya diganti bila area kuat muncul; kandidat baru
       // tidak mengganti kandidat lama tiap menit.
+      const pairKey = sym + '/' + mode;
       const activeSig = list.find(s => s && s.symbol === sym && s.mode === mode && ['PENDING', 'RUNNING'].includes(s.status));
-      if (activeSig && !(activeSig.candidate && activeSig.status === 'PENDING')) { __st.skipped.push(sym + '/' + mode + ':aktif'); continue; }
+      if (activeSig && !(activeSig.candidate && activeSig.status === 'PENDING')) { __st.skipped.push(pairKey + ':aktif'); __st.perPair[pairKey] = { status: 'aktif', reason: 'sinyal aktif sudah ada' }; continue; }
       let analysis = null;
       try { analysis = await __autoAnalyzeAlgo(sym, mode); }
-      catch (e) { __st.error = String((e && e.message) || e); __st.skipped.push(sym + '/' + mode + ':error'); continue; }
+      catch (e) { __st.error = String((e && e.message) || e); __st.skipped.push(pairKey + ':error'); __st.perPair[pairKey] = { status: 'error', reason: __st.error }; continue; }
       const st = analysis && analysis.setup;
-      if (!st) { __st.skipped.push(sym + '/' + mode + ':' + ((analysis && analysis.status) || 'LOADING') + (analysis && analysis.reason ? ' (' + String(analysis.reason).slice(0, 160) + ')' : '')); continue; }
+      const counts = (analysis && analysis.candleCounts) || null;
+      if (!st) {
+        const reason = (analysis && analysis.reason) ? String(analysis.reason).slice(0, 200) : '';
+        __st.skipped.push(pairKey + ':' + ((analysis && analysis.status) || 'LOADING') + (reason ? ' (' + reason + ')' : ''));
+        __st.perPair[pairKey] = { status: (analysis && analysis.status) || 'LOADING', candleCounts: counts, reason };
+        continue;
+      }
       if (activeSig) {
-        if (st.candidate) { __st.skipped.push(sym + '/' + mode + ':kandidat-lama'); continue; } // kandidat lama dipertahankan
+        if (st.candidate) { __st.skipped.push(pairKey + ':kandidat-lama'); __st.perPair[pairKey] = { status: 'kandidat-lama', candleCounts: counts, reason: 'kandidat pending dipertahankan' }; continue; } // kandidat lama dipertahankan
+        // Gap anti-spam per simbol+mode: hanya di sini, saat pair sudah
+        // punya sinyal aktif dan sinyal sebelumnya benar-benar terbit.
+        // Feed pair kosong (sinyal pertama) tidak pernah sampai sini.
+        const lastPublish = Number(await __autoKvGet(__AUTO_PUBLISH_GAP_PREFIX + sym + ':' + mode)) || 0;
+        if (nowMs - lastPublish < __AUTO_MIN_GAP_MS) { __st.skipped.push(pairKey + ':gap-anti-spam'); __st.perPair[pairKey] = { status: 'gap-anti-spam', candleCounts: counts, reason: 'jeda terbit per pair, kandidat lama dipertahankan' }; continue; }
         activeSig.status = 'CLOSED'; activeSig.reason = 'REPLACED_STRONG'; activeSig.pips = 0; activeSig.closedTs = nowMs;
         await __autoKvSet(__AUTO_ACTIVE_KEY, list.slice(-40), 7 * 86400);
       }
@@ -16987,7 +17003,7 @@ async function __autoBotScheduled(env) {
         && (s.execution || 'LIMIT') === (st.execution || 'LIMIT')
         && Math.abs((Number(s.zoneLow) || 0) - st.zoneLow) <= stPip * 3
         && nowMs - (Number(s.ts) || 0) < 60 * 60 * 1000);
-      if (dupe) { __st.skipped.push(sym + '/' + mode + ':duplikat-1jam'); continue; }
+      if (dupe) { __st.skipped.push(pairKey + ':duplikat-1jam'); __st.perPair[pairKey] = { status: 'duplikat-1jam', candleCounts: counts, reason: 'zona sama dalam 1 jam' }; continue; }
     const sig = {
       id: `BOT_${mode.toUpperCase()}_${st.symbol}_${nowMs}`,
       symbol: st.symbol, mode: st.mode, style: st.style,
@@ -17002,8 +17018,11 @@ async function __autoBotScheduled(env) {
       filledTs: st.execution === 'NOW' ? nowMs : null, ts: nowMs,
     };
     list.push(sig);
-    __st.published.push(sym + '/' + mode + (sig.candidate ? ':kandidat' : ':kuat'));
+    __st.published.push(pairKey + (sig.candidate ? ':kandidat' : ':kuat'));
+    __st.perPair[pairKey] = { status: sig.candidate ? 'terbit-kandidat' : 'terbit-kuat', candleCounts: counts, reason: sig.orderLabel };
     await __autoKvSet(__AUTO_ACTIVE_KEY, list.slice(-40), 7 * 86400);
+    // Timestamp gap ditulis hanya setelah sinyal benar-benar terbit.
+    await __autoKvSet(__AUTO_PUBLISH_GAP_PREFIX + sym + ':' + mode, nowMs, 3600);
     await __autoPushNotice(
       `${sig.candidate ? 'Kandidat Pantulan Terdekat · ' : ''}${sig.execution === 'NOW' ? (sig.signal + ' NOW') : (sig.signal + ' LIMIT')} ${sig.symbol} [${sig.style}]`,
       `${sig.orderLabel} (${sig.zoneTf} → ${sig.confirmTf})\nEntry: ${__autoFmtPrice(sig.entry, sig.symbol)}\nSL: ${__autoFmtPrice(sig.sl, sig.symbol)}\nTP1: ${__autoFmtPrice(sig.tp1, sig.symbol)} | TP2: ${__autoFmtPrice(sig.tp2, sig.symbol)} | Max TP: ${__autoFmtPrice(sig.tp3, sig.symbol)}\n${sig.reason}`,
@@ -17017,10 +17036,16 @@ async function __autoBotScheduled(env) {
 let __autoScanInFlight = false;
 async function __autoBotSignalsHandler(req, res) {
   let status = await __autoKvGet(__AUTO_STATUS_KEY);
-  // Self-healing: bila cron dashboard tidak jalan (status basi >2 menit),
-  // buka feed memicu satu scan server (tetap dikunci lock+gap anti-spam).
-  const stale = !status || !status.lastRunAt || Date.now() - Number(status.lastRunAt) > 120000;
-  if (stale && !__autoScanInFlight) {
+  // Self-healing: bila cron dashboard tidak jalan (status basi >2 menit)
+  // ATAU feed kosong tanpa sinyal aktif, buka feed memicu satu scan
+  // server. Scan tidak lagi ditolak gap global; lock run tetap menjaga
+  // tidak ada scan tumpang tindih, dan scan ulang dibatasi jeda 20 detik
+  // dari heartbeat terakhir agar membuka feed tidak membanjiri server.
+  const existing = await __autoKvGet(__AUTO_ACTIVE_KEY);
+  const feedEmpty = !Array.isArray(existing) || !existing.some(s => s && ['PENDING', 'RUNNING'].includes(s.status));
+  const sinceRun = status && status.lastRunAt ? Date.now() - Number(status.lastRunAt) : Infinity;
+  const stale = !status || !status.lastRunAt || sinceRun > 120000;
+  if ((stale || (feedEmpty && sinceRun > 20000)) && !__autoScanInFlight) {
     __autoScanInFlight = true;
     try { await __autoBotScheduled(null); } catch (e) { status = { lastRunAt: Date.now(), error: String((e && e.message) || e), skipped: ['scan-error'] }; }
     __autoScanInFlight = false;

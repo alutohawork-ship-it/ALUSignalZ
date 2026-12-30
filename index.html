@@ -14730,7 +14730,14 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
           var st = sr.data.status;
           if (!st) return ' Status server: belum ada heartbeat cron — periksa Cron Trigger worker utama di dashboard Cloudflare (* * * * *).';
           var ago = st.lastRunAt ? Math.max(0, Math.round((Date.now() - st.lastRunAt) / 1000)) : null;
-          return ' Status server: scan terakhir ' + (ago == null ? '-' : ago + ' dtk lalu') + (st.error ? ' · error: ' + st.error : '') + (st.skipped && st.skipped.length ? ' · ' + st.skipped.join(', ') : '') + (st.cfgEnabled === false ? ' · bot server OFF di konfigurasi' : '') + '.';
+          var perPair = '';
+          if (st.perPair && typeof st.perPair === 'object') {
+            perPair = Object.keys(st.perPair).filter(function (k) { return k.indexOf(reqPair + '/') === 0; }).map(function (k) {
+              var p = st.perPair[k] || {}, c = p.candleCounts;
+              return k + ': ' + (p.status || '-') + (c ? ' candle m1=' + c.m1 + ' m5=' + c.m5 + ' m15=' + c.m15 + ' h1=' + c.h1 + ' h4=' + c.h4 : '') + (p.reason ? ' (' + p.reason + ')' : '');
+            }).join(' · ');
+          }
+          return ' Status server: scan terakhir ' + (ago == null ? '-' : ago + ' dtk lalu') + (st.error ? ' · error: ' + st.error : '') + (perPair ? ' · ' + perPair : (st.skipped && st.skipped.length ? ' · ' + st.skipped.join(', ') : '')) + (st.cfgEnabled === false ? ' · bot server OFF di konfigurasi' : '') + '.';
         })();
       }
     } catch (_) {}
