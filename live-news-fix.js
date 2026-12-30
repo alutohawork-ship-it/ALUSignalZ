@@ -1,7 +1,7 @@
 // live-news-fix.js — blok "Berita" (gaya Jelajah > Berita) di Home & Signal. Tanpa edit index.html.
 // Data: POST /api/candles { mode:'news' }. Judul & sumber di-escape; link dibuka di tab baru.
 (function () {
-  const SOURCES = ['Semua', 'CoinDesk', 'Cointelegraph', 'Decrypt'];
+  const SOURCES = ['Semua', 'FXStreet', 'ForexLive', 'BBC World', 'Biquote']; // v307: samakan sumber worker getNews
   const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const I = () => window.AluI18n;
   const T = (k, fb) => (I() ? I().t(k) : fb);
@@ -9,7 +9,7 @@
   const srcLabel = s => (s === 'Semua' && I() ? (I().lang() === 'id' ? 'Semua' : 'All') : s);
   const safeUrl = u => (/^https?:\/\//.test(String(u || '')) ? String(u) : '#');
 
-  function buildNewsHtml(items, active, expanded) {
+  function buildNewsHtml(items, active, expanded, meta) {
     const list = (items || []).filter(x => active === 'Semua' || x.src === active).slice(0, expanded ? 20 : 6);
     const pills = SOURCES.map(s => `<button data-src="${esc(s)}" style="padding:6px 14px;border-radius:999px;border:1px solid ${s === active ? '#3b82f6' : '#334155'};background:${s === active ? '#0b2a4a' : 'transparent'};color:${s === active ? '#93c5fd' : '#94a3b8'};font-size:12px;margin-right:8px;white-space:nowrap">${esc(srcLabel(s))}</button>`).join('');
     const cards = list.map(x => `
@@ -21,23 +21,27 @@
     return `<div id="alu-news" style="margin:14px 0;padding:16px;border-radius:16px;background:#0f172a;border:1px solid #1e293b">
       <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px">
         <div style="font-weight:700;font-size:16px;color:#f1f5f9">${esc(T('newsTitle', 'Berita Pasar'))}</div>
-        <div style="font-size:12px;color:#64748b">${esc(T('updated', 'update otomatis'))}</div></div>
+        <div style="font-size:12px;color:#64748b">${meta && meta.loading ? 'memuat…' : meta && meta.err ? esc(meta.err) : meta && meta.fetchedAt ? 'update ' + esc(new Date(meta.fetchedAt).toLocaleTimeString('id-ID', { timeZone: 'Asia/Jakarta', hour: '2-digit', minute: '2-digit' })) + ' WIB' + (meta.stale ? ' · ⚠ basi' : '') : esc(T('updated', 'update otomatis'))}</div></div>
       <div style="display:flex;overflow-x:auto;margin-bottom:6px">${pills}</div>
-      ${cards || `<div style="padding:16px 0;color:#64748b;font-size:13px">${esc(T('noNews', 'Belum ada berita.'))}</div>`}
+      ${cards || `<div style="padding:16px 0;color:#64748b;font-size:13px">${esc(meta && meta.loading ? 'Memuat berita…' : meta && meta.emptyReason ? meta.emptyReason : active !== 'Semua' ? 'Tidak ada berita dari ' + active + ' saat ini, pilih Semua.' : T('noNews', 'Belum ada berita.'))}</div>`}
       <button id="alu-news-more" style="width:100%;margin-top:10px;padding:10px;border-radius:10px;border:1px solid #334155;background:transparent;color:#93c5fd;font-size:13px">${expanded ? esc(T('close', 'Tutup')) : esc(T('seeAll', 'Lihat semua'))}</button>
     </div>`;
   }
 
-  let state = { items: [], active: 'Semua', expanded: false, at: 0 };
+  let state = { items: [], active: 'Semua', expanded: false, at: 0, loading: false, err: '', fetchedAt: 0, stale: false, emptyReason: '' };
 
   async function load(force) {
     if (!force && Date.now() - state.at < 300000 && state.items.length) return;
     const email = (typeof K !== 'undefined' && localStorage.getItem(K.email)) || '';
-    if (!email) return;
+    if (!email) { state.err = 'Login dulu untuk memuat berita.'; render(); return; }
+    state.loading = true; render();
     try {
       const r = await post('/api/candles', { value: email, email: email, mode: 'news', limit: 20 });
-      if (r && r.ok && r.data && Array.isArray(r.data.items)) { state.items = r.data.items; state.at = Date.now(); }
-    } catch (e) {}
+      const items = r && (Array.isArray(r.items) ? r.items : r.data && Array.isArray(r.data.items) ? r.data.items : null);
+      if (items) { state.items = items; state.at = Date.now(); state.fetchedAt = r.fetchedAt || Date.now(); state.stale = !!r.stale; state.emptyReason = r.emptyReason || ''; state.err = r.ok === false ? (r.emptyReason || 'Gagal memuat berita.') : ''; }
+      else state.err = 'Respons berita tidak valid dari server.';
+    } catch (e) { state.err = 'Gagal terhubung ke server berita.'; }
+    state.loading = false;
     render();
   }
 
@@ -51,7 +55,7 @@
   function render() {
     const host = newsHost();
     if (!host) { if (!window.__aluNewsWarned) { console.warn('[news] tab News tidak ditemukan; blok berita tidak ditampilkan di Signal.'); window.__aluNewsWarned = true; } return; }
-    const html = buildNewsHtml(state.items, state.active, state.expanded);
+    const html = buildNewsHtml(state.items, state.active, state.expanded, state);
     const tmp = document.createElement('div');
     tmp.innerHTML = html;
     const node = tmp.firstElementChild;

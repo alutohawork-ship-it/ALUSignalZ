@@ -3040,9 +3040,9 @@ const relTime = (t, now = Date.now()) => {
   if (!t) return '';
   const m = Math.max(0, Math.floor((now - t) / 60000));
   if (m < 1) return 'baru saja';
-  if (m < 60) return 'sekitar ' + m + ' menit';
+  if (m < 60) return m + ' menit lalu';
   const h = Math.floor(m / 60);
-  if (h < 24) return 'sekitar ' + h + ' jam';
+  if (h < 24) return h + ' jam lalu';
   return Math.floor(h / 24) + ' hari lalu';
 };
 
@@ -3073,7 +3073,7 @@ function parseRssXml(xml, srcName, maxN = 15) {
     const pub = pick('pubDate') || pick('dc:date');
     const t = Date.parse(pub);
     if (title && /^https?:\/\//.test(link)) {
-      out.push({ src: srcName, title, link, img: '', t: Number.isFinite(t) ? t : Date.now(), lang: 'en', country: '' });
+      out.push({ src: srcName, title, link, img: '', t: Number.isFinite(t) ? t : 0, lang: 'en', country: '' }); // v307: tanpa pubDate = umur tidak diketahui, bukan 'baru saja'
     }
   }
   return out;
@@ -3113,7 +3113,7 @@ async function refresh() {
       if (!k || seen.has(k)) return false;
       seen.add(k);
       return true;
-    }).sort((a, b) => b.t - a.t);
+    }).filter(x => !x.t || x.t <= Date.now() + 5 * 60000).sort((a, b) => (b.t || 0) - (a.t || 0)); // v307: buang timestamp masa depan
     if (merged.length) cache = { at: Date.now(), hour: new Date().getUTCHours(), items: merged };
     else cache.at = Date.now() - TTL_MS + 60000;
   } catch {
@@ -3131,6 +3131,7 @@ async function getNews({ source = '', limit = 20, force = false } = {}) {
 }
 
 __exp.getNews = getNews;
+__exp.getNewsMeta = () => ({ fetchedAt: cache.at || null, count: cache.items.length, sources: [...new Set(cache.items.map(x => x.src).filter(Boolean))] });
 return __exp;
 })();
 __m['lib/calendar.js'] = (() => {
@@ -3255,12 +3256,13 @@ async function getCalendar({ impact = 'High,Medium', currency = '', limit = 30, 
   const rest = deduped.filter(x => !/high|3/i.test(String(x.impact || ''))).sort((a, b) => a.t - b.t);
   return [...high.slice(0, lim), ...rest.slice(0, Math.max(0, lim - high.length))]
     .sort((a, b) => a.t - b.t)
-    .map(x => ({ ...x, wib: fmtWib(x.t), cd: countdown(x.t, now), upcoming: x.t > now }));
+    .map(x => ({ ...x, actualAvailable: String(x.actual || '').trim() !== '', wib: fmtWib(x.t), cd: countdown(x.t, now), upcoming: x.t > now }));
 }
 
 __exp.fmtWib = fmtWib;
 __exp.countdown = countdown;
 __exp.getCalendar = getCalendar;
+__exp.getCalendarMeta = () => { const ats = [...cache.values()].map(v => v.at).filter(Boolean); return { fetchedAt: ats.length ? Math.max(...ats) : (ffCalCache.at || null), sources: ['ForexFactory', 'Biquote'] }; };
 return __exp;
 })();
 __m['api/candles.js'] = (() => {
@@ -3886,19 +3888,25 @@ async function handleNews(body, res) {
     const source = String(body.source || '').trim();
     const limit = Math.min(Math.max(parseInt(body.limit, 10) || 20, 1), 50);
     const items = await getNews({ source, limit });
-    return res.status(200).json({ ok: true, items, data: { items } });
+    const meta = (__m['lib/news.js'].getNewsMeta ? __m['lib/news.js'].getNewsMeta() : {});
+    return res.status(200).json({ ok: true, items, data: { items }, fetchedAt: meta.fetchedAt || null, sources: meta.sources || [], stale: !!(meta.fetchedAt && Date.now() - meta.fetchedAt > 10 * 60000), emptyReason: items.length ? null : 'Feed berita kosong dari semua sumber saat ini.' });
   } catch (err) {
     return res.status(200).json({
-      ok: true,
+      ok: false,
+      items: [],
       data: { items: [] },
+      emptyReason: 'Gagal memuat berita: ' + String((err && err.message) || err || 'sumber tidak menjawab'),
       note: err?.message || 'Gagal memuat berita',
     });
   }
 }
 async function handleCalendar(body, res) {
   try {
-    const items = await getCalendar({ impact: body.impact, currency: body.currency, limit: body.limit });
-    return res.status(200).json({ ok: true, items });
+    const items = await getCalendar({ impact: body.impact, currency: body.currency, limit: body.limit, fromMs: Number(body.fromMs) || 0 });
+    const meta = (__m['lib/calendar.js'].getCalendarMeta ? __m['lib/calendar.js'].getCalendarMeta() : {});
+    // v307: bentuk sama dengan mode news (data.items) — sebelumnya frontend
+    // kalender membaca r.data.items yang tidak pernah ada, kalender selalu kosong.
+    return res.status(200).json({ ok: true, items, data: { items }, fetchedAt: meta.fetchedAt || null, sources: meta.sources || ['ForexFactory', 'Biquote'], stale: !!(meta.fetchedAt && Date.now() - meta.fetchedAt > 15 * 60000), emptyReason: items.length ? null : 'Tidak ada event kalender dari ForexFactory/Biquote untuk filter ini.' });
   } catch (err) {
     return res.status(200).json({ ok: false, items: [], reason: String(err.message || err) });
   }
@@ -6251,7 +6259,7 @@ const { monitorLTFStructure, calculatePreciseSL, LTF_TF } = __m['lib/ltf-dynamic
 const { renderSignalChart } = __m['lib/chart-render.js'];
 
 const config = { maxDuration: 60 };
-const VERSION = 'v306-bot-entry-quota';
+const VERSION = 'v307-macro-news';
 const HYBRID = process.env.HYBRID_VISION !== '0';
 const TL_BASE = 'https://api.tickerlayer.com';
 
@@ -11114,6 +11122,9 @@ async function buildMacroReleases() {
       key: sr.key, label: sr.label, group: sr.group, unit: sr.unit, impact: sr.impact,
       forecast: cf.forecast != null && String(cf.forecast).trim() !== '' ? String(cf.forecast) : null,
       calPrev: cf.previous != null && String(cf.previous).trim() !== '' ? String(cf.previous) : null,
+      calActual: cf.actual != null && String(cf.actual).trim() !== '' ? String(cf.actual) : null,
+      calPrevRevised: cf.previousRevised != null && String(cf.previousRevised).trim() !== '' ? String(cf.previousRevised) : null,
+      calSource: cf.source || null,
       calTitle: cf.title || null,
       calTime: cf.t || null,
       value: c && Number.isFinite(c.value) ? Number(c.value.toFixed(2)) : null,
@@ -11122,7 +11133,7 @@ async function buildMacroReleases() {
     };
   });
   const regime = __macroRegimeFrom(items);
-  const data = { ok: true, items, regime, fetchedAt: now, source: 'FRED (St. Louis Fed, CSV publik)' };
+  const data = { ok: true, items, regime, fetchedAt: now, source: 'FRED (St. Louis Fed, CSV publik) + kalender ForexFactory/Biquote', emptyReason: items.some(i => i.value != null) ? null : 'Semua seri FRED gagal diambil saat ini.' };
   const __okAny = items.some(i => i.value != null);
   __macroRelCache = { exp: now + (__okAny ? 30 * 60 * 1000 : 60 * 1000), data };
   return data;
@@ -14481,7 +14492,8 @@ async function __xMacroDashboardHandler(req, res) {
   try {
     const now = Date.now();
     if (__fundCache.macroResp && now < __fundCache.macroResp.exp) {
-      return res.status(200).json(__fundCache.macroResp.data);
+      const d = __fundCache.macroResp.data;
+      return res.status(200).json({ ...d, cached: true, stale: !!(d.updatedAt && now - d.updatedAt > 10 * 60000), staleAgeMs: d.updatedAt ? now - d.updatedAt : null });
     }
 
     const needHist = !(__fundCache.macroHist && now < __fundCache.macroHist.exp && __fundCache.macroHist.data?.series?.length);
@@ -14618,7 +14630,9 @@ async function __xMacroDashboardHandler(req, res) {
       .slice(0, 5)
       .map(n => ({
         title: String(n.title || n.headline || '').trim(),
-        source: String(n.source || n.provider || 'Market Wire').trim(),
+        source: String(n.source || n.src || n.provider || 'Market Wire').trim(),
+        t: Number(n.t) || null,
+        ago: n.ago || '',
         time: n.time || n.pubDate || '',
         url: n.url || n.link || '',
       }))
@@ -14631,21 +14645,21 @@ async function __xMacroDashboardHandler(req, res) {
         const imp = String(c.impact || '');
         const impact = /high|3/i.test(imp) ? 'High' : /med|2/i.test(imp) ? 'Medium' : /holiday/i.test(imp) ? 'Holiday' : 'Low';
         const t = Number(c.t);
-        return { t, wib: wibHm(t), dayKey: new Date(t + 7 * 3600000).toISOString().slice(0, 10), impact, currency: String(c.country || c.currency || '').toUpperCase(), title: String(c.title || 'Event').trim(), forecast: c.forecast || '', previous: c.previous || '' };
+        return { t, wib: wibHm(t), dayKey: new Date(t + 7 * 3600000).toISOString().slice(0, 10), impact, currency: String(c.country || c.currency || '').toUpperCase(), title: String(c.title || 'Event').trim(), forecast: c.forecast || '', previous: c.previous || '', actual: c.actual || '', actualAvailable: String(c.actual || '').trim() !== '', previousRevised: c.previousRevised || '', source: c.source || '' };
       })
       .filter(x => x.impact !== 'Holiday')
       .sort((a, b) => a.t - b.t)
       .slice(0, 80);
     const __todayKey = new Date(now + 7 * 3600000).toISOString().slice(0, 10);
     const __holList = Object.keys(HOLIDAYS_2026).filter(k => k >= __todayKey).sort().slice(0, 10).map(k => ({ dayKey: k, title: HOLIDAYS_2026[k] }));
-    const __newsList = (Array.isArray(rawNews) ? rawNews : []).slice(0, 25).map(n => ({ title: String(n.title || n.headline || '').trim(), source: String(n.source || n.provider || 'Market Wire').trim() })).filter(n => n.title);
+    const __newsList = (Array.isArray(rawNews) ? rawNews : []).slice(0, 25).map(n => ({ title: String(n.title || n.headline || '').trim(), source: String(n.source || n.src || n.provider || 'Market Wire').trim(), t: Number(n.t) || null, ago: n.ago || '', link: n.link || n.url || '' })).filter(n => n.title);
     const __dayStart = wibDayStartMs(now);
     const schedItems = (Array.isArray(rawCal) ? rawCal : [])
       .filter(c => Number.isFinite(Number(c.t)) && Number(c.t) >= __dayStart && Number(c.t) < __dayStart + 86400000)
       .map(c => {
         const imp = String(c.impact || '');
         const impact = /high|3/i.test(imp) ? 'High' : /med|2/i.test(imp) ? 'Medium' : /holiday/i.test(imp) ? 'Holiday' : 'Low';
-        return { t: Number(c.t), wib: wibHm(c.t), impact, currency: String(c.country || c.currency || '').toUpperCase(), title: String(c.title || 'Event').trim(), forecast: c.forecast || '', previous: c.previous || '' };
+        return { t: Number(c.t), wib: wibHm(c.t), impact, currency: String(c.country || c.currency || '').toUpperCase(), title: String(c.title || 'Event').trim(), forecast: c.forecast || '', previous: c.previous || '', actual: c.actual || '', actualAvailable: String(c.actual || '').trim() !== '', previousRevised: c.previousRevised || '', source: c.source || '' };
       })
       .sort((a, b) => a.t - b.t)
       .slice(0, 30);
@@ -14656,8 +14670,14 @@ async function __xMacroDashboardHandler(req, res) {
       holiday: HOLIDAYS_2026[__holKey] || (schedItems.find(x => x.impact === 'Holiday') || {}).title || null,
       items: __ev,
       noEvent: __ev.length === 0,
-      fetchedAt: now,
+      fetchedAt: __catsStat.fetchedAt || now,
       sources: ['ForexFactory', 'Biquote'],
+      calendarOk: !!__catsStat.calendar.ok,
+      calendarErr: __catsStat.calendar.err || null,
+      newsOk: !!__catsStat.news.ok,
+      newsErr: __catsStat.news.err || null,
+      stale: !!(__catsStat.fetchedAt && now - __catsStat.fetchedAt > 10 * 60000),
+      emptyReason: __ev.length ? null : (!__catsStat.calendar.ok ? 'Kalender gagal diambil: ' + (__catsStat.calendar.err || 'sumber tidak menjawab') : 'Tidak ada event ekonomi hari ini (WIB) dari ForexFactory/Biquote.'),
     };
     const highEvents = (Array.isArray(rawCal) ? rawCal : [])
       .filter(c => /high|3/i.test(String(c.impact || '')) && Number.isFinite(Number(c.t)) && Number(c.t) > now)
@@ -14670,6 +14690,10 @@ async function __xMacroDashboardHandler(req, res) {
         wib: c.wib || '',
         forecast: c.forecast || '',
         previous: c.previous || '',
+        actual: c.actual || '',
+        actualAvailable: String(c.actual || '').trim() !== '',
+        previousRevised: c.previousRevised || '',
+        source: c.source || '',
       }));
 
     const payload = {
@@ -14695,6 +14719,14 @@ async function __xMacroDashboardHandler(req, res) {
       series: histData?.series || [],
       geopolitics,
       highEvents,
+      nextHigh: highEvents.length ? highEvents[0] : null,
+      stale: false,
+      metricsMeta: {
+        dxy: { source: 'Biquote', fetchedAt: __fundCache.dxy.exp ? __fundCache.dxy.exp - 45000 : null },
+        yieldVix: { source: 'Yahoo Finance (^TNX/^VIX) + Biquote (oil/US500)', fetchedAt: __fundCache.yv.exp ? __fundCache.yv.exp - 180000 : null },
+        fredMonthly: { source: 'FRED/Bundesbank/MoF (DE10Y/JP10Y, bisa bulanan)', fetchedAt: __fundCache.fred.exp ? __fundCache.fred.exp - 21600000 : null },
+        histLatest: { fedFunds: histData?.latestFf?.date || null, cpi: histData?.latestCpi?.date || null, dgs10: histData?.latestDgs?.date || null, spread10y2y: histData?.latestSp?.date || null },
+      },
       schedule: { ...schedule, upcoming: __upcoming, holidays: __holList, news: __newsList },
       catalysts: {
         fetchedAt: __catsStat.fetchedAt || null,

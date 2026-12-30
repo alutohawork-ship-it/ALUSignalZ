@@ -16,10 +16,12 @@
   }
 
   // now: ms; items dari server berisi t (UTC ms). Semua tampilan waktu dibuat di browser.
-  function buildCalHtml(items, now) {
+  function buildCalHtml(items, now, meta) {
     const i = I();
     now = now || Date.now();
-    const list = (items || []).slice(0, 12);
+    const sorted = (items || []).filter(x => x.t && x.t >= now - 2 * 3600000).sort((a, b) => a.t - b.t);
+    const list = sorted.slice(0, 12);
+    const nextHigh = sorted.find(x => String(x.impact).toLowerCase() === 'high' && x.t > now);
     const soon = (items || []).find(x => String(x.impact).toLowerCase() === 'high' && x.t && x.t - now > 0 && x.t - now <= 60 * 60000);
     const banner = soon ? `<div style="margin:8px 0;padding:10px 12px;border-radius:10px;background:#3b0d0d;border:1px solid #7f1d1d;color:#fecaca;font-size:13px">
         ⚠️ ${esc(i.t('warn'))} ${esc(i.countryName(soon.country))}: ${esc(i.eventTitle(soon.title))} · ${esc(i.rel(soon.t, now))}. ${esc(i.t('careful'))}</div>` : '';
@@ -30,7 +32,7 @@
         <div style="width:8px;height:8px;border-radius:50%;background:${dot(x.impact)};flex:0 0 8px"></div>
         <div style="min-width:0;flex:1">
           <div style="font-size:13px;color:#f1f5f9;font-weight:600">${esc(i.countryName(x.country))} · ${esc(i.eventTitle(x.title))}</div>
-          <div style="font-size:12px;color:#94a3b8;margin-top:3px">${esc(when)} · ${esc(cd)} · ${esc(i.t('prev'))} ${esc(x.previous || '-')} · ${esc(i.t('fcst'))} ${esc(x.forecast || '-')}</div>
+          <div style="font-size:12px;color:#94a3b8;margin-top:3px">${esc(when)} · ${esc(cd)} · ${esc(String(x.impact || '-').toUpperCase())} · ${esc(i.t('prev'))} ${esc(x.previous || '-')}${x.previousRevised ? ' (revisi ' + esc(x.previousRevised) + ')' : ''} · ${esc(i.t('fcst'))} ${esc(x.forecast || '-')} · Actual ${x.actualAvailable ? esc(x.actual) : 'belum tersedia'}${x.source ? ' · ' + esc(x.source) : ''}</div>
         </div></div>`;
     }).join('');
     return `<div id="alu-cal" style="margin:14px 0;padding:16px;border-radius:16px;background:#0f172a;border:1px solid #1e293b">
@@ -39,18 +41,24 @@
         <div style="font-size:12px;color:#64748b">${esc(i.tzShort())}</div></div>
       ${selects()}
       ${banner}
-      ${rows || `<div style="padding:12px 0;color:#64748b;font-size:13px">${esc(i.t('noEvents'))}</div>`}
+      ${nextHigh ? `<div style="margin:8px 0;padding:10px 12px;border-radius:10px;background:#2a1207;border:1px solid #7c2d12;color:#fed7aa;font-size:13px">⏰ Rilis HIGH berikutnya: ${esc(i.countryName(nextHigh.country))} · ${esc(i.eventTitle(nextHigh.title))} · ${esc(i.fmtTime(nextHigh.t))} ${esc(i.tzShort())} · ${esc(i.rel(nextHigh.t, now))}</div>` : ''}
+      ${meta && meta.stale ? `<div style="font-size:12px;color:#fbbf24;margin:6px 0">⚠ Data kalender basi, menunggu pembaruan server.</div>` : ''}
+      ${rows || `<div style="padding:12px 0;color:#64748b;font-size:13px">${esc(meta && meta.loading ? 'Memuat kalender…' : meta && meta.emptyReason ? meta.emptyReason : i.t('noEvents'))}</div>`}
     </div>`;
   }
 
-  let state = { items: [], at: 0 };
+  let state = { items: [], at: 0, loading: false, fetchedAt: 0, stale: false, emptyReason: '' };
   async function load() {
     const email = (typeof K !== 'undefined' && localStorage.getItem(K.email)) || '';
-    if (!email) return;
+    if (!email) { state.emptyReason = 'Login dulu untuk memuat kalender.'; render(); return; }
+    state.loading = true; render();
     try {
-      const r = await post('/api/candles', { value: email, email: email, mode: 'calendar', impact: 'High,Medium', limit: 30 });
-      if (r && r.ok && r.data && Array.isArray(r.data.items)) { state.items = r.data.items.map(x => ({ ...x, t: Number(x.t) })); state.at = Date.now(); }
-    } catch (e) {}
+      const r = await post('/api/candles', { value: email, email: email, mode: 'calendar', impact: 'High,Medium,Low', limit: 100, fromMs: Date.now() - 2 * 3600000 });
+      const items = r && (Array.isArray(r.items) ? r.items : r.data && Array.isArray(r.data.items) ? r.data.items : null);
+      if (items) { state.items = items.map(x => ({ ...x, t: Number(x.t) })); state.at = Date.now(); state.fetchedAt = r.fetchedAt || Date.now(); state.stale = !!r.stale; state.emptyReason = r.emptyReason || ''; }
+      else state.emptyReason = 'Respons kalender tidak valid dari server.';
+    } catch (e) { state.emptyReason = 'Gagal terhubung ke server kalender.'; }
+    state.loading = false;
     render();
   }
 
@@ -66,7 +74,7 @@
     const host = newsHost();
     if (!host) return;
     const tmp = document.createElement('div');
-    tmp.innerHTML = buildCalHtml(state.items, Date.now());
+    tmp.innerHTML = buildCalHtml(state.items, Date.now(), state);
     const node = tmp.firstElementChild;
     const old = document.getElementById('alu-cal');
     if (old) old.replaceWith(node);
