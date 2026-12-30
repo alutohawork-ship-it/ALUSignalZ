@@ -13127,6 +13127,187 @@ function analyse(){var R=S.rows,n=R.length,o={str:[],fvg:[],ob:[],liq:[]},hi=nul
  o.fvg=o.fvg.filter(alive).slice(-4);o.ob=o.ob.filter(alive).slice(-4);
  o.liq=piv.filter(function(v){for(var m=v.i+1;m<n;m++)if((v.s>0?R[m].h-v.p:v.p-R[m].l)>0)return false;return true}).slice(-6);o.str=o.str.slice(-6);return o}
 window.__aluSmc=function(R){var o=S.rows;S.rows=R;try{return analyse()}finally{S.rows=o}};
+
+/* ===== Chart-Z v312: tool bisa diklik + setting per tool, visual HP penuh,
+   pair tidak macet loading =====
+   Audit: seleksi gambar sudah ada (bar kecil warna/width/duplikat/kunci/hapus)
+   tetapi hit-area 18px terlalu kecil untuk jari, tidak ada gaya garis/label/
+   setting sheet, gambar tersimpan per pair saja (bukan pair+TF), chart
+   height calc(100dvh-120px)+min-height 460px+toolbar kecil = nanggung di HP,
+   dan loadCandles gagal tidak di-retry sampai bar berikutnya (TF besar bisa
+   berjam-jam tampak loading), cache candle basi tampil tanpa label. */
+var CZ312_KEY='alu_chartz_draw_tf_v1',CZ312_CANDLE='alu_chartz_candles_v1';
+var cz312All=jget(CZ312_KEY,null);
+if(!cz312All||typeof cz312All!=='object'){
+  cz312All={};
+  Object.keys(S.drawings||{}).forEach(function(s){cz312All[s+'|'+S.tf]=S.drawings[s]});
+}
+function cz312Key(){return S.sym+'|'+S.tf}
+function cz312SyncIn(){cz312All[cz312Key()]=S.drawings[S.sym]||[]}
+function cz312SyncOut(){S.drawings[S.sym]=cz312All[cz312Key()]||[];cz312All[cz312Key()]=S.drawings[S.sym]}
+cz312SyncOut();
+var cz312SaveDraw=saveDraw;
+saveDraw=function(){cz312SyncIn();jset(CZ312_KEY,cz312All);cz312SaveDraw()};
+var cz312SetSym=setSym,cz312SetTf=setTf;
+setSym=function(s){cz312SyncIn();sel=null;bar();cz312SetSym(s);cz312SyncOut();cz312StaleLoad();markDirty()};
+setTf=function(t){cz312SyncIn();sel=null;bar();cz312SetTf(t);cz312SyncOut();cz312StaleLoad();markDirty()};
+
+/* hit-area lebih besar untuk jari (18px -> efektif 26px) */
+var cz312Hit=hit;
+hit=function(d,p){var v=cz312Hit(d,p);return v>=99?99:Math.max(0,v-8)};
+
+/* gaya garis + label untuk semua tool */
+var cz312Paint=paint;
+paint=function(d){
+  ctx.save();
+  if(d&&d.dash=='dash')ctx.setLineDash([7,5]);
+  else if(d&&d.dash=='dot')ctx.setLineDash([2,4]);
+  cz312Paint(d);
+  ctx.restore();
+  if(d&&d.txt&&d.p&&d.p[0]&&TM[d.k]&&!/^(text|note|plabel|pnote)$/.test(TM[d.k].t)){
+    var q=toPx(d.p[0]);
+    ctx.save();ctx.font='bold '+(d.fs||11)+'px sans-serif';ctx.fillStyle=d.col||'#2962ff';
+    ctx.fillText(d.txt,q.x+6,q.y-8);ctx.restore();
+  }
+};
+
+/* selesai menggambar -> langsung terpilih + bar setting tampil */
+var cz312AddDraw=addDraw;
+addDraw=function(d){cz312AddDraw(d);sel=d;bar();markDirty()};
+
+/* bar setting per tool (TradingView-style) */
+function cz312Name(d){return (CZ_EN[d.k]||d.k)}
+function cz312Settings(d){
+  if(!d)return;
+  var u=sheet('Setting: '+cz312Name(d));
+  function row(label,el){var r=h('div',{style:'display:flex;justify-content:space-between;align-items:center;gap:10px;margin:12px 0'},u.body);h('span',{text:label},r);r.appendChild(el);return r}
+  var col=h('input',{type:'color',style:'width:56px;height:36px;background:none;border:0'});col.value=d.col||'#2962ff';
+  col.oninput=function(){d.col=col.value;saveDraw();markDirty()};row('Warna',col);
+  var w=h('input',{type:'range',min:'1',max:'5',step:'0.5',style:'width:55%'});w.value=d.w||1.4;
+  w.oninput=function(){d.w=+w.value;saveDraw();markDirty()};row('Ketebalan garis',w);
+  var dash=h('select',{style:BX+'width:55%'});
+  [['solid','Solid'],['dash','Putus-putus'],['dot','Titik-titik']].forEach(function(o){var op=h('option',{value:o[0],text:o[1]},dash);if((d.dash||'solid')==o[0])op.selected=true});
+  dash.onchange=function(){d.dash=dash.value;saveDraw();markDirty()};row('Gaya garis',dash);
+  var lab=h('input',{type:'text',placeholder:'Label (kosong = tanpa label)',style:BX+'width:55%;font-size:13px;padding:8px'});lab.value=d.txt||'';
+  lab.oninput=function(){d.txt=lab.value;saveDraw();markDirty()};row('Label / teks',lab);
+  var fs=h('input',{type:'range',min:'9',max:'22',step:'1',style:'width:55%'});fs.value=d.fs||11;
+  fs.oninput=function(){d.fs=+fs.value;saveDraw();markDirty()};row('Ukuran label',fs);
+  var lk=h('input',{type:'checkbox',style:'width:22px;height:22px'});lk.checked=!!d.lk;
+  lk.onchange=function(){d.lk=lk.checked;saveDraw();bar()};row('Kunci (tidak bisa digeser)',lk);
+  var f=h('div',{style:'display:flex;gap:8px;flex-wrap:wrap;margin-top:16px'},u.body);
+  B(f,'⧉ Duplikat',function(){var n=JSON.parse(JSON.stringify(d));n.lk=false;n.p.forEach(function(z){z.p+=(G.hi-G.lo)*.04});cz312AddDraw(n);sel=n;u.o.remove();bar()});
+  B(f,'🗑 Hapus',function(){if(d.lk||O.lock){alert('Gambar terkunci. Buka kunci dulu.');return}var l=S.drawings[S.sym];l.splice(l.indexOf(d),1);sel=null;saveDraw();markDirty();u.o.remove();bar()});
+  B(f,'Selesai',function(){u.o.remove();bar()},true);
+}
+bar=function(){
+  if(fb){fb.remove();fb=null}
+  if(!sel||!cv)return;
+  fb=h('div',{style:'position:absolute;top:6px;left:6px;right:6px;display:flex;gap:4px;align-items:center;flex-wrap:wrap;background:rgba(19,23,34,.95);border:1px solid #2a2e39;border-radius:10px;padding:5px;z-index:6'},cv.parentNode);
+  h('span',{text:cz312Name(sel),style:'font:700 11px sans-serif;color:#d1d4dc;padding:0 4px;max-width:34vw;overflow:hidden;text-overflow:ellipsis;white-space:nowrap'},fb);
+  var c=h('input',{type:'color',style:'width:34px;height:30px;background:none;border:0;padding:0'},fb);
+  c.value=sel.col||'#2962ff';c.oninput=function(){sel.col=c.value;saveDraw();markDirty()};
+  B(fb,'Garis '+(sel.w||1.4),function(){sel.w=(sel.w||1.4)>=4?1:(sel.w||1.4)+1;saveDraw();markDirty();bar()});
+  B(fb,{solid:'— Solid',dash:'- - Putus',dot:'··· Titik'}[sel.dash||'solid'],function(){sel.dash=sel.dash=='dash'?'dot':sel.dash=='dot'?'solid':'dash';saveDraw();markDirty();bar()});
+  B(fb,'✎ Label',function(){var t=prompt('Label:',sel.txt||'');if(t!=null){sel.txt=t;saveDraw();markDirty()}});
+  B(fb,sel.lk?'🔒':'🔓',function(){sel.lk=!sel.lk;saveDraw();bar()});
+  B(fb,'⧉',function(){var n=JSON.parse(JSON.stringify(sel));n.lk=false;n.p.forEach(function(z){z.p+=(G.hi-G.lo)*.04});cz312AddDraw(n);sel=n;bar()});
+  B(fb,'⚙ Setting',function(){cz312Settings(sel)},true);
+  B(fb,'🗑',function(){if(sel.lk||O.lock)return;var l=S.drawings[S.sym];l.splice(l.indexOf(sel),1);sel=null;saveDraw();markDirty();bar()});
+  B(fb,'✕',function(){sel=null;markDirty();bar()});
+};
+/* ketuk dua kali gambar terpilih -> setting (bukan reset view) */
+document.addEventListener('dblclick',function(e){
+  if(e.target!==cv||O.tool||!sel)return;
+  var p=loc(e);
+  if(hit(sel,p)<26){e.stopPropagation();e.preventDefault();cz312Settings(sel)}
+},true);
+
+/* visual HP: chart penuh area tersedia, toolbar target sentuh besar */
+BX='background:#1e222d;color:#d1d4dc;border:1px solid #2a2e39;border-radius:8px;padding:7px 9px;font:600 11px sans-serif;min-height:34px;';
+var cz312Keep=keep;
+keep=function(){
+  cz312Keep();
+  if(root&&!full){
+    var want='calc(100dvh - 104px)';
+    if(root.style.height!=want){root.style.height=want;root.style.minHeight='0';root.style.padding='4px';root.style.gap='4px';resize()}
+  }
+};
+var cz312Resize=resize;
+resize=function(){cz312Resize();PAX=W<480?54:66;TAX=18;markDirty()};
+var cz312Mount=mount;
+mount=function(){
+  var ok=cz312Mount();
+  if(ok&&root){root.style.height=full?'100dvh':'calc(100dvh - 104px)';root.style.minHeight='0';root.style.padding='4px';root.style.gap='4px';resize();renderToolbar()}
+  return ok;
+};
+
+/* pair loading: cache candle terakhir persisten berlabel basi + retry */
+var cz312StaleAt=0,cz312Retry=0,cz312RetryT=null,cz312BusySince=0;
+function cz312StaleLoad(){
+  if(S.rows&&S.rows.length)return;
+  try{
+    var all=JSON.parse(localStorage.getItem(CZ312_CANDLE)||'{}');
+    var e=all[cz312Key()];
+    if(e&&e.rows&&e.rows.length){S.rows=e.rows;cz312StaleAt=e.at||0;computeDerived();markDirty()}
+  }catch(err){}
+}
+function cz312StaleSave(){
+  try{
+    var all=JSON.parse(localStorage.getItem(CZ312_CANDLE)||'{}');
+    all[cz312Key()]={rows:S.rows.slice(-250),at:Date.now()};
+    var keys=Object.keys(all);
+    if(keys.length>24)keys.slice(0,keys.length-24).forEach(function(k){delete all[k]});
+    localStorage.setItem(CZ312_CANDLE,JSON.stringify(all));
+  }catch(err){}
+}
+var cz312Load=loadCandles;
+loadCandles=function(force){
+  if(!S.rows.length)cz312StaleLoad();
+  cz312BusySince=Date.now();
+  cz312Load(force);
+  var sym=S.sym,tf=S.tf;
+  var iv=setInterval(function(){
+    if(S.sym!==sym||S.tf!==tf){clearInterval(iv);return}
+    if(S.busy){
+      if(Date.now()-cz312BusySince>12000){clearInterval(iv);cz312ScheduleRetry(sym,tf,'Memuat lebih dari 12 detik')}
+      return;
+    }
+    clearInterval(iv);
+    if(S.rows.length&&!S.err){cz312Retry=0;cz312StaleAt=0;cz312StaleSave();cz312Overlay()}
+    else cz312ScheduleRetry(sym,tf,S.err||'Data candle belum tersedia');
+  },600);
+};
+function cz312ScheduleRetry(sym,tf,why){
+  if(S.sym!==sym||S.tf!==tf)return;
+  S.err=why;
+  cz312Overlay();
+  if(cz312Retry>=3)return;
+  cz312Retry++;
+  clearTimeout(cz312RetryT);
+  cz312RetryT=setTimeout(function(){
+    if(S.sym===sym&&S.tf===tf&&!document.hidden)loadCandles(true);
+  },[2000,5000,10000][cz312Retry-1]||10000);
+}
+var cz312Ov=null;
+function cz312Overlay(){
+  if(!cv)return;
+  var show=!S.rows.length||(!!S.err&&cz312Retry>=3);
+  if(!show){if(cz312Ov){cz312Ov.remove();cz312Ov=null}return}
+  if(!cz312Ov){
+    cz312Ov=h('div',{style:'position:absolute;inset:auto 10px 34px 10px;z-index:7;background:rgba(19,23,34,.96);border:1px solid #363a45;border-radius:12px;padding:12px;text-align:center;color:#d1d4dc;font:13px sans-serif'},cv.parentNode);
+  }
+  cz312Ov.innerHTML='';
+  h('div',{text:S.busy?'Memuat '+S.sym+' '+tfLabel()+'…':(S.err||'Data belum tersedia'),style:'margin-bottom:8px'},cz312Ov);
+  if(cz312StaleAt)h('div',{text:'Menampilkan candle terakhir (basi) dari '+new Date(cz312StaleAt).toLocaleTimeString('id-ID',{hour:'2-digit',minute:'2-digit'})+' WIB',style:'color:#f59e0b;font-size:11px;margin-bottom:8px'},cz312Ov);
+  B(cz312Ov,'↻ Coba lagi sekarang',function(){cz312Retry=0;loadCandles(true)},true);
+}
+setInterval(function(){
+  cz312Overlay();
+  if(info&&cz312StaleAt&&S.rows.length&&info.textContent.indexOf('BASI')<0)
+    info.textContent+='  ⚠ BASI '+new Date(cz312StaleAt).toLocaleTimeString('id-ID',{hour:'2-digit',minute:'2-digit'})+' WIB';
+},1000);
+cz312StaleLoad();
+renderToolbar();markDirty();
 })();
 
 </script>
