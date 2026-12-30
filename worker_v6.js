@@ -6269,7 +6269,7 @@ const { monitorLTFStructure, calculatePreciseSL, LTF_TF } = __m['lib/ltf-dynamic
 const { renderSignalChart } = __m['lib/chart-render.js'];
 
 const config = { maxDuration: 60 };
-const VERSION = 'v317-generate-no-silent';
+const VERSION = 'v318-bot-evaluasi';
 const HYBRID = process.env.HYBRID_VISION !== '0';
 const TL_BASE = 'https://api.tickerlayer.com';
 
@@ -13051,11 +13051,14 @@ const BOT_ALGO_CFG = {
   // Zona lebih jauh dari ini dilewati ke kandidat terdekat berikutnya /
   // pantulan LTF; kandidat intraday 650 pip tidak boleh terbit lagi.
   scalping: { biasTf: 'h1', zoneTf: 'm15', structTf: 'm5', triggerTf: 'm1', maxSlPips: 60, minSlPips: 20, maxDistAtr: 3 },
-  intraday: { biasTf: 'h4', zoneTf: 'h1', structTf: 'm15', triggerTf: 'm5', maxSlPips: 150, minSlPips: 35, maxDistAtr: 4 },
+  // v318 evaluasi client: intraday tidak boleh rasa scalping. Range
+  // SL/TP intraday XAU 80-240 pip (scalping 20-60), jarak entry maks
+  // 4x ATR M15; TP mengikuti RR dari risiko yang lebih lebar ini.
+  intraday: { biasTf: 'h4', zoneTf: 'h1', structTf: 'm15', triggerTf: 'm5', maxSlPips: 240, minSlPips: 80, maxDistAtr: 4 },
 };
 const BOT_ALGO_SL_LIMITS = {
-  BTCUSD: { scalping: { minSlPips: 50, maxSlPips: 300 }, intraday: { minSlPips: 100, maxSlPips: 800 } },
-  ETHUSD: { scalping: { minSlPips: 30, maxSlPips: 120 }, intraday: { minSlPips: 60, maxSlPips: 300 } },
+  BTCUSD: { scalping: { minSlPips: 50, maxSlPips: 300 }, intraday: { minSlPips: 200, maxSlPips: 1000 } },
+  ETHUSD: { scalping: { minSlPips: 30, maxSlPips: 120 }, intraday: { minSlPips: 120, maxSlPips: 450 } },
 };
 function botAlgoAtr(rows, period = 14) {
   if (!rows || rows.length < period + 1) return 0;
@@ -13146,19 +13149,34 @@ function botDynamicDecision(oldSig, setup, price) {
   if (structConfirm) parts.push(ev.type + ' TF struktur searah ' + setup.signal + ' (close tembus ' + ev.level + ')');
   if (biasAligned) parts.push('bias HTF searah ' + (newDir > 0 ? 'BULLISH' : 'BEARISH'));
   let label = null;
+  // v318 evaluasi client (sinyal pindah-pindah): anti flip-flop
+  // diperketat. Limit pending yang baru terbit tidak diganti hanya
+  // karena scan berikutnya melihat area sedikit berbeda: umur minimum
+  // scalping 10 mnt / intraday 30 mnt, kecuali NOW terkonfirmasi,
+  // reversal CHoCH/BOS area kuat, atau jarak sudah jauh melewati batas.
+  // DIGANTI-STRUKTUR butuh geseran >=1x ATR dan area baru >=1x ATR
+  // lebih dekat + skor >=50; DIGANTI-JARAK memakai hysteresis
+  // +0.5x ATR agar batas tidak bolak-balik; reversal butuh konfirmasi
+  // struktur (bias saja tidak cukup kecuali area kuat + menjauh >=1x).
+  const ageMs = Date.now() - (Number(oldSig.ts) || 0);
+  const minAgeMs = (oldSig.mode === 'intraday' || setup.style === 'Intraday') ? 30 * 60000 : 10 * 60000;
+  const young = ageMs >= 0 && ageMs < minAgeMs;
   if (nowConfirmed) {
     label = newDir !== oldDir ? 'CANCEL-REVERSAL' : 'DIGANTI-STRUKTUR';
     parts.push(setup.signal + ' NOW terkonfirmasi struktur/momentum, eksekusi NOW dipertahankan');
   } else if (newDir !== oldDir) {
-    const stronger = newScore >= 70 || newScore >= oldScore + 10;
-    if ((!biasAligned && !structConfirm) || (awayAtr < 0.5 && !stronger) || newScore < 40) return null;
+    const stronger = newScore >= 70 || newScore >= oldScore + 15;
+    if (newScore < 50) return null;
+    if (!structConfirm && !(biasAligned && newScore >= 70 && awayAtr >= 1)) return null;
+    if (awayAtr < 0.8 && !stronger) return null;
+    if (young && !(structConfirm && newScore >= 70)) return null;
     label = 'CANCEL-REVERSAL';
     if (awayAtr >= 0.5) parts.push('harga menjauh ' + awayAtr.toFixed(2) + 'x ATR dari limit lama tanpa menjemput');
     if (stronger) parts.push('area struktur baru skor ' + newScore + '/100' + (oldScore ? ' vs lama ' + oldScore + '/100' : ''));
-  } else if (oldDistAtr > maxDistAtr && newDistAtr <= maxDistAtr) {
+  } else if (oldDistAtr > maxDistAtr + 0.5 && newDistAtr <= maxDistAtr && (!young || oldDistAtr > maxDistAtr * 1.5)) {
     label = 'DIGANTI-JARAK';
     parts.push('jarak limit lama ' + oldDistAtr.toFixed(2) + 'x ATR melewati batas ' + maxDistAtr + 'x ATR, area terdekat baru ' + newDistAtr.toFixed(2) + 'x ATR');
-  } else if ((structConfirm || (biasAligned && newScore >= 70 && oldSig.candidate)) && shiftAtr >= 0.5 && newDistAtr <= oldDistAtr - 0.5 && newScore >= 40) {
+  } else if (!young && structConfirm && shiftAtr >= 1 && newDistAtr <= oldDistAtr - 1 && newScore >= 50) {
     label = 'DIGANTI-STRUKTUR';
     parts.push('struktur berjalan membentuk area terdekat baru ' + newDistAtr.toFixed(2) + 'x ATR dari live vs area lama ' + oldDistAtr.toFixed(2) + 'x ATR, skor ' + newScore + '/100');
   } else return null;
@@ -13326,7 +13344,9 @@ function evaluateBotAlgo({ style = 'Scalping', symbol = 'XAUUSD', candles = {}, 
     let entry = dir > 0 ? best.hi - 0.4 * (best.hi - best.lo) : best.lo + 0.4 * (best.hi - best.lo);
     let sl = dir > 0 ? best.lo - 0.1 * a : best.hi + 0.1 * a;
     let risk = Math.abs(entry - sl);
-    const minRisk = cfg.minSlPips * pip, maxRisk = cfg.maxSlPips * pip;
+    // v318: risiko minimum juga berbasis ATR struktur agar intraday
+    // (ATR M15) selalu lebih lebar dari scalping (ATR M5).
+    const minRisk = Math.max(cfg.minSlPips * pip, a * (style === 'Intraday' ? 1.6 : 0.8)), maxRisk = cfg.maxSlPips * pip;
     if (risk < minRisk) { sl = entry - dir * minRisk; risk = minRisk; }
     if (risk > maxRisk) { entry = sl + dir * maxRisk; risk = maxRisk; }
     return { entry, sl, risk };
@@ -17767,7 +17787,10 @@ async function __autoBotScheduled(env) {
         await __autoPushNotice(`⌛ Cancel [${sig.style}] ${sig.symbol}`, `Harga tembus SL sebelum limit tersentuh (${__autoFmtPrice(px, sig.symbol)}).`, { type: 'CANCEL', signalId: sig.id, symbol: sig.symbol, mode: sig.mode });
         continue;
       }
-      const tol = Math.abs(sig.entry - sig.origSl) * 0.12;
+      // v318: entry tidak boleh keduluan market. Toleransi fill 12%
+      // risiko dihapus; RUNNING hanya bila harga benar-benar menyentuh
+      // entry (eps 0.5 pip untuk pembulatan tick).
+      const tol = __autoPipSize(sig.symbol) * 0.5;
       if (isBuy ? (px <= sig.entry + tol && px > sig.origSl) : (px >= sig.entry - tol && px < sig.origSl)) {
         sig.status = 'RUNNING'; sig.filledTs = nowMs; changed = true;
         const __chgFill = await __autoChargeTrigger(sig);
@@ -17876,7 +17899,7 @@ async function __autoBotScheduled(env) {
         const atrNow = Number(st.atrStruct) || Number(activeSig.atrStruct) || 0;
         const maxDistNow = Number(st.maxDistAtr) || (mode === 'intraday' ? 4 : 3);
         const oldDistAtr = atrNow > 0 && st.price > 0 ? Math.abs(st.price - activeSig.entry) / atrNow : 0;
-        if (!dynamic && activeSig.candidate && activeSig.status === 'PENDING' && oldDistAtr > maxDistNow) {
+        if (!dynamic && activeSig.candidate && activeSig.status === 'PENDING' && oldDistAtr > maxDistNow + 0.5 && (nowMs - (Number(activeSig.ts) || 0) >= (mode === 'intraday' ? 30 * 60000 : 10 * 60000) || oldDistAtr > maxDistNow * 1.5)) {
           activeSig.status = 'CLOSED'; activeSig.reason = 'DIGANTI-JARAK'; activeSig.pips = 0; activeSig.closedTs = nowMs;
           activeSig.distPips = Math.round(Math.abs(st.price - activeSig.entry) / __autoPipSize(sym) * 10) / 10;
           activeSig.distAtr = Math.round(oldDistAtr * 100) / 100;
