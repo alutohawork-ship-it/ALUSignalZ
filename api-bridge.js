@@ -1477,11 +1477,17 @@
         });
         var sig = sigParts.join('|');
         if (sig && sig === lastQuoteSig) sameQuoteCount++;
-        else { lastQuoteSig = sig; sameQuoteCount = 0; window.__aluLastTickAt = Date.now(); }
+        else { lastQuoteSig = sig; sameQuoteCount = 0; }
+        // v319: umur tick dihitung dari tick terakhir DITERIMA, bukan dari
+        // terakhir harga berubah. Harga sama persis yang terus diterima
+        // (pasar tenang / snapshot cache 2 dtk) bukan BASI; BASI hanya bila
+        // server menyatakan snapshot basi (ageMs besar) atau poll berhenti
+        // berhasil >=8 detik (badge umur terus bertambah saat gagal).
+        var _srvAge = Number(j.ageMs);
+        window.__aluLastTickAt = Date.now() - (isFinite(_srvAge) && _srvAge > 0 ? Math.min(_srvAge, 120000) : 0);
         pollFailCount = 0;
         apiFailStreak = 0;
-        // v315: harga sama persis >=8 poll (~16 dtk) = feed diam, label jujur BASI.
-        apiOk = (j.stale || sameQuoteCount >= 8) ? 'stale' : true;
+        apiOk = (j.stale || (isFinite(_srvAge) && _srvAge >= 8000)) ? 'stale' : true;
         setBadge();
       })
       .catch(function () {
