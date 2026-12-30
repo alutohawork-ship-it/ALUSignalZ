@@ -6162,7 +6162,7 @@ const { monitorLTFStructure, calculatePreciseSL, LTF_TF } = __m['lib/ltf-dynamic
 const { renderSignalChart } = __m['lib/chart-render.js'];
 
 const config = { maxDuration: 60 };
-const VERSION = 'v303-bot-now-first';
+const VERSION = 'v304-bot-server-feed';
 const HYBRID = process.env.HYBRID_VISION !== '0';
 const TL_BASE = 'https://api.tickerlayer.com';
 
@@ -14628,6 +14628,12 @@ __exp.config = config;
 __exp.getWorkerFundamentalContext = getWorkerFundamentalContext;
 __exp.evaluateBotAlgo = evaluateBotAlgo;
 __exp.botReversalDecision = botReversalDecision;
+// v304: botDynamicDecision WAJIB ikut diekspor. Mesin server memanggilnya
+// untuk limit PENDING (dinamis struktur v302), tetapi sebelumnya hanya
+// botReversalDecision yang diekspor/diimpor, sehingga scan server crash
+// ReferenceError setiap ada limit pending: scan tidak pernah selesai,
+// sinyal baru tidak terbit, dan feed kosong dengan heartbeat tidak jujur.
+__exp.botDynamicDecision = botDynamicDecision;
 return __exp;
 })();
 __m['api/clients.js'] = (() => {
@@ -16476,6 +16482,9 @@ const candlesHandler = __m['api/candles.js'].default;
 // v300: botReversalDecision ikut diimpor agar mesin server bisa
 // cancel-reversal limit pending (scope modul src/index.js).
 const botReversalDecision = __m['api/generate.js'].botReversalDecision;
+// v304: impor botDynamicDecision ke scope modul server (lihat ekspor di
+// modul api/generate.js). Tanpa ini scan crash ReferenceError.
+const botDynamicDecision = __m['api/generate.js'].botDynamicDecision;
 // v295: evaluateBotAlgo + candle Biquote langsung dari modul asalnya.
 // Mesin bot server tidak boleh memanggil handler HTTP candle (wajib
 // POST+email akses) — panggilan GET lama selalu ditolak 405 sehingga
@@ -17129,14 +17138,27 @@ async function __autoBotScheduled(env) {
   }
   const nowMs = Date.now();
   const lockToken = `bot2:${nowMs}:${Math.random().toString(36).slice(2, 10)}`;
-  const gotLock = await __autoKvSetNX(__AUTO_LOCK_KEY, lockToken, 90);
+  let gotLock = await __autoKvSetNX(__AUTO_LOCK_KEY, lockToken, 90);
+  // v304: lock macet dari scan yang crash/isolate mati tidak boleh
+  // mengunci feed selamanya. Bila lock sibuk tetapi heartbeat sudah
+  // basi >100 dtk (atau tidak ada), lock lama dianggap mati: hapus dan
+  // coba ambil sekali lagi. Lock segar tetap dihormati.
+  if (gotLock === false) {
+    const prevSt = await __autoKvGet(__AUTO_STATUS_KEY);
+    const prevAt = prevSt ? Number(prevSt.updatedAt || prevSt.lastRunAt) || 0 : 0;
+    if (!prevAt || nowMs - prevAt > 100000) {
+      try { await __autoKvRaw(['DEL', __AUTO_LOCK_KEY]); } catch {}
+      gotLock = await __autoKvSetNX(__AUTO_LOCK_KEY, lockToken, 90);
+    }
+  }
   // Lock tidak didapat ATAU KV error (null): jangan scan tanpa lock,
   // scan bersamaan adalah sumber feed saling menimpa.
-  if (gotLock !== true) return { ran: false, lockBusy: gotLock === false, kvError: gotLock === null };
+  if (gotLock !== true) return { ran: false, lockBusy: gotLock === false, kvError: gotLock === null, reason: gotLock === null ? 'KV tidak terbaca saat mengambil lock scan' : 'scan server lain sedang berjalan (lock segar)' };
+  let __st = null;
   try {
 
   const cfg = (await __autoKvGet(__AUTO_GLOBAL_CFG_KEY)) || { enabled: true, mode: 'both' };
-  const __st = { lastRunAt: nowMs, updatedAt: nowMs, running: true, cfgEnabled: cfg.enabled !== false, kvOk: true, published: [], skipped: [], perPair: {}, error: null };
+  __st = { lastRunAt: nowMs, updatedAt: nowMs, running: true, cfgEnabled: cfg.enabled !== false, kvOk: true, published: [], skipped: [], perPair: {}, error: null };
   const __saveStatus = async () => { __st.updatedAt = Date.now(); try { await __autoKvSet(__AUTO_STATUS_KEY, __st, 7 * 86400); } catch {} };
   // v301: heartbeat ditulis di AWAL scan (bukan hanya akhir). Scan 6 pair
   // bisa berjalan lama; status lama membuat heartbeat tampak basi >4 mnt
@@ -17223,6 +17245,10 @@ async function __autoBotScheduled(env) {
   for (const p of __AUTO_SYMBOLS) wanted.set(p, new Set(baseModes));
   for (const [sym, modeSet] of wanted) {
     for (const mode of modeSet) {
+      // v304: error satu pair tidak boleh membunuh seluruh scan (akar
+      // feed kosong: satu ReferenceError menghentikan 6 pair sekaligus
+      // dan daftar sinyal tidak pernah tersimpan).
+      try {
       // Anti-spam: satu sinyal aktif per simbol+mode. Kandidat pantulan yang
       // masih PENDING hanya diganti bila area kuat muncul; kandidat baru
       // tidak mengganti kandidat lama tiap menit.
@@ -17342,6 +17368,14 @@ async function __autoBotScheduled(env) {
       `${sig.orderLabel} (${sig.zoneTf} → ${sig.confirmTf})\nEntry: ${__autoFmtPrice(sig.entry, sig.symbol)}\nSL: ${__autoFmtPrice(sig.sl, sig.symbol)}\nTP1: ${__autoFmtPrice(sig.tp1, sig.symbol)} | TP2: ${__autoFmtPrice(sig.tp2, sig.symbol)} | Max TP: ${__autoFmtPrice(sig.tp3, sig.symbol)}\n${sig.reason}`,
       { type: 'NEW_SIGNAL', signalId: sig.id, symbol: sig.symbol, mode: sig.mode, signal: sig }
     );
+      } catch (e) {
+        const pairKeyErr = sym + '/' + mode;
+        const msgErr = String((e && e.message) || e).slice(0, 200);
+        __st.error = msgErr;
+        __st.skipped.push(pairKeyErr + ':error (' + msgErr + ')');
+        __st.perPair[pairKeyErr] = { status: 'error', reason: msgErr };
+        await __saveStatus();
+      }
     }
   }
   // v301: satu kali simpan di akhir; merge per id tetap menjaga sinyal
@@ -17361,6 +17395,17 @@ async function __autoBotScheduled(env) {
   __st.running = false; __st.finishedAt = Date.now();
   await __saveStatus();
   __autoFeedCachePut(list, __st);
+  return { ran: true, published: __st.published, feedActive: __st.feedActive };
+  } catch (e) {
+    // v304: crash scan tetap menulis heartbeat jujur (running=false +
+    // alasan spesifik), bukan status menggantung "running" selamanya.
+    const msg = String((e && e.message) || e).slice(0, 200);
+    if (__st) {
+      __st.running = false; __st.finishedAt = Date.now(); __st.error = msg;
+      __st.skipped.push('scan-error (' + msg + ')');
+      try { await __autoKvSet(__AUTO_STATUS_KEY, __st, 7 * 86400); } catch {}
+    }
+    return { ran: false, scanError: msg, reason: 'scan server gagal: ' + msg };
   } finally {
     await __autoKvDelIfOwner(__AUTO_LOCK_KEY, lockToken);
   }
@@ -17398,15 +17443,30 @@ async function __autoBotSignalsHandler(req, res) {
     existing = await __autoKvGetStrict(__AUTO_ACTIVE_KEY);
   } catch (e) { readError = String((e && e.message) || e); }
   if (readError) {
-    const c = __autoFeedCache;
-    return res.status(200).json({
-      ok: true, stale: true,
-      signals: __autoFilterFeed(Array.isArray(c.signals) ? c.signals : [], req).reverse(),
-      // v298: error baca hanya dicatat heartbeat internal (kvReadError),
-      // tidak ditampilkan sebagai pesan error ke user; snapshot valid
-      // terakhir tetap disajikan dan diperbarui di belakang.
-      status: { ...(c.status || { lastRunAt: c.at || null, perPair: {}, skipped: [] }), kvReadError: readError },
-    });
+    // v304: baca KV gagal bukan alasan menyajikan feed 0 + "scan
+    // terakhir -". Coba satu scan server saat itu juga (scan mengambil
+    // lock KV sendiri; bila KV memang mati, alasannya spesifik), lalu
+    // baca ulang. Snapshot valid terakhir tetap disajikan bila ada.
+    let scanRes = null;
+    if (!__autoScanInFlight) {
+      __autoScanInFlight = true;
+      try { scanRes = await __autoBotScheduled(null); } catch (e) { scanRes = { ran: false, reason: 'scan server gagal: ' + String((e && e.message) || e) }; }
+      __autoScanInFlight = false;
+      try {
+        status = await __autoKvGetStrict(__AUTO_STATUS_KEY);
+        existing = await __autoKvGetStrict(__AUTO_ACTIVE_KEY);
+        readError = null;
+      } catch (e) { readError = String((e && e.message) || e); }
+    }
+    if (readError) {
+      const c = __autoFeedCache;
+      const reason = (scanRes && scanRes.reason) || ('KV feed tidak terbaca: ' + readError);
+      return res.status(200).json({
+        ok: true, stale: true,
+        signals: __autoFilterFeed(Array.isArray(c.signals) ? c.signals : [], req).reverse(),
+        status: { ...(c.status || { perPair: {}, skipped: [] }), lastRunAt: (c.status && c.status.lastRunAt) || c.at || null, scanAttemptAt: Date.now(), reason, kvReadError: readError },
+      });
+    }
   }
   // Self-healing: bila cron dashboard tidak jalan (status basi >2 menit)
   // ATAU feed kosong tanpa sinyal aktif, buka feed memicu satu scan
@@ -17424,14 +17484,21 @@ async function __autoBotSignalsHandler(req, res) {
   const pendingSelected = Array.isArray(existing) && existing.some(s => s && s.symbol === qSym && s.mode === qMode && s.status === 'PENDING');
   // v301: heartbeat >60 dtk ATAU feed pair+style kosong memicu scan saat
   // feed dibuka, kecuali scan lain benar-benar sedang berjalan segar.
+  let scanAttempt = null;
   if (!scanRunningFresh && (stale || pairEmpty || (pendingSelected && sinceUpdate > 20000)) && !__autoScanInFlight) {
     __autoScanInFlight = true;
-    try { await __autoBotScheduled(null); } catch (e) { status = { lastRunAt: Date.now(), error: String((e && e.message) || e), skipped: ['scan-error'], perPair: {} }; }
+    try { scanAttempt = await __autoBotScheduled(null); } catch (e) { scanAttempt = { ran: false, reason: 'scan server gagal: ' + String((e && e.message) || e) }; }
     __autoScanInFlight = false;
     try {
       status = (await __autoKvGetStrict(__AUTO_STATUS_KEY)) || status;
       existing = await __autoKvGetStrict(__AUTO_ACTIVE_KEY);
     } catch { /* pertahankan snapshot sebelum scan */ }
+    // v304: scan yang tidak jalan (lock segar/KV error/crash) alasannya
+    // dicatat ke status agar feed kosong menampilkan sebab spesifik,
+    // bukan "scan terakhir -".
+    if (scanAttempt && scanAttempt.ran === false && scanAttempt.reason) {
+      status = { ...(status || { perPair: {}, skipped: [] }), scanAttemptAt: Date.now(), reason: scanAttempt.reason };
+    }
   }
   let signals = Array.isArray(existing) ? existing : [];
   // Scan/baca sesaat kosong tidak boleh mengosongkan feed yang barusan
@@ -17453,7 +17520,14 @@ async function __autoBotSignalsHandler(req, res) {
   if (!status && signals.length) {
     status = { lastRunAt: Math.max(...signals.map(s => Number(s && s.ts) || 0)) || null, perPair: {}, skipped: [], feedActive: signals.filter(s => s && ['PENDING', 'RUNNING'].includes(s.status)).length };
   }
-  return res.status(200).json({ ok: true, stale: staleFeed, signals: __autoFilterFeed(signals, req).reverse(), status: status || null });
+  // v304: status tidak pernah null/kosong. Feed kosong selalu membawa
+  // waktu percobaan scan + alasan spesifik pair terpilih.
+  if (!status) {
+    status = { lastRunAt: null, scanAttemptAt: Date.now(), perPair: {}, skipped: [], reason: (scanAttempt && scanAttempt.reason) || 'scan server belum menghasilkan sinyal untuk pair ini; scan berikutnya dipicu saat feed dibuka' };
+  } else if (!status.lastRunAt && !status.reason) {
+    status = { ...status, scanAttemptAt: status.scanAttemptAt || Date.now(), reason: (scanAttempt && scanAttempt.reason) || 'heartbeat scan belum tercatat; scan dipicu saat feed dibuka' };
+  }
+  return res.status(200).json({ ok: true, stale: staleFeed, signals: __autoFilterFeed(signals, req).reverse(), status });
 }
 async function __autoSignalLatestHandler(req, res) {
   const q = await __autoKvGet(__AUTO_NOTIFS_KEY);
