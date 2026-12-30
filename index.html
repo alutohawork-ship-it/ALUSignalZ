@@ -6992,6 +6992,52 @@ function prevSignalOf(t) {
   };
 }
 
+// v291: WAITING NEWS jam mundur; plan final otomatis diminta saat T-2
+// tanpa user klik lagi. Scalping/swing dialihkan ke Intraday news.
+let __szNewsWaitTimer = null, __szNewsWaitTick = null, __szNewsPlanRetries = 0;
+function __szClearNewsWait() {
+  if (__szNewsWaitTimer) clearTimeout(__szNewsWaitTimer);
+  if (__szNewsWaitTick) clearInterval(__szNewsWaitTick);
+  __szNewsWaitTimer = null; __szNewsWaitTick = null;
+}
+function showNewsWaiting(data) {
+  const nw = (data && (data.newsWaiting || (data.signal && data.signal.news))) || {};
+  const sig = (data && data.signal) || {};
+  const planAt = Number(nw.planAtMs) || (Number(nw.releaseAtMs) ? Number(nw.releaseAtMs) - 120000 : 0);
+  const retrySec = Number(nw.retryAfterSec) || 0;
+  const waitMs = data.status === 'WAITING_NEWS_PLAN'
+    ? Math.max(3000, retrySec * 1000)
+    : Math.max(1000, planAt - Date.now() + 600);
+  const waitSymbol = market;
+  const steps = Array.isArray(sig.thinking_steps) ? sig.thinking_steps : [];
+  const render = () => {
+    const left = Math.max(0, Math.ceil((planAt - Date.now()) / 1000));
+    const mm = String(Math.floor(left / 60)).padStart(2, '0'), ss = String(left % 60).padStart(2, '0');
+    const sv = $('standbyView'), ac = $('activeCard');
+    if (ac && !activeId) ac.classList.add('hidden');
+    if (sv) {
+      sv.classList.remove('hidden');
+      sv.innerHTML = `<div class="text-left bg-darkbg border border-yellow-500/40 rounded-lg p-3 max-h-[60vh] overflow-y-auto">
+        <p class="text-[11px] font-black text-yellow-400 mb-1">⏳ WAITING NEWS · ${esc(nw.currency || 'USD')} ${esc(nw.title || '')}</p>
+        <p class="text-[22px] font-black font-mono text-white leading-none my-2">${data.status === 'WAITING_NEWS_PLAN' ? 'MENYIAPKAN PLAN…' : mm + ':' + ss}</p>
+        <p class="text-[10px] font-mono text-gray-300 leading-relaxed">${data.status === 'WAITING_NEWS_PLAN' ? 'Plan news final sedang dibuat dan dikunci server. Level yang sama akan diterima semua user.' : 'Plan entry/SL/TP keluar otomatis maksimal 2 menit sebelum rilis (jam ' + esc(nw.localTime || '--:--') + '). Jenis eksekusi BUY/SELL NOW atau LIMIT ditentukan dari kondisi saat itu.'}</p>
+        <p class="text-[10px] font-mono text-gray-400 whitespace-pre-line leading-relaxed mt-2">${esc(steps.join('\n'))}</p>
+        <p class="text-[9px] font-mono text-gray-500 mt-2">Forecast ${esc(String(nw.forecast ?? '-'))} vs previous ${esc(String(nw.previous ?? '-'))} · Kuota tidak dipotong untuk waiting · Tetap buka halaman ini sampai plan keluar.</p>
+      </div>`;
+    }
+  };
+  __szClearNewsWait();
+  render();
+  __szNewsWaitTick = setInterval(render, 1000);
+  __szNewsWaitTimer = setTimeout(() => {
+    __szClearNewsWait();
+    if (market !== waitSymbol) return; // user pindah simbol: jangan generate simbol lain
+    const sel = $('tradingStyleSelect');
+    if (sel) sel.value = 'Intraday';
+    generateSignal();
+  }, waitMs);
+}
+
 async function generateSignal() {
   if (market === 'VISION') {
     if (!visionImages.length) return alert('Silakan upload gambar chart terlebih dahulu.');
@@ -7045,6 +7091,7 @@ async function generateSignal() {
     return;
   }
 
+  __szClearNewsWait();
   const selMkt = $('marketSelect') ? $('marketSelect').value : '';
   if (selMkt && !['AUTOBOT', 'CHATBOT', 'VISION'].includes(selMkt) && selMkt !== market) {
     market = selMkt;
@@ -7134,6 +7181,16 @@ async function generateSignal() {
       return;
     }
     if (data.dataQuality) window.__szDataQuality = data.dataQuality;
+    if (data.status === 'WAITING_NEWS' || data.status === 'WAITING_NEWS_PLAN') {
+      stopThinkingInline();
+      if (data.status === 'WAITING_NEWS_PLAN') {
+        __szNewsPlanRetries++;
+        if (__szNewsPlanRetries > 24) { __szNewsPlanRetries = 0; showManualStandby({ reason: 'Plan news belum selesai dibuat server. Coba generate lagi.' }); return; }
+      } else __szNewsPlanRetries = 0;
+      showNewsWaiting(data);
+      return;
+    }
+    __szNewsPlanRetries = 0;
 
     syncQuotaAfterGenerate(data);
     fetchUserStatus();
@@ -7148,7 +7205,7 @@ async function generateSignal() {
       const __match288 = trades.find(x => x.src !== 'bot' && x.key === market && x.style === style && x.status !== 'CLOSED'
         && x.signal === sig.signal && Math.abs(Number(x.entry) - Number(sig.entry)) < 1e-9);
       if (__match288) {
-        __match288.previous = true;
+        __match288.previous = !sig.newsPlanLocked; // v291 plan news terkunci bukan sinyal lama
         __match288.sticky = true;
         __match288.generatedAt = sig.generatedAt || sig.createdAt || __match288.generatedAt || __match288.createdAt;
         __match288.ageSec = sig.ageSec != null ? sig.ageSec : null;
@@ -7190,13 +7247,13 @@ async function generateSignal() {
     }
 
     const num = v => (v != null && Number.isFinite(Number(v)) ? Number(v) : null);
-    const expireAfter = EXPIRY_MS[style] || 4 * 3600 * 1000;
+    const expireAfter = EXPIRY_MS[sig.style || style] || 4 * 3600 * 1000; // v291 news intraday
 
     const mkTrade = (o, forceLimit) => {
       const isLimit = forceLimit || o.orderType === 'LIMIT' || o.mode === 'LIMIT';
       return {
         id: Date.now().toString() + Math.random().toString(36).slice(2, 7),
-        no: nextNo(), key: market, style: style, signal: o.signal,
+        no: nextNo(), key: market, style: o.style || style, signal: o.signal,
         dir: o.signal === 'BUY' ? 1 : -1,
         mode: isLimit ? 'LIMIT' : 'MARKET',
         orderType: o.orderType || (isLimit ? 'LIMIT' : 'MARKET'),

@@ -6138,7 +6138,7 @@ const { monitorLTFStructure, calculatePreciseSL, LTF_TF } = __m['lib/ltf-dynamic
 const { renderSignalChart } = __m['lib/chart-render.js'];
 
 const config = { maxDuration: 60 };
-const VERSION = 'v290-signalz-tp-rr';
+const VERSION = 'v291-signalz-news-waiting';
 const HYBRID = process.env.HYBRID_VISION !== '0';
 const TL_BASE = 'https://api.tickerlayer.com';
 
@@ -10795,6 +10795,8 @@ async function newsPhaseFor(symbol, tzOffsetMin) {
       localTime: fmtDeviceClock(ev.t, tzOffsetMin),
       tzOffsetMin: Number.isFinite(Number(tzOffsetMin)) ? Number(tzOffsetMin) : -420,
       minutesToNews: Math.round(ev.diffMin),
+      secondsToNews: Math.round((ev.t - now) / 1000),
+      releaseAtMs: ev.t,
       forecast: ev.forecast ?? '-',
       previous: ev.previous ?? '-',
       calendarKnown: true,
@@ -11287,7 +11289,7 @@ async function runManual(ctx, d, style, forceFresh = false, reqBody = null) {
 ${STYLE_GUIDE}
 
 [MODE KETAT: HANYA FAKTA] [/crosscheck] [Verifikasi Fakta] [Sertakan Sumber] [Ultrathink / Berpikir Bertahap] [/red-team] [First Principles]:
-- NEWS PHASE (news_phase): WARN_2H = wajib beri tahu di thinking dan card bahwa ada high-impact dalam 2 jam (sebut judul, jam lokal device dari news_phase.localTime, forecast vs previous). PRE_SETUP (30-15 menit) atau MACRO (15 menit sebelum s/d 60 menit sesudah) = scalping dan swing diblokir; hanya INTRADAY news setup (entry LIMIT, SL struktural, TP RR 1:1/1:1.5/1:2).
+- NEWS PHASE (news_phase): WARN_2H = wajib beri tahu di thinking dan card bahwa ada high-impact dalam 2 jam (sebut judul, jam lokal device dari news_phase.localTime, forecast vs previous). PRE_SETUP T-30 s/d T-2 = WAITING NEWS (jam mundur, plan belum keluar); plan news final keluar T-2 s/d T-1 atau MACRO sesudah rilis, satu plan intraday terkunci sama untuk semua user (BUY/SELL NOW atau LIMIT sesuai kondisi, TP RR 1:1/1:1.5/1:2).
 - PROMPT MACRO (khusus, agar tidak bentrok): macro_regime adalah SATU-SATUNYA sumber bias makro (dari data rilis ketenagakerjaan dan inflasi). Jika macro_regime ada, abaikan bias DXY, US10Y, atau VIX sebagai bias makro. macro_regime.bias sudah dihitung untuk arah pair ini; jangan membalik arahnya. Jika bias BULLISH atau BEARISH, setup LAWAN arah bias hanya boleh bila struktur H4 dan H1 sama-sama membalik (CHoCH) dan wajib disebut di reason. Jika NEUTRAL, ikuti struktur teknikal.\n- ATURAN URUTAN ANALISA (WAJIB): baca dulu "structure" yang dibentuk dari SELURUH 200 candle per TF (trend BULLISH/BEARISH/MIXED/RANGE, bos, zone PREMIUM/DISCOUNT, swing high/low terakhir, resistance/support terdekat). Baru setelah itu baca ringkasan candle (recent_ohlc, live_candles_momentum) sebagai konfirmasi, bukan sebagai sumber utama. Cek "data_quality": jika ada TF dengan ok=false, sebut di reason bahwa data TF itu tipis.
 - WAJIB BACA "live_candles_momentum" dan "recent_ohlc" (candle M1/M5/M15/M30/H1/H4/D1 terbaru langsung dari data Chart-Z beserta jam WIB) SEBELUM menyimpulkan siapa yang dominan! Jika "market_map.tf[TF].struktur" masih bertuliskan "bull" dari swing lama tetapi "live_candles_momentum" / "recent_ohlc" menunjukkan tekanan jual aktif (misal STRONG_BEARISH / mayoritas candle terakhir merah turun tajam), DILARANG KERAS menulis "buyer mendominasi"—jelaskan apa adanya bahwa tekanan candle terbaru sedang bearish/terjun menekan struktur lama!
 - Petakan LEBIH DARI 1 likuiditas bila tersedia ("likuiditas_belum_terambil" EQH/EQL, PDH/PDL, dan "sweep_terbaru") agar narasi tidak terpaku pada satu likuiditas saja dan bervariasi sesuai data live terkini.
@@ -11354,7 +11356,7 @@ ATURAN MUTLAK:
      * Mid/low impact dan headline dadakan TIDAK mengunci scalping: jalankan teknikal biasa. Pengaman volatilitas (geser entry ke Extremum M5/M15 yang lebih dalam) hanya saat hot news geopolitik mendadak atau lonjakan DXY M15 tanpa jadwal high-impact: aktifkan pengaman volatilitas—wajib geser entry ke zona Extremum M5/M15 yang lebih dalam (di balik sweep/inducement) agar SL tidak tersapu wick berita, atau ikuti arah dorongan impulsif bila sejalan berita.
    - NEWS SETUP (news_phase — sumber: kalender high-impact, dihitung sistem):
        * phase "WARN_2H" (120–30 menit sebelum rilis): WAJIB beri peringatan di "thinking_steps" dan "reason": judul news, jam lokal device (news_phase.localTime), forecast vs previous. Scalping & swing masih boleh, tapi sebut risiko rilis.
-       * phase "PRE_SETUP" (30–15 menit sebelum) dan "MACRO" (15 menit sebelum s/d 60 menit sesudah rilis, hanya high-impact kalender): SCALPING dan SWING DIBLOKIR sistem. Mid/low impact tidak mengunci scalping maupun intraday. Hanya INTRADAY NEWS SETUP yang diproses: entry WAJIB LIMIT jauh dari live_price (BUY di Discount <35% atau setelah sweep EQL/PDL, SELL di Premium >65% atau setelah sweep EQH/PDH). SL di balik struktur H1/H4 + buffer news. TP tetap RR 1:1 / 1:1.5 / 1:2 dari jarak entry-SL (dihitung sistem); swing high/low dan PDH/PDL hanya konteks halangan/peringatan.
+       * phase "PRE_SETUP" (T-30 s/d T-2 = WAITING NEWS, plan belum keluar) dan plan final T-2 s/d T-1/MACRO (hanya high-impact kalender): semua style dialihkan ke INTRADAY NEWS SETUP terkunci sama untuk semua user. Mid/low impact tidak mengunci. Jenis eksekusi ditentukan saat T-2 dari kondisi: BUY/SELL NOW atau LIMIT zona/spike (BUY di Discount <35% atau setelah sweep EQL/PDL, SELL di Premium >65% atau setelah sweep EQH/PDH). SL di balik struktur H1/H4 + buffer news. TP tetap RR 1:1 / 1:1.5 / 1:2 dari jarak entry-SL (dihitung sistem); swing high/low dan PDH/PDL hanya konteks halangan/peringatan.
        * SL di luar struktur H1/H4 + buffer news (minimal 1.2x SL normal), agar tahan wick spike rilis.
        * "reason" wajib menyebut: nama news, jam lokal device, forecast vs previous, dan rencana BE/TRAIL setelah TP1 kena.
        * phase "NONE": jalankan playbook normal.
@@ -11467,7 +11469,7 @@ MODEL ENTRY NEWS (wajib jika news_phase WARN_2H, PRE_SETUP, atau MACRO, atau ada
 
 2. Berita (news_phase):
    - WARN_2H: beri peringatan di reason (judul berita, jam lokal news_phase.localTime, forecast vs previous). Setup boleh tetap diambil.
-   - PRE_SETUP atau MACRO (HANYA dari kalender high-impact): scalping dan swing diblokir sistem, intraday masuk mode news setup. Mid/low impact TIDAK mengunci apa pun. Headline dadakan (phase HEADLINE) hanya peringatan, tidak mengunci. Hanya setup intraday news: LIMIT jauh dari live_price (BUY di discount <35% atau setelah sweep EQL/PDL; SELL di premium >65% atau setelah sweep EQH/PDH). SL di balik struktur H1/H4 + buffer berita. TP tetap RR 1:1 / 1:1.5 / 1:2 dari jarak entry-SL (dihitung sistem). Reason wajib menyebut nama berita, jam lokal, forecast vs previous, dan rencana BE setelah TP1.
+   - PRE_SETUP T-30 s/d T-2 (HANYA kalender high-impact): WAITING NEWS, plan belum keluar. T-2 s/d T-1/MACRO: satu plan intraday news terkunci sama untuk semua user, jenis eksekusi NOW atau LIMIT ditentukan kondisi saat T-2. Mid/low impact TIDAK mengunci apa pun. Headline dadakan (phase HEADLINE) hanya peringatan, tidak mengunci. SL di balik struktur H1/H4 + buffer berita. TP tetap RR 1:1 / 1:1.5 / 1:2 dari jarak entry-SL (dihitung sistem). Reason wajib menyebut nama berita, jam lokal, forecast vs previous, dan rencana BE setelah TP1.
 3. Makro: macro_regime adalah satu-satunya sumber bias makro jika ada. Jangan membalik arahnya. Setup melawan bias makro hanya boleh jika H4 dan H1 sama-sama CHoCH, dan wajib disebut di reason.
 4. fundamental_map (DXY, US10Y, VIX, kalender, berita) hanya konfluensi. Jika searah makro, boleh targetkan TP2 dan TP3. Jika berlawanan, beri catatan risiko di reason. Jangan memblokir setup teknikal yang bersih kecuali news_phase aktif.
 5. Jika high_impact_warning aktif: pilih zona terdalam yang fresh (kekuatan >= 70) di balik inducement, dan catat risiko halangan, TP tetap RR 1:1/1:1.5/1:2.
@@ -13389,35 +13391,106 @@ async function handleCandles(body, lang, res, isBot, email) {
   }
 
 
-  // ===== JENDELA NEWS UNIFIED (satu bacaan newsPhaseFor sebelum sticky) =====
+  // ===== JENDELA NEWS v291: WAITING T-30..T-2, plan final terkunci T-2 =====
+  // Keputusan pemilik: AI cek macro/fundamental/structure saat generate,
+  // status WAITING NEWS jam mundur, plan entry baru keluar maksimal
+  // 2 menit sebelum news. Satu plan per event+simbol dikunci server
+  // sehingga entry/SL/TP/jenis eksekusi sama untuk semua user.
   let __npWinKey = null, __npWinAt = null, __bypassStickyForNews = false;
-  if (!isBot) {
+  let __newsPlanCreator = false, __newsClaimKey = null;
+  const __requestedStyle = style;
+  if (!isBot && !body.audit) {
     try {
       ctx.newsPhase = await newsPhaseFor(symbol, body.tzOffsetMin);
       const __npw = ctx.newsPhase;
       const __isNewsActive = !!__npw && (__npw.phase === 'PRE_SETUP' || __npw.phase === 'MACRO');
-      if (__isNewsActive && style === 'Intraday') {
-        __bypassStickyForNews = true;
-        if (Number.isFinite(__npw.minutesToNews) && __npw.minutesToNews >= 1 && __npw.minutesToNews <= 30 && Number.isFinite(__npw.atMs)) {
-          __npWinAt = __npw.atMs;
-          __npWinKey = `newsdec:${symbol}:${__npw.atMs}`;
-          const __hit = await __m['lib/quota.js'].qkvCmd(['GET', __npWinKey]);
-          let __cached = null;
-          try { __cached = __hit ? JSON.parse(__hit) : null; } catch {}
-          const __vChk = __cached ? v269IsNewsLockValid(__cached, price) : { valid: false, reason: 'miss' };
-          // v288: cache news hanya hasil AI; fallback lama tidak disajikan sebagai hasil baru.
-          if (__cached && __vChk.valid && ctx.receiverVerified && __cached.ai_used === true) {
-            const __newsAgeSec = Math.max(0, Math.round((Date.now() - (Number(__cached.generatedAt) || Number(__cached.createdAt) || Date.now())) / 1000));
-            const __newsSig = { ...__cached, sticky: true, previous: true, ageSec: __newsAgeSec, generatedAt: Number(__cached.generatedAt) || Number(__cached.createdAt) || null, sourceLabel: 'AI' };
-            return res.status(200).json({ ok: true, mode: 'candles', symbol, style, price, signal: __newsSig, dataQuality: ctx.dataQuality, diag: { version: VERSION, newsWindow: true, newsCache: true, previous: true, ageSec: __newsAgeSec, source: 'AI', newsRev: __cached.newsRev || 1, newsEvent: __npw.title, minutesToNews: __npw.minutesToNews, dataQuality: ctx.dataQuality } });
-          }
-          if (__cached && !__vChk.valid) {
-            globalThis.__newsRevBump = (globalThis.__newsRevBump || 0) + 1;
-            console.log('[news-window] rebuild lock:', __npWinKey, __vChk.reason);
-          }
+      if (__npw && __npw.calendarKnown === false && !__isNewsActive) ctx.calendarUnverified = true;
+      if (__isNewsActive && Number.isFinite(__npw.atMs)) {
+        const __nowMs = Date.now();
+        const __msToNews = __npw.atMs - __nowMs;
+        const __planAtMs = __npw.atMs - 120000; // T-2 menit
+        const __trendOf = rows => {
+          const r = Array.isArray(rows) ? rows.filter(x => x && Number.isFinite(Number(x.c))) : [];
+          if (r.length < 5) return 'data belum cukup';
+          const a = Number(r[Math.max(0, r.length - 20)].c), b = Number(r[r.length - 1].c);
+          return b > a ? 'naik' : b < a ? 'turun' : 'datar';
+        };
+        const __newsInfo = {
+          title: __npw.title, currency: __npw.currency || 'USD',
+          releaseAtMs: __npw.atMs, planAtMs: __planAtMs,
+          localTime: __npw.localTime, forecast: __npw.forecast, previous: __npw.previous,
+          secondsToNews: Math.round(__msToNews / 1000),
+          secondsToPlan: Math.max(0, Math.round((__planAtMs - __nowMs) / 1000)),
+          requestedStyle: __requestedStyle, effectiveStyle: 'Intraday',
+        };
+        const __waitingSteps = [
+          `1. Kalender: ${__npw.currency || 'USD'} ${__npw.title} rilis jam ${__npw.localTime || '--:--'} waktu device · forecast ${__npw.forecast} vs previous ${__npw.previous}.`,
+          `2. Macro & fundamental: bias awal dicek dari kalender/forecast; analisa final AI (DXY, FRED, fundamental) dijalankan saat plan keluar di T-2.`,
+          `3. Structure: M15 ${__trendOf(data.m15)} · H1 ${__trendOf(data.h1)} · H4 ${__trendOf(data.h4)} (cek awal candle terverifikasi; zona final ditentukan di T-2).`,
+          `4. WAITING NEWS: plan entry/SL/TP belum dikeluarkan. Sinyal final keluar otomatis maksimal 2 menit sebelum news; jenis eksekusi BUY/SELL NOW atau LIMIT ditentukan dari kondisi saat itu.`,
+        ];
+        const __waitingPayload = (status, retryAfterSec) => ({
+          ok: true, mode: 'candles', symbol, style: 'Intraday', requestedStyle: __requestedStyle, price,
+          status, newsWaiting: { ...__newsInfo, retryAfterSec: retryAfterSec || null },
+          signal: {
+            signal: 'NONE', status, state: status, orderType: 'NONE', symbol, style: 'Intraday',
+            requestedStyle: __requestedStyle, entry: null, sl: null, tp1: null, tp2: null, tp3: null, tpCount: 0,
+            ai_used: false, generatedAt: __nowMs, previous: false, sourceLabel: 'WAITING NEWS',
+            setup: 'News Strategy · WAITING NEWS', setup_kind: 'NEWS_STRATEGY', setup_label: 'News Strategy',
+            news: __newsInfo, thinking_steps: __waitingSteps,
+            reason: `[WAITING NEWS] ${__npw.currency || 'USD'} ${__npw.title} rilis jam ${__npw.localTime || '--:--'} (forecast ${__npw.forecast} vs previous ${__npw.previous}).\n` + __waitingSteps.join('\n') + `\nKuota tidak dipotong untuk status waiting.`,
+            reasons: { id: `[WAITING NEWS] Plan final keluar otomatis 2 menit sebelum rilis.`, en: `[WAITING NEWS] Final plan is released automatically 2 minutes before the release.` },
+          },
+          dataQuality: ctx.dataQuality,
+          diag: { version: VERSION, status, newsWaiting: __newsInfo, quotaConsumed: false, dataQuality: ctx.dataQuality },
+        });
+        if (__npw.phase === 'PRE_SETUP' && __msToNews > 120000) {
+          return res.status(200).json(__waitingPayload('WAITING_NEWS', Math.max(1, Math.round((__planAtMs - __nowMs) / 1000))));
         }
+        // T-2 s/d T-1 dan MACRO: satu plan final per event+simbol.
+        style = 'Intraday';
+        __bypassStickyForNews = true;
+        __npWinAt = __npw.atMs;
+        __npWinKey = `newsplan:v291:${symbol}:${__npw.atMs}`;
+        __newsClaimKey = `newsplanclaim:v291:${symbol}:${__npw.atMs}`;
+        const __readLockedPlan = async () => {
+          try {
+            const __hit = await __m['lib/quota.js'].qkvCmd(['GET', __npWinKey]);
+            const __cached = __hit ? JSON.parse(__hit) : null;
+            if (!__cached || (__cached.signal !== 'BUY' && __cached.signal !== 'SELL')) return null;
+            if (!v269IsNewsLockValid(__cached, price).valid) return null;
+            return __cached;
+          } catch { return null; }
+        };
+        const __lockedResponse = (__cached) => {
+          const __ageSec = Math.max(0, Math.round((Date.now() - (Number(__cached.generatedAt) || Number(__cached.createdAt) || Date.now())) / 1000));
+          // sticky:true hanya agar kuota tidak dipotong ulang untuk plan
+          // terkunci yang sama; ini bukan sinyal lama (previous:false).
+          const __sig = { ...__cached, sticky: true, previous: false, ageSec: __ageSec, newsPlanLocked: true, requestedStyle: __requestedStyle };
+          return res.status(200).json({ ok: true, mode: 'candles', symbol, style: 'Intraday', requestedStyle: __requestedStyle, price, signal: __sig, dataQuality: ctx.dataQuality, diag: { version: VERSION, newsWindow: true, newsPlanLocked: true, ageSec: __ageSec, source: __sig.sourceLabel || (__sig.ai_used ? 'AI' : 'Fallback'), newsEvent: __npw.title, minutesToNews: __npw.minutesToNews, secondsToNews: Math.round((__npw.atMs - Date.now()) / 1000), quotaConsumed: false, dataQuality: ctx.dataQuality } });
+        };
+        const __existing = await __readLockedPlan();
+        if (__existing) return __lockedResponse(__existing);
+        // Klaim atomik pembuat plan: INCR pertama = creator, sisanya
+        // menunggu plan terkunci yang sama (bukan membuat level sendiri).
+        let __claim = 0;
+        try { __claim = Number(await __m['lib/quota.js'].qkvCmd(['INCR', __newsClaimKey])) || 0; } catch {}
+        if (__claim === 1) {
+          __newsPlanCreator = true;
+          try { await __m['lib/quota.js'].qkvCmd(['EXPIRE', __newsClaimKey, 180]); } catch {}
+        } else if (__claim > 1) {
+          for (let __i = 0; __i < 15; __i++) {
+            await new Promise(r => setTimeout(r, 2000));
+            const __plan = await __readLockedPlan();
+            if (__plan) return __lockedResponse(__plan);
+          }
+          return res.status(200).json(__waitingPayload('WAITING_NEWS_PLAN', 5));
+        }
+        // __claim 0 = penyimpanan klaim gagal: creator lokal, plan tetap
+        // disimpan ke kunci yang sama di akhir agar user berikutnya sama.
+        __newsPlanCreator = true;
       }
-    } catch (e) { console.error('[news-window] baca cache gagal', e && e.message); }
+    } catch (e) { console.error('[news-window] gagal', e && e.message); }
   }
   const key = symbol + '|' + style;
   const clientPrev = isValidStoredSig(body.prevSignal) ? body.prevSignal : null;
@@ -13438,7 +13511,7 @@ async function handleCandles(body, lang, res, isBot, email) {
     await saveOutcome(key, { dir: life.prev.signal, out: life.out, t: Date.now() });
     await dropSignal(symbol, style);
   }
-  if (life && life.dead && String(life.out).startsWith('TP') && life.patch && life.patch.finished) {
+  if (!__npWinKey && life && life.dead && String(life.out).startsWith('TP') && life.patch && life.patch.finished) { // v291 plan news final tidak diganti sinyal selesai lama
     const fin = norm3TP(repairTPs({ ...life.prev, ...life.patch, sticky: true, finished: true }, ctx.f, ctx.pip));
     fin.previous = true;
     fin.generatedAt = Number(fin.generatedAt) || Number(fin.createdAt) || null;
@@ -13455,7 +13528,7 @@ async function handleCandles(body, lang, res, isBot, email) {
   const __prevAgeMs = __prevGenAt > 0 ? Date.now() - __prevGenAt : Infinity;
   const __stickyFreshMs = style === 'Swing' ? 900000 : style === 'Intraday' ? 300000 : 120000;
   const __stickyAllowed = isBot || !!(prev && prev.ai_used === true && __prevAgeMs >= 0 && __prevAgeMs <= __stickyFreshMs && !body.audit);
-  if (life && !life.dead && !body.forceNew && !__isOldNonNews && __stickyAllowed) {
+  if (!__npWinKey && life && !life.dead && !body.forceNew && !__isOldNonNews && __stickyAllowed) { // v291 hanya plan terkunci T-2 yang boleh sama
     const managed = norm3TP(repairTPs({ ...life.prev, ...life.patch, sticky: true }, ctx.f, ctx.pip));
     if (isValidStoredSig(managed)) {
       managed.previous = true;
@@ -13473,6 +13546,7 @@ async function handleCandles(body, lang, res, isBot, email) {
   }
 
   if (!isBot && ctx.dataQuality && !ctx.dataQuality.ok) {
+    if (__newsPlanCreator && __newsClaimKey) { try { await __m['lib/quota.js'].qkvCmd(['DEL', __newsClaimKey]); } catch {} }
     const __bad = [...ctx.dataQuality.missingCore, ...ctx.dataQuality.staleCore].map(x => x.toUpperCase()).join(', ');
     return res.status(200).json({
       ok: false, status: 'DATA_TIDAK_CUKUP', mode: 'candles', symbol, style, price, signal: null,
@@ -13487,8 +13561,8 @@ async function handleCandles(body, lang, res, isBot, email) {
   try {
     if (!isBot) {
       ctx.newsPhase = ctx.newsPhase || await newsPhaseFor(ctx.symbol, body.tzOffsetMin);
-      const blockMsg = newsBlockMsg(ctx.newsPhase, style);
-      if (blockMsg) out = standby(ctx, style, blockMsg);
+      // v291: scalping/swing di jendela news sudah dialihkan ke plan
+      // intraday news terkunci di atas; tidak ada standby mati.
     }
     if (!out) out = isBot ? runBot(ctx, data, botStyle) : await runManual(ctx, data, style, forceFresh, body);
   }
@@ -13554,6 +13628,11 @@ async function handleCandles(body, lang, res, isBot, email) {
     signal.previous = false;
     signal.ageSec = 0;
     signal.sourceLabel = isBot ? 'Bot Algoritma' : (signal.ai_used ? 'AI' : 'Fallback');
+    if (!isBot && ctx.calendarUnverified) {
+      signal.calendarUnverified = true;
+      signal.calendarLabel = 'Kalender tidak terverifikasi';
+      if (signal.reason && !/Kalender tidak terverifikasi/.test(signal.reason)) signal.reason = '[Kalender tidak terverifikasi] ' + signal.reason;
+    }
     if (!isBot) syncSignalReasonLevels(signal); // v289: TP/SL teks = level final kartu setelah norm3TP
   }
   // BUFFER ENTRY (LIMIT) v278: fill = entry kartu (satu definisi di worker/bridge/frontend).
@@ -13568,12 +13647,24 @@ async function handleCandles(body, lang, res, isBot, email) {
     signal.zoneLow = __e;
     signal.zoneHigh = __e;
   }
-  if (__npWinKey && ctx.receiverVerified) {
-    try {
-      const __ttl = Math.max(60, Math.round((Number(__npWinAt) + 3600000 - Date.now()) / 1000));
-      signal.newsRev = Math.max(1, Number(signal.newsRev || 1) + (globalThis.__newsRevBump ? 1 : 0));
-      await __m['lib/quota.js'].qkvCmd(['SET', __npWinKey, JSON.stringify(signal), 'EX', __ttl]);
-    } catch (e) { console.error('[news-window] simpan cache gagal', e && e.message); }
+  if (__npWinKey && __newsPlanCreator) {
+    if (signal && (signal.signal === 'BUY' || signal.signal === 'SELL') && Number(signal.entry) > 0) {
+      try {
+        const __ttl = Math.max(60, Math.round((Number(__npWinAt) + 3600000 - Date.now()) / 1000));
+        signal.newsPlanLocked = true;
+        signal.newsEventAtMs = Number(__npWinAt) || null;
+        signal.newsPlanAtMs = Number(__npWinAt) ? Number(__npWinAt) - 120000 : null;
+        signal.minutesToNewsAtPlan = Number(__npWinAt) ? Math.round((Number(__npWinAt) - Date.now()) / 60000) : null;
+        signal.secondsToNewsAtPlan = Number(__npWinAt) ? Math.round((Number(__npWinAt) - Date.now()) / 1000) : null;
+        signal.executionLabel = signal.signal + ' ' + (String(signal.orderType || '').toUpperCase() === 'MARKET' ? 'NOW' : 'LIMIT');
+        signal.style = 'Intraday';
+        signal.requestedStyle = __requestedStyle;
+        await __m['lib/quota.js'].qkvCmd(['SET', __npWinKey, JSON.stringify(signal), 'EX', __ttl]);
+      } catch (e) { console.error('[news-window] simpan plan terkunci gagal', e && e.message); }
+    } else if (__newsClaimKey) {
+      // Creator gagal membuat plan: lepas klaim agar retry bisa membuat.
+      try { await __m['lib/quota.js'].qkvCmd(['DEL', __newsClaimKey]); } catch {}
+    }
   }
   if (signal.status !== 'STANDBY' && (isBot || ctx.receiverVerified)) await saveSignal(signal);
   return res.status(200).json({ ok: true, mode: isBot ? 'bot-algorithm' : 'candles', ...(isBot ? { ai: false, engine: 'bot-algorithm' } : {}), symbol, style, ...(isBot ? { botStyle } : {}), price, signal, dataQuality: ctx.dataQuality, diag: { dataQuality: ctx.dataQuality, version: VERSION, ...(isBot ? { ai: false, engine: 'bot-algorithm' } : {}), status: signal.status, hybrid: isBot ? false : !!signal.hybrid, vision: isBot ? 'bot-algorithm' : (f.visionStatus || (signal.hybrid ? 'ok' : 'rule')), visionModel: isBot ? null : (f.visionModel || null), visionErr: lastVision.err || '', session: f.session || null, liquidity: f.liquidity || null, biasMode: f.biasMode || null, conviction: f.conviction || 0, setup: f.setup || null, scenario: f.scenarioName || null, tpCount: signal.tpCount || 0, chartTf: signal.chart ? signal.chart.tf : null, spanPips: signal.chart ? signal.chart.range.spanPips : null, store: kvOn ? 'KV' : 'MEM' } });
