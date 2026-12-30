@@ -6162,7 +6162,7 @@ const { monitorLTFStructure, calculatePreciseSL, LTF_TF } = __m['lib/ltf-dynamic
 const { renderSignalChart } = __m['lib/chart-render.js'];
 
 const config = { maxDuration: 60 };
-const VERSION = 'v304-bot-server-feed';
+const VERSION = 'v305-bot-kv-backup';
 const HYBRID = process.env.HYBRID_VISION !== '0';
 const TL_BASE = 'https://api.tickerlayer.com';
 
@@ -16522,37 +16522,173 @@ const __AUTO_SYMBOLS = ['XAUUSD', 'BTCUSD', 'ETHUSD'];
 // __xKv hidup di modul api/settings.js (di luar scope modul ini), jadi
 // helper KV bot server memakai implementasi lokal yang membaca env
 // secara dinamis. Sebelumnya semua baca/tulis KV bot gagal diam-diam.
-async function __autoKvRaw(arr) {
-  const url = (process.env.KV_REST_API_URL || process.env.UPSTASH_REDIS_REST_URL || '').replace(/\/+$/, '');
-  const tok = process.env.KV_REST_API_TOKEN || process.env.UPSTASH_REDIS_REST_TOKEN || '';
-  if (!url || !tok) throw new Error('KV env belum terisi');
-  const r = await fetch(url, { method: 'POST', headers: { Authorization: 'Bearer ' + tok, 'Content-Type': 'application/json' }, body: JSON.stringify(arr), signal: AbortSignal.timeout(5000) });
-  const j = await r.json();
-  if (j && j.error) throw new Error(String(j.error));
+//
+// v305 CADANGAN UPSTASH KV BOT (tulis ganda + failover + snapshot +
+// migrasi pulang). Latar: KV utama Upstash expired/kuota habis membuat
+// feed server gagal "KV tidak terbaca saat mengambil lock scan" dan
+// data bot terancam mulai dari kosong (pelajaran kasus database lama
+// yang cadangannya kosong tanpa migrasi). Lapisan ini HANYA untuk data
+// bot (sinyal server + riwayat penutupan di daftar yang sama,
+// heartbeat/status, lock, registry AUTO + pref, gap publish, notif,
+// cfg global). Data user/kuota SignalZ TIDAK disentuh patch ini;
+// itu tahap berikutnya dengan pengaman lebih ketat.
+//
+// Env utama (pola lama): KV_REST_API_URL/KV_REST_API_TOKEN atau
+// UPSTASH_REDIS_REST_URL/UPSTASH_REDIS_REST_TOKEN.
+// Env cadangan (baru, diisi pemilik di dashboard Cloudflare):
+// KV_REST_API_URL_BACKUP/KV_REST_API_TOKEN_BACKUP atau
+// UPSTASH_REDIS_REST_URL_BACKUP/UPSTASH_REDIS_REST_TOKEN_BACKUP.
+// Tanpa env cadangan perilaku persis seperti v304.
+//
+// Aturan: tulis ganda ke utama+cadangan (sukses bila salah satu
+// berhasil), baca utama dulu lalu cadangan bila utama gagal/expired
+// atau kosong sedangkan cadangan berisi, dan bila data cadangan
+// terbukti lebih baru dari utama (utama baru pulih/kosong) data itu
+// disinkronkan balik ke utama (migrasi pulang) agar tidak mulai ulang.
+const __AUTO_SNAPSHOT_KEY = 'auto_bot_snapshot_v1';
+const __AUTO_PREF_INDEX_KEY = 'auto_bot_pref_index_v1';
+const __AUTO_SNAPSHOT_EVERY_MS = 10 * 60 * 1000;
+let __autoKvState = { source: 'utama', primaryOk: null, backupOk: null, backupConfigured: false, primaryError: null, backupError: null, migratedHomeAt: null, snapshotAt: null, checkedAt: null };
+function __autoKvEndpoints() {
+  const primary = {
+    name: 'utama',
+    url: (process.env.KV_REST_API_URL || process.env.UPSTASH_REDIS_REST_URL || '').replace(/\/+$/, ''),
+    tok: process.env.KV_REST_API_TOKEN || process.env.UPSTASH_REDIS_REST_TOKEN || '',
+  };
+  const backup = {
+    name: 'cadangan',
+    url: (process.env.KV_REST_API_URL_BACKUP || process.env.UPSTASH_REDIS_REST_URL_BACKUP || '').replace(/\/+$/, ''),
+    tok: process.env.KV_REST_API_TOKEN_BACKUP || process.env.UPSTASH_REDIS_REST_TOKEN_BACKUP || '',
+  };
+  return { primary, backup: (backup.url && backup.tok) ? backup : null };
+}
+function __autoKvStatus() {
+  const eps = __autoKvEndpoints();
+  return {
+    kvSource: __autoKvState.source,
+    kvBackupConfigured: !!eps.backup,
+    kvPrimaryOk: __autoKvState.primaryOk,
+    kvBackupOk: __autoKvState.backupOk,
+    kvPrimaryError: __autoKvState.primaryError,
+    kvBackupError: __autoKvState.backupError,
+    kvMigratedHomeAt: __autoKvState.migratedHomeAt,
+    kvSnapshotAt: __autoKvState.snapshotAt,
+  };
+}
+async function __autoKvCall(ep, arr) {
+  if (!ep || !ep.url || !ep.tok) throw new Error('KV ' + (ep ? ep.name : '?') + ' env belum terisi');
+  const r = await fetch(ep.url, { method: 'POST', headers: { Authorization: 'Bearer ' + ep.tok, 'Content-Type': 'application/json' }, body: JSON.stringify(arr), signal: AbortSignal.timeout(5000) });
+  let j = null;
+  try { j = await r.json(); } catch { throw new Error('KV ' + ep.name + ' HTTP ' + r.status); }
+  if (!r.ok || (j && j.error)) throw new Error('KV ' + ep.name + ': ' + String((j && j.error) || ('HTTP ' + r.status)).slice(0, 160));
   return j ? j.result : null;
 }
+function __autoKvNote(epName, ok, err) {
+  __autoKvState.checkedAt = Date.now();
+  __autoKvState.backupConfigured = !!__autoKvEndpoints().backup;
+  if (epName === 'utama') { __autoKvState.primaryOk = ok; __autoKvState.primaryError = ok ? null : String((err && err.message) || err || '').slice(0, 160); }
+  else { __autoKvState.backupOk = ok; __autoKvState.backupError = ok ? null : String((err && err.message) || err || '').slice(0, 160); }
+  if (__autoKvState.primaryOk === false && __autoKvState.backupOk === true) __autoKvState.source = 'cadangan';
+  else if (__autoKvState.primaryOk === true) __autoKvState.source = 'utama';
+}
+function __autoKvParse(r) {
+  if (r == null || r === '') return null;
+  if (typeof r === 'string') { try { return JSON.parse(r); } catch { return r; } }
+  return r;
+}
+// Cap waktu data untuk membandingkan kesegaran utama vs cadangan.
+function __autoKvFreshness(key, val) {
+  if (val == null) return 0;
+  if (typeof val === 'number') return val;
+  if (Array.isArray(val)) return val.reduce((m, x) => Math.max(m, Number(x && (x.closedTs || x.filledTs || x.updatedAt || x.ts)) || 0), 0);
+  if (typeof val === 'object') return Number(val.updatedAt || val.lastRunAt || val.exportedAt || val.ts) || 0;
+  return 0;
+}
+// Baca satu kunci bot: utama dulu, cadangan bila utama gagal/kosong,
+// cadangan lebih baru menang dan dimigrasikan pulang ke utama.
+async function __autoKvReadKey(key) {
+  const { primary, backup } = __autoKvEndpoints();
+  let pVal = null, pErr = null;
+  try { pVal = __autoKvParse(await __autoKvCall(primary, ['GET', key])); __autoKvNote('utama', true); }
+  catch (e) { pErr = e; __autoKvNote('utama', false, e); }
+  if (!backup) {
+    if (pErr) throw pErr;
+    return pVal;
+  }
+  let bVal = null, bErr = null;
+  // Cadangan dibaca bila utama gagal/kosong, atau untuk cek kesegaran
+  // kunci data bot (migrasi pulang setelah utama pulih).
+  try { bVal = __autoKvParse(await __autoKvCall(backup, ['GET', key])); __autoKvNote('cadangan', true); }
+  catch (e) { bErr = e; __autoKvNote('cadangan', false, e); }
+  if (pErr && bErr) throw pErr;
+  if (pErr) { __autoKvState.source = 'cadangan'; return bVal; }
+  if (bVal != null && (pVal == null || __autoKvFreshness(key, bVal) > __autoKvFreshness(key, pVal))) {
+    // Migrasi pulang: utama sehat lagi tetapi datanya kosong/lebih tua
+    // dari cadangan (mis. Upstash baru setelah expired) -> salin balik.
+    try {
+      const ttl = key === __AUTO_ACTIVE_KEY || key === __AUTO_STATUS_KEY || key === __AUTO_NOTIFS_KEY ? 7 * 86400 : null;
+      const arr = ttl ? ['SET', key, typeof bVal === 'string' ? bVal : JSON.stringify(bVal), 'EX', String(ttl)] : ['SET', key, typeof bVal === 'string' ? bVal : JSON.stringify(bVal)];
+      await __autoKvCall(primary, arr);
+      __autoKvState.migratedHomeAt = Date.now();
+    } catch (e) { __autoKvNote('utama', false, e); }
+    return bVal;
+  }
+  return pVal;
+}
+// Tulis ganda: utama + cadangan bersamaan, sukses bila salah satu ok.
+async function __autoKvWriteKey(key, val, ttlSec) {
+  const { primary, backup } = __autoKvEndpoints();
+  const str = typeof val === 'string' ? val : JSON.stringify(val);
+  const arr = ttlSec ? ['SET', key, str, 'EX', String(ttlSec)] : ['SET', key, str];
+  const jobs = [__autoKvCall(primary, arr).then(r => { __autoKvNote('utama', true); return r; }, e => { __autoKvNote('utama', false, e); throw e; })];
+  if (backup) jobs.push(__autoKvCall(backup, arr).then(r => { __autoKvNote('cadangan', true); return r; }, e => { __autoKvNote('cadangan', false, e); throw e; }));
+  const settled = await Promise.allSettled(jobs);
+  if (settled.some(x => x.status === 'fulfilled')) return true;
+  throw (settled[0] && settled[0].reason) || new Error('KV tulis gagal');
+}
+async function __autoKvRaw(arr) {
+  // Jalur generik lama (DEL lock dsb): jalankan di utama dan cadangan.
+  const cmd = String((arr && arr[0]) || '').toUpperCase();
+  if (cmd === 'GET') return __autoKvReadKey(arr[1]);
+  const { primary, backup } = __autoKvEndpoints();
+  const jobs = [__autoKvCall(primary, arr).then(r => { __autoKvNote('utama', true); return r; }, e => { __autoKvNote('utama', false, e); throw e; })];
+  if (backup) jobs.push(__autoKvCall(backup, arr).then(r => { __autoKvNote('cadangan', true); return r; }, e => { __autoKvNote('cadangan', false, e); throw e; }));
+  const settled = await Promise.allSettled(jobs);
+  const ok = settled.find(x => x.status === 'fulfilled');
+  if (ok) return ok.value;
+  throw (settled[0] && settled[0].reason) || new Error('KV perintah gagal');
+}
 async function __autoKvGet(key) {
-  try {
-    const r = await __autoKvRaw(['GET', key]);
-    if (r == null || r === '') return null;
-    if (typeof r === 'string') { try { return JSON.parse(r); } catch { return r; } }
-    return r;
-  } catch { return null; }
+  try { return await __autoKvReadKey(key); } catch { return null; }
 }
 async function __autoKvSet(key, val, ttlSec) {
-  const s = typeof val === 'string' ? val : JSON.stringify(val);
-  try {
-    if (ttlSec) await __autoKvRaw(['SET', key, s, 'EX', String(ttlSec)]);
-    else await __autoKvRaw(['SET', key, s]);
-    return true;
-  } catch { return false; }
+  try { await __autoKvWriteKey(key, val, ttlSec); return true; } catch { return false; }
 }
 async function __autoKvSetNX(key, val, ttlSec) {
-  const s = typeof val === 'string' ? val : JSON.stringify(val);
-  try {
-    const r = await __autoKvRaw(['SET', key, s, 'EX', String(ttlSec || 180), 'NX']);
-    return r === 'OK';
-  } catch { return null; }
+  const { primary, backup } = __autoKvEndpoints();
+  const str = typeof val === 'string' ? val : JSON.stringify(val);
+  const arr = ['SET', key, str, 'EX', String(ttlSec || 180), 'NX'];
+  let pRes = null, pErr = null;
+  try { pRes = await __autoKvCall(primary, arr); __autoKvNote('utama', true); }
+  catch (e) { pErr = e; __autoKvNote('utama', false, e); }
+  if (!backup) return pErr ? null : pRes === 'OK';
+  let bRes = null, bErr = null;
+  try { bRes = await __autoKvCall(backup, arr); __autoKvNote('cadangan', true); }
+  catch (e) { bErr = e; __autoKvNote('cadangan', false, e); }
+  const pGot = !pErr && pRes === 'OK';
+  const bGot = !bErr && bRes === 'OK';
+  if (pGot && !bErr && !bGot) {
+    // Scan failover lain memegang lock cadangan: lepas lock utama.
+    try { await __autoKvCall(primary, ['DEL', key]); } catch {}
+    return false;
+  }
+  if (bGot && !pErr && !pGot) {
+    try { await __autoKvCall(backup, ['DEL', key]); } catch {}
+    return false;
+  }
+  if (pGot || bGot) { __autoKvState.source = pGot ? 'utama' : 'cadangan'; return true; }
+  if (pErr && bErr) return null;
+  return false;
 }
 // v297 STABILITAS FEED. Akar fluktuasi feed 2 -> 0 -> 2: (1) baca KV yang
 // gagal ditelan menjadi null lalu dianggap feed kosong, dan scan yang
@@ -16565,13 +16701,94 @@ async function __autoKvSetNX(key, val, ttlSec) {
 // pemiliknya, dan setiap tulis daftar sinyal di-merge per id dengan isi
 // KV terbaru sehingga sinyal aktif tidak hilang tertimpa scan lain.
 async function __autoKvGetStrict(key) {
-  const r = await __autoKvRaw(['GET', key]);
-  if (r == null || r === '') return null;
-  if (typeof r === 'string') { try { return JSON.parse(r); } catch { return r; } }
-  return r;
+  return __autoKvReadKey(key);
 }
 async function __autoKvDelIfOwner(key, token) {
-  try { await __autoKvRaw(['EVAL', "if redis.call('get',KEYS[1])==ARGV[1] then return redis.call('del',KEYS[1]) else return 0 end", '1', key, token]); } catch {}
+  const { primary, backup } = __autoKvEndpoints();
+  const arr = ['EVAL', "if redis.call('get',KEYS[1])==ARGV[1] then return redis.call('del',KEYS[1]) else return 0 end", '1', key, token];
+  try { await __autoKvCall(primary, arr); } catch {}
+  if (backup) { try { await __autoKvCall(backup, arr); } catch {} }
+}
+// ---- Snapshot data bot (auto backup berkala + ekspor/impor admin) ----
+// Snapshot berisi seluruh kunci data bot agar migrasi ke Upstash baru
+// tidak mulai dari kosong. Ditulis ganda ke utama+cadangan.
+function __autoBotGapKeys() {
+  const keys = [];
+  for (const sym of __AUTO_SYMBOLS) for (const mode of ['scalping', 'intraday']) keys.push(__AUTO_PUBLISH_GAP_PREFIX + sym + ':' + mode);
+  return keys;
+}
+async function __autoCollectSnapshot(known) {
+  const k = known || {};
+  const data = {};
+  data[__AUTO_ACTIVE_KEY] = Array.isArray(k.signals) ? k.signals : await __autoKvGet(__AUTO_ACTIVE_KEY);
+  data[__AUTO_STATUS_KEY] = k.status || await __autoKvGet(__AUTO_STATUS_KEY);
+  data['auto_bot_users_v2'] = Array.isArray(k.users) ? k.users : await __autoKvGet('auto_bot_users_v2');
+  data[__AUTO_GLOBAL_CFG_KEY] = k.cfg || await __autoKvGet(__AUTO_GLOBAL_CFG_KEY);
+  data[__AUTO_NOTIFS_KEY] = await __autoKvGet(__AUTO_NOTIFS_KEY);
+  const prefIndex = await __autoKvGet(__AUTO_PREF_INDEX_KEY);
+  data[__AUTO_PREF_INDEX_KEY] = Array.isArray(prefIndex) ? prefIndex : [];
+  for (const email of data[__AUTO_PREF_INDEX_KEY].slice(-500)) {
+    const pk = 'auto_bot_pref_v2:' + email;
+    data[pk] = await __autoKvGet(pk);
+  }
+  for (const gk of __autoBotGapKeys()) data[gk] = await __autoKvGet(gk);
+  return { version: 1, kind: 'alusignalz-bot-kv-snapshot', exportedAt: Date.now(), source: __autoKvState.source, data };
+}
+async function __autoWriteSnapshot(known) {
+  const snap = await __autoCollectSnapshot(known);
+  await __autoKvWriteKey(__AUTO_SNAPSHOT_KEY, snap, 30 * 86400);
+  __autoKvState.snapshotAt = snap.exportedAt;
+  return snap;
+}
+async function __autoMaybeSnapshot(known, force) {
+  try {
+    const last = __autoKvState.snapshotAt || Number(known && known.status && known.status.kvSnapshotAt) || 0;
+    if (!force && last && Date.now() - last < __AUTO_SNAPSHOT_EVERY_MS) return null;
+    return await __autoWriteSnapshot(known);
+  } catch { return null; }
+}
+async function __autoApplySnapshot(snap) {
+  if (!snap || snap.kind !== 'alusignalz-bot-kv-snapshot' || !snap.data || typeof snap.data !== 'object') throw new Error('format snapshot tidak dikenal');
+  const allowed = new Set([__AUTO_ACTIVE_KEY, __AUTO_STATUS_KEY, 'auto_bot_users_v2', __AUTO_GLOBAL_CFG_KEY, __AUTO_NOTIFS_KEY, __AUTO_PREF_INDEX_KEY, ...__autoBotGapKeys()]);
+  const applied = [], skipped = [];
+  for (const [key, val] of Object.entries(snap.data)) {
+    const isPref = key.startsWith('auto_bot_pref_v2:');
+    if (!allowed.has(key) && !isPref) { skipped.push(key); continue; }
+    if (val == null) { skipped.push(key); continue; }
+    const ttl = key === __AUTO_ACTIVE_KEY || key === __AUTO_STATUS_KEY || key === __AUTO_NOTIFS_KEY ? 7 * 86400
+      : key.startsWith(__AUTO_PUBLISH_GAP_PREFIX) ? 3600
+      : isPref || key === 'auto_bot_users_v2' || key === __AUTO_PREF_INDEX_KEY ? 365 * 86400 : null;
+    await __autoKvWriteKey(key, val, ttl);
+    applied.push(key);
+  }
+  __autoKvState.snapshotAt = Number(snap.exportedAt) || Date.now();
+  return { applied, skipped };
+}
+function __autoKvAdminOk(req) {
+  const code = (process.env.ADMIN_CODE || '').trim();
+  const given = String((req.headers && (req.headers['x-admin-code'] || req.headers['X-Admin-Code'])) || (req.body && req.body.code) || '').trim();
+  return !!code && given === code;
+}
+// Endpoint admin snapshot: GET ekspor JSON, POST impor JSON.
+// Terproteksi ADMIN_CODE via header x-admin-code (bukan query string).
+async function __autoBotKvSnapshotHandler(req, res) {
+  if (!__autoKvAdminOk(req)) return res.status(403).json({ ok: false, msg: 'Butuh header x-admin-code yang benar.' });
+  try {
+    if (req.method === 'GET') {
+      const snap = await __autoWriteSnapshot(null);
+      return res.status(200).json({ ok: true, snapshot: snap, kv: __autoKvStatus() });
+    }
+    if (req.method === 'POST') {
+      const b = typeof req.body === 'string' ? JSON.parse(req.body || '{}') : (req.body || {});
+      const snap = b.snapshot || b;
+      const out = await __autoApplySnapshot(snap);
+      await __autoWriteSnapshot(null).catch(() => null);
+      return res.status(200).json({ ok: true, ...out, kv: __autoKvStatus() });
+    }
+    return res.status(405).json({ ok: false, msg: 'Method not allowed' });
+  } catch (e) {
+    return res.status(500).json({ ok: false, msg: String((e && e.message) || e).slice(0, 200) });
+  }
 }
 function __autoMergeActiveLists(current, incoming) {
   const rank = s => s && s.status === 'CLOSED' ? 3 : s && s.status === 'RUNNING' ? 2 : 1;
@@ -17132,7 +17349,7 @@ async function __autoTargetEmails(meta) {
 
 async function __autoBotScheduled(env) {
   if (env && typeof env === 'object') {
-    for (const k of ['KV_REST_API_URL', 'KV_REST_API_TOKEN', 'UPSTASH_REDIS_REST_URL', 'UPSTASH_REDIS_REST_TOKEN', 'ONESIGNAL_APP_ID', 'ONESIGNAL_REST_KEY']) {
+    for (const k of ['KV_REST_API_URL', 'KV_REST_API_TOKEN', 'UPSTASH_REDIS_REST_URL', 'UPSTASH_REDIS_REST_TOKEN', 'KV_REST_API_URL_BACKUP', 'KV_REST_API_TOKEN_BACKUP', 'UPSTASH_REDIS_REST_URL_BACKUP', 'UPSTASH_REDIS_REST_TOKEN_BACKUP', 'ONESIGNAL_APP_ID', 'ONESIGNAL_REST_KEY']) {
       if (env[k] && !process.env[k]) process.env[k] = String(env[k]);
     }
   }
@@ -17159,7 +17376,7 @@ async function __autoBotScheduled(env) {
 
   const cfg = (await __autoKvGet(__AUTO_GLOBAL_CFG_KEY)) || { enabled: true, mode: 'both' };
   __st = { lastRunAt: nowMs, updatedAt: nowMs, running: true, cfgEnabled: cfg.enabled !== false, kvOk: true, published: [], skipped: [], perPair: {}, error: null };
-  const __saveStatus = async () => { __st.updatedAt = Date.now(); try { await __autoKvSet(__AUTO_STATUS_KEY, __st, 7 * 86400); } catch {} };
+  const __saveStatus = async () => { __st.updatedAt = Date.now(); Object.assign(__st, __autoKvStatus()); try { await __autoKvSet(__AUTO_STATUS_KEY, __st, 7 * 86400); } catch {} };
   // v301: heartbeat ditulis di AWAL scan (bukan hanya akhir). Scan 6 pair
   // bisa berjalan lama; status lama membuat heartbeat tampak basi >4 mnt
   // dan feed kosong sesaat di tengah scan tanpa penjelasan.
@@ -17394,6 +17611,10 @@ async function __autoBotScheduled(env) {
   __st.feedActive = list.filter(s => s && ['PENDING', 'RUNNING'].includes(s.status)).length;
   __st.running = false; __st.finishedAt = Date.now();
   await __saveStatus();
+  // v305: snapshot berkala data bot (maks tiap 10 menit) ditulis ganda
+  // ke utama+cadangan; failover ke cadangan memaksa snapshot segar.
+  const __snap = await __autoMaybeSnapshot({ signals: list, status: __st, cfg }, __autoKvState.source === 'cadangan');
+  if (__snap) { __st.kvSnapshotAt = __snap.exportedAt; await __saveStatus(); }
   __autoFeedCachePut(list, __st);
   return { ran: true, published: __st.published, feedActive: __st.feedActive };
   } catch (e) {
@@ -17464,7 +17685,7 @@ async function __autoBotSignalsHandler(req, res) {
       return res.status(200).json({
         ok: true, stale: true,
         signals: __autoFilterFeed(Array.isArray(c.signals) ? c.signals : [], req).reverse(),
-        status: { ...(c.status || { perPair: {}, skipped: [] }), lastRunAt: (c.status && c.status.lastRunAt) || c.at || null, scanAttemptAt: Date.now(), reason, kvReadError: readError },
+        status: { ...(c.status || { perPair: {}, skipped: [] }), ...__autoKvStatus(), lastRunAt: (c.status && c.status.lastRunAt) || c.at || null, scanAttemptAt: Date.now(), reason, kvReadError: readError },
       });
     }
   }
@@ -17527,7 +17748,7 @@ async function __autoBotSignalsHandler(req, res) {
   } else if (!status.lastRunAt && !status.reason) {
     status = { ...status, scanAttemptAt: status.scanAttemptAt || Date.now(), reason: (scanAttempt && scanAttempt.reason) || 'heartbeat scan belum tercatat; scan dipicu saat feed dibuka' };
   }
-  return res.status(200).json({ ok: true, stale: staleFeed, signals: __autoFilterFeed(signals, req).reverse(), status });
+  return res.status(200).json({ ok: true, stale: staleFeed, signals: __autoFilterFeed(signals, req).reverse(), status: { ...status, ...__autoKvStatus() } });
 }
 async function __autoSignalLatestHandler(req, res) {
   const q = await __autoKvGet(__AUTO_NOTIFS_KEY);
@@ -17565,6 +17786,13 @@ async function __autoSignalToggleHandler(req, res) {
     const tf = ['1m', '5m', '15m', '30m', '1h', '4h'].includes(b.tf) ? b.tf : '';
     const rec = { enabled, mode, pair, tf, updatedAt: Date.now() };
     await __autoKvSet(key, rec, 365 * 86400);
+    // v305: indeks pref agar snapshot/migrasi ikut membawa pref per user.
+    try {
+      const idx = await __autoKvGet(__AUTO_PREF_INDEX_KEY);
+      const arr = Array.isArray(idx) ? idx.filter(x => x !== emailRaw) : [];
+      arr.push(emailRaw);
+      await __autoKvSet(__AUTO_PREF_INDEX_KEY, arr.slice(-500), 365 * 86400);
+    } catch {}
     if (emailRaw && emailRaw !== 'global') {
       let users = await __autoGetUsers();
       users = users.filter(u => u && u.email !== emailRaw);
@@ -17592,6 +17820,7 @@ const ROUTES = {
   '/api/notices': __xNoticesHandler,
   '/api/monitor': __xMonitorHandler,
   '/api/bot-signals': __autoBotSignalsHandler,
+  '/api/bot-kv-snapshot': __autoBotKvSnapshotHandler,
   '/api/auto-signal/latest': __autoSignalLatestHandler,
   '/api/auto-signal/map': __autoSignalMapHandler,
   '/api/auto-signal/toggle': __autoSignalToggleHandler,
@@ -17633,7 +17862,7 @@ function makeRes(out) {
 __exp.default = {
   async fetch(request, env) {
     if (env && typeof env === 'object') {
-      for (const k of ['ONESIGNAL_APP_ID', 'ONESIGNAL_REST_KEY', 'KV_REST_API_URL', 'KV_REST_API_TOKEN', 'UPSTASH_REDIS_REST_URL', 'UPSTASH_REDIS_REST_TOKEN', 'ADMIN_CODE']) {
+      for (const k of ['ONESIGNAL_APP_ID', 'ONESIGNAL_REST_KEY', 'KV_REST_API_URL', 'KV_REST_API_TOKEN', 'UPSTASH_REDIS_REST_URL', 'UPSTASH_REDIS_REST_TOKEN', 'KV_REST_API_URL_BACKUP', 'KV_REST_API_TOKEN_BACKUP', 'UPSTASH_REDIS_REST_URL_BACKUP', 'UPSTASH_REDIS_REST_TOKEN_BACKUP', 'ADMIN_CODE']) {
         if (typeof env[k] === 'string' && env[k]) process.env[k] = env[k];
       }
     }

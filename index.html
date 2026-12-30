@@ -13622,7 +13622,8 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
     var sel = (signals || []).filter(function (s) { return isSelectedSig(s, reqPair, reqMode) && !isClearedToday(Number(s.ts) || 0); });
     var arr = dedupeActive(sel).concat(sel.filter(function (s) { return s.status === 'CLOSED'; })).slice(0, 12);
     if (cntEl) cntEl.textContent = String(arr.length);
-    listEl.innerHTML = arr.length ? arr.map(function (s) {
+    var kvLine = (status && status.kvSource) ? '<div class="text-[8px] text-gray-400">KV bot: ' + status.kvSource + (status.kvBackupConfigured ? ' · cadangan siap' : ' · cadangan belum diisi') + (status.kvSnapshotAt ? ' · snapshot ' + new Date(status.kvSnapshotAt).toLocaleTimeString('id-ID') : '') + '</div>' : '';
+    listEl.innerHTML = kvLine + (arr.length ? arr.map(function (s) {
       var col = s.signal === 'BUY' ? 'text-emerald-400' : 'text-rose-400';
       var stCol = s.status === 'RUNNING' ? 'bg-sky-500/20 text-sky-300' : s.status === 'PENDING' ? 'bg-amber-500/20 text-amber-300' : 'bg-slate-800 text-gray-300';
       var resTxt = s.pips != null && s.status === 'CLOSED' ? (' · ' + (s.pips >= 0 ? '+' : '') + s.pips + 'p') : '';
@@ -13642,8 +13643,9 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
       // v304: feed kosong menampilkan alasan spesifik (status.reason /
       // perPair), tidak pernah "scan terakhir -" tanpa penjelasan.
       var reasonTxt = perPair ? '' : (st.reason ? ' · ' + st.reason : (st.error ? ' · ' + st.error : ''));
-      return ' Status server: ' + (ago == null ? 'scan dipicu saat feed dibuka' : 'scan terakhir ' + ago + ' dtk lalu') + (perPair ? ' · ' + perPair : '') + reasonTxt + (st.cfgEnabled === false ? ' · bot server OFF di konfigurasi' : '') + '.';
-    })();
+      var kvTxt = st.kvSource ? ' · KV bot: ' + st.kvSource + (st.kvBackupConfigured ? ' (cadangan siap)' : ' (cadangan belum diisi)') : '';
+      return ' Status server: ' + (ago == null ? 'scan dipicu saat feed dibuka' : 'scan terakhir ' + ago + ' dtk lalu') + (perPair ? ' · ' + perPair : '') + reasonTxt + kvTxt + (st.cfgEnabled === false ? ' · bot server OFF di konfigurasi' : '') + '.';
+    })());
   }
   var ibSrvPrev = {};         // id -> status/tpStage sebelumnya (deteksi perubahan server)
   var ibSrvPrimed = false;    // snapshot pertama hanya jadi baseline, tidak membunyikan notif lama
