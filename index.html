@@ -772,6 +772,16 @@ function setAdminTab(t) {
                   <p class="text-[8.5px] text-gray-500 leading-relaxed">Aktifkan <b>AUTO SERVER</b> + izinkan notifikasi, lalu aplikasi boleh ditutup — bot server tetap memindai dan mengirim pop-up sinyal. STOP scanner lokal tidak mematikan AUTO. Di Android paling andal lewat PWA terpasang (Tambahkan ke Layar Utama); APK saat ini belum punya push native.</p>
                 </div>
 
+                <!-- v306: Saldo bot, berkurang 1 hanya saat trigger entry -->
+                <div class="bg-cardbg border border-yellow-500/30 rounded-xl p-2.5 space-y-1.5">
+                  <div class="flex items-center justify-between gap-1">
+                    <p class="text-[8.5px] font-bold text-yellow-300 tracking-wider uppercase">💰 Saldo Bot</p>
+                    <span id="botQuotaPill" class="text-[9px] font-mono font-bold px-2 py-0.5 rounded bg-panelborder text-gray-300 border border-panelborder whitespace-nowrap">Saldo -/-</span>
+                  </div>
+                  <div id="botQuotaMsg" class="text-[9px] font-mono text-gray-400 leading-relaxed">Saldo sama dengan SignalZ. Berkurang <b>1 hanya saat trigger entry</b> (LIMIT terisi / BUY-SELL NOW). Kandidat, pending, cancel, dan scan gratis. Lifetime/unlimited tidak berkurang.</div>
+                  <div id="botChargeList" class="space-y-1 max-h-[120px] overflow-y-auto pr-1 text-[9px] font-mono text-gray-400">Belum ada potongan trigger.</div>
+                </div>
+
                 <!-- Card Informasi & Analisa Bot SMC -->
                 <div class="bg-cardbg border border-panelborder rounded-xl p-2.5 space-y-2 min-w-0">
                   <div class="flex items-center justify-between border-b border-panelborder/70 pb-1.5">
@@ -14518,6 +14528,13 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
   }
   function journalCreate(loc) {
     var st = loc && loc.setup; if (!st || !ibRunning || !scanConfirmed()) return;
+    // v306: saldo habis -> tidak ada trigger baru. Sinyal berjalan yang
+    // sudah entry tetap dipantau TP/SL oleh journalTick.
+    if (ibBotQuota && ibBotQuota.exhausted) {
+      var qbox = $('botInlineSetupBox');
+      if (qbox) qbox.textContent = 'Saldo bot habis. Bot berhenti memberi trigger baru; sinyal berjalan tetap dipantau TP/SL. Top up saldo untuk lanjut.';
+      return;
+    }
     var j = jLoad();
     // v298: kandidat pending lokal yang jaraknya dari live melewati batas
     // v297 (scalping >3x / intraday >4x ATR struktur) diganti kandidat
@@ -14588,6 +14605,7 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
       r.signal === 'BUY' ? 'New buy signal available' : 'New sell signal available');
   }
   function announceEntry(r) {
+    chargeBotEntryLocal(r); // v306: trigger entry lokal -> potong saldo 1 (idempotent server)
     if (!isSelectedSig(r)) return;
     notifyEvent('ENTRY', r.id, '✅ ENTRY AKTIF · ' + r.symbol + ' ' + r.signal + (r.execution === 'NOW' ? ' NOW' : ''), 'Posisi berjalan @ ' + fmtPx(r.entry) + ' · SL ' + fmtPx(r.sl), 'Signal running');
   }
@@ -14718,6 +14736,51 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
         '<div class="text-[8px] text-gray-400">E ' + fmtPx(r.entry) + ' | SL ' + fmtPx(r.origSl) + ' | MAX ' + fmtPx(r.tp3) + ' · ' + fmtTs(r.ts) + hitCheckTxt(r) + '</div>' + (r.cancelReason ? '<div class="text-[8px] text-amber-300">' + r.cancelReason + '</div>' : '') + '<div class="text-[8px]">' + rrChip(r) + '</div></div>';
     }).join('') : 'Belum ada riwayat signal ' + ibPair + ' ' + selModeLabel() + '. Signal yang selesai (TP/SL) tercatat di sini otomatis.';
   }
+  // ── v306: saldo bot (potong 1 hanya saat trigger entry) ──
+  var ibBotQuota = null;
+  function renderBotQuota(q) {
+    if (!q) return;
+    ibBotQuota = q;
+    var pill = $('botQuotaPill'), msg = $('botQuotaMsg'), list = $('botChargeList');
+    if (pill) {
+      pill.textContent = q.unlimited ? 'Saldo ∞ unlimited' : q.unknown ? 'Saldo belum terbaca' : 'Sisa ' + q.remaining + '/' + q.limit;
+      pill.className = 'text-[9px] font-mono font-bold px-2 py-0.5 rounded border whitespace-nowrap ' + (q.exhausted ? 'bg-red-500/15 text-red-300 border-red-500/50' : 'bg-emerald-500/10 text-emerald-300 border-emerald-500/40');
+    }
+    if (msg) {
+      msg.innerHTML = q.exhausted
+        ? '<span class="text-red-300 font-bold">Saldo habis.</span> Bot berhenti memberi trigger baru; sinyal berjalan tetap dipantau TP/SL. Top up saldo untuk lanjut.'
+        : 'Saldo sama dengan SignalZ. Berkurang <b>1 hanya saat trigger entry</b> (LIMIT terisi / BUY-SELL NOW). Kandidat, pending, cancel, dan scan gratis. Lifetime/unlimited tidak berkurang.';
+    }
+    if (list) {
+      var rows = Array.isArray(q.charges) ? q.charges : [];
+      list.innerHTML = rows.length ? rows.map(function (c) {
+        var lab = c.status === 'terpotong' ? '<span class="text-yellow-300 font-bold">−1 saldo</span>'
+          : c.status === 'unlimited' ? '<span class="text-emerald-300">unlimited · gratis</span>'
+          : '<span class="text-red-300">saldo habis · tidak terpotong</span>';
+        return '<div class="flex justify-between gap-1 bg-darkbg border border-panelborder rounded px-1.5 py-1"><span>' + fmtTs(c.at) + ' · ' + (c.symbol || '') + ' ' + (c.signal || '') + ' ' + (c.execution || '') + ' ' + (c.mode === 'intraday' ? 'INTRA' : 'SCALP') + (c.entry ? ' @ ' + fmtPx(c.entry) : '') + '</span>' + lab + '</div>';
+      }).join('') : 'Belum ada potongan trigger.';
+    }
+    // Sinkron badge saldo global (saldo yang sama dengan SignalZ)
+    if (!q.unknown && typeof renderQuotaBadge === 'function') renderQuotaBadge(q.used, q.limit);
+  }
+  function chargeBotEntryLocal(r) {
+    // Hanya sinyal LOKAL yang dilaporkan dari sini; sinyal server sudah
+    // dipotong mesin server. Server idempotent per sinyal+client, jadi
+    // refresh/polling tidak memotong dobel.
+    if (!r || !r.id || String(r.id).indexOf('L_') !== 0) return;
+    var doneKey = 'aluBotChargeReported_v1', done = [];
+    try { done = JSON.parse(lsGet(doneKey, '[]')) || []; } catch (_) { done = []; }
+    if (done.indexOf(r.id) > -1) return;
+    done.push(r.id); lsSet(doneKey, JSON.stringify(done.slice(-200)));
+    if (typeof post !== 'function') return;
+    post('/api/bot-entry-charge', { email: getEmail(), signalId: r.id, symbol: r.symbol, mode: r.mode, signal: r.signal, execution: r.execution || 'LIMIT', entry: r.entry })
+      .then(function (res) {
+        var d = res && res.data;
+        if (!d) return;
+        if (d.botQuota) renderBotQuota(d.botQuota);
+        if (d.msg && typeof window.srvBubble === 'function') window.srvBubble('💰 ' + d.msg);
+      }).catch(function () {});
+  }
   // diff snapshot server → notifikasi saat ada signal baru / entry / TP / SL
   function srvDiff(arr) {
     arr.forEach(function (x) {
@@ -14728,7 +14791,7 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
         var rr = rrOf({ symbol: x.symbol, entry: +x.entry, sl: +x.sl, origSl: +(x.origSl != null ? x.origSl : x.sl), tp1: +x.tp1, tp2: +x.tp2, tp3: +x.tp3 });
         if (prev === undefined && (x.status === 'PENDING' || x.status === 'RUNNING') && Date.now() - (Number(x.ts) || 0) < 15 * 60000 && true)
           notifyEvent('NEW', x.id, ((x.dynamicFrom && x.dynamicFrom.label) ? '🔄 ' + x.dynamicFrom.label + ' · ' : x.reversalFrom ? '↩️ CANCEL-REVERSAL pindah arah · ' : x.candidate ? '🔔 KANDIDAT PANTULAN TERDEKAT · ' : '🔔 SIGNAL TERSEDIA · ') + tag, 'Entry ' + fmtPx(x.entry) + '\nSL ' + fmtPx(x.sl) + ' · TP1 ' + fmtPx(x.tp1) + ' · MAX ' + fmtPx(x.tp3) + '\nRR 1:' + rr.r3.toFixed(1) + ' · Risiko ' + rr.riskPips.toFixed(1) + ' pip', x.signal === 'BUY' ? 'New buy signal available' : 'New sell signal available');
-        else if (x.status === 'RUNNING' && (!prev || prev.indexOf('PENDING') === 0)) notifyEvent('ENTRY', x.id, '✅ ENTRY AKTIF · ' + tag, 'Entry ' + fmtPx(x.entry), 'Signal running');
+        else if (x.status === 'RUNNING' && (!prev || prev.indexOf('PENDING') === 0)) { if (!(ibBotQuota && ibBotQuota.exhausted)) notifyEvent('ENTRY', x.id, '✅ ENTRY AKTIF · ' + tag, 'Entry ' + fmtPx(x.entry), 'Signal running'); }
         else if (x.status === 'RUNNING' && (x.tpStage || 0) > 0) notifyEvent('TP', x.id + '_tp' + x.tpStage, '🎯 ' + tag + ' TP' + x.tpStage + ' tercapai', '', 'Take profit ' + x.tpStage);
         else if (x.status === 'CLOSED' && prev && prev.indexOf('CLOSED') !== 0) {
           var win = (x.tpStage || 0) > 0 || Number(x.pips) > 0;
@@ -15045,8 +15108,9 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
       // berfluktuasi terisi <-> kosong; cadangan hanya bila utama gagal.
       var sr = null;
       if (typeof api === 'function') {
-        sr = await api('https://alusignalz.alutoha-work.workers.dev/api/bot-signals?symbol=' + reqPair + '&mode=' + reqMode);
-        if (!sr || !sr.ok || !sr.data || !Array.isArray(sr.data.signals)) sr = await api('/api/bot-signals?symbol=' + reqPair + '&mode=' + reqMode);
+        var qEmail = encodeURIComponent(getEmail() || '');
+        sr = await api('https://alusignalz.alutoha-work.workers.dev/api/bot-signals?symbol=' + reqPair + '&mode=' + reqMode + '&email=' + qEmail);
+        if (!sr || !sr.ok || !sr.data || !Array.isArray(sr.data.signals)) sr = await api('/api/bot-signals?symbol=' + reqPair + '&mode=' + reqMode + '&email=' + qEmail);
       }
       if (seq !== ibReqSeq) return;
       var listEl = $('botSrvList'), cntEl = $('botSrvCount');
@@ -15067,6 +15131,7 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
         }
         if (ibRunning) srvDiff(ibSrvSignals); else { ibSrvPrimed = false; } renderRunning(); renderHistory(); renderBadge(currentPlan());
       }
+      if (sr && sr.ok && sr.data && sr.data.botQuota) renderBotQuota(sr.data.botQuota);
       if (sr && sr.ok && sr.data && Array.isArray(sr.data.signals)) {
         renderSrvFeed(sr.data.signals, sr.data.status, reqPair, reqMode);
         if (sr.data.signals.some(function (x) { return x && (x.status === 'PENDING' || x.status === 'RUNNING'); })) saveFeedSnap(sr.data.signals, sr.data.status);

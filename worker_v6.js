@@ -4395,6 +4395,95 @@ async function batchQuotaStatus(rows) {
   return out;
 }
 
+// ── v306: saldo bot berkurang 1 HANYA saat trigger entry ──────────────
+// Keputusan pemilik 2026-12-30: client bersaldo yang memakai bot,
+// saldonya berkurang bila terjadi trigger entry (LIMIT terisi atau
+// BUY/SELL NOW terbit). Kandidat tampil, pending, cancel, diganti, dan
+// scan TIDAK memotong. Saldo yang dipakai sama dengan SignalZ
+// (quota_cfg top-up / kuota harian paket), lifetime/admin dan paket
+// unlimited tidak berkurang. Idempotent per sinyal+client: baris klaim
+// bot_charge:{email}:{signalId} di Postgres quota_kv yang sama dengan
+// saldo, jadi refresh/polling/failover KV bot tidak bisa memotong dobel.
+const BOT_CHARGE_TTL = 90 * 86400;
+async function botChargeOnce(client, email, meta) {
+  const em = String(email || '').trim().toLowerCase();
+  const sid = String((meta && meta.signalId) || '').trim();
+  if (!em || !/^[A-Za-z0-9:_-]{3,120}$/.test(sid)) return { ok: false, error: 'signalId/email tidak valid' };
+  if (!client) return { ok: false, exhausted: true, reason: 'client tidak terdaftar' };
+  let q;
+  try { q = await quotaCheckInner(client, em, 'id'); }
+  catch (e) { return { ok: false, retryable: true, error: String((e && e.message) || e).slice(0, 160) }; }
+  const unlimited = q.limit === null || q.limit === undefined;
+  const exhausted = !q.ok;
+  const amount = (!unlimited && !exhausted) ? 1 : 0;
+  const rec = {
+    signalId: sid,
+    symbol: String((meta && meta.symbol) || '').toUpperCase().slice(0, 12),
+    mode: String((meta && meta.mode) || '').slice(0, 12),
+    style: String((meta && meta.style) || '').slice(0, 16),
+    signal: String((meta && meta.signal) || '').slice(0, 8),
+    execution: String((meta && meta.execution) || 'LIMIT').slice(0, 8),
+    entry: Number(meta && meta.entry) || null,
+    source: String((meta && meta.source) || 'server').slice(0, 12),
+    amount, status: unlimited ? 'unlimited' : exhausted ? 'saldo-habis' : 'terpotong',
+    at: Date.now(),
+  };
+  await qkvInit();
+  const key = 'bot_charge:' + em + ':' + sid;
+  const ins = await __qdb().query(
+    'insert into quota_kv (k, v, exp) values ($1, $2, $3) on conflict (k) do nothing returning k',
+    [key, JSON.stringify(rec), Date.now() + BOT_CHARGE_TTL * 1000]
+  );
+  if (!(ins && ins.rows && ins.rows.length)) {
+    // Trigger yang sama sudah pernah diproses untuk client ini.
+    let prev = null;
+    try { prev = JSON.parse(await kvPost(['GET', key])); } catch {}
+    const st = await quotaStatus(client, em);
+    return { ok: true, duplicate: true, charged: false, amount: prev ? Number(prev.amount) || 0 : 0,
+      status: prev ? prev.status : 'duplikat',
+      exhausted: prev ? prev.status === 'saldo-habis' : exhausted,
+      unlimited: prev ? prev.status === 'unlimited' : unlimited, quota: st };
+  }
+  if (amount === 1) {
+    // Konsumsi atomik dengan rollback bila dua trigger berbeda berebut
+    // saldo terakhir: INCR yang melewati limit dibatalkan, klaim diubah
+    // jadi saldo-habis agar trigger lama tidak dipotong setelah top-up.
+    try { __quotaMemo.delete(em + '|id'); __quotaMemo.delete(em + '|en'); } catch {}
+    const cfg = await getQuotaCfg(em);
+    const useKey = cfg ? admUseKey(em, cfg.since) : keyOf(em);
+    const usedNow = Number(await qkvCmd(['INCR', useKey])) || 0;
+    await kvPost(['EXPIRE', useKey, cfg ? CFG_TTL : '172800']);
+    if (Number.isFinite(Number(q.limit)) && usedNow > Number(q.limit)) {
+      try { await __qdb().query("update quota_kv set v = (v::bigint - 1)::text where k = $1", [useKey]); } catch {}
+      rec.amount = 0; rec.status = 'saldo-habis';
+      try { await qkvCmd(['SET', key, JSON.stringify(rec), 'EX', String(BOT_CHARGE_TTL)]); } catch {}
+      const st = await quotaStatus(client, em);
+      return { ok: true, duplicate: false, charged: false, amount: 0, status: 'saldo-habis', exhausted: true, unlimited: false, quota: st, charge: rec };
+    }
+  }
+  const st = await quotaStatus(client, em);
+  return { ok: true, duplicate: false, charged: amount === 1, amount, status: rec.status, exhausted, unlimited, quota: st, charge: rec };
+}
+// Riwayat potongan trigger milik client itu sendiri (tidak ada data client lain).
+async function botChargeHistory(email, limit = 20) {
+  const em = String(email || '').trim().toLowerCase();
+  if (!em) return [];
+  await qkvInit();
+  const prefix = 'bot_charge:' + em + ':';
+  const like = prefix.replace(/[%_\\]/g, '\\$&') + '%';
+  const r = await __qdb().query(
+    "select v, exp from quota_kv where k like $1 escape '\\' order by exp desc limit $2",
+    [like, Math.min(50, Math.max(1, Number(limit) || 20))]
+  );
+  const now = Date.now(), out = [];
+  for (const row of (r && r.rows) || []) {
+    if (Number(row.exp) > 0 && Number(row.exp) < now) continue;
+    try { const j = JSON.parse(row.v); if (j && j.signalId) out.push(j); } catch {}
+  }
+  return out.sort((a, b) => (Number(b.at) || 0) - (Number(a.at) || 0));
+}
+__exp.botChargeOnce = botChargeOnce;
+__exp.botChargeHistory = botChargeHistory;
 __exp.quotaCheck = quotaCheck;
 __exp.quotaStatus = quotaStatus;
 __exp.batchQuotaStatus = batchQuotaStatus;
@@ -6162,7 +6251,7 @@ const { monitorLTFStructure, calculatePreciseSL, LTF_TF } = __m['lib/ltf-dynamic
 const { renderSignalChart } = __m['lib/chart-render.js'];
 
 const config = { maxDuration: 60 };
-const VERSION = 'v305-bot-kv-backup';
+const VERSION = 'v306-bot-entry-quota';
 const HYBRID = process.env.HYBRID_VISION !== '0';
 const TL_BASE = 'https://api.tickerlayer.com';
 
@@ -14124,10 +14213,14 @@ __exp.default = async function handler(req, res) {
     if (!__isInternalCron) {
       const acc = await checkAccess(email, isBot);
       if (!acc.ok) return res.status(200).json({ ok: false, ...(isBot ? { mode: 'bot-algorithm', ai: false, engine: 'bot-algorithm', status: 'LOADING', signal: null } : {}), reason: 'Akses: ' + acc.key });
-      {
+      // v306: bot tidak dicek/dipotong saldo saat scan/kandidat tampil.
+      // Saldo bot hanya berkurang saat trigger entry (LIMIT terisi /
+      // BUY-SELL NOW), dicatat idempotent oleh botChargeOnce. Saldo habis
+      // menghentikan trigger baru, bukan memblokir scan/kandidat.
+      if (!isBot) {
         const qCl = await getClient(email);
         const qk = await __m['lib/quota.js'].quotaCheckMemo(qCl, email, body.lang === 'en' ? 'en' : 'id');
-        if (!qk.ok) return res.status(200).json({ ok: false, ...(isBot ? { mode: 'bot-algorithm', ai: false, engine: 'bot-algorithm', status: 'LOADING', signal: null } : {}), reason: qk.reason, quota: { used: qk.used, limit: qk.limit } });
+        if (!qk.ok) return res.status(200).json({ ok: false, reason: qk.reason, quota: { used: qk.used, limit: qk.limit } });
       }
     }
     const __idemKey = (!isBot && !isVis && typeof body.idempotencyKey === 'string' && /^[A-Za-z0-9:_-]{8,120}$/.test(body.idempotencyKey))
@@ -14159,7 +14252,7 @@ __exp.default = async function handler(req, res) {
       let consume = false;
       try {
         const sg = payload && payload.signal;
-        consume = !!(payload && payload.ok && sg && !sg.sticky
+        consume = !!(!isBot && payload && payload.ok && sg && !sg.sticky
           && sg.status !== 'STANDBY'
           && (sg.signal === 'BUY' || sg.signal === 'SELL')
           && sg.entry != null);
@@ -16485,6 +16578,10 @@ const botReversalDecision = __m['api/generate.js'].botReversalDecision;
 // v304: impor botDynamicDecision ke scope modul server (lihat ekspor di
 // modul api/generate.js). Tanpa ini scan crash ReferenceError.
 const botDynamicDecision = __m['api/generate.js'].botDynamicDecision;
+// v306: saldo bot dipotong saat trigger entry. Modul kuota/client harus
+// diimpor eksplisit ke scope src/index.js (pelajaran v304/v305).
+const __botQuota = __m['lib/quota.js'];
+const __botGetClient = __m['lib/access.js'].getClient;
 // v295: evaluateBotAlgo + candle Biquote langsung dari modul asalnya.
 // Mesin bot server tidak boleh memanggil handler HTTP candle (wajib
 // POST+email akses) — panggilan GET lama selalu ditolak 405 sehingga
@@ -17343,10 +17440,49 @@ async function __autoTargetEmails(meta) {
   if (!users.length) return null;
   const sym = meta && meta.symbol ? String(meta.symbol).toUpperCase() : '';
   const mode = meta && meta.mode ? String(meta.mode) : '';
-  if (!sym) return users.map(u => u.email).filter(Boolean);
-  return users.filter(u => String(u.pair || 'XAUUSD').toUpperCase() === sym && (!mode || u.mode === 'both' || !u.mode || u.mode === mode)).map(u => u.email).filter(e => e && e !== 'global');
+  const exclude = new Set(((meta && meta.excludeEmails) || []).map(e => String(e).trim().toLowerCase()));
+  if (!sym) return users.map(u => u.email).filter(e => e && !exclude.has(String(e).trim().toLowerCase()));
+  return users.filter(u => String(u.pair || 'XAUUSD').toUpperCase() === sym && (!mode || u.mode === 'both' || !u.mode || u.mode === mode)).map(u => u.email).filter(e => e && e !== 'global' && !exclude.has(String(e).trim().toLowerCase()));
 }
 
+// v306: potong saldo 1 per client AUTO SERVER yang pair/mode-nya cocok,
+// tepat saat trigger entry server (LIMIT terisi / BUY-SELL NOW terbit).
+// Kandidat/pending/cancel/diganti tidak sampai sini. Lifetime/unlimited
+// tidak berkurang; saldo habis tidak dipotong dan dikeluarkan dari push
+// trigger itu, sinyal berjalan tetap dipantau TP/SL. Idempotent per
+// sinyal+client di botChargeOnce, jadi scan ulang/failover KV bot tidak
+// memotong dobel. Gagal baca saldo = botChargePending, dicoba lagi scan
+// berikutnya (bukan dipotong membabi buta).
+async function __autoChargeTrigger(sig) {
+  const out = { charged: [], exhausted: [], unlimited: [], retryable: false, targets: 0 };
+  try {
+    const users = (await __autoGetUsers()).filter(u => u && u.enabled && u.email && u.email !== 'global'
+      && String(u.pair || 'XAUUSD').toUpperCase() === sig.symbol
+      && (!u.mode || u.mode === 'both' || u.mode === sig.mode));
+    const seen = new Set();
+    for (const u of users) {
+      const em = String(u.email).trim().toLowerCase();
+      if (!em || seen.has(em)) continue;
+      seen.add(em); out.targets++;
+      let client = null;
+      try { client = await __botGetClient(em); } catch { out.retryable = true; continue; }
+      if (!client || new Date(client.expires_at) <= new Date()) { out.exhausted.push(em); continue; }
+      const r = await __botQuota.botChargeOnce(client, em, {
+        signalId: sig.id, symbol: sig.symbol, mode: sig.mode, style: sig.style,
+        signal: sig.signal, execution: sig.execution || 'LIMIT', entry: sig.entry, source: 'server',
+      });
+      if (r && r.retryable) out.retryable = true;
+      else if (r && r.exhausted) out.exhausted.push(em);
+      else if (r && r.unlimited) out.unlimited.push(em);
+      else if (r && (r.charged || r.duplicate)) out.charged.push(em);
+    }
+  } catch (e) { out.retryable = true; out.error = String((e && e.message) || e).slice(0, 160); }
+  sig.botChargePending = out.retryable;
+  if (!out.retryable) sig.botChargeDone = true;
+  // Feed hanya membawa hitungan, tidak pernah email client.
+  sig.botCharge = { at: Date.now(), targets: out.targets, charged: out.charged.length, exhausted: out.exhausted.length, unlimited: out.unlimited.length };
+  return out;
+}
 async function __autoBotScheduled(env) {
   if (env && typeof env === 'object') {
     for (const k of ['KV_REST_API_URL', 'KV_REST_API_TOKEN', 'UPSTASH_REDIS_REST_URL', 'UPSTASH_REDIS_REST_TOKEN', 'KV_REST_API_URL_BACKUP', 'KV_REST_API_TOKEN_BACKUP', 'UPSTASH_REDIS_REST_URL_BACKUP', 'UPSTASH_REDIS_REST_TOKEN_BACKUP', 'ONESIGNAL_APP_ID', 'ONESIGNAL_REST_KEY']) {
@@ -17415,7 +17551,8 @@ async function __autoBotScheduled(env) {
       const tol = Math.abs(sig.entry - sig.origSl) * 0.12;
       if (isBuy ? (px <= sig.entry + tol && px > sig.origSl) : (px >= sig.entry - tol && px < sig.origSl)) {
         sig.status = 'RUNNING'; sig.filledTs = nowMs; changed = true;
-        await __autoPushNotice(`✅ Entry Triggered [${sig.style}] ${sig.symbol}`, `${sig.orderLabel} aktif @ ${__autoFmtPrice(sig.entry, sig.symbol)} | SL ${__autoFmtPrice(sig.sl, sig.symbol)}`, { type: 'ENTRY', signalId: sig.id, symbol: sig.symbol, mode: sig.mode });
+        const __chgFill = await __autoChargeTrigger(sig);
+        await __autoPushNotice(`✅ Entry Triggered [${sig.style}] ${sig.symbol}`, `${sig.orderLabel} aktif @ ${__autoFmtPrice(sig.entry, sig.symbol)} | SL ${__autoFmtPrice(sig.sl, sig.symbol)}`, { type: 'ENTRY', signalId: sig.id, symbol: sig.symbol, mode: sig.mode, excludeEmails: __chgFill.exhausted });
       } else if (nowMs - sig.ts > (sig.candidate ? (sig.mode === 'intraday' ? __AUTO_PENDING_EXPIRE_MS : 50 * 60 * 1000) : __AUTO_PENDING_EXPIRE_MS)) {
         sig.status = 'CLOSED'; sig.reason = 'EXPIRED'; sig.pips = 0; sig.closedTs = nowMs; changed = true;
         await __autoPushNotice(`⌛ Expired [${sig.style}] ${sig.symbol}`, `Limit ${__autoFmtPrice(sig.entry, sig.symbol)} tidak tersentuh.`, { type: 'EXPIRED', signalId: sig.id, symbol: sig.symbol, mode: sig.mode });
@@ -17580,10 +17717,13 @@ async function __autoBotScheduled(env) {
     /* simpan ditunda ke akhir scan (v301) */
     // Timestamp gap ditulis hanya setelah sinyal benar-benar terbit.
     await __autoKvSet(__AUTO_PUBLISH_GAP_PREFIX + sym + ':' + mode, nowMs, 3600);
+    // v306: BUY/SELL NOW adalah trigger entry saat terbit -> potong saldo
+    // client AUTO yang cocok. LIMIT pending tidak dipotong di sini.
+    const __chgNow = sig.execution === 'NOW' ? await __autoChargeTrigger(sig) : { exhausted: [] };
     await __autoPushNotice(
       `${dynamic ? '🔄 ' + dynamic.label + ' · ' : sig.candidate ? 'Kandidat Pantulan Terdekat · ' : ''}${sig.execution === 'NOW' ? (sig.signal + ' NOW') : (sig.signal + ' LIMIT')} ${sig.symbol} [${sig.style}]`,
       `${sig.orderLabel} (${sig.zoneTf} → ${sig.confirmTf})\nEntry: ${__autoFmtPrice(sig.entry, sig.symbol)}\nSL: ${__autoFmtPrice(sig.sl, sig.symbol)}\nTP1: ${__autoFmtPrice(sig.tp1, sig.symbol)} | TP2: ${__autoFmtPrice(sig.tp2, sig.symbol)} | Max TP: ${__autoFmtPrice(sig.tp3, sig.symbol)}\n${sig.reason}`,
-      { type: 'NEW_SIGNAL', signalId: sig.id, symbol: sig.symbol, mode: sig.mode, signal: sig }
+      { type: 'NEW_SIGNAL', signalId: sig.id, symbol: sig.symbol, mode: sig.mode, signal: sig, excludeEmails: __chgNow.exhausted }
     );
       } catch (e) {
         const pairKeyErr = sym + '/' + mode;
@@ -17594,6 +17734,12 @@ async function __autoBotScheduled(env) {
         await __saveStatus();
       }
     }
+  }
+  // v306: trigger yang gagal baca saldo dicoba lagi di scan berikutnya.
+  // Hanya sinyal berpenanda botChargePending (trigger v306), sinyal lama
+  // sebelum patch tidak dipotong retroaktif.
+  for (const sig of list) {
+    if (sig && sig.status === 'RUNNING' && sig.botChargePending) { await __autoChargeTrigger(sig); changed = true; }
   }
   // v301: satu kali simpan di akhir; merge per id tetap menjaga sinyal
   // aktif scan lain, dan setiap penutupan tercatat berlabel di daftar.
@@ -17654,11 +17800,66 @@ function __autoFilterFeed(signals, req) {
   });
   return list.filter(x => !x || !['PENDING', 'RUNNING'].includes(x.status) || best[x.symbol + '|' + x.mode] === x);
 }
+// v306: saldo bot client login + riwayat potongan trigger miliknya saja.
+async function __autoBotQuotaFor(emailRaw) {
+  const em = String(emailRaw || '').trim().toLowerCase();
+  if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(em)) return null;
+  try {
+    const client = await __botGetClient(em);
+    if (!client) return null;
+    const st = await __botQuota.quotaStatus(client, em);
+    const charges = await __botQuota.botChargeHistory(em, 10);
+    const unlimited = st.limit === null;
+    return {
+      used: st.used != null ? Number(st.used) : null,
+      limit: st.limit != null ? Number(st.limit) : null,
+      remaining: unlimited ? null : Math.max(0, (Number(st.limit) || 0) - (Number(st.used) || 0)),
+      unlimited, exhausted: !unlimited && st.ok === false, unknown: !!st.unknown,
+      charges,
+    };
+  } catch { return { unknown: true, charges: [] }; }
+}
+// Trigger scanner LOKAL dilaporkan frontend ke sini; server yang memotong
+// saldo (idempotent per sinyal lokal+client). Sinyal server (BOT_*) ditolak
+// di endpoint ini karena sudah dipotong mesin server, anti dobel.
+async function __autoBotEntryChargeHandler(req, res) {
+  if (req.method === 'GET') {
+    const botQuota = await __autoBotQuotaFor(req.query && req.query.email);
+    return res.status(200).json({ ok: !!botQuota, botQuota });
+  }
+  if (req.method !== 'POST') return res.status(405).json({ ok: false, msg: 'Method not allowed' });
+  const b = typeof req.body === 'string' ? JSON.parse(req.body || '{}') : (req.body || {});
+  const em = String(b.email || '').trim().toLowerCase();
+  const sid = String(b.signalId || '').trim();
+  if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(em)) return res.status(401).json({ ok: false, msg: 'Login dulu.' });
+  if (!/^L_[A-Za-z0-9:_-]{3,110}$/.test(sid)) return res.status(400).json({ ok: false, msg: 'signalId lokal tidak valid; sinyal server dipotong mesin server.' });
+  const symbol = String(b.symbol || '').toUpperCase();
+  const mode = String(b.mode || '').toLowerCase();
+  if (!__AUTO_SYMBOLS.includes(symbol) || !['scalping', 'intraday'].includes(mode)) return res.status(400).json({ ok: false, msg: 'symbol/mode tidak valid.' });
+  let client = null;
+  try { client = await __botGetClient(em); } catch (e) { return res.status(200).json({ ok: false, retryable: true, msg: 'Saldo belum terbaca, potongan trigger dicoba lagi.' }); }
+  if (!client || new Date(client.expires_at) <= new Date()) return res.status(200).json({ ok: false, exhausted: true, msg: 'Akun tidak aktif; trigger bot baru berhenti.' });
+  const r = await __botQuota.botChargeOnce(client, em, {
+    signalId: sid, symbol, mode,
+    style: mode === 'intraday' ? 'Intraday' : 'Scalping',
+    signal: String(b.signal || '').toUpperCase().slice(0, 8),
+    execution: String(b.execution || 'LIMIT').toUpperCase().slice(0, 8),
+    entry: Number(b.entry) || null, source: 'lokal',
+  });
+  const botQuota = await __autoBotQuotaFor(em);
+  const msg = r.charged ? 'Saldo bot berkurang 1 karena trigger entry.'
+    : r.duplicate ? 'Trigger ini sudah tercatat, saldo tidak dipotong lagi.'
+    : r.unlimited ? 'Paket unlimited, saldo tidak berkurang.'
+    : r.exhausted ? 'Saldo habis. Bot berhenti memberi trigger baru; sinyal berjalan tetap dipantau TP/SL. Top up untuk lanjut.'
+    : 'Potongan trigger belum tercatat.';
+  return res.status(200).json({ ok: !!r.ok, charged: !!r.charged, duplicate: !!r.duplicate, exhausted: !!r.exhausted, unlimited: !!r.unlimited, retryable: !!r.retryable, msg, botQuota });
+}
 async function __autoBotSignalsHandler(req, res) {
   // v297: feed + heartbeat dibaca sebagai satu snapshot strict. Baca KV
   // gagal menyajikan snapshot valid terakhir (stale), bukan feed 0 dan
   // bukan klaim "belum ada heartbeat cron".
   let status = null, existing = null, readError = null;
+  const botQuota = await __autoBotQuotaFor(req.query && req.query.email);
   try {
     status = await __autoKvGetStrict(__AUTO_STATUS_KEY);
     existing = await __autoKvGetStrict(__AUTO_ACTIVE_KEY);
@@ -17683,7 +17884,7 @@ async function __autoBotSignalsHandler(req, res) {
       const c = __autoFeedCache;
       const reason = (scanRes && scanRes.reason) || ('KV feed tidak terbaca: ' + readError);
       return res.status(200).json({
-        ok: true, stale: true,
+        ok: true, stale: true, botQuota,
         signals: __autoFilterFeed(Array.isArray(c.signals) ? c.signals : [], req).reverse(),
         status: { ...(c.status || { perPair: {}, skipped: [] }), ...__autoKvStatus(), lastRunAt: (c.status && c.status.lastRunAt) || c.at || null, scanAttemptAt: Date.now(), reason, kvReadError: readError },
       });
@@ -17748,7 +17949,7 @@ async function __autoBotSignalsHandler(req, res) {
   } else if (!status.lastRunAt && !status.reason) {
     status = { ...status, scanAttemptAt: status.scanAttemptAt || Date.now(), reason: (scanAttempt && scanAttempt.reason) || 'heartbeat scan belum tercatat; scan dipicu saat feed dibuka' };
   }
-  return res.status(200).json({ ok: true, stale: staleFeed, signals: __autoFilterFeed(signals, req).reverse(), status: { ...status, ...__autoKvStatus() } });
+  return res.status(200).json({ ok: true, stale: staleFeed, botQuota, signals: __autoFilterFeed(signals, req).reverse(), status: { ...status, ...__autoKvStatus() } });
 }
 async function __autoSignalLatestHandler(req, res) {
   const q = await __autoKvGet(__AUTO_NOTIFS_KEY);
@@ -17820,6 +18021,7 @@ const ROUTES = {
   '/api/notices': __xNoticesHandler,
   '/api/monitor': __xMonitorHandler,
   '/api/bot-signals': __autoBotSignalsHandler,
+  '/api/bot-entry-charge': __autoBotEntryChargeHandler,
   '/api/bot-kv-snapshot': __autoBotKvSnapshotHandler,
   '/api/auto-signal/latest': __autoSignalLatestHandler,
   '/api/auto-signal/map': __autoSignalMapHandler,
