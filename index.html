@@ -13566,6 +13566,7 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
   var ibLastSpokenId = lsGet('aluBotSpokenId_v1', '');
   var ibSoundOn = lsGet('aluBotSound_v1', '1') !== '0';
   var ibSrvSignals = [];      // snapshot /api/bot-signals (semua pair & mode)
+  var ibSrvLastGood = null;   // v297: snapshot feed valid terakhir (anti fluktuasi 2 -> 0)
   var ibSrvPrev = {};         // id -> status/tpStage sebelumnya (deteksi perubahan server)
   var ibSrvPrimed = false;    // snapshot pertama hanya jadi baseline, tidak membunyikan notif lama
   var ibHistFilter = lsGet('aluBotHistFilter_v1', 'all');
@@ -13901,6 +13902,11 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
     var SWL = 10, OBR = 20, FVGL = 15, LIQL = 20, ATRP = 14, ATRM = 2.0, RR = 2.0;
     var pip = pipOf(pair), price = entryRows[entryRows.length - 1].c;
     var atr = calcEaAtr(entryRows, ATRP) || calcEaAtr(areaRows, ATRP) || pip * 15;
+    // v297: batas jarak entry kandidat dari live, sama dengan server:
+    // scalping maks 3x ATR struktur (M5), intraday maks 4x ATR struktur (M15).
+    var atrStructCap = calcEaAtr(structRows, ATRP) || calcEaAtr(areaRows, ATRP) || atr;
+    var maxDistAtr = isIntra ? 4 : 3;
+    var maxDistPx = maxDistAtr * atrStructCap;
 
     var lb = areaRows.length >= SWL * 2 + 6 ? SWL : (areaRows.length >= 12 ? 3 : 2), swings = [], i, j;
     for (i = lb; i < areaRows.length - lb; i++) {
@@ -13970,11 +13976,12 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
     var hitZone = allZones.find(function (z) { return price >= z.low && price <= z.high; }) || null;
     var planZone = hitZone, inZone = !!hitZone;
     if (!planZone && (scenario === 'REVERSAL' || scenario === 'CONTINUATION' || scenario === 'PULLBACK')) {
-      // Zona terdekat yang valid untuk LIMIT: BUY di bawah harga, SELL di atas harga, maks 4×ATR
+      // Zona terdekat yang valid untuk LIMIT: BUY di bawah harga, SELL di atas
+      // harga, entry dalam batas jarak v297 (scalping 3x / intraday 4x ATR struktur)
       var cands = allZones.filter(function (z) {
         var mid = (z.low + z.high) / 2;
         if (wantDir && z.dir !== wantDir) return false;
-        if (Math.abs(mid - price) > atr * 4) return false;
+        if (Math.abs(mid - price) > maxDistPx) return false;
         return z.dir === 'BUY' ? mid <= price : mid >= price;
       });
       cands.sort(function (a, b) { return Math.abs((a.low + a.high) / 2 - price) - Math.abs((b.low + b.high) / 2 - price); });
@@ -14022,6 +14029,10 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
       // searah bias HTF diutamakan, lalu terdekat dari harga.
       var sidePool = pool.filter(function (z) { var m = (z.low + z.high) / 2; return z.dir === 'BUY' ? m <= price : m >= price; });
       if (sidePool.length) pool = sidePool;
+      // v297: zona terlalu jauh dilewati; bila semua jauh, pool dikosongkan
+      // agar jatuh ke pantulan swing LTF terdekat dalam batas jarak.
+      var nearPool = pool.filter(function (z) { return Math.abs((z.low + z.high) / 2 - price) <= maxDistPx; });
+      pool = nearPool;
       pool.sort(function (a, b) {
         var aBias = biasDir && (a.dir === 'BUY' ? 1 : -1) === biasDir ? 0 : 1;
         var bBias = biasDir && (b.dir === 'BUY' ? 1 : -1) === biasDir ? 0 : 1;
@@ -14033,10 +14044,18 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
         candFlag = true; candWhy.push('belum ada area kuat skor ≥ 70');
       } else {
         // Harga di luar semua zona: demand/supply swing range terdekat.
-        var wdt = Math.max(atr * 0.5, pip * 3), dDir = biasDir || structDir || (pd0 > 0.6 ? -1 : 1);
-        planZone = dDir > 0
-          ? { tf: areaTf.toUpperCase(), kind: 'DEMAND', dir: 'BUY', low: Math.min(rLo0, price - pip * 3), high: Math.min(price, Math.min(rLo0, price - pip * 3) + wdt), time: 0 }
-          : { tf: areaTf.toUpperCase(), kind: 'SUPPLY', dir: 'SELL', low: Math.max(price, Math.max(rHi0, price + pip * 3) - wdt), high: Math.max(rHi0, price + pip * 3), time: 0 };
+        var wdt = Math.max(atrStructCap * 0.5, pip * 3), dDir = biasDir || structDir || (pd0 > 0.6 ? -1 : 1);
+        // Swing LTF terdekat dijepit dalam batas jarak dari live.
+        var sRef = structRows.slice(-30);
+        var sHi = Math.max.apply(null, sRef.map(function (c) { return c.h; }));
+        var sLo = Math.min.apply(null, sRef.map(function (c) { return c.l; }));
+        if (dDir > 0) {
+          var dHi = Math.min(price - pip * 3, Math.max(sLo + wdt, price - maxDistPx * 0.9));
+          planZone = { tf: structTf.toUpperCase(), kind: 'DEMAND', dir: 'BUY', low: dHi - wdt, high: dHi, time: 0 };
+        } else {
+          var sLoZ = Math.max(price + pip * 3, Math.min(sHi - wdt, price + maxDistPx * 0.9));
+          planZone = { tf: structTf.toUpperCase(), kind: 'SUPPLY', dir: 'SELL', low: sLoZ, high: sLoZ + wdt, time: 0 };
+        }
         inZone = price >= planZone.low && price <= planZone.high;
         candFlag = true; candWhy.push('pantulan swing terdekat');
       }
@@ -14045,7 +14064,7 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
       var zDir = planZone.dir === 'BUY' ? 1 : -1;
       // Zona melawan bias: ganti zona searah bias terdekat bila ada.
       if (biasDir && biasDir !== zDir) {
-        var alt = allZones.filter(function (z) { var m = (z.low + z.high) / 2; return (z.dir === 'BUY' ? 1 : -1) === biasDir && (z.dir === 'BUY' ? m <= price : m >= price); })
+        var alt = allZones.filter(function (z) { var m = (z.low + z.high) / 2; return (z.dir === 'BUY' ? 1 : -1) === biasDir && (z.dir === 'BUY' ? m <= price : m >= price) && Math.abs(m - price) <= maxDistPx; })
           .sort(function (a, b) { return Math.abs((a.low + a.high) / 2 - price) - Math.abs((b.low + b.high) / 2 - price); })[0];
         if (alt) { planZone = alt; inZone = price >= planZone.low && price <= planZone.high; zDir = biasDir; }
       }
@@ -14137,9 +14156,9 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
           orderLabel: (candFlag ? 'Kandidat Pantulan Terdekat · ' : '') + dir + ' LIMIT ' + planZone.kind + ' (' + planZone.tf + ')',
           zoneLow: planZone.low, zoneHigh: planZone.high, zoneLabel: planZone.tf + ' ' + planZone.kind,
           entry: entry, sl: sl, tp1: entry + sg * risk, tp2: entry + sg * risk * 1.5, tp3: entry + sg * risk * RR,
-          distPips: Math.abs(price - entry) / pip, ts: Date.now(),
+          distPips: Math.round(Math.abs(price - entry) / pip * 10) / 10, distAtr: atrStructCap > 0 ? Math.round(Math.abs(price - entry) / atrStructCap * 100) / 100 : null, ts: Date.now(),
           area: waitArea, conviction: waitArea ? (candFlag ? Math.min(69, waitArea.score) : Math.min(92, waitArea.score)) : 0,
-          reason: (candFlag ? 'Kandidat Pantulan Terdekat (bukan area kuat): ' + candWhy.join('; ') + '. ' : '') + 'LIMIT SMC_ICT_EA [' + scenario + '] · ' + planZone.tf + ' ' + planZone.kind + ' (' + fmtPx(planZone.low) + '–' + fmtPx(planZone.high) + ') · ' + (inZone ? 'harga sudah di zona' : 'menunggu harga retest ke zona') + ' · RR 1:' + RR + (momentum.strong ? ' · Momentum kuat, tetapi harga masih dekat area sehingga limit tetap realistis.' : '')
+          reason: (candFlag ? 'Kandidat Pantulan Terdekat (bukan area kuat): ' + candWhy.join('; ') + '. ' : '') + 'LIMIT SMC_ICT_EA [' + scenario + '] · ' + planZone.tf + ' ' + planZone.kind + ' (' + fmtPx(planZone.low) + '–' + fmtPx(planZone.high) + ') · ' + (inZone ? 'harga sudah di zona' : 'menunggu harga retest ke zona') + ' · jarak entry ' + (Math.round(Math.abs(price - entry) / pip * 10) / 10) + ' pip (batas ' + maxDistAtr + 'x ATR) · RR 1:' + RR + (momentum.strong ? ' · Momentum kuat, tetapi harga masih dekat area sehingga limit tetap realistis.' : '')
         };
       }
     }
@@ -14714,10 +14733,32 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
       }
     } catch (_) {}
     try {
-      var sr = typeof api === 'function' ? await api('/api/bot-signals') : null;
+      // v297: feed dipin ke worker utama (satu KV, satu heartbeat). Failover
+      // worker cadangan bisa menjawab dari KV berbeda dan membuat feed
+      // berfluktuasi terisi <-> kosong; cadangan hanya bila utama gagal.
+      var sr = null;
+      if (typeof api === 'function') {
+        sr = await api('https://alusignalz.alutoha-work.workers.dev/api/bot-signals');
+        if (!sr || !sr.ok || !sr.data || !Array.isArray(sr.data.signals)) sr = await api('/api/bot-signals');
+      }
       if (seq !== ibReqSeq) return;
       var listEl = $('botSrvList'), cntEl = $('botSrvCount');
-      if (sr && sr.ok && sr.data && Array.isArray(sr.data.signals)) { ibSrvSignals = sr.data.signals.filter(function (x) { return !isClearedToday(Number(x && x.ts) || 0); }); if (ibRunning) srvDiff(ibSrvSignals); else { ibSrvPrimed = false; } renderRunning(); renderHistory(); renderBadge(currentPlan()); }
+      if (sr && sr.ok && sr.data && Array.isArray(sr.data.signals)) {
+        var freshSignals = sr.data.signals.filter(function (x) { return !isClearedToday(Number(x && x.ts) || 0); });
+        var freshActive = freshSignals.some(function (x) { return x && (x.status === 'PENDING' || x.status === 'RUNNING'); });
+        var lastActive = ibSrvLastGood && ibSrvLastGood.signals.some(function (x) { return x && (x.status === 'PENDING' || x.status === 'RUNNING'); });
+        if (!freshActive && lastActive && Date.now() - ibSrvLastGood.at < 180000) {
+          // Snapshot sesaat kosong tidak mengosongkan feed aktif terakhir.
+          sr.data.signals = ibSrvLastGood.signals;
+          if (!sr.data.status) sr.data.status = ibSrvLastGood.status;
+          ibSrvSignals = ibSrvLastGood.signals;
+        } else {
+          ibSrvSignals = freshSignals;
+          ibSrvLastGood = { signals: freshSignals, status: sr.data.status || (ibSrvLastGood && ibSrvLastGood.status) || null, at: Date.now() };
+          if (!sr.data.status && ibSrvLastGood.status) sr.data.status = ibSrvLastGood.status;
+        }
+        if (ibRunning) srvDiff(ibSrvSignals); else { ibSrvPrimed = false; } renderRunning(); renderHistory(); renderBadge(currentPlan());
+      }
       if (sr && sr.ok && sr.data && Array.isArray(sr.data.signals) && listEl) {
         var arr = sr.data.signals.filter(function (s) { return (!s.symbol || s.symbol === reqPair) && !isClearedToday(Number(s.ts) || 0); }).slice(0, 12);
         if (cntEl) cntEl.textContent = String(arr.length);
@@ -14725,7 +14766,7 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
           var col = s.signal === 'BUY' ? 'text-emerald-400' : 'text-rose-400';
           var stCol = s.status === 'RUNNING' ? 'bg-sky-500/20 text-sky-300' : s.status === 'PENDING' ? 'bg-amber-500/20 text-amber-300' : 'bg-slate-800 text-gray-300';
           var resTxt = s.pips != null && s.status === 'CLOSED' ? (' · ' + (s.pips >= 0 ? '+' : '') + s.pips + 'p') : '';
-          return '<div class="bg-darkbg border border-panelborder rounded-lg p-1.5 flex flex-col gap-0.5"><div class="flex justify-between items-center"><span class="font-bold ' + col + '">' + (s.symbol || '') + ' ' + (s.orderLabel || s.signal) + ' · ' + (s.style || '') + '</span><span class="px-1.5 py-0.5 rounded text-[7.5px] ' + stCol + '">' + (s.reason && s.status === 'CLOSED' ? s.reason : s.status) + resTxt + '</span></div><div class="text-[8px] text-gray-400">E ' + s.entry + ' | SL ' + s.sl + ' | TP1 ' + s.tp1 + ' | Max ' + s.tp3 + '</div><div class="text-[8px]">' + rrChip(s) + '</div></div>';
+          return '<div class="bg-darkbg border border-panelborder rounded-lg p-1.5 flex flex-col gap-0.5"><div class="flex justify-between items-center"><span class="font-bold ' + col + '">' + (s.symbol || '') + ' ' + (s.orderLabel || s.signal) + ' · ' + (s.style || '') + '</span><span class="px-1.5 py-0.5 rounded text-[7.5px] ' + stCol + '">' + (s.reason && s.status === 'CLOSED' ? s.reason : s.status) + resTxt + '</span></div><div class="text-[8px] text-gray-400">E ' + s.entry + ' | SL ' + s.sl + ' | TP1 ' + s.tp1 + ' | Max ' + s.tp3 + ((s.distPips != null || (s.area && s.area.distPips != null)) ? ' · jarak ' + (s.distPips != null ? s.distPips : s.area.distPips) + ' pip' : '') + '</div><div class="text-[8px]">' + rrChip(s) + '</div></div>';
         }).join('') : 'Belum ada sinyal server aktif untuk ' + reqPair + '.' + (function () {
           var st = sr.data.status;
           if (!st) return ' Status server: belum ada heartbeat cron — periksa Cron Trigger worker utama di dashboard Cloudflare (* * * * *).';
