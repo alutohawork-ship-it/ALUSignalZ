@@ -6162,7 +6162,7 @@ const { monitorLTFStructure, calculatePreciseSL, LTF_TF } = __m['lib/ltf-dynamic
 const { renderSignalChart } = __m['lib/chart-render.js'];
 
 const config = { maxDuration: 60 };
-const VERSION = 'v299-bot-pair-style-filter';
+const VERSION = 'v300-bot-dynamic-limit';
 const HYBRID = process.env.HYBRID_VISION !== '0';
 const TL_BASE = 'https://api.tickerlayer.com';
 
@@ -12805,6 +12805,60 @@ function botAlgoTrend(rows, L = 2) {
   }
   return trend;
 }
+// v300 limit dinamis: event struktur terakhir (BOS/CHoCH) dari close candle
+// TF struktur yang sudah lewat (bukan candle terakhir yang mungkin forming).
+function botAlgoStructEvent(rows, L = 2) {
+  rows = (Array.isArray(rows) ? rows : []).filter(c => c && [c.o, c.h, c.l, c.c].every(v => Number.isFinite(Number(v))));
+  if (rows.length < L * 2 + 4) return null;
+  let lastH = null, lastL = null, trend = 0, ev = null;
+  for (let i = L * 2; i < rows.length - 1; i++) {
+    const ci = i - L, c = rows[ci];
+    let isH = true, isL = true;
+    for (let j = 1; j <= L; j++) {
+      const nb = rows[ci - j], na = rows[ci + j];
+      if (!nb || !na) { isH = false; isL = false; break; }
+      if (c.h <= nb.h || c.h <= na.h) isH = false;
+      if (c.l >= nb.l || c.l >= na.l) isL = false;
+    }
+    if (isH) lastH = c.h;
+    if (isL) lastL = c.l;
+    const cur = rows[i];
+    if (lastH != null && cur.c > lastH) { ev = { type: trend === -1 ? 'CHoCH' : 'BOS', dir: 1, level: lastH, at: Number(cur.t) || null }; trend = 1; lastH = null; }
+    else if (lastL != null && cur.c < lastL) { ev = { type: trend === 1 ? 'CHoCH' : 'BOS', dir: -1, level: lastL, at: Number(cur.t) || null }; trend = -1; lastL = null; }
+  }
+  return ev;
+}
+// Keputusan cancel-reversal: limit pending lama hanya dibatalkan bila arah
+// baru berlawanan DAN ada konfirmasi struktur (bias HTF berbalik searah baru
+// atau CHoCH/BOS close TF struktur searah baru) PLUS penguat (harga menjauh
+// >=0.5 ATR dari limit lama tanpa menjemput, atau area lawan skor >= lama+10
+// / area kuat). Area lawan harus valid dalam batas jarak (setup baru sudah
+// melewati batas v297). Sinyal RUNNING tidak pernah dibatalkan di sini.
+function botReversalDecision(oldSig, setup, price) {
+  if (!oldSig || oldSig.status !== 'PENDING' || (oldSig.execution || 'LIMIT') === 'NOW') return null;
+  if (!setup || !setup.signal || setup.signal === oldSig.signal) return null;
+  const newDir = setup.signal === 'BUY' ? 1 : -1;
+  const atr = Number(setup.atrStruct) || Number(oldSig.atrStruct) || 0;
+  const px = Number(price) || Number(setup.price) || 0;
+  if (!(atr > 0) || !(px > 0)) return null;
+  const biasFlip = Number(setup.biasDir) === newDir;
+  const ev = setup.structEvent;
+  const structConfirm = Number(setup.structDir) === newDir && ev && Number(ev.dir) === newDir && (ev.type === 'CHoCH' || ev.type === 'BOS');
+  if (!biasFlip && !structConfirm) return null;
+  const oldDir = oldSig.signal === 'BUY' ? 1 : -1;
+  const awayAtr = oldDir * (px - Number(oldSig.entry)) / atr; // >0 = harga menjauh dari limit lama
+  const newScore = Number(setup.score != null ? setup.score : (setup.area && setup.area.score)) || 0;
+  const oldScore = Number(oldSig.score != null ? oldSig.score : (oldSig.area && oldSig.area.score)) || 0;
+  const stronger = newScore >= 70 || newScore >= oldScore + 10;
+  if (awayAtr < 0.5 && !stronger) return null;
+  if (newScore < 40) return null; // area lawan harus valid, bukan zona lemah asal
+  const parts = [];
+  if (biasFlip) parts.push('bias HTF berbalik ' + (newDir > 0 ? 'BULLISH' : 'BEARISH'));
+  if (structConfirm) parts.push(ev.type + ' TF struktur searah ' + setup.signal + ' (close tembus ' + ev.level + ')');
+  if (awayAtr >= 0.5) parts.push('harga menjauh ' + awayAtr.toFixed(2) + 'x ATR dari limit lama tanpa menjemput');
+  if (stronger) parts.push('area lawan skor ' + newScore + '/100' + (oldScore ? ' vs lama ' + oldScore + '/100' : ''));
+  return { reason: 'CANCEL-REVERSAL: limit ' + oldSig.signal + ' @ ' + oldSig.entry + ' dibatalkan, pindah ' + setup.signal + ' ' + (setup.execution || 'LIMIT') + ' — ' + parts.join('; ') + '.', awayAtr: Math.round(awayAtr * 100) / 100, biasFlip, structConfirm, newScore, oldScore };
+}
 function botAlgoAreas(rows, dir, price) {
   const a = botAlgoAtr(rows);
   const isDisp = c => {
@@ -12882,6 +12936,7 @@ function evaluateBotAlgo({ style = 'Scalping', symbol = 'XAUUSD', candles = {}, 
   }
   const bias = botAlgoTrend(biasRows);
   const struct = botAlgoTrend(structRows);
+  const structEvent = botAlgoStructEvent(structRows);
   const lookback = zoneRows.slice(-60);
   const rangeHi = Math.max(...lookback.map(c => c.h));
   const rangeLo = Math.min(...lookback.map(c => c.l));
@@ -12978,7 +13033,7 @@ function evaluateBotAlgo({ style = 'Scalping', symbol = 'XAUUSD', candles = {}, 
     const liqRoom = dir * ((dir > 0 ? rangeHi : rangeLo) - entry);
     if (slPips <= cfg.maxSlPips && !(liqRoom > 0 && liqRoom < risk * BOT_ALGO_CFG.now.minRrTp1)) {
       return {
-        ok: true, status: 'SIGNAL', style, candidate: false, setupLabel, price, atrStruct: a, maxDistAtr,
+        ok: true, status: 'SIGNAL', style, candidate: false, setupLabel, price, atrStruct: a, maxDistAtr, biasDir: bias, structDir: struct, structEvent, score: best.score,
         signal: dir > 0 ? 'BUY' : 'SELL', execution: 'NOW', orderType: 'MARKET',
         entry, sl,
         tp1: entry + dir * risk, tp2: entry + dir * risk * 1.5, tp3: entry + dir * risk * 2,
@@ -12992,7 +13047,7 @@ function evaluateBotAlgo({ style = 'Scalping', symbol = 'XAUUSD', candles = {}, 
     ? 'Kandidat Pantulan Terdekat (bukan area kuat): ' + (biasNeutral ? 'bias HTF netral, pantulan LTF; ' : '') + (structAgainst ? 'struktur melawan bias HTF; ' : '') + 'zona ' + areaInfo.label + ' skor ' + best.score + '/100 (< ' + BOT_ALGO_CFG.minZoneScore + '), jarak entry ' + areaInfo.distPips + ' pip (' + areaInfo.distAtr + 'x ATR, batas ' + maxDistAtr + 'x ATR) dari harga. ' + best.reasons.join(', ') + '.'
     : 'LIMIT di area kuat ' + areaInfo.label + ': ' + best.reasons.join(', ') + '.' + (momentum.strong ? ' Momentum kuat, tetapi harga masih dekat area sehingga limit tetap realistis.' : '');
   return {
-    ok: true, status: 'SIGNAL', style, candidate, setupLabel, price, atrStruct: a, maxDistAtr,
+    ok: true, status: 'SIGNAL', style, candidate, setupLabel, price, atrStruct: a, maxDistAtr, biasDir: bias, structDir: struct, structEvent, score: best.score,
     signal: dir > 0 ? 'BUY' : 'SELL', execution: 'LIMIT', orderType: 'LIMIT',
     entry, sl,
     tp1: entry + dir * risk, tp2: entry + dir * risk * 1.5, tp3: entry + dir * risk * 2,
@@ -14509,6 +14564,7 @@ __exp.macroReleasesHandler = macroReleasesHandler;
 __exp.config = config;
 __exp.getWorkerFundamentalContext = getWorkerFundamentalContext;
 __exp.evaluateBotAlgo = evaluateBotAlgo;
+__exp.botReversalDecision = botReversalDecision;
 return __exp;
 })();
 __m['api/clients.js'] = (() => {
@@ -16354,6 +16410,9 @@ __m['src/index.js'] = (() => {
 const __exp = {};
 // Adapter Cloudflare Worker: handler gaya Vercel (req, res) -> Response.
 const candlesHandler = __m['api/candles.js'].default;
+// v300: botReversalDecision ikut diimpor agar mesin server bisa
+// cancel-reversal limit pending (scope modul src/index.js).
+const botReversalDecision = __m['api/generate.js'].botReversalDecision;
 // v295: evaluateBotAlgo + candle Biquote langsung dari modul asalnya.
 // Mesin bot server tidak boleh memanggil handler HTTP candle (wajib
 // POST+email akses) — panggilan GET lama selalu ditolak 405 sehingga
@@ -16901,6 +16960,7 @@ async function __autoAnalyzeAlgo(symbol, mode) {
     distPips: area.distPips != null ? area.distPips : null, distAtr: area.distAtr != null ? area.distAtr : null,
     atrStruct: verdict.atrStruct || null, maxDistAtr: verdict.maxDistAtr || area.maxDistAtr || null, price,
     score: area.score != null ? area.score : null, conviction: verdict.conviction,
+    biasDir: verdict.biasDir || 0, structDir: verdict.structDir || 0, structEvent: verdict.structEvent || null,
     ai: false, source: 'bot-algorithm', reason: verdict.reason,
   };
   return { ok: true, status: 'SIGNAL', style, setup, candleCounts, candleDiag };
@@ -17095,7 +17155,9 @@ async function __autoBotScheduled(env) {
       // tidak mengganti kandidat lama tiap menit.
       const pairKey = sym + '/' + mode;
       const activeSig = list.find(s => s && s.symbol === sym && s.mode === mode && ['PENDING', 'RUNNING'].includes(s.status));
-      if (activeSig && !(activeSig.candidate && activeSig.status === 'PENDING')) { __st.skipped.push(pairKey + ':aktif'); __st.perPair[pairKey] = { status: 'aktif', reason: 'sinyal aktif sudah ada' }; continue; }
+      // v300: sinyal RUNNING tidak diganggu; limit PENDING (kandidat/kuat)
+      // dievaluasi ulang tiap scan untuk limit dinamis cancel-reversal.
+      if (activeSig && activeSig.status !== 'PENDING') { __st.skipped.push(pairKey + ':aktif'); __st.perPair[pairKey] = { status: 'aktif', reason: 'sinyal berjalan sudah entry' }; continue; }
       let analysis = null;
       try { analysis = await __autoAnalyzeAlgo(sym, mode); }
       catch (e) { __st.error = String((e && e.message) || e); __st.skipped.push(pairKey + ':error'); __st.perPair[pairKey] = { status: 'error', reason: __st.error }; continue; }
@@ -17108,7 +17170,29 @@ async function __autoBotScheduled(env) {
         continue;
       }
       let replacedDistance = false;
+      let reversal = null;
       if (activeSig) {
+        // v300 limit dinamis: struktur reversal terkonfirmasi + area lawan
+        // valid -> limit lama CANCEL-REVERSAL, langsung pindah arah baru
+        // pada scan ini, tanpa STANDBY/expiry dan tanpa ditahan gap/duplikat.
+        reversal = botReversalDecision(activeSig, st, st.price);
+        if (reversal) {
+          activeSig.status = 'CLOSED'; activeSig.reason = 'CANCEL-REVERSAL'; activeSig.pips = 0; activeSig.closedTs = nowMs;
+          activeSig.cancelReason = reversal.reason; activeSig.reversal = reversal;
+          if (st.price > 0) activeSig.distPips = Math.round(Math.abs(st.price - activeSig.entry) / __autoPipSize(sym) * 10) / 10;
+          list = await __autoSaveActive(list);
+          __st.skipped.push(pairKey + ':cancel-reversal (' + reversal.reason + ')');
+        } else if (!activeSig.candidate) {
+          // Area kuat pending tanpa reversal terkonfirmasi: pertahankan,
+          // hanya label jarak diperbarui dari live scan ini.
+          if (st.price > 0) {
+            activeSig.distPips = Math.round(Math.abs(st.price - activeSig.entry) / __autoPipSize(sym) * 10) / 10;
+            const atrK = Number(st.atrStruct) || Number(activeSig.atrStruct) || 0;
+            if (atrK > 0) { activeSig.distAtr = Math.round(Math.abs(st.price - activeSig.entry) / atrK * 100) / 100; activeSig.atrStruct = atrK; }
+            list = await __autoSaveActive(list);
+          }
+          __st.skipped.push(pairKey + ':kuat-lama'); __st.perPair[pairKey] = { status: 'kuat-lama', candleCounts: counts, reason: 'limit area kuat dipertahankan, belum ada reversal terkonfirmasi' }; continue;
+        }
         // v298: kandidat pending lama yang jarak entry-nya dari live kini
         // melewati batas v297 (scalping >3x / intraday >4x ATR struktur)
         // kedaluwarsa dan diganti kandidat terdekat baru pada scan ini.
@@ -17116,14 +17200,14 @@ async function __autoBotScheduled(env) {
         const atrNow = Number(st.atrStruct) || Number(activeSig.atrStruct) || 0;
         const maxDistNow = Number(st.maxDistAtr) || (mode === 'intraday' ? 4 : 3);
         const oldDistAtr = atrNow > 0 && st.price > 0 ? Math.abs(st.price - activeSig.entry) / atrNow : 0;
-        if (activeSig.candidate && activeSig.status === 'PENDING' && oldDistAtr > maxDistNow) {
+        if (!reversal && activeSig.candidate && activeSig.status === 'PENDING' && oldDistAtr > maxDistNow) {
           activeSig.status = 'CLOSED'; activeSig.reason = 'DIGANTI-JARAK'; activeSig.pips = 0; activeSig.closedTs = nowMs;
           activeSig.distPips = Math.round(Math.abs(st.price - activeSig.entry) / __autoPipSize(sym) * 10) / 10;
           activeSig.distAtr = Math.round(oldDistAtr * 100) / 100;
           list = await __autoSaveActive(list);
           replacedDistance = true;
           __st.skipped.push(pairKey + ':diganti-jarak (' + oldDistAtr.toFixed(2) + 'x ATR > ' + maxDistNow + 'x ATR)');
-        } else if (st.candidate) {
+        } else if (!reversal && st.candidate) {
           // Kandidat lama masih dalam batas jarak: perbarui label jaraknya
           // dari harga live scan ini, lalu pertahankan.
           if (st.price > 0) {
@@ -17137,7 +17221,7 @@ async function __autoBotScheduled(env) {
         // Gap anti-spam per simbol+mode: hanya di sini, saat pair sudah
         // punya sinyal aktif dan sinyal sebelumnya benar-benar terbit.
         // Feed pair kosong (sinyal pertama) tidak pernah sampai sini.
-        if (!replacedDistance) {
+        if (!replacedDistance && !reversal) {
           const lastPublish = Number(await __autoKvGet(__AUTO_PUBLISH_GAP_PREFIX + sym + ':' + mode)) || 0;
           if (nowMs - lastPublish < __AUTO_MIN_GAP_MS) { __st.skipped.push(pairKey + ':gap-anti-spam'); __st.perPair[pairKey] = { status: 'gap-anti-spam', candleCounts: counts, reason: 'jeda terbit per pair, kandidat lama dipertahankan' }; continue; }
           activeSig.status = 'CLOSED'; activeSig.reason = 'REPLACED_STRONG'; activeSig.pips = 0; activeSig.closedTs = nowMs;
@@ -17149,7 +17233,7 @@ async function __autoBotScheduled(env) {
         && (s.execution || 'LIMIT') === (st.execution || 'LIMIT')
         && Math.abs((Number(s.zoneLow) || 0) - st.zoneLow) <= stPip * 3
         && nowMs - (Number(s.ts) || 0) < 60 * 60 * 1000);
-      if (dupe && !replacedDistance) { __st.skipped.push(pairKey + ':duplikat-1jam'); __st.perPair[pairKey] = { status: 'duplikat-1jam', candleCounts: counts, reason: 'zona sama dalam 1 jam' }; continue; }
+      if (dupe && !replacedDistance && !reversal) { __st.skipped.push(pairKey + ':duplikat-1jam'); __st.perPair[pairKey] = { status: 'duplikat-1jam', candleCounts: counts, reason: 'zona sama dalam 1 jam' }; continue; }
     const sig = {
       id: `BOT_${mode.toUpperCase()}_${st.symbol}_${nowMs}`,
       symbol: st.symbol, mode: st.mode, style: st.style,
@@ -17160,18 +17244,20 @@ async function __autoBotScheduled(env) {
       candidate: !!st.candidate, setupLabel: st.setupLabel || null, distPips: st.distPips != null ? st.distPips : null, distAtr: st.distAtr != null ? st.distAtr : null,
       atrStruct: st.atrStruct || null, maxDistAtr: st.maxDistAtr || null,
       area: st.area || null, momentum: st.momentum || null, score: st.score, conviction: st.conviction,
+      biasDir: st.biasDir || 0, structDir: st.structDir || 0, structEvent: st.structEvent || null,
+      reversalFrom: reversal ? { id: activeSig.id, signal: activeSig.signal, entry: activeSig.entry, reason: reversal.reason } : null,
       ai: false, source: 'bot-algorithm',
-      reason: st.reason, tpStage: 0, status: st.execution === 'NOW' ? 'RUNNING' : 'PENDING',
+      reason: (reversal ? reversal.reason + ' ' : '') + st.reason, tpStage: 0, status: st.execution === 'NOW' ? 'RUNNING' : 'PENDING',
       filledTs: st.execution === 'NOW' ? nowMs : null, ts: nowMs,
     };
     list.push(sig);
-    __st.published.push(pairKey + (sig.candidate ? ':kandidat' : ':kuat'));
-    __st.perPair[pairKey] = { status: sig.candidate ? 'terbit-kandidat' : 'terbit-kuat', candleCounts: counts, reason: sig.orderLabel };
+    __st.published.push(pairKey + (reversal ? ':cancel-reversal' : sig.candidate ? ':kandidat' : ':kuat'));
+    __st.perPair[pairKey] = { status: reversal ? 'terbit-reversal' : sig.candidate ? 'terbit-kandidat' : 'terbit-kuat', candleCounts: counts, reason: reversal ? reversal.reason : sig.orderLabel };
     list = await __autoSaveActive(list);
     // Timestamp gap ditulis hanya setelah sinyal benar-benar terbit.
     await __autoKvSet(__AUTO_PUBLISH_GAP_PREFIX + sym + ':' + mode, nowMs, 3600);
     await __autoPushNotice(
-      `${sig.candidate ? 'Kandidat Pantulan Terdekat · ' : ''}${sig.execution === 'NOW' ? (sig.signal + ' NOW') : (sig.signal + ' LIMIT')} ${sig.symbol} [${sig.style}]`,
+      `${reversal ? '↩️ CANCEL-REVERSAL pindah arah · ' : sig.candidate ? 'Kandidat Pantulan Terdekat · ' : ''}${sig.execution === 'NOW' ? (sig.signal + ' NOW') : (sig.signal + ' LIMIT')} ${sig.symbol} [${sig.style}]`,
       `${sig.orderLabel} (${sig.zoneTf} → ${sig.confirmTf})\nEntry: ${__autoFmtPrice(sig.entry, sig.symbol)}\nSL: ${__autoFmtPrice(sig.sl, sig.symbol)}\nTP1: ${__autoFmtPrice(sig.tp1, sig.symbol)} | TP2: ${__autoFmtPrice(sig.tp2, sig.symbol)} | Max TP: ${__autoFmtPrice(sig.tp3, sig.symbol)}\n${sig.reason}`,
       { type: 'NEW_SIGNAL', signalId: sig.id, symbol: sig.symbol, mode: sig.mode, signal: sig }
     );

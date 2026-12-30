@@ -13939,6 +13939,56 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
     }
     return trend;
   }
+  // v300 limit dinamis: event struktur terakhir TF struktur (close candle
+  // yang sudah lewat, bukan candle terakhir yang mungkin forming).
+  function botStructEventOf(rows) {
+    rows = (rows || []).filter(function (c) { return c && [c.o, c.h, c.l, c.c].every(function (v) { return Number.isFinite(Number(v)); }); });
+    if (rows.length < 8) return null;
+    var L = 2, lastH = null, lastL = null, trend = 0, ev = null;
+    for (var i = L * 2; i < rows.length - 1; i++) {
+      var ci = i - L, c = rows[ci], isH = true, isL = true;
+      for (var j = 1; j <= L; j++) {
+        var nb = rows[ci - j], na = rows[ci + j];
+        if (!nb || !na) { isH = false; isL = false; break; }
+        if (c.h <= nb.h || c.h <= na.h) isH = false;
+        if (c.l >= nb.l || c.l >= na.l) isL = false;
+      }
+      if (isH) lastH = c.h;
+      if (isL) lastL = c.l;
+      if (lastH != null && rows[i].c > lastH) { ev = { type: trend === -1 ? 'CHoCH' : 'BOS', dir: 1, level: lastH, at: Number(rows[i].t) || null }; trend = 1; lastH = null; }
+      else if (lastL != null && rows[i].c < lastL) { ev = { type: trend === 1 ? 'CHoCH' : 'BOS', dir: -1, level: lastL, at: Number(rows[i].t) || null }; trend = -1; lastL = null; }
+    }
+    return ev;
+  }
+  // Sama dengan server: cancel-reversal butuh konfirmasi struktur (bias HTF
+  // berbalik atau CHoCH/BOS close TF struktur searah baru) + penguat (harga
+  // menjauh >=0.5 ATR dari limit lama / area lawan lebih kuat), area lawan
+  // valid dalam batas jarak. RUNNING tidak pernah dibatalkan.
+  function botReversalDecisionLocal(oldSig, st, px) {
+    if (!oldSig || oldSig.status !== 'PENDING' || (oldSig.execution || 'LIMIT') === 'NOW') return null;
+    if (!st || !st.signal || st.signal === oldSig.signal) return null;
+    var newDir = st.signal === 'BUY' ? 1 : -1;
+    var atr = Number(st.atrStruct) || Number(oldSig.atrStruct) || 0;
+    px = Number(px) || Number(st.price) || 0;
+    if (!(atr > 0) || !(px > 0)) return null;
+    var biasFlip = Number(st.biasDir) === newDir;
+    var ev = st.structEvent;
+    var structConfirm = Number(st.structDir) === newDir && ev && Number(ev.dir) === newDir && (ev.type === 'CHoCH' || ev.type === 'BOS');
+    if (!biasFlip && !structConfirm) return null;
+    var oldDir = oldSig.signal === 'BUY' ? 1 : -1;
+    var awayAtr = oldDir * (px - Number(oldSig.entry)) / atr;
+    var newScore = Number(st.score != null ? st.score : (st.area && st.area.score)) || 0;
+    var oldScore = Number(oldSig.score != null ? oldSig.score : (oldSig.area && oldSig.area.score)) || 0;
+    var stronger = newScore >= 70 || newScore >= oldScore + 10;
+    if (awayAtr < 0.5 && !stronger) return null;
+    if (newScore < 40) return null;
+    var parts = [];
+    if (biasFlip) parts.push('bias HTF berbalik ' + (newDir > 0 ? 'BULLISH' : 'BEARISH'));
+    if (structConfirm) parts.push(ev.type + ' TF struktur searah ' + st.signal + ' (close tembus ' + fmtPx(ev.level) + ')');
+    if (awayAtr >= 0.5) parts.push('harga menjauh ' + awayAtr.toFixed(2) + 'x ATR dari limit lama tanpa menjemput');
+    if (stronger) parts.push('area lawan skor ' + newScore + '/100' + (oldScore ? ' vs lama ' + oldScore + '/100' : ''));
+    return { reason: 'CANCEL-REVERSAL: limit ' + oldSig.signal + ' @ ' + fmtPx(oldSig.entry) + ' dibatalkan, pindah ' + st.signal + ' ' + (st.execution || 'LIMIT') + ' — ' + parts.join('; ') + '.', awayAtr: Math.round(awayAtr * 100) / 100 };
+  }
   function botDataWaitText(pair, mode) {
     var tfs = mode === 'intraday' ? [['H4', '4h'], ['H1', '1h'], ['M15', '15m'], ['M5', '5m']]
       : [['H1', '1h'], ['M15', '15m'], ['M5', '5m'], ['M1', '1m']];
@@ -14209,7 +14259,7 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
             orderLabel: dir + ' NOW ' + planZone.kind + ' (' + planZone.tf + ')',
             zoneLow: planZone.low, zoneHigh: planZone.high, zoneLabel: planZone.tf + ' ' + planZone.kind,
             entry: price, sl: nowSl, tp1: price + sg * nowRisk, tp2: price + sg * nowRisk * 1.5, tp3: price + sg * nowRisk * RR,
-            distPips: 0, ts: Date.now(),
+            distPips: 0, distAtr: 0, atrStruct: atrStructCap, maxDistAtr: maxDistAtr, price: price, score: waitArea ? waitArea.score : 0, biasDir: biasDir, structDir: structDir, structEvent: botStructEventOf(structRows), ts: Date.now(),
             area: waitArea, candidate: false, setupLabel: 'Area Kuat', conviction: waitArea ? Math.min(92, waitArea.score) : 0,
             reason: dir + ' NOW: momentum kuat (displacement body ' + momentum.bodyAtr + 'x ATR + BOS trigger), harga sudah ' + pastLimitAtr.toFixed(2) + 'x ATR melewati entry limit area ' + planZone.kind + ' skor ' + (waitArea ? waitArea.score : 0) + '/100 sehingga limit tidak realistis; entry harga sekarang, SL di balik impulse terakhir · RR 1:' + RR
           };
@@ -14231,7 +14281,7 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
           zoneLow: planZone.low, zoneHigh: planZone.high, zoneLabel: planZone.tf + ' ' + planZone.kind,
           entry: entry, sl: sl, tp1: entry + sg * risk, tp2: entry + sg * risk * 1.5, tp3: entry + sg * risk * RR,
           distPips: Math.round(Math.abs(price - entry) / pip * 10) / 10, distAtr: atrStructCap > 0 ? Math.round(Math.abs(price - entry) / atrStructCap * 100) / 100 : null,
-          atrStruct: atrStructCap, maxDistAtr: maxDistAtr, price: price, ts: Date.now(),
+          atrStruct: atrStructCap, maxDistAtr: maxDistAtr, price: price, score: waitArea ? waitArea.score : 0, biasDir: biasDir, structDir: structDir, structEvent: botStructEventOf(structRows), ts: Date.now(),
           area: waitArea, conviction: waitArea ? (candFlag ? Math.min(69, waitArea.score) : Math.min(92, waitArea.score)) : 0,
           reason: (candFlag ? 'Kandidat Pantulan Terdekat (bukan area kuat): ' + candWhy.join('; ') + '. ' : '') + 'LIMIT SMC_ICT_EA [' + scenario + '] · ' + planZone.tf + ' ' + planZone.kind + ' (' + fmtPx(planZone.low) + '–' + fmtPx(planZone.high) + ') · ' + (inZone ? 'harga sudah di zona' : 'menunggu harga retest ke zona') + ' · jarak entry ' + (Math.round(Math.abs(price - entry) / pip * 10) / 10) + ' pip (batas ' + maxDistAtr + 'x ATR) · RR 1:' + RR + (momentum.strong ? ' · Momentum kuat, tetapi harga masih dekat area sehingga limit tetap realistis.' : '')
         };
@@ -14367,7 +14417,21 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
     // v297 (scalping >3x / intraday >4x ATR struktur) diganti kandidat
     // terdekat baru; sinyal RUNNING tidak diganti.
     var replacedDistance = false;
+    var reversal = null, reversalOld = null;
     var pxNow = getLivePrice(st.symbol) || loc.price || st.price || 0;
+    // v300 limit dinamis lokal: limit pending lama (kandidat/kuat) yang
+    // strukturnya reversal terkonfirmasi dibatalkan CANCEL-REVERSAL dan
+    // langsung diganti arah baru, tanpa STANDBY/menunggu expiry.
+    j.forEach(function (r) {
+      if (reversal || r.symbol !== st.symbol || r.mode !== st.mode) return;
+      var d = botReversalDecisionLocal(r, st, pxNow);
+      if (!d) return;
+      r.cancelReason = d.reason; r.reversal = d;
+      r.distPips = Math.round(Math.abs(pxNow - r.entry) / pipOf(r.symbol) * 10) / 10;
+      closeRec(r, 'CANCEL-REVERSAL', pxNow, Date.now());
+      reversal = d; reversalOld = r;
+    });
+    if (reversal) jSave(j);
     var atrNow = Number(st.atrStruct) || 0;
     var maxDistNow = Number(st.maxDistAtr) || (st.mode === 'intraday' ? 4 : 3);
     j.forEach(function (r) {
@@ -14385,7 +14449,7 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
     });
     if (replacedDistance) jSave(j);
     if (j.some(function (r) { return r.symbol === st.symbol && r.mode === st.mode && (r.status === 'PENDING' || r.status === 'RUNNING'); })) return;
-    if (!replacedDistance && j.some(function (r) { return r.symbol === st.symbol && r.mode === st.mode && r.scenario === st.scenario && Math.abs(r.zoneLow - st.zoneLow) <= pipOf(st.symbol) * 3 && Date.now() - r.ts < 3600000; })) return;
+    if (!replacedDistance && !reversal && j.some(function (r) { return r.symbol === st.symbol && r.mode === st.mode && r.scenario === st.scenario && Math.abs(r.zoneLow - st.zoneLow) <= pipOf(st.symbol) * 3 && Date.now() - r.ts < 3600000; })) return;
     if (srvCoversSetup(st)) return;
     var now = Date.now(), imm = !!st.inZone || st.execution === 'NOW';
     var rec = {
@@ -14393,8 +14457,10 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
       style: st.mode === 'intraday' ? 'Intraday' : 'Scalping', scenario: st.scenario, signal: st.signal, orderLabel: st.orderLabel,
       zoneLabel: st.zoneLabel, zoneLow: st.zoneLow, zoneHigh: st.zoneHigh,
       entry: +st.entry.toFixed(2), sl: +st.sl.toFixed(2), origSl: +st.sl.toFixed(2), tp1: +st.tp1.toFixed(2), tp2: +st.tp2.toFixed(2), tp3: +st.tp3.toFixed(2),
-      reason: st.reason, tpStage: 0, area: st.area || null, candidate: !!st.candidate, setupLabel: st.setupLabel || null, execution: st.execution || 'LIMIT', momentum: st.momentum || null,
+      reason: (reversal ? reversal.reason + ' ' : '') + st.reason, tpStage: 0, area: st.area || null, candidate: !!st.candidate, setupLabel: st.setupLabel || null, execution: st.execution || 'LIMIT', momentum: st.momentum || null,
       distPips: st.distPips != null ? st.distPips : null, distAtr: st.distAtr != null ? st.distAtr : null, atrStruct: st.atrStruct || null, maxDistAtr: st.maxDistAtr || null,
+      score: st.score != null ? st.score : (st.area ? st.area.score : null), biasDir: st.biasDir || 0, structDir: st.structDir || 0, structEvent: st.structEvent || null,
+      reversalFrom: reversal ? { id: reversalOld.id, signal: reversalOld.signal, entry: reversalOld.entry, reason: reversal.reason } : null,
       hits: { tp1: null, tp2: null, tp3: null, sl: null },
       status: imm ? 'RUNNING' : 'PENDING', immediate: imm, ts: now, filledTs: imm ? now : 0
     };
@@ -14406,7 +14472,7 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
   function announceNew(r) {
     if (!isSelectedSig(r)) return;
     var rr = rrOf(r);
-    notifyEvent('NEW', r.id, (r.candidate ? '🔔 KANDIDAT PANTULAN TERDEKAT · ' : '🔔 SIGNAL TERSEDIA · ') + r.symbol + ' ' + r.signal + ' ' + (r.execution === 'NOW' ? 'NOW' : 'LIMIT') + ' [' + r.style + ']',
+    notifyEvent('NEW', r.id, (r.reversalFrom ? '↩️ CANCEL-REVERSAL pindah arah · ' : r.candidate ? '🔔 KANDIDAT PANTULAN TERDEKAT · ' : '🔔 SIGNAL TERSEDIA · ') + r.symbol + ' ' + r.signal + ' ' + (r.execution === 'NOW' ? 'NOW' : 'LIMIT') + ' [' + r.style + ']',
       'Entry ' + fmtPx(r.entry) + '\nSL ' + fmtPx(r.sl) + ' · TP1 ' + fmtPx(r.tp1) + ' · TP2 ' + fmtPx(r.tp2) + ' · MAX ' + fmtPx(r.tp3) + '\nRR 1:' + rr.r3.toFixed(1) + ' · Risiko ' + rr.riskPips.toFixed(1) + ' pip',
       r.signal === 'BUY' ? 'New buy signal available' : 'New sell signal available');
   }
@@ -14418,7 +14484,7 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
     r.status = 'CLOSED'; r.reason = label; r.closedTs = now;
     r.hits = { tp1: null, tp2: null, tp3: null, sl: null, ...(r.hits || {}) };
     if (label === 'SL' && !r.hits.sl) r.hits.sl = { at: now, price: px };
-    r.pips = (label === 'CANCEL' || label === 'EXPIRED') ? 0 : pipsFor(r, px);
+    r.pips = (label === 'CANCEL' || label === 'EXPIRED' || label === 'CANCEL-REVERSAL' || label === 'DIGANTI-JARAK') ? 0 : pipsFor(r, px);
   }
   function journalTick() {
     var j = jLoad(), ch = false, now = Date.now();
@@ -14479,14 +14545,14 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
       out.push({ id: x.id, src: 'SERVER', symbol: x.symbol, mode: x.mode, style: x.style, scenario: x.scenario, signal: x.signal, orderLabel: x.orderLabel,
         entry: +x.entry, sl: +x.sl, origSl: +(x.origSl != null ? x.origSl : x.sl), tp1: +x.tp1, tp2: +x.tp2, tp3: +x.tp3, tpStage: x.tpStage || 0,
         status: x.status, reason: x.reason, pips: x.pips, ts: Number(x.ts) || 0, filledTs: x.filledTs, closedTs: x.closedTs,
-        hits: x.hits || null, area: x.area || null, candidate: !!x.candidate, setupLabel: x.setupLabel || null });
+        hits: x.hits || null, area: x.area || null, candidate: !!x.candidate, setupLabel: x.setupLabel || null, cancelReason: x.cancelReason || null, reversalFrom: x.reversalFrom || null });
     });
     return out.sort(function (a, b) { return b.ts - a.ts; });
   }
   function resultOf(r) {
     if (r.status !== 'CLOSED') return null;
-    if (r.reason === 'CANCEL' || r.reason === 'EXPIRED' || r.reason === 'DIGANTI-JARAK' || (!r.filledTs && r.src !== 'SERVER' && r.reason !== 'SL')) return 'VOID';
-    if (r.reason === 'CANCEL' || r.reason === 'EXPIRED' || r.reason === 'DIGANTI-JARAK') return 'VOID';
+    if (r.reason === 'CANCEL' || r.reason === 'EXPIRED' || r.reason === 'DIGANTI-JARAK' || r.reason === 'CANCEL-REVERSAL' || (!r.filledTs && r.src !== 'SERVER' && r.reason !== 'SL')) return 'VOID';
+    if (r.reason === 'CANCEL' || r.reason === 'EXPIRED' || r.reason === 'DIGANTI-JARAK' || r.reason === 'CANCEL-REVERSAL') return 'VOID';
     if ((r.tpStage || 0) >= 1 || Number(r.pips) > 0) return 'WIN';
     if (Number(r.pips) < 0) return 'LOSS';
     return 'BE';
@@ -14538,7 +14604,7 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
       var x = resultOf(r), col = x === 'WIN' ? 'text-emerald-300' : x === 'LOSS' ? 'text-rose-300' : 'text-gray-400';
       var lab = x === 'VOID' ? (r.reason || 'VOID') : x + ' · ' + (r.reason || '');
       return '<div class="bg-darkbg border border-panelborder rounded-lg p-1.5 space-y-0.5"><div class="flex justify-between items-center"><span class="font-bold ' + (r.signal === 'BUY' ? 'text-emerald-300' : 'text-rose-300') + '">' + r.symbol + ' ' + r.signal + ' ' + modeTag(r.mode) + '</span><span class="font-bold ' + col + '">' + lab + (x === 'VOID' ? '' : ' ' + (Number(r.pips) >= 0 ? '+' : '') + (Number(r.pips) || 0) + 'p') + '</span></div>' +
-        '<div class="text-[8px] text-gray-400">E ' + fmtPx(r.entry) + ' | SL ' + fmtPx(r.origSl) + ' | MAX ' + fmtPx(r.tp3) + ' · ' + fmtTs(r.ts) + hitCheckTxt(r) + '</div><div class="text-[8px]">' + rrChip(r) + '</div></div>';
+        '<div class="text-[8px] text-gray-400">E ' + fmtPx(r.entry) + ' | SL ' + fmtPx(r.origSl) + ' | MAX ' + fmtPx(r.tp3) + ' · ' + fmtTs(r.ts) + hitCheckTxt(r) + '</div>' + (r.cancelReason ? '<div class="text-[8px] text-amber-300">' + r.cancelReason + '</div>' : '') + '<div class="text-[8px]">' + rrChip(r) + '</div></div>';
     }).join('') : 'Belum ada riwayat signal ' + ibPair + ' ' + selModeLabel() + '. Signal yang selesai (TP/SL) tercatat di sini otomatis.';
   }
   // diff snapshot server → notifikasi saat ada signal baru / entry / TP / SL
@@ -14550,12 +14616,12 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
         var tag = x.symbol + ' ' + x.signal + ' [' + (x.style || '') + ']';
         var rr = rrOf({ symbol: x.symbol, entry: +x.entry, sl: +x.sl, origSl: +(x.origSl != null ? x.origSl : x.sl), tp1: +x.tp1, tp2: +x.tp2, tp3: +x.tp3 });
         if (prev === undefined && (x.status === 'PENDING' || x.status === 'RUNNING') && Date.now() - (Number(x.ts) || 0) < 15 * 60000 && true)
-          notifyEvent('NEW', x.id, (x.candidate ? '🔔 KANDIDAT PANTULAN TERDEKAT · ' : '🔔 SIGNAL TERSEDIA · ') + tag, 'Entry ' + fmtPx(x.entry) + '\nSL ' + fmtPx(x.sl) + ' · TP1 ' + fmtPx(x.tp1) + ' · MAX ' + fmtPx(x.tp3) + '\nRR 1:' + rr.r3.toFixed(1) + ' · Risiko ' + rr.riskPips.toFixed(1) + ' pip', x.signal === 'BUY' ? 'New buy signal available' : 'New sell signal available');
+          notifyEvent('NEW', x.id, (x.reversalFrom ? '↩️ CANCEL-REVERSAL pindah arah · ' : x.candidate ? '🔔 KANDIDAT PANTULAN TERDEKAT · ' : '🔔 SIGNAL TERSEDIA · ') + tag, 'Entry ' + fmtPx(x.entry) + '\nSL ' + fmtPx(x.sl) + ' · TP1 ' + fmtPx(x.tp1) + ' · MAX ' + fmtPx(x.tp3) + '\nRR 1:' + rr.r3.toFixed(1) + ' · Risiko ' + rr.riskPips.toFixed(1) + ' pip', x.signal === 'BUY' ? 'New buy signal available' : 'New sell signal available');
         else if (x.status === 'RUNNING' && (!prev || prev.indexOf('PENDING') === 0)) notifyEvent('ENTRY', x.id, '✅ ENTRY AKTIF · ' + tag, 'Entry ' + fmtPx(x.entry), 'Signal running');
         else if (x.status === 'RUNNING' && (x.tpStage || 0) > 0) notifyEvent('TP', x.id + '_tp' + x.tpStage, '🎯 ' + tag + ' TP' + x.tpStage + ' tercapai', '', 'Take profit ' + x.tpStage);
         else if (x.status === 'CLOSED' && prev && prev.indexOf('CLOSED') !== 0) {
           var win = (x.tpStage || 0) > 0 || Number(x.pips) > 0;
-          if (x.reason !== 'CANCEL' && x.reason !== 'EXPIRED' && x.reason !== 'DIGANTI-JARAK' && x.reason !== 'REPLACED_STRONG') notifyEvent(win ? 'TP' : 'SL', x.id + '_end', (win ? '✅ ' : '🛑 ') + tag + ' ' + (x.reason || 'CLOSED') + ' ' + (Number(x.pips) >= 0 ? '+' : '') + (x.pips || 0) + ' pip', '', win ? 'Closed in profit' : 'Stop loss hit');
+          if (x.reason !== 'CANCEL' && x.reason !== 'EXPIRED' && x.reason !== 'DIGANTI-JARAK' && x.reason !== 'CANCEL-REVERSAL' && x.reason !== 'REPLACED_STRONG') notifyEvent(win ? 'TP' : 'SL', x.id + '_end', (win ? '✅ ' : '🛑 ') + tag + ' ' + (x.reason || 'CLOSED') + ' ' + (Number(x.pips) >= 0 ? '+' : '') + (x.pips || 0) + ' pip', '', win ? 'Closed in profit' : 'Stop loss hit');
         }
       }
       ibSrvPrev[x.id] = cur;
