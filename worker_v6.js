@@ -6162,7 +6162,7 @@ const { monitorLTFStructure, calculatePreciseSL, LTF_TF } = __m['lib/ltf-dynamic
 const { renderSignalChart } = __m['lib/chart-render.js'];
 
 const config = { maxDuration: 60 };
-const VERSION = 'v298-bot-feed-nearest';
+const VERSION = 'v299-bot-pair-style-filter';
 const HYBRID = process.env.HYBRID_VISION !== '0';
 const TL_BASE = 'https://api.tickerlayer.com';
 
@@ -17186,6 +17186,27 @@ async function __autoBotScheduled(env) {
 }
 
 let __autoScanInFlight = false;
+// v299: feed hanya pair+style yang dipilih user (?symbol=&mode=) dan
+// satu sinyal aktif per pair+style (RUNNING > PENDING, area kuat >
+// kandidat, lalu terbaru). Tanpa query, perilaku lama dipertahankan
+// untuk pemanggil lain; sinyal pair lain tetap ada di server.
+function __autoFilterFeed(signals, req) {
+  const q = (req && req.query) || {};
+  const sym = String(q.symbol || '').toUpperCase();
+  const mode = String(q.mode || '').toLowerCase();
+  let list = Array.isArray(signals) ? signals.slice() : [];
+  if (__AUTO_SYMBOLS.includes(sym) && (mode === 'scalping' || mode === 'intraday')) {
+    list = list.filter(x => x && x.symbol === sym && x.mode === mode);
+  }
+  const rank = x => (x.status === 'RUNNING' ? 4 : 0) + (x.candidate ? 0 : 2) + ((x.tpStage || 0) > 0 ? 1 : 0);
+  const best = {};
+  list.forEach(x => {
+    if (!x || !['PENDING', 'RUNNING'].includes(x.status)) return;
+    const k = x.symbol + '|' + x.mode, cur = best[k];
+    if (!cur || rank(x) > rank(cur) || (rank(x) === rank(cur) && (Number(x.ts) || 0) > (Number(cur.ts) || 0))) best[k] = x;
+  });
+  return list.filter(x => !x || !['PENDING', 'RUNNING'].includes(x.status) || best[x.symbol + '|' + x.mode] === x);
+}
 async function __autoBotSignalsHandler(req, res) {
   // v297: feed + heartbeat dibaca sebagai satu snapshot strict. Baca KV
   // gagal menyajikan snapshot valid terakhir (stale), bukan feed 0 dan
@@ -17199,7 +17220,7 @@ async function __autoBotSignalsHandler(req, res) {
     const c = __autoFeedCache;
     return res.status(200).json({
       ok: true, stale: true,
-      signals: Array.isArray(c.signals) ? c.signals.slice().reverse() : [],
+      signals: __autoFilterFeed(Array.isArray(c.signals) ? c.signals : [], req).reverse(),
       // v298: error baca hanya dicatat heartbeat internal (kvReadError),
       // tidak ditampilkan sebagai pesan error ke user; snapshot valid
       // terakhir tetap disajikan dan diperbarui di belakang.
@@ -17241,7 +17262,7 @@ async function __autoBotSignalsHandler(req, res) {
   if (!status && signals.length) {
     status = { lastRunAt: Math.max(...signals.map(s => Number(s && s.ts) || 0)) || null, perPair: {}, skipped: [], feedActive: signals.filter(s => s && ['PENDING', 'RUNNING'].includes(s.status)).length };
   }
-  return res.status(200).json({ ok: true, stale: staleFeed, signals: signals.slice().reverse(), status: status || null });
+  return res.status(200).json({ ok: true, stale: staleFeed, signals: __autoFilterFeed(signals, req).reverse(), status: status || null });
 }
 async function __autoSignalLatestHandler(req, res) {
   const q = await __autoKvGet(__AUTO_NOTIFS_KEY);
