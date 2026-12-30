@@ -3123,7 +3123,11 @@ async function refresh() {
 
 async function getNews({ source = '', limit = 20, force = false } = {}) {
   const curHour = new Date().getUTCHours();
-  if (force || cache.hour !== curHour || Date.now() - cache.at > TTL_MS) await refresh();
+  const staleNews = force || cache.hour !== curHour || Date.now() - cache.at > TTL_MS;
+  // v308: cache berisi tapi basi -> sajikan langsung + refresh di belakang,
+  // jangan tahan respons subtab menunggu RSS multi-sumber.
+  if (staleNews && cache.items.length && !force) { refresh().catch(() => {}); }
+  else if (staleNews) await refresh();
   const want = String(source || '').toLowerCase();
   const items = cache.items.filter(x => !want || want === 'semua' || String(x.src).toLowerCase() === want);
   const now = Date.now();
@@ -6259,7 +6263,7 @@ const { monitorLTFStructure, calculatePreciseSL, LTF_TF } = __m['lib/ltf-dynamic
 const { renderSignalChart } = __m['lib/chart-render.js'];
 
 const config = { maxDuration: 60 };
-const VERSION = 'v307-macro-news';
+const VERSION = 'v308-macro-news-subtab';
 const HYBRID = process.env.HYBRID_VISION !== '0';
 const TL_BASE = 'https://api.tickerlayer.com';
 
@@ -11039,6 +11043,7 @@ const MACRO_RELEASE_SERIES = [
   { key: 'sentiment', id: 'UMCSENT', label: 'Michigan Consumer Sentiment', group: 'Aktivitas', mode: 'level', unit: '', impact: 'Naik → USD naik, emas turun' },
 ];
 let __macroRelCache = null;
+let __macroRelLastGood = null; // v308: snapshot sukses terakhir, disajikan basi berlabel bila FRED gagal total
 function __macroCalc(arr, mode) {
   const s = (arr || []).filter(x => Number.isFinite(x.v)).sort((a, b) => a.date.localeCompare(b.date));
   const n = s.length;
@@ -11105,7 +11110,12 @@ async function buildMacroReleases() {
   if (__macroRelCache && now < __macroRelCache.exp) return __macroRelCache.data;
   const fastTimeout = (p, fb, ms = 6000) => Promise.race([p.catch(() => fb), new Promise(r => setTimeout(() => r(fb), ms))]);
   const calP = Promise.resolve().then(() => __m['lib/calendar.js'].getCalendar({ impact: 'High,Medium', currency: 'USD', limit: 100, fromMs: now - 2 * 86400000 })).catch(() => []);
-  const results = await Promise.all(MACRO_RELEASE_SERIES.map(sr => fastTimeout(__fundFetchFredSeries(sr.id), [], 6000)));
+  const __cosd = new Date(now - 4 * 365 * 86400000).toISOString().slice(0, 10);
+  const results = await Promise.all(MACRO_RELEASE_SERIES.map(async sr => {
+    let rows = await fastTimeout(__fundFetchFredSeries(sr.id, __cosd), [], 9000);
+    if (!rows.length) rows = await fastTimeout(__fundFetchFredSeries(sr.id, __cosd), [], 9000); // v308: satu retry, FRED CSV sering lambat sesaat
+    return rows;
+  }));
   const calRows = await fastTimeout(calP, [], 6000);
   const __calFor = (key) => {
     const re = MACRO_CAL_RE[key];
@@ -11133,8 +11143,17 @@ async function buildMacroReleases() {
     };
   });
   const regime = __macroRegimeFrom(items);
-  const data = { ok: true, items, regime, fetchedAt: now, source: 'FRED (St. Louis Fed, CSV publik) + kalender ForexFactory/Biquote', emptyReason: items.some(i => i.value != null) ? null : 'Semua seri FRED gagal diambil saat ini.' };
-  const __okAny = items.some(i => i.value != null);
+  const __okCount = items.filter(i => i.value != null).length;
+  const __okAny = __okCount > 0;
+  // v308: gagal total tetapi ada snapshot sukses sebelumnya -> sajikan basi
+  // berlabel, bukan panel -- semua seperti kasus Neon/kosong.
+  if (!__okAny && __macroRelLastGood) {
+    const staleData = { ...__macroRelLastGood, stale: true, emptyReason: 'FRED gagal diambil saat ini (' + items.length + ' seri kosong), menampilkan snapshot terakhir ' + new Date(__macroRelLastGood.fetchedAt).toLocaleString('id-ID', { timeZone: 'Asia/Jakarta', day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }) + ' WIB.' };
+    __macroRelCache = { exp: now + 60 * 1000, data: staleData };
+    return staleData;
+  }
+  const data = { ok: true, items, regime, fetchedAt: now, stale: false, source: 'FRED (St. Louis Fed, CSV publik) + kalender ForexFactory/Biquote', emptyReason: __okAny ? (__okCount < items.length ? (items.length - __okCount) + ' dari ' + items.length + ' seri FRED gagal diambil, sisanya tampil.' : null) : 'Semua ' + items.length + ' seri FRED gagal diambil saat ini (CSV fredgraph tidak menjawab/kosong), coba muat ulang.' };
+  if (__okAny) __macroRelLastGood = data;
   __macroRelCache = { exp: now + (__okAny ? 30 * 60 * 1000 : 60 * 1000), data };
   return data;
 }
@@ -14295,11 +14314,13 @@ __exp.default = async function handler(req, res) {
 }
 
 
-async function __fundFetchFredSeries(seriesId) {
+async function __fundFetchFredSeries(seriesId, cosd) {
   try {
-    const res = await fetch(`https://fred.stlouisfed.org/graph/fredgraph.csv?id=${encodeURIComponent(seriesId)}`, {
+    // v308: cosd membatasi rentang CSV (rilis makro cukup ~4 tahun) agar
+    // unduhan jauh lebih kecil/cepat daripada riwayat penuh sejak puluhan tahun.
+    const res = await fetch(`https://fred.stlouisfed.org/graph/fredgraph.csv?id=${encodeURIComponent(seriesId)}${cosd ? '&cosd=' + encodeURIComponent(cosd) : ''}`, {
       headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36' },
-      signal: AbortSignal.timeout(4000),
+      signal: AbortSignal.timeout(cosd ? 8000 : 4000),
     });
     if (!res.ok) return [];
     const txt = await res.text();

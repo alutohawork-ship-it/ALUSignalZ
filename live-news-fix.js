@@ -10,8 +10,9 @@
   const safeUrl = u => (/^https?:\/\//.test(String(u || '')) ? String(u) : '#');
 
   function buildNewsHtml(items, active, expanded, meta) {
-    const list = (items || []).filter(x => active === 'Semua' || x.src === active).slice(0, expanded ? 20 : 6);
-    const pills = SOURCES.map(s => `<button data-src="${esc(s)}" style="padding:6px 14px;border-radius:999px;border:1px solid ${s === active ? '#3b82f6' : '#334155'};background:${s === active ? '#0b2a4a' : 'transparent'};color:${s === active ? '#93c5fd' : '#94a3b8'};font-size:12px;margin-right:8px;white-space:nowrap">${esc(srcLabel(s))}</button>`).join('');
+    const list = (items || []).filter(x => active === 'Semua' || x.src === active).slice(0, expanded ? 40 : 6);
+    const cnt = s => s === 'Semua' ? (items || []).length : (items || []).filter(x => x.src === s).length;
+    const pills = SOURCES.map(s => `<button data-src="${esc(s)}" style="padding:6px 14px;border-radius:999px;border:1px solid ${s === active ? '#3b82f6' : '#334155'};background:${s === active ? '#0b2a4a' : 'transparent'};color:${s === active ? '#93c5fd' : '#94a3b8'};font-size:12px;margin-right:8px;white-space:nowrap">${esc(srcLabel(s))} (${cnt(s)})</button>`).join('');
     const cards = list.map(x => `
       <a href="${esc(safeUrl(x.link))}" target="_blank" rel="noopener" style="display:flex;gap:12px;padding:12px 0;border-bottom:1px solid #1e293b;text-decoration:none;color:inherit">
         ${x.img ? `<img src="${esc(safeUrl(x.img))}" alt="" loading="lazy" style="width:88px;height:64px;object-fit:cover;border-radius:10px;flex:0 0 88px">` : `<div style="width:88px;height:64px;border-radius:10px;background:#1e293b;flex:0 0 88px"></div>`}
@@ -30,17 +31,36 @@
 
   let state = { items: [], active: 'Semua', expanded: false, at: 0, loading: false, err: '', fetchedAt: 0, stale: false, emptyReason: '' };
 
+  // v308: post() membungkus {ok,status,data}; samakan sumber dengan Dashboard
+  // Makro (/api/macro schedule.news terbukti terisi) sebagai cadangan bila
+  // mode news kosong/gagal, bukan daftar kosong tanpa alasan.
+  function unwrap(r) { return (r && r.data && typeof r.data === 'object') ? r.data : r; }
+  async function loadFallbackMacro() {
+    try {
+      const r = await fetch('/api/macro');
+      const j = await r.json();
+      const rows = j && j.schedule && Array.isArray(j.schedule.news) ? j.schedule.news : [];
+      return rows.map(n => ({ src: n.source || 'Biquote', title: n.title || '', link: n.link || '', img: '', t: Number(n.t) || 0, ago: n.ago || '' })).filter(x => x.title);
+    } catch (e) { return []; }
+  }
   async function load(force) {
     if (!force && Date.now() - state.at < 300000 && state.items.length) return;
+    if (state.loading) return;
     const email = (typeof K !== 'undefined' && localStorage.getItem(K.email)) || '';
     if (!email) { state.err = 'Login dulu untuk memuat berita.'; render(); return; }
     state.loading = true; render();
+    let reason = '';
     try {
-      const r = await post('/api/candles', { value: email, email: email, mode: 'news', limit: 20 });
+      const r = unwrap(await post('/api/candles', { value: email, email: email, mode: 'news', limit: 40 }));
       const items = r && (Array.isArray(r.items) ? r.items : r.data && Array.isArray(r.data.items) ? r.data.items : null);
-      if (items) { state.items = items; state.at = Date.now(); state.fetchedAt = r.fetchedAt || Date.now(); state.stale = !!r.stale; state.emptyReason = r.emptyReason || ''; state.err = r.ok === false ? (r.emptyReason || 'Gagal memuat berita.') : ''; }
-      else state.err = 'Respons berita tidak valid dari server.';
-    } catch (e) { state.err = 'Gagal terhubung ke server berita.'; }
+      if (items && items.length) { state.items = items; state.at = Date.now(); state.fetchedAt = r.fetchedAt || Date.now(); state.stale = !!r.stale; state.emptyReason = ''; state.err = ''; }
+      else reason = (r && (r.emptyReason || r.error || r.msg)) || 'Feed berita kosong dari server.';
+    } catch (e) { reason = 'Gagal terhubung ke server berita.'; }
+    if (!state.items.length || reason) {
+      const fb = await loadFallbackMacro();
+      if (fb.length) { state.items = fb; state.at = Date.now(); state.fetchedAt = Date.now(); state.stale = false; state.emptyReason = ''; state.err = ''; reason = ''; }
+    }
+    if (reason && !state.items.length) { state.err = reason; state.emptyReason = reason; }
     state.loading = false;
     render();
   }
@@ -79,4 +99,9 @@
 
   window.__aluNews = { buildNewsHtml, SOURCES, rerender: () => render() };
   window.addEventListener('load', () => { setTimeout(() => { load(true); setInterval(() => load(false), 60000); }, 1500); });
+  // v308: buka tab News -> muat ulang bila kosong/basi, jangan tunggu interval
+  document.addEventListener('click', e => {
+    const b = e.target && e.target.closest ? e.target.closest('button, a') : null;
+    if (b && /news\/macro|berita|news/i.test(b.textContent || '')) setTimeout(() => load(!state.items.length), 300);
+  });
 })();

@@ -6903,6 +6903,8 @@ setInterval(function () {
 window.__aluSyncImaFromMacroPayload = function(j) {
   if (!j || typeof j !== 'object') return;
   if (j.schedule) window.__aluScheduleData = j.schedule;
+  // v308: jadwal tiba setelah render pertama -> render ulang, jangan macet "Memuat jadwal…"
+  if (typeof window.__aluRenderIntradayMacro === 'function') window.__aluRenderIntradayMacro();
   const evs = Array.isArray(j.highEvents) ? j.highEvents : [];
   const geos = Array.isArray(j.geopolitics) ? j.geopolitics : [];
   const geoHit = geos.length ? String(geos[0].title || geos[0].headline || '') : '';
@@ -11287,7 +11289,8 @@ mountAluSignalZLogo('#aluHeaderLogo', { showText: false, width: 42 });
       const fmt = (v, u) => v == null ? '--' : (u === 'k' ? Math.round(v).toLocaleString('en-US') : v.toFixed(2)) + (u === '%' ? '%' : (u === 'k' ? 'k' : ''));
       const RG = { USD_STRONG: ['USD kuat', 'text-emerald-400'], USD_WEAK: ['USD lemah', 'text-red-400'], MIXED: ['Campuran', 'text-gray-300'] };
       let html = '<div class="rounded-xl border border-panelborder bg-cardbg p-3 space-y-3">';
-      html += '<div class="text-[10px] font-black text-gray-300">DATA RILIS MAKRO (FRED)</div>';
+      html += '<div class="text-[10px] font-black text-gray-300">DATA RILIS MAKRO (FRED)' + (j.stale ? ' <span class="text-amber-300">· ⚠ SNAPSHOT BASI</span>' : '') + '</div>';
+      if (j.emptyReason) html += '<div class="rounded-lg border border-amber-500/40 bg-amber-500/10 p-2 text-[10px] text-amber-200">' + esc(j.emptyReason) + '</div>';
       if (j.regime) {
         const rg = RG[j.regime.usdBias] || RG.MIXED;
         html += '<div class="rounded-lg border border-panelborder bg-darkbg p-2 text-[10px]"><span class="font-bold ' + rg[1] + '">Makro: ' + rg[0] + '</span> <span class="text-gray-500">· skor ' + j.regime.score + '</span>' +
@@ -11311,7 +11314,7 @@ mountAluSignalZLogo('#aluHeaderLogo', { showText: false, width: 42 });
       box.innerHTML = html;
       box.dataset.ready = '1';
     }).catch(() => {
-      box.innerHTML = '<div class="rounded-xl border border-panelborder bg-cardbg p-3 text-[10px] font-mono text-gray-400">Data rilis makro belum tersedia.</div>';
+      box.innerHTML = '<div class="rounded-xl border border-panelborder bg-cardbg p-3 text-[10px] font-mono text-gray-400">Data rilis makro gagal dimuat (server tidak menjawab). <button type="button" onclick="window.__macroRelAt=0;window.__aluReloadMacro&&window.__aluReloadMacro()" class="text-sky-300 font-bold">Muat ulang</button></div>';
       box.dataset.ready = '0';
     });
   }

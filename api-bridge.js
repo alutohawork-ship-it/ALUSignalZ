@@ -1174,11 +1174,17 @@
     activeBaseIdx = idx;
     API_BASE = API_BASES[idx];
     var isLiveOrCandle = typeof u === 'string' && u.indexOf('/api/candles') === 0;
+    // v308: mode news/calendar mengambil RSS/kalender multi-sumber di worker
+    // (bisa >5 dtk saat cache dingin); timeout 3 dtk jalur live/candle membunuhnya
+    // lalu failover mengulang ke worker cadangan yang sama-sama dingin -> subtab kosong.
+    var _bridgeMode = '';
+    try { _bridgeMode = (o && typeof o.body === 'string') ? String(JSON.parse(o.body).mode || '') : ''; } catch (e) {}
+    var isNewsCal = isLiveOrCandle && (_bridgeMode === 'news' || _bridgeMode === 'calendar' || _bridgeMode === 'drawings-get' || _bridgeMode === 'drawings-save');
     // /api/generate & Chart-Z AI menunggu AI (model baru lebih lambat): beri waktu lebih panjang dari Worker
     var isAiCall = typeof u === 'string' && (u.indexOf('/api/generate') === 0 || u.indexOf('/api/chart-indicator-ai') === 0);
     var isAuthCall = typeof u === 'string' && (u.indexOf('/api/login') === 0 || u.indexOf('/api/user-info') === 0);
     var maxAttempts = isAuthCall ? Math.min(2, n) : (u.indexOf('/api/generate') === 0 ? 1 : n); // v280: generate tidak diulang ke worker lain (idempotency + waktu)
-    var timeoutMs = isLiveOrCandle ? 3000 : (isAiCall ? 95000 : (isAuthCall ? 25000 : 25000)); // v286: selaras budget worker (fetch+AI VISION 45dtk+audit 18dtk), jangan abort sebelum AI menjawab
+    var timeoutMs = isNewsCal ? 20000 : (isLiveOrCandle ? 3000 : (isAiCall ? 95000 : (isAuthCall ? 25000 : 25000))); // v286: selaras budget worker (fetch+AI VISION 45dtk+audit 18dtk), jangan abort sebelum AI menjawab
     return fetchWithTimeout(API_BASE + u, o, timeoutMs).then(function (r) {
       var failStatus = r && (r.status === 429 || r.status === 502 || r.status === 503 || r.status === 504);
       if (failStatus && maxAttempts > 1 && attempt + 1 < maxAttempts) {
