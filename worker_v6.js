@@ -6138,7 +6138,7 @@ const { monitorLTFStructure, calculatePreciseSL, LTF_TF } = __m['lib/ltf-dynamic
 const { renderSignalChart } = __m['lib/chart-render.js'];
 
 const config = { maxDuration: 60 };
-const VERSION = 'v289-signalz-reasoning-low';
+const VERSION = 'v290-signalz-tp-rr';
 const HYBRID = process.env.HYBRID_VISION !== '0';
 const TL_BASE = 'https://api.tickerlayer.com';
 
@@ -6664,9 +6664,9 @@ function buildLiveLiq(smc) {
 // ── V269: UNIFIED STYLE CONFIG, TOP-DOWN HTF REGIME, CE 50% SINGLE-SOURCE ZONE & SHARED NEWS ENGINE ──
 const V269_STYLE_CFG = {
   // v278: buffer/SL/jarak entry berbasis ATR per style (berlaku XAU/BTC/ETH), bukan pip warisan gold.
-  Scalping: { primaryTf: 'M5',  nextTf: 'M15', allowedTfs: ['M5', 'M15', 'H1'], htfRef: ['M15', 'H1'], bufPips: 10, atrBuf: 0.18, slMinAtr: 0.9, slMaxAtr: 2.2, entryMinAtr: 0.15, entryMaxAtr: 1.2, ltfTfs: ['M1', 'M5'], bounceTfs: ['M1', 'M5', 'M15', 'H1'], rr: [1.5, 2.2, 3.0] },
-  Intraday: { primaryTf: 'M15', nextTf: 'H1',  allowedTfs: ['M15', 'H1', 'H4'], htfRef: ['H4', 'D1'],  bufPips: 20, atrBuf: 0.25, slMinAtr: 1.15, slMaxAtr: 3.5, entryMinAtr: 0.2, entryMaxAtr: 2.5, ltfTfs: ['M5', 'M15'], bounceTfs: ['M5', 'M15', 'H1', 'H4'], rr: [1.5, 2.5, 3.5] },
-  Swing:    { primaryTf: 'H4',  nextTf: 'D1',  allowedTfs: ['H4', 'D1', 'H1'],  htfRef: ['D1'],        bufPips: 40, atrBuf: 0.35, slMinAtr: 1.35, slMaxAtr: 5.0, entryMinAtr: 0.3, entryMaxAtr: 3.5, ltfTfs: ['M15', 'H1'], bounceTfs: ['M15', 'H1', 'H4', 'D1'], rr: [1.5, 2.5, 4.0] },
+  Scalping: { primaryTf: 'M5',  nextTf: 'M15', allowedTfs: ['M5', 'M15', 'H1'], htfRef: ['M15', 'H1'], bufPips: 10, atrBuf: 0.18, slMinAtr: 0.9, slMaxAtr: 2.2, entryMinAtr: 0.15, entryMaxAtr: 1.2, ltfTfs: ['M1', 'M5'], bounceTfs: ['M1', 'M5', 'M15', 'H1'], rr: [1, 1.5, 2] },
+  Intraday: { primaryTf: 'M15', nextTf: 'H1',  allowedTfs: ['M15', 'H1', 'H4'], htfRef: ['H4', 'D1'],  bufPips: 20, atrBuf: 0.25, slMinAtr: 1.15, slMaxAtr: 3.5, entryMinAtr: 0.2, entryMaxAtr: 2.5, ltfTfs: ['M5', 'M15'], bounceTfs: ['M5', 'M15', 'H1', 'H4'], rr: [1, 1.5, 2] },
+  Swing:    { primaryTf: 'H4',  nextTf: 'D1',  allowedTfs: ['H4', 'D1', 'H1'],  htfRef: ['D1'],        bufPips: 40, atrBuf: 0.35, slMinAtr: 1.35, slMaxAtr: 5.0, entryMinAtr: 0.3, entryMaxAtr: 3.5, ltfTfs: ['M15', 'H1'], bounceTfs: ['M15', 'H1', 'H4', 'D1'], rr: [1, 1.5, 2] },
 };
 
 function v269StyleCfg(style) {
@@ -7261,24 +7261,18 @@ function v269ComputeTradePlan({ dir, orderType, entry, zone, slBufferPx, rr, dec
   const sl = f(e - dir * slDist);
   e = f(e);
   const dist = Math.abs(e - sl);
-  const [r1, r2, r3] = Array.isArray(rr) && rr.length === 3 ? rr : [1.5, 2.5, 3.5];
+  const [r1, r2, r3] = [1, 1.5, 2]; // v290: TP SignalZ selalu RR 1:1 / 1:1.5 / 1:2 dari R entry-SL final
   let tp1 = f(e + dir * dist * r1);
   let tp2 = f(e + dir * dist * r2);
   let tp3 = f(e + dir * dist * r3);
-  // Dinding zona lawan: TP dibatasi sebelum dinding bila dinding lebih dekat.
+  // v290: dinding zona lawan TIDAK memotong TP. TP tetap RR 1:1/1:1.5/1:2;
+  // dinding yang lebih dekat hanya dicatat sebagai peringatan (penalti di finalizer).
   let tpWallCapped = false;
   const wall = Number(wallPx);
-  if (Number.isFinite(wall) && (dir === 1 ? wall > e : wall < e)) {
-    const cap = f(wall - dir * Math.max(pip * 2, atrP * 0.08));
-    const beyond = (v) => dir === 1 ? v > cap : v < cap;
-    if (beyond(tp3)) { tp3 = cap; tpWallCapped = true; }
-    if (beyond(tp2)) { tp2 = f(cap - dir * dist * 0.25); tpWallCapped = true; }
-    if (beyond(tp1)) { tp1 = f(cap - dir * dist * 0.5); tpWallCapped = true; }
-    if (dir === 1 ? tp2 <= tp1 : tp2 >= tp1) tp2 = f(tp1 + dir * Math.max(pip * 2, dist * 0.1));
-    if (dir === 1 ? tp3 <= tp2 : tp3 >= tp2) tp3 = f(tp2 + dir * Math.max(pip * 2, dist * 0.1));
-  }
+  const tpWallWarning = Number.isFinite(wall) && (dir === 1 ? wall > e && wall < tp3 : wall < e && wall > tp3);
+  const tpWallPx = tpWallWarning ? f(wall) : null;
   const riskPips = Math.max(1, Math.round((dist / pip) * (pipScale || 1)));
-  return { dir, signal: dir === 1 ? 'BUY' : 'SELL', orderType, fill: orderType === 'MARKET' ? 'NOW' : 'LIMIT', entry: e, sl, tp1, tp2, tp3, riskPips, rr: [r1, r2, r3], riskTier, slCapped: rawDist > maxDist, tpWallCapped };
+  return { dir, signal: dir === 1 ? 'BUY' : 'SELL', orderType, fill: orderType === 'MARKET' ? 'NOW' : 'LIMIT', entry: e, sl, tp1, tp2, tp3, riskPips, rr: [r1, r2, r3], riskTier, slCapped: rawDist > maxDist, tpWallCapped, tpWallWarning, tpWallPx, tpRr: [1, 1.5, 2] };
 }
 
 function v269DecideNewsReleaseSetup({ symbol, price, pip, dec, pipScale, atrRef, macroBias, liveZones, fallbackZones = [], bounceZones = [], liveLiq, smcMap, newsPhase, d }) {
@@ -7303,7 +7297,7 @@ function v269DecideNewsReleaseSetup({ symbol, price, pip, dec, pipScale, atrRef,
   }
   const opposingSwept = dir === 1 ? !hasUnsweptLower : !hasUnsweptUpper;
   const newsBuf = Math.max(pip * 20, (atrRef || pip * 20) * 0.6); // wide news buffer (XAUUSD >= 2.00+)
-  const rr = [1.5, 2.5, 3.5];
+  const rr = [1, 1.5, 2]; // v290 TP RR tetap semua style termasuk news
 
   let rule_id = 'NEWS_FOLLOW_STRUCTURE';
   let orderType = 'LIMIT';
@@ -9183,18 +9177,10 @@ function guardManualAI_v255(raw, ctx, style, smcMap, marketMapPayload = null, ex
     ? ` Invalidasi ${invLabel} @ ${f(invPoint)} + buffer 15% (${f(appliedBufPx)} / ${appliedBufPip} pip) → SL ${sl}.`
     : '';
 
-  // Intraday: TP1 = 1:1 | TP2 = Range M15 | TP3 = Range H1; Swing: TP1 = 1:1 | TP2 = Range H1 | TP3 = Range H4; Scalping: 1:1 / 1:1.5 / 1:2
+  // v290: semua style SignalZ TP RR tetap 1:1 / 1:1.5 / 1:2 dari R entry-SL final.
   let tp1 = f(entry + dir * dist * 1.0);
   let tp2 = f(entry + dir * dist * 1.5);
   let tp3 = f(entry + dir * dist * 2.0);
-  if (style === 'Intraday' || style === 'Swing') {
-    const rTps = style === 'Swing'
-      ? pickRangeTargets(entry, sl, dir, ctx, smcMap, marketMapPayload, 'H4', 'D1')
-      : pickRangeTargets(entry, sl, dir, ctx, smcMap, marketMapPayload, 'M15', 'H1');
-    tp1 = rTps.tp1;
-    tp2 = rTps.tp2;
-    tp3 = rTps.tp3;
-  }
 
   // Pertahankan keputusan MARKET/LIMIT dari AI agar sinkron dengan reason & thinking_steps
   const finalDir = dir;
@@ -10169,7 +10155,7 @@ function planFromZone(res, z, rank, killNow) {
   const tier = tierOf(z, a, buy, strict);
   const skor = candScore(z, rank, prof, res.bias, killNow);
   const peringatan = [];
-  if (strict) peringatan.push('mode ketat makro/hot news: hanya zona kekuatan >=70 + FVG + overlap HTF + inducement; target konservatif (TP1-TP2)');
+  if (strict) peringatan.push('mode ketat makro/hot news: hanya zona kekuatan >=70 + FVG + overlap HTF + inducement; TP tetap RR 1:1/1:1.5/1:2, catat risiko halangan');
   if (z.reaksi.verdict === 'TEMBUS') peringatan.push('prediksi zona TEMBUS: pantulan berisiko, utamakan zona lebih dalam bila ada');
   if (eq.length) peringatan.push('ada EQ liquidity di luar zona: SL sudah ditaruh di luar level sapuan');
   const alasan = [
@@ -10570,7 +10556,7 @@ async function getWorkerFundamentalContext({ symbol, style = 'intraday' }) {
     : '';
   const preNewsBannerId = preNews
     ? (preNews.active
-      ? ` | NEWS SETUP AKTIF (-30m s/d +60m): ${preNewsTimeTxt} ${preNews.currency} ${preNews.title} (${preNews.wib || 'jadwal segera'}) [Forecast: ${preNews.forecast} vs Prev: ${preNews.previous}] -> scalping dan swing diblokir; hanya INTRADAY news setup (TP mengikuti struktur).`
+      ? ` | NEWS SETUP AKTIF (-30m s/d +60m): ${preNewsTimeTxt} ${preNews.currency} ${preNews.title} (${preNews.wib || 'jadwal segera'}) [Forecast: ${preNews.forecast} vs Prev: ${preNews.previous}] -> scalping dan swing diblokir; hanya INTRADAY news setup (TP RR 1:1/1:1.5/1:2).`
       : ` | DETEKSI NEWS (<=120m): ${preNewsTimeTxt} rilis ${preNews.currency} ${preNews.title} (${preNews.wib || 'jadwal segera'}) [Forecast: ${preNews.forecast} vs Prev: ${preNews.previous}] -> Waspadai target/BEP sebelum 30 menit menjelang rilis.`)
     : '';
   const preNewsTimeTxtEn = preNews
@@ -11301,7 +11287,7 @@ async function runManual(ctx, d, style, forceFresh = false, reqBody = null) {
 ${STYLE_GUIDE}
 
 [MODE KETAT: HANYA FAKTA] [/crosscheck] [Verifikasi Fakta] [Sertakan Sumber] [Ultrathink / Berpikir Bertahap] [/red-team] [First Principles]:
-- NEWS PHASE (news_phase): WARN_2H = wajib beri tahu di thinking dan card bahwa ada high-impact dalam 2 jam (sebut judul, jam lokal device dari news_phase.localTime, forecast vs previous). PRE_SETUP (30-15 menit) atau MACRO (15 menit sebelum s/d 60 menit sesudah) = scalping dan swing diblokir; hanya INTRADAY news setup (entry LIMIT, SL struktural, TP mengikuti struktur).
+- NEWS PHASE (news_phase): WARN_2H = wajib beri tahu di thinking dan card bahwa ada high-impact dalam 2 jam (sebut judul, jam lokal device dari news_phase.localTime, forecast vs previous). PRE_SETUP (30-15 menit) atau MACRO (15 menit sebelum s/d 60 menit sesudah) = scalping dan swing diblokir; hanya INTRADAY news setup (entry LIMIT, SL struktural, TP RR 1:1/1:1.5/1:2).
 - PROMPT MACRO (khusus, agar tidak bentrok): macro_regime adalah SATU-SATUNYA sumber bias makro (dari data rilis ketenagakerjaan dan inflasi). Jika macro_regime ada, abaikan bias DXY, US10Y, atau VIX sebagai bias makro. macro_regime.bias sudah dihitung untuk arah pair ini; jangan membalik arahnya. Jika bias BULLISH atau BEARISH, setup LAWAN arah bias hanya boleh bila struktur H4 dan H1 sama-sama membalik (CHoCH) dan wajib disebut di reason. Jika NEUTRAL, ikuti struktur teknikal.\n- ATURAN URUTAN ANALISA (WAJIB): baca dulu "structure" yang dibentuk dari SELURUH 200 candle per TF (trend BULLISH/BEARISH/MIXED/RANGE, bos, zone PREMIUM/DISCOUNT, swing high/low terakhir, resistance/support terdekat). Baru setelah itu baca ringkasan candle (recent_ohlc, live_candles_momentum) sebagai konfirmasi, bukan sebagai sumber utama. Cek "data_quality": jika ada TF dengan ok=false, sebut di reason bahwa data TF itu tipis.
 - WAJIB BACA "live_candles_momentum" dan "recent_ohlc" (candle M1/M5/M15/M30/H1/H4/D1 terbaru langsung dari data Chart-Z beserta jam WIB) SEBELUM menyimpulkan siapa yang dominan! Jika "market_map.tf[TF].struktur" masih bertuliskan "bull" dari swing lama tetapi "live_candles_momentum" / "recent_ohlc" menunjukkan tekanan jual aktif (misal STRONG_BEARISH / mayoritas candle terakhir merah turun tajam), DILARANG KERAS menulis "buyer mendominasi"—jelaskan apa adanya bahwa tekanan candle terbaru sedang bearish/terjun menekan struktur lama!
 - Petakan LEBIH DARI 1 likuiditas bila tersedia ("likuiditas_belum_terambil" EQH/EQL, PDH/PDL, dan "sweep_terbaru") agar narasi tidak terpaku pada satu likuiditas saja dan bervariasi sesuai data live terkini.
@@ -11329,7 +11315,7 @@ ATURAN MUTLAK:
      * Prioritaskan memilih dari "market_map.kandidat_signal" (sudah diurutkan berdasarkan tier terkecil 1->4 lalu skor tertinggi). DILARANG memilih Tier 3-4 jika masih ada kandidat Tier 1-2 yang searah struktur (kecuali ada alasan struktur yang jelas di "reason").
      * Entry boleh dirapikan hanya di dalam zona terpilih dan WAJIB di sisi yang benar dari live_price (BUY LIMIT < live_price, SELL LIMIT > live_price).
      * SL ditaruh di ujung jauh zona (atau "strong_weak.strong") + buffer 0.15x ATR (atau di luar EQH/EQL jika "risiko_sweep" = true). Risiko minimum 0.3x ATR (dan 25 pip XAUUSD Scalping).
-     * ATURAN TP: Scalping pakai TP1 = 1:1, TP2 = 1:1.5, TP3 = 1:2; INTRADAY pakai TP1 = 1:1, TP2 = Range M15, TP3 = Range M15; SWING pakai TP1 = 1:1, TP2 = Range H4, TP3 = Range Daily (D1). Jika ada "halangan" sebelum TP3, catat di "reason" TP mana yang terhalang dan pindahkan SL ke BEP setelah TP1 kena.
+     * ATURAN TP: semua style TP1 = 1:1, TP2 = 1:1.5, TP3 = 1:2 dari jarak entry-SL (sistem yang menghitung). Jika ada halangan/dinding zona lawan sebelum TP3, catat sebagai peringatan di reason (TP tidak dipotong) dan pindahkan SL ke BEP setelah TP1 kena.
    - ATURAN HARGA LIMIT WAJIB:
      * Untuk BUY LIMIT: harga "entry" WAJIB berada DI BAWAH live_price saat ini (pasang di tepi atas Demand OB / Bullish FVG / OTE / Support Range yang belum tersentuh atau pullback di bawah harga live).
      * Untuk SELL LIMIT: harga "entry" WAJIB berada DI ATAS live_price saat ini (pasang di tepi bawah Supply OB / Bearish FVG / OTE / Resistance Range yang belum tersentuh atau pullback di atas harga live).
@@ -11368,14 +11354,14 @@ ATURAN MUTLAK:
      * Mid/low impact dan headline dadakan TIDAK mengunci scalping: jalankan teknikal biasa. Pengaman volatilitas (geser entry ke Extremum M5/M15 yang lebih dalam) hanya saat hot news geopolitik mendadak atau lonjakan DXY M15 tanpa jadwal high-impact: aktifkan pengaman volatilitas—wajib geser entry ke zona Extremum M5/M15 yang lebih dalam (di balik sweep/inducement) agar SL tidak tersapu wick berita, atau ikuti arah dorongan impulsif bila sejalan berita.
    - NEWS SETUP (news_phase — sumber: kalender high-impact, dihitung sistem):
        * phase "WARN_2H" (120–30 menit sebelum rilis): WAJIB beri peringatan di "thinking_steps" dan "reason": judul news, jam lokal device (news_phase.localTime), forecast vs previous. Scalping & swing masih boleh, tapi sebut risiko rilis.
-       * phase "PRE_SETUP" (30–15 menit sebelum) dan "MACRO" (15 menit sebelum s/d 60 menit sesudah rilis, hanya high-impact kalender): SCALPING dan SWING DIBLOKIR sistem. Mid/low impact tidak mengunci scalping maupun intraday. Hanya INTRADAY NEWS SETUP yang diproses: entry WAJIB LIMIT jauh dari live_price (BUY di Discount <35% atau setelah sweep EQL/PDL, SELL di Premium >65% atau setelah sweep EQH/PDH). SL di balik struktur H1/H4 + buffer news. TP mengikuti STRUKTUR, bukan RR tetap: TP1, TP2, TP3 = swing high/low (M15, H1, H4) dan PDH/PDL terdekat di arah trade, berjarak minimal 1R dari entry (dipilih sistem).
+       * phase "PRE_SETUP" (30–15 menit sebelum) dan "MACRO" (15 menit sebelum s/d 60 menit sesudah rilis, hanya high-impact kalender): SCALPING dan SWING DIBLOKIR sistem. Mid/low impact tidak mengunci scalping maupun intraday. Hanya INTRADAY NEWS SETUP yang diproses: entry WAJIB LIMIT jauh dari live_price (BUY di Discount <35% atau setelah sweep EQL/PDL, SELL di Premium >65% atau setelah sweep EQH/PDH). SL di balik struktur H1/H4 + buffer news. TP tetap RR 1:1 / 1:1.5 / 1:2 dari jarak entry-SL (dihitung sistem); swing high/low dan PDH/PDL hanya konteks halangan/peringatan.
        * SL di luar struktur H1/H4 + buffer news (minimal 1.2x SL normal), agar tahan wick spike rilis.
        * "reason" wajib menyebut: nama news, jam lokal device, forecast vs previous, dan rencana BE/TRAIL setelah TP1 kena.
        * phase "NONE": jalankan playbook normal.
     - INTRADAY (M15) & SWING (H1/H4 — FULL PLAYBOOK MAKRO):
      * Evaluasi 5 lapis di "fundamental_map": (a) Regime Global (Risk-On/Risk-Off/Tightening), (b) Divergensi Bank Sentral & kalender mata uang pair, (c) Arah DXY & US10Y Yield, (d) Sentimen Risiko VIX & berita khusus pair, (e) Filter News High-Impact terdekat (bobot terkuat di sesi LONDON & NEW YORK).
      * JIKA SEARAH MAKRO (Macro Aligned -> searah "fundamental_map.bias"): Boleh ambil zona fresh kekuatan >= 60 di area Discount (<50% / bullOTE) untuk BUY atau Premium (>50% / bearOTE) untuk SELL, tingkatkan conviction dan incar TP2–TP3 di likuiditas eksternal.
-     * JIKA MELAWAN MAKRO (Counter-Macro atau high_impact_warning aktif): DILARANG masuk di zona medium atau tengah range (Equilibrium)! WAJIB mundur ke zona Extremum terdalam yang masih fresh (kekuatan >= 70, punya FVG + overlap_htf, dan di balik inducement EQH/EQL), serta batasi target konservatif di TP1–TP2 dengan catatan risiko di "reason".
+     * JIKA MELAWAN MAKRO (Counter-Macro atau high_impact_warning aktif): DILARANG masuk di zona medium atau tengah range (Equilibrium)! WAJIB mundur ke zona Extremum terdalam yang masih fresh (kekuatan >= 70, punya FVG + overlap_htf, dan di balik inducement EQH/EQL), serta catat risiko halangan di "reason" (TP tetap RR 1:1/1:1.5/1:2).
 FORMAT OUTPUT (HANYA JSON valid):
 {
   "signal": "BUY" | "SELL",
@@ -11481,10 +11467,10 @@ MODEL ENTRY NEWS (wajib jika news_phase WARN_2H, PRE_SETUP, atau MACRO, atau ada
 
 2. Berita (news_phase):
    - WARN_2H: beri peringatan di reason (judul berita, jam lokal news_phase.localTime, forecast vs previous). Setup boleh tetap diambil.
-   - PRE_SETUP atau MACRO (HANYA dari kalender high-impact): scalping dan swing diblokir sistem, intraday masuk mode news setup. Mid/low impact TIDAK mengunci apa pun. Headline dadakan (phase HEADLINE) hanya peringatan, tidak mengunci. Hanya setup intraday news: LIMIT jauh dari live_price (BUY di discount <35% atau setelah sweep EQL/PDL; SELL di premium >65% atau setelah sweep EQH/PDH). SL di balik struktur H1/H4 + buffer berita. TP mengikuti swing high/low M15, H1, H4 dan PDH/PDL, minimal 1R. Reason wajib menyebut nama berita, jam lokal, forecast vs previous, dan rencana BE setelah TP1.
+   - PRE_SETUP atau MACRO (HANYA dari kalender high-impact): scalping dan swing diblokir sistem, intraday masuk mode news setup. Mid/low impact TIDAK mengunci apa pun. Headline dadakan (phase HEADLINE) hanya peringatan, tidak mengunci. Hanya setup intraday news: LIMIT jauh dari live_price (BUY di discount <35% atau setelah sweep EQL/PDL; SELL di premium >65% atau setelah sweep EQH/PDH). SL di balik struktur H1/H4 + buffer berita. TP tetap RR 1:1 / 1:1.5 / 1:2 dari jarak entry-SL (dihitung sistem). Reason wajib menyebut nama berita, jam lokal, forecast vs previous, dan rencana BE setelah TP1.
 3. Makro: macro_regime adalah satu-satunya sumber bias makro jika ada. Jangan membalik arahnya. Setup melawan bias makro hanya boleh jika H4 dan H1 sama-sama CHoCH, dan wajib disebut di reason.
 4. fundamental_map (DXY, US10Y, VIX, kalender, berita) hanya konfluensi. Jika searah makro, boleh targetkan TP2 dan TP3. Jika berlawanan, beri catatan risiko di reason. Jangan memblokir setup teknikal yang bersih kecuali news_phase aktif.
-5. Jika high_impact_warning aktif: pilih zona terdalam yang fresh (kekuatan >= 70) di balik inducement, dan targetkan TP1 sampai TP2 saja.
+5. Jika high_impact_warning aktif: pilih zona terdalam yang fresh (kekuatan >= 70) di balik inducement, dan catat risiko halangan, TP tetap RR 1:1/1:1.5/1:2.
 6. SL Scalping (jika scalping tidak diblokir): garis terjauh zona + buffer 0.15 ATR M5; jika risiko_sweep = true, di luar EQH/EQL; minimal 25 pip XAUUSD.
 7. Angka hanya dari JSON. Jika data tidak ada, tulis "Tidak tersedia", jangan mengarang.
 
@@ -11797,7 +11783,7 @@ FORMAT OUTPUT (HANYA JSON valid):
     const higherBias = style === 'Scalping' ? inBias : swBias;
     const isCounterStyle = (dirTag === 'BUY' && higherBias.includes('SELL')) || (dirTag === 'SELL' && higherBias.includes('BUY'));
     const alignNote = isCounterStyle
-      ? `Arah ${style} (${dirTag}) bersifat COUNTER-TREND terhadap tren lebih besar (${higherBias}), sehingga jarak SL & TP1–TP3 dibatasi ketat sebelum zona lawan.`
+      ? `Arah ${style} (${dirTag}) bersifat COUNTER-TREND terhadap tren lebih besar (${higherBias}), sehingga zona lawan sebelum TP3 dicatat sebagai peringatan (TP tetap RR 1:1/1:1.5/1:2).`
       : `Arah ${style} (${dirTag}) SELARAS dengan struktur gaya di atasnya (${higherBias}), sehingga target TP1–TP3 proporsional mengikuti arus utama.`;
     const valTf = style === 'Swing' ? 'H1 + M30' : style === 'Intraday' ? 'H1 + M15' : 'M15 + M5';
     const pickedKindTxt = meta.pickedKind || 'zona struktur aktif';
@@ -12034,20 +12020,11 @@ FORMAT OUTPUT (HANYA JSON valid):
     const invDesc = Number.isFinite(invEdgeUsed)
       ? `Invalidasi ${invLabelUsed} @ ${invEdgeUsed} + buffer 15% (${f(bufUsedPx)} / ${Number((bufUsedPx / ctx.pip).toFixed(1))} pip) → SL ${sl}`
       : (dir === 1 ? `Close ${pickedTf} tembus di bawah ${sl}` : `Close ${pickedTf} tembus di atas ${sl}`);
+    // v290: fallback semua style TP RR tetap 1:1 / 1:1.5 / 1:2.
     const tp1Px = f(entry + dir * r * 1.0);
-    let tp2Px, tp3Px, tpDesc = `TP1 (1:1) ${tp1Px}`;
-    if (style === 'Intraday' || style === 'Swing') {
-      const rTps = style === 'Swing'
-        ? pickRangeTargets(entry, sl, dir, mCtx, smcMap, marketMapPayload, 'H4', 'D1')
-        : pickRangeTargets(entry, sl, dir, mCtx, smcMap, marketMapPayload, 'M15', 'H1');
-      tp2Px = rTps.tp2;
-      tp3Px = rTps.tp3;
-      tpDesc = `TP1 (1:1) ${tp1Px} | TP2 (${rTps.tp2Label}) ${tp2Px} | TP3 (${rTps.tp3Label}) ${tp3Px}`;
-    } else {
-      tp2Px = f(entry + dir * r * 1.5);
-      tp3Px = f(entry + dir * r * 2.0);
-      tpDesc = `TP1 (1:1) ${tp1Px} | TP2 (1:1.5) ${tp2Px} | TP3 (1:2) ${tp3Px}`;
-    }
+    const tp2Px = f(entry + dir * r * 1.5);
+    const tp3Px = f(entry + dir * r * 2.0);
+    const tpDesc = `TP1 (1:1) ${tp1Px} | TP2 (1:1.5) ${tp2Px} | TP3 (1:2) ${tp3Px}`;
     const moveDirTxt = dir === 1 ? 'berpeluang melanjutkan dorongan naik menuju area likuiditas atas' : 'berpeluang melanjutkan tekanan turun menuju area likuiditas bawah';
     const steps = buildSmcSummarySteps(dir, `Kesimpulan: Market ${moveDirTxt}. Eksekusi ${sigStr} ${orderType} @ ${entry} pada ${pickedKind} | ${invDesc} | ${tpDesc}.`, { pickedKind, orderType });
     return {
@@ -12422,7 +12399,20 @@ const _sharedKey = `sig_shared_v1:${ctx.symbol}:${style}:${_sharedBucket}${newsS
     if (ctx.newsPhase && ctx.newsPhase.calendarKnown === false && !newsSetupOn) { _conv -= 4; _pen.push('kalender news tidak diketahui -4'); aiRes.calendarUnknown = true; }
     const _oc = ctx.recentOutcome;
     if (_oc && _oc.dir === aiRes.signal && String(_oc.out || '').startsWith('SL') && Date.now() - Number(_oc.t || 0) < 4 * 3600000) { _conv -= 8; _pen.push('arah sama baru SL <4 jam -8'); aiRes.recentSlSameDir = true; }
-    // Dinding zona lawan dari market_map: TP dibatasi sebelum dinding.
+    // v290 SATU SUMBER TP: paksa TP RR 1:1 / 1:1.5 / 1:2 dari entry-SL final
+    // untuk semua jalur SignalZ (AI/fallback/news/pantulan/CE/penajaman),
+    // sebelum kartu, teks, chart, dan history dibuat dari level yang sama.
+    {
+      const _riskRR = Math.abs(Number(aiRes.entry) - Number(aiRes.sl));
+      if (_riskRR > 0 && Number.isFinite(Number(aiRes.entry))) {
+        aiRes.tp1 = f(Number(aiRes.entry) + _dirF * _riskRR * 1);
+        aiRes.tp2 = f(Number(aiRes.entry) + _dirF * _riskRR * 1.5);
+        aiRes.tp3 = f(Number(aiRes.entry) + _dirF * _riskRR * 2);
+        aiRes.tpRr = [1, 1.5, 2];
+        aiRes.rr = [1, 1.5, 2];
+      }
+    }
+    // Dinding zona lawan dari market_map: hanya peringatan/penalti, TP tidak dipotong.
     try {
       const _wantOpp = _dirF === 1 ? 'supply' : 'demand';
       let _wall = null;
@@ -12437,20 +12427,10 @@ const _sharedKey = `sig_shared_v1:${ctx.symbol}:${style}:${_sharedBucket}${newsS
           }
         }
       }
-      if (_wall != null) {
-        const _riskF = Math.abs(aiRes.entry - aiRes.sl);
-        const _cap = _wall - _dirF * Math.max(ctx.pip * 2, atrRef * 0.08);
-        const _beyond = v => _dirF === 1 ? v > _cap : v < _cap;
-        let _capped = false;
-        if (_beyond(aiRes.tp3)) { aiRes.tp3 = f(_cap); _capped = true; }
-        if (_beyond(aiRes.tp2)) { aiRes.tp2 = f(_cap - _dirF * _riskF * 0.25); _capped = true; }
-        if (_beyond(aiRes.tp1)) { aiRes.tp1 = f(_cap - _dirF * _riskF * 0.5); _capped = true; }
-        if (_capped) {
-          if (_dirF === 1 ? aiRes.tp2 <= aiRes.tp1 : aiRes.tp2 >= aiRes.tp1) aiRes.tp2 = f(aiRes.tp1 + _dirF * Math.max(ctx.pip * 2, _riskF * 0.1));
-          if (_dirF === 1 ? aiRes.tp3 <= aiRes.tp2 : aiRes.tp3 >= aiRes.tp2) aiRes.tp3 = f(aiRes.tp2 + _dirF * Math.max(ctx.pip * 2, _riskF * 0.1));
-          aiRes.tpWallCapped = true; aiRes.tpWallPx = f(_wall);
-          _conv -= 5; _pen.push('TP dibatasi dinding zona lawan -5');
-        }
+      if (_wall != null && (_dirF === 1 ? _wall < aiRes.tp3 : _wall > aiRes.tp3)) {
+        aiRes.tpWallCapped = false;
+        aiRes.tpWallWarning = true; aiRes.tpWallPx = f(_wall);
+        _conv -= 5; _pen.push('dinding zona lawan sebelum TP3 -5 (TP tetap RR 1:1/1:1.5/1:2)');
       }
     } catch {}
     // Validasi market_map dipakai sungguhan (isu geometri/zona, bukan RR tetap).
@@ -12563,7 +12543,7 @@ const _sharedKey = `sig_shared_v1:${ctx.symbol}:${style}:${_sharedBucket}${newsS
     sharpenedFromFatal: aiRes.sharpenedFromFatal || [],
     entryDistAtr: aiRes.entry_dist_atr != null ? aiRes.entry_dist_atr : null,
     calendarUnknown: !!aiRes.calendarUnknown,
-    tpWallCapped: !!aiRes.tpWallCapped,
+    tpWallCapped: false, tpWallWarning: !!aiRes.tpWallWarning, tpWallPx: aiRes.tpWallPx != null ? aiRes.tpWallPx : null, tpRr: [1, 1.5, 2], rr: [1, 1.5, 2],
     convictionLevel: lvl,
     confidence: lvl,
     risk: (aiRes.counterTrend || aiRes.setup_kind === 'NEWS_STRATEGY' || aiRes.conviction < 55) ? 'HIGH' : aiRes.conviction >= 75 ? 'LOW' : 'MEDIUM',
@@ -12985,7 +12965,7 @@ Aturan kerja (Pipeline 7 Tahap):
    - Paket TF per mode: Scalping (H1/M15/M5), Intraday (H4/H1/M15), Swing (D1/H4/H1). Jika hanya 2 gambar (HTF+LTF): skor -10 dan MARKET dilarang. Jika hanya 1 gambar: tetap WAJIB pilih BUY_LIMIT atau SELL_LIMIT pada POI terdekat dengan skor disesuaikan.
    - PENGETATAN ZONA ENTRY (WAJIB): Pilih HANYA POI berkeyakinan JELAS (skor >= 4) yang berada di area Extremum (Discount untuk BUY / Premium untuk SELL), memiliki displacement/FVG nyata, belum termitigasi penuh, dan berada di balik inducement (EQH/EQL); DILARANG mengambil zona tengah range (Equilibrium) atau zona lemah yang belum menyapu likuiditas di depannya!
    - Entry default LIMIT (zona/tepi POI ~40% kedalaman); MARKET hanya jika harga sudah di dalam zona dan konfirmasi sudah tutup.
-(8) SL & TP: SL di balik extreme sweep atau ujung jauh area + buffer ~0.15x ATR visual TF eksekusi (dilarang di tengah area). TP1 = 1:1, TP2 = 1:1.5 (atau 1:2), TP3 = 1:2 atau likuiditas eksternal terlihat (jika di luar layar, turunkan ke TP2).
+(8) SL & TP: SL di balik extreme sweep atau ujung jauh area + buffer ~0.15x ATR visual TF eksekusi (dilarang di tengah area). TP1 = 1:1, TP2 = 1:1.5, TP3 = 1:2 dari jarak entry-SL (sistem yang menghitung; likuiditas hanya konteks).
 (9) Sistem Skor Konfluensi (0–100): Keselarasan TF (20), Kualitas area (20), Sapuan likuiditas (15), Konfirmasi struktur candle tutup (15), Posisi premium/discount (10), RR & ruang target (10), Waktu/sesi/killzone (5), Kejelasan gambar (5). Penalti Risiko: ekspansi tanpa struktur (-20), bias HTF lawan (-20), LAYAK_DENGAN_CATATAN (-10), hanya 2 gambar (-10), tiap level SAMAR (-5, maks -15). Skor < 65 -> tetap WAJIB pilih BUY_LIMIT atau SELL_LIMIT di area pantulan/zona terkuat dengan skor rendah (45–64) sebagai tanda risiko tinggi (DILARANG WAIT/NO_TRADE).
 (10) Setiap keputusan wajib menyertakan bukti (nomor gambar, posisi candle dari kanan, level sumbu).
 
