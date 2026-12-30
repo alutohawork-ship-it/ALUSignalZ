@@ -6269,7 +6269,7 @@ const { monitorLTFStructure, calculatePreciseSL, LTF_TF } = __m['lib/ltf-dynamic
 const { renderSignalChart } = __m['lib/chart-render.js'];
 
 const config = { maxDuration: 60 };
-const VERSION = 'v319-bot-stable-tick';
+const VERSION = 'v320-bot-28des';
 const HYBRID = process.env.HYBRID_VISION !== '0';
 const TL_BASE = 'https://api.tickerlayer.com';
 
@@ -13250,6 +13250,36 @@ function botAlgoMomentum(rows, dir) {
   if (!bos) missing.push('BOS trigger ' + BOT_ALGO_CFG.now.bosLookback + ' candle belum terjadi');
   return { strong: displacement && bos, displacement, bos, bodyAtr: Math.round(bodyAtr * 100) / 100, bodyRatio: Math.round(bodyRatio * 100) / 100, missing };
 }
+
+// v320 pemulihan disiplin 28 Des (tanpa AI paksa/WAIT): konfirmasi candle
+// TERTUTUP sweep+pin (framework-bot lama) atau three-candle (bot_3candle
+// lama: pola GRR/RGG, body >=0.15 ATR, ATR >=12 pip XAU setara pip).
+function botTrigger28(dir, triggerRows, structRows, atrStruct, pip) {
+  const closed = r => (Array.isArray(r) && r.length > 1 ? r.slice(0, -1) : []);
+  const tr = closed(triggerRows), st = closed(structRows);
+  const out = { confirmed:false, sweepPin:false, threeCandle:false, label:'belum ada konfirmasi candle tertutup 28Des' };
+  if (tr.length >= 14 && st.length >= 12) {
+    const last = tr[tr.length-1], prev = tr[tr.length-2];
+    const look = st.slice(-12);
+    const swingHi = Math.max(...look.map(c=>c.h)), swingLo = Math.min(...look.map(c=>c.l));
+    const body = Math.abs(last.c-last.o);
+    const pin = dir>0 ? (last.c>last.o && (Math.min(last.o,last.c)-last.l) > body*1.5)
+                      : (last.c<last.o && (last.h-Math.max(last.o,last.c)) > body*1.5);
+    const sweep = dir>0 ? (last.l<=swingLo || prev.l<=swingLo) : (last.h>=swingHi || prev.h>=swingHi);
+    out.sweepPin = !!(pin && sweep);
+  }
+  if (st.length >= 3 && atrStruct > 0) {
+    const trio = st.slice(-3);
+    const pat = trio.map(c=>c.c>c.o?'G':c.c<c.o?'R':'D').join('');
+    const bodyOk = trio.every(c=>Math.abs(c.c-c.o) >= 0.15*atrStruct);
+    const atrOk = atrStruct/pip >= 12;
+    out.threeCandle = !!(((dir>0 && pat==='RGG') || (dir<0 && pat==='GRR')) && bodyOk && atrOk);
+    out.pattern = pat;
+  }
+  out.confirmed = out.sweepPin || out.threeCandle;
+  if (out.confirmed) out.label = out.sweepPin ? 'sweep+pin candle tertutup (28Des)' : 'three-candle tertutup (28Des)';
+  return out;
+}
 function evaluateBotAlgo({ style = 'Scalping', symbol = 'XAUUSD', candles = {}, price, pip = 0.1 }) {
   const base = style === 'Intraday' ? BOT_ALGO_CFG.intraday : BOT_ALGO_CFG.scalping;
   const symLimits = (BOT_ALGO_SL_LIMITS[symbol] || {})[style === 'Intraday' ? 'intraday' : 'scalping'];
@@ -13278,6 +13308,7 @@ function evaluateBotAlgo({ style = 'Scalping', symbol = 'XAUUSD', candles = {}, 
   const biasNeutral = !bias;
   const structAgainst = !!(bias && struct && struct !== bias) && !chochDir;
   const momentum = botAlgoMomentum(triggerRows, dir);
+  const trigger28 = botTrigger28(dir, triggerRows, structRows, a, pip);
   let areas = botAlgoAreas(zoneRows, dir, price)
     .map(z => ({ ...z, ...botAlgoScore(z, dir, price, rangeHi, rangeLo) }));
   if (biasNeutral) areas.forEach(z => { z.score = Math.max(0, z.score - 20); z.reasons = z.reasons.filter(r => r !== 'searah bias HTF').concat('bias HTF netral, pantulan LTF'); });
@@ -13286,7 +13317,9 @@ function evaluateBotAlgo({ style = 'Scalping', symbol = 'XAUUSD', candles = {}, 
   // v297: jarak diukur ke entry limit di dalam zona, dan zona yang entry-nya
   // lebih jauh dari maxDistAtr x ATR struktur DILEWATI (bukan sekadar
   // dipenalti) ke kandidat terdekat berikutnya atau pantulan LTF.
-  const maxDistAtr = cfg.maxDistAtr || 3;
+  // v320: kandidat tanpa konfirmasi 28Des tidak boleh jauh (disiplin lama:
+  // entry dekat harga/setup); area kuat/NOW tetap batas penuh v297/v318.
+  const maxDistAtr = trigger28.confirmed ? (cfg.maxDistAtr || 3) : Math.min(cfg.maxDistAtr || 3, style === 'Intraday' ? 2 : 1.5);
   const entryOf = z => dir > 0 ? z.hi - 0.4 * (z.hi - z.lo) : z.lo + 0.4 * (z.hi - z.lo);
   const distAtr = z => a > 0 ? Math.abs(price - entryOf(z)) / a : 99;
   const sortAreas = list => list.sort((x, y) => (y.score - Math.min(30, distAtr(y) * 8)) - (x.score - Math.min(30, distAtr(x) * 8)) || distAtr(x) - distAtr(y));
@@ -13328,7 +13361,8 @@ function evaluateBotAlgo({ style = 'Scalping', symbol = 'XAUUSD', candles = {}, 
   }
   const strong = best.score >= BOT_ALGO_CFG.minZoneScore && !biasNeutral && !structAgainst && !swingFallback && !ltfBounce;
   const candidate = !strong;
-  const setupLabel = strong ? 'Area Kuat' : 'Kandidat Pantulan Terdekat';
+  if (trigger28.confirmed && !strong) { best.score = Math.min(69, best.score + 8); best.reasons.push(trigger28.label); }
+  const setupLabel = strong ? 'Area Kuat' : (trigger28.confirmed ? 'Kandidat Pantulan Terkonfirmasi 28Des' : 'Kandidat Pantulan Terdekat');
   const areaInfo = {
     kind: best.kind, lo: best.lo, hi: best.hi, score: best.score,
     label: best.kind + ' ' + style + ' skor ' + best.score,
@@ -13406,7 +13440,7 @@ function evaluateBotAlgo({ style = 'Scalping', symbol = 'XAUUSD', candles = {}, 
       signal: validNow.signal, execution: 'NOW', orderType: 'MARKET',
       entry: validNow.entry, sl: validNow.sl,
       tp1: validNow.entry + d * validNow.risk, tp2: validNow.entry + d * validNow.risk * 1.5, tp3: validNow.entry + d * validNow.risk * 2,
-      conviction: Math.min(92, validNow.score), area: areaN, momentum: validNow.momentum, nowCheck,
+      conviction: Math.min(92, validNow.score), area: areaN, momentum: validNow.momentum, nowCheck, trigger28,
       reason: nowLabel + ' Entry harga sekarang, SL di balik impulse terakhir, TP RR 1:1/1:1.5/1:2.',
     };
   }
@@ -13419,8 +13453,8 @@ function evaluateBotAlgo({ style = 'Scalping', symbol = 'XAUUSD', candles = {}, 
     signal: dir > 0 ? 'BUY' : 'SELL', execution: 'LIMIT', orderType: 'LIMIT',
     entry, sl,
     tp1: entry + dir * risk, tp2: entry + dir * risk * 1.5, tp3: entry + dir * risk * 2,
-    conviction, area: areaInfo, momentum, nowCheck,
-    reason: nowLabel + ' ' + why + ' Entry LIMIT di zona, SL di luar zona + buffer ATR, TP RR 1:1/1:1.5/1:2.',
+    conviction, area: areaInfo, momentum, nowCheck, trigger28,
+    reason: nowLabel + ' ' + why + ' Konfirmasi 28Des: ' + trigger28.label + '. Entry LIMIT di zona, SL di luar zona + buffer ATR, TP RR 1:1/1:1.5/1:2.',
   };
 }
 
@@ -13442,7 +13476,7 @@ function runBot(ctx, d, botStyle = 'Scalping') {
     out.signal.source = 'bot-algorithm';
     out.facts = {
       symbol: ctx.symbol, style: 'scalperbot', botStyle: style, status: 'LOADING',
-      why: verdict.reason, area: verdict.area || null, momentum: verdict.momentum || null, nowCheck: verdict.nowCheck || null, dec: ctx.dec, price: ctx.f(ctx.price),
+      why: verdict.reason, area: verdict.area || null, momentum: verdict.momentum || null, trigger28: verdict.trigger28 || null, nowCheck: verdict.nowCheck || null, dec: ctx.dec, price: ctx.f(ctx.price),
       preReason: { id: verdict.reason, en: verdict.reason, ai: false },
     };
     out.wait = true;
@@ -17570,7 +17604,7 @@ async function __autoAnalyzeAlgo(symbol, mode) {
   const price = last ? Number(last.c) : 0;
   if (!(price > 0)) return { ok: false, status: 'LOADING', reason: 'Harga/candle server kosong: ' + candleDiag, candleCounts, setup: null };
   const verdict = evaluateBotAlgo({ style, symbol, candles: { m1, m5, m15, h1, h4 }, price, pip: __autoPipSize(symbol) });
-  if (!verdict.ok) return { ok: false, status: 'LOADING', style, reason: (verdict.reason || 'Data candle belum cukup') + ' · ' + candleDiag, candleCounts, area: verdict.area || null, momentum: verdict.momentum || null, setup: null };
+  if (!verdict.ok) return { ok: false, status: 'LOADING', style, reason: (verdict.reason || 'Data candle belum cukup') + ' · ' + candleDiag, candleCounts, area: verdict.area || null, momentum: verdict.momentum || null, trigger28: verdict.trigger28 || null, setup: null };
   const dec = symbol === 'BTCUSD' || symbol === 'ETHUSD' || symbol === 'XAUUSD' ? 2 : 5;
   const r = v => Number(Number(v).toFixed(dec));
   const area = verdict.area || {};
@@ -17587,7 +17621,7 @@ async function __autoAnalyzeAlgo(symbol, mode) {
     zoneLow: area.lo != null ? r(area.lo) : r(verdict.entry),
     zoneHigh: area.hi != null ? r(area.hi) : r(verdict.entry),
     zoneLabel: area.label || ((verdict.candidate ? 'Kandidat Pantulan Terdekat ' : 'Bot Area Kuat ') + style),
-    area: verdict.area || null, momentum: verdict.momentum || null,
+    area: verdict.area || null, momentum: verdict.momentum || null, trigger28: verdict.trigger28 || null,
     distPips: area.distPips != null ? area.distPips : null, distAtr: area.distAtr != null ? area.distAtr : null,
     atrStruct: verdict.atrStruct || null, maxDistAtr: verdict.maxDistAtr || area.maxDistAtr || null, price,
     score: area.score != null ? area.score : null, conviction: verdict.conviction,
@@ -17722,6 +17756,7 @@ async function __autoChargeTrigger(sig) {
   sig.botCharge = { at: Date.now(), targets: out.targets, charged: out.charged.length, exhausted: out.exhausted.length, unlimited: out.unlimited.length };
   return out;
 }
+function pairNowActiveCheck(list, sym, mode) { return list.some(x => x && x.symbol === sym && x.mode === mode && ['PENDING','RUNNING'].includes(x.status)); }
 async function __autoBotScheduled(env) {
   if (env && typeof env === 'object') {
     for (const k of ['KV_REST_API_URL', 'KV_REST_API_TOKEN', 'UPSTASH_REDIS_REST_URL', 'UPSTASH_REDIS_REST_TOKEN', 'KV_REST_API_URL_BACKUP', 'KV_REST_API_TOKEN_BACKUP', 'UPSTASH_REDIS_REST_URL_BACKUP', 'UPSTASH_REDIS_REST_TOKEN_BACKUP', 'ONESIGNAL_APP_ID', 'ONESIGNAL_REST_KEY']) {
@@ -17928,6 +17963,22 @@ async function __autoBotScheduled(env) {
           /* simpan ditunda ke akhir scan (v301) */
         }
       }
+      // v320 disiplin 28Des: kandidat baru (bukan area kuat/NOW/dynamic)
+      // sesudah penutupan menunggu cooldown lama (menang/BE 5 mnt, SL 10
+      // mnt) dan hanya terbit pada bucket candle tertutup M5 scalping /
+      // M15 intraday. Kandidat tetap tampil di panel lokal; feed server
+      // tidak memaksa sinyal tiap menit seperti sebelum 29 Des.
+      if (st.candidate && st.execution !== 'NOW' && !dynamic && !replacedDistance) {
+        const lastClosed = list.filter(x => x && x.symbol === sym && x.mode === mode && x.status === 'CLOSED' && x.closedTs)
+          .sort((x,y)=>(y.closedTs||0)-(x.closedTs||0))[0];
+        if (lastClosed && !pairNowActiveCheck(list, sym, mode)) {
+          const cdMs = lastClosed.reason === 'SL' ? 10*60000 : 5*60000;
+          const left = (Number(lastClosed.closedTs)||0) + cdMs - nowMs;
+          if (left > 0 && ['SL','MAX TP','BE SL+'].includes(lastClosed.reason)) {
+            __st.skipped.push(pairKey + ':cooldown-28des'); __st.perPair[pairKey] = { status:'cooldown-28des', candleCounts:counts, reason:'cooldown kandidat sesudah ' + lastClosed.reason + ' sisa ' + Math.ceil(left/1000) + ' dtk (disiplin 28Des); area kuat/NOW tetap bisa terbit' }; continue;
+          }
+        }
+      }
       const stPip = __autoPipSize(sym);
       const dupe = list.some(s => s && s.symbol === st.symbol && s.mode === st.mode && s.scenario === st.scenario
         && (s.execution || 'LIMIT') === (st.execution || 'LIMIT')
@@ -17946,7 +17997,7 @@ async function __autoBotScheduled(env) {
       zoneLow: st.zoneLow, zoneHigh: st.zoneHigh, zoneLabel: st.zoneLabel,
       candidate: !!st.candidate, setupLabel: st.setupLabel || null, distPips: st.distPips != null ? st.distPips : null, distAtr: st.distAtr != null ? st.distAtr : null,
       atrStruct: st.atrStruct || null, maxDistAtr: st.maxDistAtr || null,
-      area: st.area || null, momentum: st.momentum || null, nowCheck: st.nowCheck || null, score: st.score, conviction: st.conviction,
+      area: st.area || null, momentum: st.momentum || null, nowCheck: st.nowCheck || null, trigger28: st.trigger28 || null, score: st.score, conviction: st.conviction,
       biasDir: st.biasDir || 0, structDir: st.structDir || 0, structEvent: st.structEvent || null,
       dynamicFrom: dynamic ? { id: activeSig.id, signal: activeSig.signal, entry: activeSig.entry, label: dynamic.label, reason: dynamic.reason } : null,
       reversalFrom: reversal ? { id: activeSig.id, signal: activeSig.signal, entry: activeSig.entry, reason: reversal.reason } : null,
