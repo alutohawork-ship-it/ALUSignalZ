@@ -13597,7 +13597,9 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
   function activeRank(r) {
     // Satu aktif per pair+style: RUNNING di atas PENDING, area kuat di
     // atas kandidat pantulan, lalu yang terbaru.
-    return (r.status === 'RUNNING' ? 4 : 0) + (r.candidate ? 0 : 2) + ((r.tpStage || 0) > 0 ? 1 : 0);
+    // v303 satu sumber panel: sinyal SERVER pair+style terpilih menang atas
+    // jurnal lokal agar entry/SL/TP/skor tidak bergantian dua versi.
+    return (r.src === 'SERVER' ? 16 : 0) + (r.status === 'RUNNING' ? 4 : 0) + (r.candidate ? 0 : 2) + ((r.tpStage || 0) > 0 ? 1 : 0);
   }
   function dedupeActive(list) {
     var best = null;
@@ -14250,8 +14252,81 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
       planZone = { tf: waitArea.tf, kind: waitArea.kind, dir: waitArea.dir, low: waitArea.lo, high: waitArea.hi, time: 0 };
       inZone = price >= planZone.low && price <= planZone.high;
     }
+    // v303 urutan cek pemilik: BUY/SELL NOW dicek DULU (dua arah), baru LIMIT.
+    // NOW wajib konfirmasi struktur (bias HTF atau BOS/CHoCH searah),
+    // displacement+BOS trigger, area kuat skor >= 70, harga di zona/melewati
+    // entry limit, tidak extended >2.5x ATR (chasing ditolak ke LIMIT).
+    function momentumFor(d) {
+      var m = { strong: false, displacement: false, bos: false, bodyAtr: 0, bodyRatio: 0, missing: [] };
+      if (entryRows.length < 12) { m.missing.push('data candle trigger ' + entryTf.toUpperCase() + ' belum cukup'); return m; }
+      var lc2 = entryRows[entryRows.length - 1], bd = (lc2.c - lc2.o) * d, rg = lc2.h - lc2.l;
+      m.bodyAtr = atr > 0 ? Math.round(bd / atr * 100) / 100 : 0;
+      m.bodyRatio = rg > 0 ? Math.round(Math.abs(lc2.c - lc2.o) / rg * 100) / 100 : 0;
+      m.displacement = m.bodyAtr >= 1.0 && m.bodyRatio >= 0.6;
+      var pr = entryRows.slice(-11, -1);
+      m.bos = d > 0 ? lc2.c > Math.max.apply(null, pr.map(function (c) { return c.h; })) : lc2.c < Math.min.apply(null, pr.map(function (c) { return c.l; }));
+      m.strong = m.displacement && m.bos;
+      if (!m.displacement) m.missing.push('displacement trigger belum kuat (body ' + m.bodyAtr + 'x ATR, perlu >= 1.0x & body/range >= 0.6)');
+      if (!m.bos) m.missing.push('BOS trigger 10 candle belum terjadi');
+      return m;
+    }
+    var slLimNow = pair === 'BTCUSD' ? (isIntra ? [100, 800] : [50, 300])
+      : pair === 'ETHUSD' ? (isIntra ? [60, 300] : [30, 120])
+      : (isIntra ? [35, 150] : [20, 60]);
+    function nowEvalLocal(d) {
+      var dirTxt = d > 0 ? 'BUY' : 'SELL', missing = [], mom = momentumFor(d);
+      if (!mom.strong) missing = missing.concat(mom.missing);
+      var structOk = biasDir === d || bosDir === d;
+      if (!structOk) missing.push('konfirmasi struktur (bias ' + biasTf.toUpperCase() + '/BOS/CHoCH) belum searah ' + dirTxt);
+      var zoneD = null, scoreD = 0;
+      if (planZone && planZone.dir === dirTxt && waitArea) { zoneD = planZone; scoreD = waitArea.score; }
+      else {
+        allZones.filter(function (z) { return z.dir === dirTxt; }).forEach(function (z) {
+          var sc = scoreZone(z).score;
+          if (sc > scoreD) { scoreD = sc; zoneD = z; }
+        });
+      }
+      var areaStrongD = scoreD >= 70 && !(planZone && planZone.dir === dirTxt && candFlag);
+      if (!areaStrongD) missing.push('area belum kuat (skor ' + scoreD + '/100, perlu >= 70)');
+      var limitEntryD = zoneD ? (zoneD.low + zoneD.high) / 2 : price;
+      var pastD = atrStruct > 0 ? d * (price - limitEntryD) / atrStruct : 0;
+      var inZoneD = !!(zoneD && price >= zoneD.low && price <= zoneD.high);
+      if (pastD > 2.5) missing.push('extended ' + pastD.toFixed(2) + 'x ATR dari entry limit (maks 2.5x, anti-chasing)');
+      else if (!(pastD > 0.75 || inZoneD)) missing.push('harga belum di zona/melewati entry limit (' + pastD.toFixed(2) + 'x ATR), LIMIT lebih realistis');
+      var impD = entryRows.slice(-6);
+      var slD = d > 0 ? Math.min.apply(null, impD.map(function (c) { return c.l; })) - atrStruct * 0.1
+                      : Math.max.apply(null, impD.map(function (c) { return c.h; })) + atrStruct * 0.1;
+      var riskD = Math.abs(price - slD);
+      if (riskD / pip < slLimNow[0]) { slD = price - d * slLimNow[0] * pip; riskD = Math.abs(price - slD); }
+      var liqD = d * ((d > 0 ? rHi0 : rLo0) - price);
+      if (riskD / pip > slLimNow[1]) missing.push('SL NOW ' + Math.round(riskD / pip) + ' pip melewati batas ' + slLimNow[1] + ' pip');
+      if (liqD > 0 && liqD < riskD) missing.push('ruang ke likuiditas lawan < 1R');
+      return { dir: d, signal: dirTxt, valid: !missing.length, missing: missing, momentum: mom, zone: zoneD, score: scoreD, sl: slD, risk: riskD };
+    }
+    var nowBuyL = nowEvalLocal(1), nowSellL = nowEvalLocal(-1);
+    var primDirL = planZone ? (planZone.dir === 'BUY' ? 1 : -1) : (biasDir || 1);
+    var validNowL = (primDirL > 0 ? nowBuyL : nowSellL).valid ? (primDirL > 0 ? nowBuyL : nowSellL)
+      : (primDirL > 0 ? nowSellL : nowBuyL).valid ? (primDirL > 0 ? nowSellL : nowBuyL) : null;
+    var nowLabelL = validNowL
+      ? 'Cek NOW dulu: ' + validNowL.signal + ' NOW valid (konfirmasi struktur + displacement body ' + validNowL.momentum.bodyAtr + 'x ATR + BOS trigger, area skor ' + validNowL.score + '/100) → eksekusi NOW, LIMIT tidak dipakai.'
+      : 'Cek NOW dulu: BUY NOW tidak valid (' + nowBuyL.missing.join('; ') + '); SELL NOW tidak valid (' + nowSellL.missing.join('; ') + ') → LIMIT order area terdekat struktur berjalan.';
+    var nowCheckL = { checked: true, order: 'NOW→LIMIT', valid: !!validNowL, signal: validNowL ? validNowL.signal : null, label: nowLabelL,
+      buy: { valid: nowBuyL.valid, missing: nowBuyL.missing }, sell: { valid: nowSellL.valid, missing: nowSellL.missing } };
     var setup = null;
-    if (planZone) {
+    if (validNowL && validNowL.zone) {
+      var vz = validNowL.zone, vsg = validNowL.dir;
+      setup = {
+        symbol: pair, mode: mode, signal: validNowL.signal, scenario: scenario, inZone: false, pending: false,
+        execution: 'NOW', momentum: validNowL.momentum, nowCheck: nowCheckL,
+        orderLabel: validNowL.signal + ' NOW ' + vz.kind + ' (' + (vz.tf || areaTf.toUpperCase()) + ')',
+        zoneLow: vz.low, zoneHigh: vz.high, zoneLabel: (vz.tf || areaTf.toUpperCase()) + ' ' + vz.kind,
+        entry: price, sl: validNowL.sl, tp1: price + vsg * validNowL.risk, tp2: price + vsg * validNowL.risk * 1.5, tp3: price + vsg * validNowL.risk * RR,
+        distPips: 0, distAtr: 0, atrStruct: atrStructCap, maxDistAtr: maxDistAtr, price: price, score: validNowL.score, biasDir: biasDir, structDir: structDir, structEvent: botStructEventOf(structRows), ts: Date.now(),
+        area: (planZone && vz === planZone) ? waitArea : scoreZone(vz), candidate: false, setupLabel: 'Area Kuat', conviction: Math.min(92, validNowL.score),
+        reason: nowLabelL + ' Entry harga sekarang, SL di balik impulse terakhir · RR 1:' + RR
+      };
+    }
+    if (planZone && !setup) {
       var dir = planZone.dir, sg = dir === 'BUY' ? 1 : -1;
       var limitEntry = (planZone.low + planZone.high) / 2;
       var pastLimitAtr = atrStruct > 0 ? sg * (price - limitEntry) / atrStruct : 0;
@@ -14296,7 +14371,7 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
         if (risk / pip > slLim[1]) { entry = sl + sg * slLim[1] * pip; risk = slLim[1] * pip; }
         setup = {
           symbol: pair, mode: mode, signal: dir, scenario: scenario, inZone: inZone, pending: !inZone,
-          execution: 'LIMIT', momentum: momentum, candidate: candFlag,
+          execution: 'LIMIT', momentum: momentum, nowCheck: nowCheckL, candidate: candFlag,
           setupLabel: candFlag ? 'Kandidat Pantulan Terdekat' : 'Area Kuat',
           orderLabel: (candFlag ? 'Kandidat Pantulan Terdekat · ' : '') + dir + ' LIMIT ' + planZone.kind + ' (' + planZone.tf + ')',
           zoneLow: planZone.low, zoneHigh: planZone.high, zoneLabel: planZone.tf + ' ' + planZone.kind,
@@ -14304,7 +14379,7 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
           distPips: Math.round(Math.abs(price - entry) / pip * 10) / 10, distAtr: atrStructCap > 0 ? Math.round(Math.abs(price - entry) / atrStructCap * 100) / 100 : null,
           atrStruct: atrStructCap, maxDistAtr: maxDistAtr, price: price, score: waitArea ? waitArea.score : 0, biasDir: biasDir, structDir: structDir, structEvent: botStructEventOf(structRows), ts: Date.now(),
           area: waitArea, conviction: waitArea ? (candFlag ? Math.min(69, waitArea.score) : Math.min(92, waitArea.score)) : 0,
-          reason: (candFlag ? 'Kandidat Pantulan Terdekat (bukan area kuat): ' + candWhy.join('; ') + '. ' : '') + 'LIMIT SMC_ICT_EA [' + scenario + '] · ' + planZone.tf + ' ' + planZone.kind + ' (' + fmtPx(planZone.low) + '–' + fmtPx(planZone.high) + ') · ' + (inZone ? 'harga sudah di zona' : 'menunggu harga retest ke zona') + ' · jarak entry ' + (Math.round(Math.abs(price - entry) / pip * 10) / 10) + ' pip (batas ' + maxDistAtr + 'x ATR) · RR 1:' + RR + (momentum.strong ? ' · Momentum kuat, tetapi harga masih dekat area sehingga limit tetap realistis.' : '')
+          reason: nowLabelL + ' ' + (candFlag ? 'Kandidat Pantulan Terdekat (bukan area kuat): ' + candWhy.join('; ') + '. ' : '') + 'LIMIT SMC_ICT_EA [' + scenario + '] · ' + planZone.tf + ' ' + planZone.kind + ' (' + fmtPx(planZone.low) + '–' + fmtPx(planZone.high) + ') · ' + (inZone ? 'harga sudah di zona' : 'menunggu harga retest ke zona') + ' · jarak entry ' + (Math.round(Math.abs(price - entry) / pip * 10) / 10) + ' pip (batas ' + maxDistAtr + 'x ATR) · RR 1:' + RR + (momentum.strong ? ' · Momentum kuat, tetapi harga masih dekat area sehingga limit tetap realistis.' : '')
         };
       }
     }
@@ -14322,7 +14397,7 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
       pdPos: Number((rHi > rLo ? ((price - rLo) / (rHi - rLo)) * 100 : 50).toFixed(1)), scenario: scenario,
       stats: { swings: swings.length, obs: freshObs.length, fvgs: fvgs.length, sweeps: sweeps.length, bos: hasBos, choch: hasChoch, lastEvent: lastType, lastBreakPrice: lastP, atr: atr, rr: RR, atrMultSl: ATRM },
       events: events, zones: allZones, setup: setup,
-      status: setup ? 'SETUP' : 'LOADING', candidate: !!(setup && setup.candidate), waitArea: waitArea, waitReason: waitReason, momentum: momentum,
+      status: setup ? 'SETUP' : 'LOADING', candidate: !!(setup && setup.candidate), waitArea: waitArea, waitReason: waitReason, momentum: momentum, nowCheck: nowCheckL,
       biasTf: biasTf.toUpperCase(), biasDir: biasDir, structTf: structTf.toUpperCase(), structDir: structDir,
       scenarios: [
         scen('Reversal', 'REVERSAL', sweeps[0] ? (sweeps[0].bullishSweep ? 'BUY' : 'SELL') : 'ALL', scenario === 'REVERSAL', sweeps.length || hasChoch, (sweeps.length ? 1 : 0) + (hasChoch ? 1 : 0) + (freshObs.length ? 1 : 0), 3, [].concat(sweeps.length ? [] : ['Sweep'], hasChoch ? [] : ['CHoCH'], freshObs.length ? [] : ['OB'])),
@@ -14488,7 +14563,7 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
       style: st.mode === 'intraday' ? 'Intraday' : 'Scalping', scenario: st.scenario, signal: st.signal, orderLabel: st.orderLabel,
       zoneLabel: st.zoneLabel, zoneLow: st.zoneLow, zoneHigh: st.zoneHigh,
       entry: +st.entry.toFixed(2), sl: +st.sl.toFixed(2), origSl: +st.sl.toFixed(2), tp1: +st.tp1.toFixed(2), tp2: +st.tp2.toFixed(2), tp3: +st.tp3.toFixed(2),
-      reason: (dynamic ? dynamic.reason + ' ' : '') + st.reason, tpStage: 0, area: st.area || null, candidate: !!st.candidate, setupLabel: st.setupLabel || null, execution: st.execution || 'LIMIT', momentum: st.momentum || null,
+      reason: (dynamic ? dynamic.reason + ' ' : '') + st.reason, tpStage: 0, area: st.area || null, candidate: !!st.candidate, setupLabel: st.setupLabel || null, execution: st.execution || 'LIMIT', momentum: st.momentum || null, nowCheck: st.nowCheck || null,
       distPips: st.distPips != null ? st.distPips : null, distAtr: st.distAtr != null ? st.distAtr : null, atrStruct: st.atrStruct || null, maxDistAtr: st.maxDistAtr || null,
       score: st.score != null ? st.score : (st.area ? st.area.score : null), biasDir: st.biasDir || 0, structDir: st.structDir || 0, structEvent: st.structEvent || null,
       dynamicFrom: dynamic ? { id: dynamicOld.id, signal: dynamicOld.signal, entry: dynamicOld.entry, label: dynamic.label, reason: dynamic.reason } : null,
@@ -14577,7 +14652,7 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
       out.push({ id: x.id, src: 'SERVER', symbol: x.symbol, mode: x.mode, style: x.style, scenario: x.scenario, signal: x.signal, orderLabel: x.orderLabel,
         entry: +x.entry, sl: +x.sl, origSl: +(x.origSl != null ? x.origSl : x.sl), tp1: +x.tp1, tp2: +x.tp2, tp3: +x.tp3, tpStage: x.tpStage || 0,
         status: x.status, reason: x.reason, pips: x.pips, ts: Number(x.ts) || 0, filledTs: x.filledTs, closedTs: x.closedTs,
-        hits: x.hits || null, area: x.area || null, candidate: !!x.candidate, setupLabel: x.setupLabel || null, cancelReason: x.cancelReason || null, reversalFrom: x.reversalFrom || null });
+        hits: x.hits || null, area: x.area || null, candidate: !!x.candidate, setupLabel: x.setupLabel || null, cancelReason: x.cancelReason || null, reversalFrom: x.reversalFrom || null, execution: x.execution || (x.orderType === 'MARKET' ? 'NOW' : 'LIMIT'), nowCheck: x.nowCheck || null, score: x.score != null ? x.score : (x.area ? x.area.score : null) });
     });
     return out.sort(function (a, b) { return b.ts - a.ts; });
   }
@@ -14667,15 +14742,28 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
   function normPlan(s, src) {
     if (!s || !isFinite(Number(s.entry))) return null;
     var st = s.status === 'RUNNING' ? 'RUNNING' : s.status === 'PENDING' ? 'PENDING' : (s.pending ? 'PLAN' : 'READY');
+    // v303: status konsisten harga live — limit yang entry-nya sudah
+    // tertembus harga (dan belum tembus SL) tampil RUNNING, tidak menunggu
+    // trigger server yang bisa terlambat satu siklus scan.
+    if (st === 'PENDING') {
+      var pxL = getLivePrice(s.symbol || ibPair), sgL = s.signal === 'BUY' ? 1 : -1, slL = Number(s.origSl != null ? s.origSl : s.sl);
+      if (pxL > 0 && sgL * (pxL - Number(s.entry)) <= 0 && sgL * (pxL - slL) > 0) st = 'RUNNING';
+    }
     var fresh = s.immediate && s.status === 'RUNNING' && !(s.tpStage > 0) && Date.now() - (Number(s.filledTs) || 0) < 90000;
     if (fresh) st = 'READY';
     return { id: s.id || (s.symbol + '_' + s.entry), symbol: s.symbol || ibPair, mode: s.mode || ibMode, style: s.style, signal: s.signal, scenario: s.scenario, orderLabel: s.orderLabel || s.signal,
       entry: +s.entry, sl: +s.sl, origSl: +(s.origSl != null ? s.origSl : s.sl), tp1: +s.tp1, tp2: +s.tp2, tp3: +s.tp3,
       zoneLow: s.zoneLow, zoneHigh: s.zoneHigh, status: st, src: src, reason: s.reason, tpStage: s.tpStage || 0, ts: Number(s.ts) || 0,
-      hits: s.hits || null, area: s.area || null, candidate: !!s.candidate, setupLabel: s.setupLabel || null, execution: s.execution || (s.orderType === 'MARKET' ? 'NOW' : 'LIMIT'), momentum: s.momentum || null };
+      hits: s.hits || null, area: s.area || null, candidate: !!s.candidate, setupLabel: s.setupLabel || null, execution: s.execution || (s.orderType === 'MARKET' ? 'NOW' : 'LIMIT'), momentum: s.momentum || null, nowCheck: s.nowCheck || null, score: s.score != null ? s.score : (s.area ? s.area.score : null) };
+  }
+  function srvActiveSelected() {
+    var act = dedupeActive((ibSrvSignals || []).filter(function (x) { return isSelectedSig(x); }));
+    return act.length ? act[0] : null;
   }
   function currentPlan() {
     if (!ibRunning) return null;
+    var srvAct = srvActiveSelected();
+    if (srvAct) return normPlan(srvAct, 'SERVER');
     if (srvValid() && ibData.activeSignal) return normPlan(ibData.activeSignal, 'SERVER');
     var jr = jLoad().filter(function (r) { return r.symbol === ibPair && r.mode === ibMode && (r.status === 'PENDING' || r.status === 'RUNNING'); }).pop();
     if (jr) return normPlan(jr, 'LOKAL');
@@ -14690,12 +14778,24 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
         if (ibData.algoSetup) { m0.candidateSetup = ibData.algoSetup; m0.candidate = !!ibData.algoSetup.candidate; m0.waitArea = ibData.algoArea || ibData.algoSetup.area || null; m0.waitReason = ibData.algoSetup.reason || ''; m0.status = 'SETUP'; }
         return m0;
       }
-      // Data map server tidak membawa waitArea/waitReason/skor: gabungkan rincian
-      // analisa lokal agar panel kandidat menampilkan area + skor + level.
+      // v303 satu sumber panel: bila server punya sinyal aktif pair+style
+      // terpilih, kandidat/skor/momentum/nowCheck panel diambil dari sinyal
+      // server yang sama (bukan scan lokal skor berbeda). Lokal hanya
+      // dipakai utuh bila server belum punya sinyal aktif.
       var merged = {}; for (var k in ibData) merged[k] = ibData[k];
-      merged.status = loc.status; merged.waitArea = loc.waitArea; merged.waitReason = loc.waitReason;
-      merged.candidateSetup = loc.setup || null; merged.candidate = !!loc.candidate;
-      merged.momentum = loc.momentum;
+      var srvAct2 = srvActiveSelected();
+      if (srvAct2) {
+        merged.status = 'SETUP'; merged.source = 'SERVER';
+        merged.candidateSetup = srvAct2; merged.candidate = !!srvAct2.candidate;
+        merged.waitArea = srvAct2.area || null;
+        merged.waitReason = srvAct2.reason || '';
+        merged.momentum = srvAct2.momentum || null;
+        merged.nowCheck = srvAct2.nowCheck || null;
+      } else {
+        merged.status = loc.status; merged.source = 'LOCAL'; merged.waitArea = loc.waitArea; merged.waitReason = loc.waitReason;
+        merged.candidateSetup = loc.setup || null; merged.candidate = !!loc.candidate;
+        merged.momentum = loc.momentum; merged.nowCheck = loc.nowCheck || null;
+      }
       merged.biasTf = loc.biasTf; merged.biasDir = loc.biasDir; merged.structTf = loc.structTf; merged.structDir = loc.structDir;
       merged.htfTrend = loc.htfTrend || ibData.htfTrend; merged.pdPos = loc.pdPos != null ? loc.pdPos : ibData.pdPos;
       return merged;
@@ -14751,7 +14851,7 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
     $('bzTp1Val').textContent = fmtPx(plan.tp1);
     $('bzTp2Val').textContent = fmtPx(plan.tp2);
     $('bzTp3Val').textContent = fmtPx(plan.tp3);
-    box.textContent = (plan.reason || 'Setup valid terdeteksi.') + (plan.area && plan.area.score != null ? ' Skor area ' + plan.area.score + '/100' + (plan.candidate ? ' (kandidat pantulan, di bawah ambang area kuat ≥ 70).' : ' (area kuat ≥ 70).') : '');
+    box.textContent = (plan.reason || 'Setup valid terdeteksi.') + (plan.nowCheck && plan.nowCheck.label && (plan.reason || '').indexOf('Cek NOW dulu') < 0 ? ' ' + plan.nowCheck.label : '') + (plan.area && plan.area.score != null ? ' Skor area ' + plan.area.score + '/100' + (plan.candidate ? ' (kandidat pantulan, di bawah ambang area kuat ≥ 70).' : ' (area kuat ≥ 70).') : '');
   }
   function chkRow(ok, label, detail) {
     return '<div class="flex items-center justify-between gap-2"><span class="' + (ok ? 'text-emerald-300' : 'text-gray-500') + '">' + (ok ? '✔' : '✖') + ' ' + label + '</span><span class="text-[8.5px] ' + (ok ? 'text-gray-300' : 'text-gray-500') + '">' + detail + '</span></div>';
@@ -14792,6 +14892,7 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
       var waitTxt = st === 'SETUP'
         ? '<div class="text-[9px] ' + (candSt ? 'text-amber-300' : 'text-emerald-300') + ' mb-1">' + (d.waitReason || '') + '</div>' + candLevels +
           (biasTxt ? '<div class="text-[9px] text-gray-300 mb-1">' + biasTxt + '</div>' : '') +
+          ((d.nowCheck && d.nowCheck.label) || (cst && cst.nowCheck && cst.nowCheck.label) ? '<div class="text-[9px] text-sky-200 mb-1">' + ((d.nowCheck && d.nowCheck.label) || cst.nowCheck.label) + '</div>' : '') +
           (d.momentum ? '<div class="text-[9px] mb-1 ' + (d.momentum.strong ? 'text-emerald-300' : 'text-gray-400') + '">Momentum: <b>' + (d.momentum.strong ? 'KUAT (displacement body ' + d.momentum.bodyAtr + 'x ATR + BOS)' : 'belum kuat — ' + (d.momentum.missing || []).join('; ')) + '</b></div>' : '') +
           (d.waitArea ? '<div class="text-[9px] text-yellow-200 mb-1">' + (candSt ? 'Area pantulan terdekat: ' : 'Area kuat: ') + '<b>' + (d.waitArea.kind || 'KUAT') + (d.waitArea.dir ? ' ' + d.waitArea.dir : '') + (d.waitArea.tf ? ' ' + d.waitArea.tf : '') + ' ' + fmtPx(d.waitArea.lo) + '–' + fmtPx(d.waitArea.hi) + '</b>' + (d.waitArea.distPips != null ? ' · jarak <b>' + (function () { var pxw = getLivePrice(ibPair); var ew = d.candidateSetup && d.candidateSetup.entry != null ? Number(d.candidateSetup.entry) : (Number(d.waitArea.lo) + Number(d.waitArea.hi)) / 2; return pxw > 0 && isFinite(ew) ? (Math.round(Math.abs(pxw - ew) / pipOf(ibPair) * 10) / 10) : d.waitArea.distPips; })() + ' pip</b>' + (d.waitArea.distPct != null ? ' (' + d.waitArea.distPct + '%)' : '') + ' dari harga sekarang' : '') + (d.waitArea.score != null ? ' · skor area <b>' + d.waitArea.score + '/100</b>' + (candSt ? ' (di bawah ambang area kuat ≥ 70)' : ' (area kuat ≥ 70)') : '') + (d.waitArea.reasons && d.waitArea.reasons.length ? '<br><span class="text-gray-400">' + d.waitArea.reasons.join(' · ') + '</span>' : '') + '</div>'
             : '<div class="text-[9px] text-gray-400 mb-1">Scanner menghitung kandidat pantulan dari swing/zona terdekat.</div>')
