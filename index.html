@@ -14924,6 +14924,26 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
       : 'Cek NOW dulu: BUY NOW tidak valid (' + nowBuyL.missing.join('; ') + '); SELL NOW tidak valid (' + nowSellL.missing.join('; ') + ') → LIMIT order area terdekat struktur berjalan.';
     var nowCheckL = { checked: true, order: 'NOW→LIMIT', valid: !!validNowL, signal: validNowL ? validNowL.signal : null, label: nowLabelL,
       buy: { valid: nowBuyL.valid, missing: nowBuyL.missing }, sell: { valid: nowSellL.valid, missing: nowSellL.missing } };
+    // v320 disiplin 28Des lokal: sweep+pin / three-candle candle tertutup.
+    var trigger28 = (function () {
+      var trC = entryRows.length > 1 ? entryRows.slice(0, -1) : [], stC = structRows.length > 1 ? structRows.slice(0, -1) : [];
+      var d28 = planZone ? (planZone.dir === 'BUY' ? 1 : -1) : (biasDir || 1), sweepPin = false, three = false;
+      if (trC.length >= 2 && stC.length >= 12) {
+        var lc28 = trC[trC.length-1], pv28 = trC[trC.length-2], look28 = stC.slice(-12);
+        var hi28 = Math.max.apply(null, look28.map(function(c){return c.h;})), lo28 = Math.min.apply(null, look28.map(function(c){return c.l;}));
+        var bd28 = Math.abs(lc28.c-lc28.o);
+        var pin28 = d28 > 0 ? (lc28.c>lc28.o && (Math.min(lc28.o,lc28.c)-lc28.l) > bd28*1.5) : (lc28.c<lc28.o && (lc28.h-Math.max(lc28.o,lc28.c)) > bd28*1.5);
+        var sw28 = d28 > 0 ? (lc28.l<=lo28 || pv28.l<=lo28) : (lc28.h>=hi28 || pv28.h>=hi28);
+        sweepPin = !!(pin28 && sw28);
+      }
+      if (stC.length >= 3 && atrStruct > 0) {
+        var trio28 = stC.slice(-3), pat28 = trio28.map(function(c){return c.c>c.o?'G':c.c<c.o?'R':'D';}).join('');
+        three = !!(((d28>0 && pat28==='RGG') || (d28<0 && pat28==='GRR')) && trio28.every(function(c){return Math.abs(c.c-c.o) >= 0.15*atrStruct;}) && atrStruct/pip >= 12);
+      }
+      var conf28 = sweepPin || three;
+      return { confirmed: conf28, sweepPin: sweepPin, threeCandle: three, label: conf28 ? (sweepPin ? 'sweep+pin candle tertutup (28Des)' : 'three-candle tertutup (28Des)') : 'belum ada konfirmasi candle tertutup 28Des' };
+    })();
+    if (candFlag && trigger28.confirmed) candWhy.push(trigger28.label);
     var setup = null;
     if (validNowL && validNowL.zone) {
       var vz = validNowL.zone, vsg = validNowL.dir;
@@ -14987,8 +15007,8 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
         setup = {
           symbol: pair, mode: mode, signal: dir, scenario: scenario, inZone: inZone, pending: !inZone,
           execution: 'LIMIT', momentum: momentum, nowCheck: nowCheckL, candidate: candFlag,
-          setupLabel: candFlag ? 'Kandidat Pantulan Terdekat' : 'Area Kuat',
-          orderLabel: (candFlag ? 'Kandidat Pantulan Terdekat · ' : '') + dir + ' LIMIT ' + planZone.kind + ' (' + planZone.tf + ')',
+          setupLabel: candFlag ? (trigger28.confirmed ? 'Kandidat Pantulan Terkonfirmasi 28Des' : 'Kandidat Pantulan Terdekat') : 'Area Kuat', trigger28: trigger28,
+          orderLabel: (candFlag ? (trigger28.confirmed ? 'Kandidat Terkonfirmasi 28Des · ' : 'Kandidat Pantulan Terdekat · ') : '') + dir + ' LIMIT ' + planZone.kind + ' (' + planZone.tf + ')',
           zoneLow: planZone.low, zoneHigh: planZone.high, zoneLabel: planZone.tf + ' ' + planZone.kind,
           entry: entry, sl: sl, tp1: entry + sg * risk, tp2: entry + sg * risk * 1.5, tp3: entry + sg * risk * RR,
           distPips: Math.round(Math.abs(price - entry) / pip * 10) / 10, distAtr: atrStructCap > 0 ? Math.round(Math.abs(price - entry) / atrStructCap * 100) / 100 : null,
