@@ -13630,8 +13630,8 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
       return '<div class="bg-darkbg border border-panelborder rounded-lg p-1.5 flex flex-col gap-0.5"><div class="flex justify-between items-center"><span class="font-bold ' + col + '">' + (s.symbol || '') + ' ' + (s.orderLabel || s.signal) + ' · ' + (s.style || '') + '</span><span class="px-1.5 py-0.5 rounded text-[7.5px] ' + stCol + '">' + (s.reason && s.status === 'CLOSED' ? s.reason : s.status) + resTxt + '</span></div><div class="text-[8px] text-gray-400">E ' + s.entry + ' | SL ' + s.sl + ' | TP1 ' + s.tp1 + ' | Max ' + s.tp3 + (dP != null ? ' · jarak ' + dP + ' pip' : '') + '</div><div class="text-[8px]">' + rrChip(s) + '</div></div>';
     }).join('') : 'Belum ada sinyal server aktif untuk ' + reqPair + ' ' + selModeLabel(reqMode) + '.' + (function () {
       var st = status;
-      if (!st) return ' Status server: menunggu scan server berikutnya.';
-      var ago = st.lastRunAt ? Math.max(0, Math.round((Date.now() - st.lastRunAt) / 1000)) : null;
+      if (!st) return ' Status server: scan dipicu saat feed dibuka, menunggu hasil scan server.';
+      var ago = (st.lastRunAt || st.updatedAt || st.scanAttemptAt) ? Math.max(0, Math.round((Date.now() - (st.lastRunAt || st.updatedAt || st.scanAttemptAt)) / 1000)) : null;
       var perPair = '';
       if (st.perPair && typeof st.perPair === 'object') {
         perPair = Object.keys(st.perPair).filter(function (k) { return k === reqPair + '/' + reqMode; }).map(function (k) {
@@ -13639,8 +13639,10 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
           return k + ': ' + (pp.status || '-') + (c ? ' candle m1=' + c.m1 + ' m5=' + c.m5 + ' m15=' + c.m15 + ' h1=' + c.h1 + ' h4=' + c.h4 : '') + (pp.reason ? ' (' + pp.reason + ')' : '');
         }).join(' · ');
       }
-      // v298: error baca internal (kvReadError/error) tidak ditampilkan ke user.
-      return ' Status server: scan terakhir ' + (ago == null ? '-' : ago + ' dtk lalu') + (perPair ? ' · ' + perPair : '') + (st.cfgEnabled === false ? ' · bot server OFF di konfigurasi' : '') + '.';
+      // v304: feed kosong menampilkan alasan spesifik (status.reason /
+      // perPair), tidak pernah "scan terakhir -" tanpa penjelasan.
+      var reasonTxt = perPair ? '' : (st.reason ? ' · ' + st.reason : (st.error ? ' · ' + st.error : ''));
+      return ' Status server: ' + (ago == null ? 'scan dipicu saat feed dibuka' : 'scan terakhir ' + ago + ' dtk lalu') + (perPair ? ' · ' + perPair : '') + reasonTxt + (st.cfgEnabled === false ? ' · bot server OFF di konfigurasi' : '') + '.';
     })();
   }
   var ibSrvPrev = {};         // id -> status/tpStage sebelumnya (deteksi perubahan server)
