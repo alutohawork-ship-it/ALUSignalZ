@@ -6269,7 +6269,7 @@ const { monitorLTFStructure, calculatePreciseSL, LTF_TF } = __m['lib/ltf-dynamic
 const { renderSignalChart } = __m['lib/chart-render.js'];
 
 const config = { maxDuration: 60 };
-const VERSION = 'v318-bot-evaluasi';
+const VERSION = 'v319-bot-stable-tick';
 const HYBRID = process.env.HYBRID_VISION !== '0';
 const TL_BASE = 'https://api.tickerlayer.com';
 
@@ -17176,7 +17176,7 @@ let __autoFeedCache = { signals: null, status: null, at: 0 };
 function __autoFeedCachePut(signals, status) {
   const hasActive = Array.isArray(signals) && signals.some(s => s && ['PENDING', 'RUNNING'].includes(s.status));
   const cacheHasActive = Array.isArray(__autoFeedCache.signals) && __autoFeedCache.signals.some(s => s && ['PENDING', 'RUNNING'].includes(s.status));
-  if (hasActive || !cacheHasActive || Date.now() - __autoFeedCache.at > 180000) {
+  if (hasActive || !cacheHasActive || Date.now() - __autoFeedCache.at > 600000) { // v319 tahan snapshot aktif maks 10 mnt
     __autoFeedCache = { signals: Array.isArray(signals) ? signals : __autoFeedCache.signals, status: status || __autoFeedCache.status, at: Date.now() };
   } else if (status) {
     __autoFeedCache.status = status;
@@ -17844,6 +17844,7 @@ async function __autoBotScheduled(env) {
       // v304: error satu pair tidak boleh membunuh seluruh scan (akar
       // feed kosong: satu ReferenceError menghentikan 6 pair sekaligus
       // dan daftar sinyal tidak pernah tersimpan).
+      let __closedForReplace = null;
       try {
       // Anti-spam: satu sinyal aktif per simbol+mode. Kandidat pantulan yang
       // masih PENDING hanya diganti bila area kuat muncul; kandidat baru
@@ -17876,7 +17877,7 @@ async function __autoBotScheduled(env) {
         dynamic = botDynamicDecision(activeSig, st, st.price);
         reversal = dynamic && dynamic.label === 'CANCEL-REVERSAL' ? dynamic : null;
         if (dynamic) {
-          activeSig.status = 'CLOSED'; activeSig.reason = dynamic.label; activeSig.pips = 0; activeSig.closedTs = nowMs;
+          activeSig.status = 'CLOSED'; activeSig.reason = dynamic.label; activeSig.pips = 0; activeSig.closedTs = nowMs; __closedForReplace = activeSig;
           activeSig.cancelReason = dynamic.reason; activeSig.dynamic = dynamic; if (reversal) activeSig.reversal = reversal;
           if (st.price > 0) activeSig.distPips = Math.round(Math.abs(st.price - activeSig.entry) / __autoPipSize(sym) * 10) / 10;
           /* simpan ditunda ke akhir scan (v301) */
@@ -17900,7 +17901,7 @@ async function __autoBotScheduled(env) {
         const maxDistNow = Number(st.maxDistAtr) || (mode === 'intraday' ? 4 : 3);
         const oldDistAtr = atrNow > 0 && st.price > 0 ? Math.abs(st.price - activeSig.entry) / atrNow : 0;
         if (!dynamic && activeSig.candidate && activeSig.status === 'PENDING' && oldDistAtr > maxDistNow + 0.5 && (nowMs - (Number(activeSig.ts) || 0) >= (mode === 'intraday' ? 30 * 60000 : 10 * 60000) || oldDistAtr > maxDistNow * 1.5)) {
-          activeSig.status = 'CLOSED'; activeSig.reason = 'DIGANTI-JARAK'; activeSig.pips = 0; activeSig.closedTs = nowMs;
+          activeSig.status = 'CLOSED'; activeSig.reason = 'DIGANTI-JARAK'; activeSig.pips = 0; activeSig.closedTs = nowMs; __closedForReplace = activeSig;
           activeSig.distPips = Math.round(Math.abs(st.price - activeSig.entry) / __autoPipSize(sym) * 10) / 10;
           activeSig.distAtr = Math.round(oldDistAtr * 100) / 100;
           /* simpan ditunda ke akhir scan (v301) */
@@ -17923,7 +17924,7 @@ async function __autoBotScheduled(env) {
         if (!replacedDistance && !dynamic) {
           const lastPublish = Number(await __autoKvGet(__AUTO_PUBLISH_GAP_PREFIX + sym + ':' + mode)) || 0;
           if (nowMs - lastPublish < __AUTO_MIN_GAP_MS) { __st.skipped.push(pairKey + ':gap-anti-spam'); __st.perPair[pairKey] = { status: 'gap-anti-spam', candleCounts: counts, reason: 'jeda terbit per pair, kandidat lama dipertahankan' }; continue; }
-          activeSig.status = 'CLOSED'; activeSig.reason = 'REPLACED_STRONG'; activeSig.pips = 0; activeSig.closedTs = nowMs;
+          activeSig.status = 'CLOSED'; activeSig.reason = 'REPLACED_STRONG'; activeSig.pips = 0; activeSig.closedTs = nowMs; __closedForReplace = activeSig;
           /* simpan ditunda ke akhir scan (v301) */
         }
       }
@@ -17968,6 +17969,12 @@ async function __autoBotScheduled(env) {
       { type: 'NEW_SIGNAL', signalId: sig.id, symbol: sig.symbol, mode: sig.mode, signal: sig, excludeEmails: __chgNow.exhausted }
     );
       } catch (e) {
+        // v319: penutupan untuk pengganti tidak boleh berakhir feed kosong
+        // diam-diam bila terbit pengganti gagal di scan yang sama; sinyal
+        // lama dibuka kembali dan dicoba lagi scan berikutnya.
+        if (__closedForReplace && !list.some(x => x && x.symbol === sym && x.mode === mode && ['PENDING', 'RUNNING'].includes(x.status))) {
+          __closedForReplace.status = 'PENDING'; __closedForReplace.reason = null; __closedForReplace.closedTs = null; __closedForReplace.pips = null;
+        }
         const pairKeyErr = sym + '/' + mode;
         const msgErr = String((e && e.message) || e).slice(0, 200);
         __st.error = msgErr;
@@ -18167,11 +18174,15 @@ async function __autoBotSignalsHandler(req, res) {
   let signals = Array.isArray(existing) ? existing : [];
   // Scan/baca sesaat kosong tidak boleh mengosongkan feed yang barusan
   // punya sinyal aktif: sajikan snapshot valid terakhir maks 3 menit.
-  const hasActive = signals.some(s => s && ['PENDING', 'RUNNING'].includes(s.status));
-  const cacheHasActive = Array.isArray(__autoFeedCache.signals) && __autoFeedCache.signals.some(s => s && ['PENDING', 'RUNNING'].includes(s.status));
+  // v319: guard per pair+style terpilih (bukan aktif pair lain) dan tahan
+  // maks 10 menit; penutupan berlabel tercatat tetap diterima apa adanya
+  // bersama alasan menunggu di status.
+  const __sel = s => s && (!__AUTO_SYMBOLS.includes(qSym) || (s.symbol === qSym && s.mode === qMode));
+  const hasActive = signals.some(s => __sel(s) && ['PENDING', 'RUNNING'].includes(s.status));
+  const cacheHasActive = Array.isArray(__autoFeedCache.signals) && __autoFeedCache.signals.some(s => __sel(s) && ['PENDING', 'RUNNING'].includes(s.status));
   let staleFeed = false;
-  const closureRecorded = Array.isArray(__autoFeedCache.signals) && __autoFeedCache.signals.some(c => c && ['PENDING', 'RUNNING'].includes(c.status) && signals.some(x => x && x.id === c.id && x.status === 'CLOSED' && x.reason));
-  if (!hasActive && cacheHasActive && !closureRecorded && Date.now() - __autoFeedCache.at < 180000) {
+  const closureRecorded = Array.isArray(__autoFeedCache.signals) && __autoFeedCache.signals.some(c => __sel(c) && ['PENDING', 'RUNNING'].includes(c.status) && signals.some(x => x && x.id === c.id && x.status === 'CLOSED' && x.reason));
+  if (!hasActive && cacheHasActive && !closureRecorded && Date.now() - __autoFeedCache.at < 600000) {
     signals = __autoFeedCache.signals;
     status = status || __autoFeedCache.status;
     staleFeed = true;

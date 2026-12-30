@@ -3293,6 +3293,7 @@ function onQuote(m) {
   workingSym[k] = m.symbol;
   const bidV = parseFloat(m.bid) > 0 ? parseFloat(m.bid) : null;
   prices[k] = { price: p, bid: bidV, dir: last == null ? 0 : p > last ? 1 : p < last ? -1 : prices[k].dir, recv: Date.now() };
+  window.__aluLastTickAt = Date.now(); // v319 tick diterima
   addTick(k, p);
   Object.keys(dispCache).forEach(ck => { if (ck.startsWith(k + '|')) delete dispCache[ck]; });
   scheduleLiveUiRefresh();
@@ -11981,6 +11982,7 @@ if ('serviceWorker' in navigator) {
         var _pk = normSym(sym);
         var _prev = prices[_pk] ? prices[_pk].price : null;
         prices[_pk] = { price: px, bid: Number(q.bid) > 0 ? Number(q.bid) : px, ask: Number(q.ask) > 0 ? Number(q.ask) : null, dir: _prev == null ? 0 : px > _prev ? 1 : px < _prev ? -1 : (prices[_pk].dir || 0), recv: Date.now() };
+        window.__aluLastTickAt = Date.now(); // v319 tick diterima
       }
       applyLive(px);
     }).then(function () { __tickInFlight = false; }, function () { __tickInFlight = false; });
@@ -14146,7 +14148,7 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
     var __snap = JSON.parse(lsGet('aluBotFeedSnap_v1', 'null'));
     if (__snap && Array.isArray(__snap.signals) && __snap.signals.length) {
       ibSrvLastGood = __snap;
-      ibSrvSignals = __snap.signals.filter(function (x) { return x && (x.status === 'PENDING' || x.status === 'RUNNING'); });
+      ibSrvSignals = __snap.signals.filter(function (x) { return x && x.id; }); // v319 penutupan berlabel ikut dimuat untuk Riwayat
     }
   } catch (_) {}
   function saveFeedSnap(signals, status) {
@@ -15290,7 +15292,7 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
   }
   function resultOf(r) {
     if (r.status !== 'CLOSED') return null;
-    if (r.reason === 'CANCEL' || r.reason === 'EXPIRED' || r.reason === 'DIGANTI-JARAK' || r.reason === 'DIGANTI-STRUKTUR' || r.reason === 'CANCEL-REVERSAL' || (!r.filledTs && r.src !== 'SERVER' && r.reason !== 'SL')) return 'VOID';
+    if (r.reason === 'CANCEL' || r.reason === 'EXPIRED' || r.reason === 'DIGANTI-JARAK' || r.reason === 'DIGANTI-STRUKTUR' || r.reason === 'CANCEL-REVERSAL' || r.reason === 'REPLACED_STRONG' || r.reason === 'DUPLICATE' || (!r.filledTs && r.src !== 'SERVER' && r.reason !== 'SL')) return 'VOID';
     if (r.reason === 'CANCEL' || r.reason === 'EXPIRED' || r.reason === 'DIGANTI-JARAK' || r.reason === 'DIGANTI-STRUKTUR' || r.reason === 'CANCEL-REVERSAL') return 'VOID';
     if ((r.tpStage || 0) >= 1 || Number(r.pips) > 0) return 'WIN';
     if (Number(r.pips) < 0) return 'LOSS';
@@ -15332,7 +15334,7 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
     paintFilterLabels();
     // Statistik & riwayat panel bot = hari berjalan (Asia/Jakarta) agar mulai dari 0 tiap hari
     // dan setelah tombol hapus riwayat hari ini; record lama tetap ada di tab History (filter semua).
-    var all = allSignals().filter(function (r) { return isSelectedSig(r) && isTodayJakarta(Number(r.ts) || Number(r.closedTs) || 0); });
+    var all = allSignals().filter(function (r) { return isSelectedSig(r) && (isTodayJakarta(Number(r.ts) || 0) || isTodayJakarta(Number(r.closedTs) || 0)); }); // v319 penutupan hari ini tampil walau sinyal terbit kemarin
     var st = calcStats(all);
     var cell = function (lab, v, cls) { return '<div class="bg-darkbg border border-panelborder rounded-lg py-1"><div class="text-[7.5px] text-gray-500">' + lab + '</div><div class="font-extrabold text-[11px] ' + cls + '">' + v + '</div></div>'; };
     sb.innerHTML = cell('WINRATE', st.wr == null ? '--' : st.wr + '%', st.wr == null ? 'text-gray-400' : st.wr >= 50 ? 'text-emerald-300' : 'text-rose-300') +
@@ -15399,13 +15401,13 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
       if (ibSrvPrimed && prev !== cur && isSelectedSig(x)) {
         var tag = x.symbol + ' ' + x.signal + ' [' + (x.style || '') + ']';
         var rr = rrOf({ symbol: x.symbol, entry: +x.entry, sl: +x.sl, origSl: +(x.origSl != null ? x.origSl : x.sl), tp1: +x.tp1, tp2: +x.tp2, tp3: +x.tp3 });
-        if (prev === undefined && (x.status === 'PENDING' || x.status === 'RUNNING') && Date.now() - (Number(x.ts) || 0) < 15 * 60000 && true)
+        if (prev === undefined && ibRunning && (x.status === 'PENDING' || x.status === 'RUNNING') && Date.now() - (Number(x.ts) || 0) < 15 * 60000) // v319 toast NEW hanya scanner ON; penutupan berlabel tetap diumumkan
           notifyEvent('NEW', x.id, ((x.dynamicFrom && x.dynamicFrom.label) ? '🔄 ' + x.dynamicFrom.label + ' · ' : x.reversalFrom ? '↩️ CANCEL-REVERSAL pindah arah · ' : x.candidate ? '🔔 KANDIDAT PANTULAN TERDEKAT · ' : '🔔 SIGNAL TERSEDIA · ') + tag, 'Entry ' + fmtPx(x.entry) + '\nSL ' + fmtPx(x.sl) + ' · TP1 ' + fmtPx(x.tp1) + ' · MAX ' + fmtPx(x.tp3) + '\nRR 1:' + rr.r3.toFixed(1) + ' · Risiko ' + rr.riskPips.toFixed(1) + ' pip', x.signal === 'BUY' ? 'New buy signal available' : 'New sell signal available');
         else if (x.status === 'RUNNING' && (!prev || prev.indexOf('PENDING') === 0)) { if (!(ibBotQuota && ibBotQuota.exhausted)) notifyEvent('ENTRY', x.id, '✅ ENTRY AKTIF · ' + tag, 'Entry ' + fmtPx(x.entry), 'Signal running'); }
         else if (x.status === 'RUNNING' && (x.tpStage || 0) > 0) notifyEvent('TP', x.id + '_tp' + x.tpStage, '🎯 ' + tag + ' TP' + x.tpStage + ' tercapai', '', 'Take profit ' + x.tpStage);
         else if (x.status === 'CLOSED' && prev && prev.indexOf('CLOSED') !== 0) {
           var win = (x.tpStage || 0) > 0 || Number(x.pips) > 0;
-          if (x.reason !== 'CANCEL' && x.reason !== 'EXPIRED' && x.reason !== 'DIGANTI-JARAK' && x.reason !== 'DIGANTI-STRUKTUR' && x.reason !== 'CANCEL-REVERSAL' && x.reason !== 'REPLACED_STRONG') notifyEvent(win ? 'TP' : 'SL', x.id + '_end', (win ? '✅ ' : '🛑 ') + tag + ' ' + (x.reason || 'CLOSED') + ' ' + (Number(x.pips) >= 0 ? '+' : '') + (x.pips || 0) + ' pip', '', win ? 'Closed in profit' : 'Stop loss hit');
+          if (x.reason !== 'CANCEL' && x.reason !== 'EXPIRED' && x.reason !== 'DIGANTI-JARAK' && x.reason !== 'DIGANTI-STRUKTUR' && x.reason !== 'CANCEL-REVERSAL' && x.reason !== 'REPLACED_STRONG' && x.reason !== 'DUPLICATE') notifyEvent(win ? 'TP' : 'SL', x.id + '_end', (win ? '✅ ' : '🛑 ') + tag + ' ' + (x.reason || 'CLOSED') + ' ' + (Number(x.pips) >= 0 ? '+' : '') + (x.pips || 0) + ' pip', '', win ? 'Closed in profit' : 'Stop loss hit');
           else notifyEvent('INFO', x.id + '_end', '⌛ ' + tag + ' ' + (x.reason || 'CLOSED'), 'Signal ditutup tercatat di riwayat.', ''); // v301: penutupan tidak diam-diam
         }
       }
@@ -15445,9 +15447,15 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
     return act.length ? act[0] : null;
   }
   function tickAgeSec() {
+    // v319: umur tick = tick terakhir diterima dari jalur mana pun
+    // (poll live bridge, onQuote, tick Chart-Z). Sumber tersegar menang;
+    // sebelumnya __aluTickAgeMs (hanya berubah saat harga berubah) selalu
+    // menang sehingga tampil "77d BASI" padahal harga/candle bergerak.
     try {
-      if (typeof window.__aluTickAgeMs === 'function') { var a = window.__aluTickAgeMs(); if (a != null) return Math.round(a / 1000); }
-      if (typeof prices !== 'undefined' && prices[ibPair] && prices[ibPair].recv) return Math.max(0, Math.round((Date.now() - prices[ibPair].recv) / 1000));
+      var ages = [];
+      if (typeof window.__aluTickAgeMs === 'function') { var a = window.__aluTickAgeMs(); if (a != null && isFinite(a)) ages.push(a); }
+      if (typeof prices !== 'undefined' && prices[ibPair] && prices[ibPair].recv) ages.push(Date.now() - prices[ibPair].recv);
+      if (ages.length) return Math.max(0, Math.round(Math.min.apply(null, ages) / 1000));
     } catch (_) {}
     return null;
   }
@@ -15793,25 +15801,48 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
       var listEl = $('botSrvList'), cntEl = $('botSrvCount');
       if (sr && sr.ok && sr.data && Array.isArray(sr.data.signals)) {
         var freshSignals = sr.data.signals.filter(function (x) { return !isClearedToday(Number(x && x.ts) || 0); });
-        var freshActive = freshSignals.some(function (x) { return x && (x.status === 'PENDING' || x.status === 'RUNNING'); });
-        var lastActive = ibSrvLastGood && ibSrvLastGood.signals.some(function (x) { return x && (x.status === 'PENDING' || x.status === 'RUNNING'); });
-        var closureRecorded = lastActive && ibSrvLastGood.signals.some(function (c) { return c && (c.status === 'PENDING' || c.status === 'RUNNING') && freshSignals.some(function (x) { return x && x.id === c.id && x.status === 'CLOSED' && x.reason; }); });
-        if (!freshActive && lastActive && !closureRecorded && Date.now() - ibSrvLastGood.at < 180000) {
-          // Snapshot sesaat kosong tidak mengosongkan feed aktif terakhir.
-          sr.data.signals = ibSrvLastGood.signals;
-          if (!sr.data.status) sr.data.status = ibSrvLastGood.status;
-          ibSrvSignals = ibSrvLastGood.signals;
-        } else {
+        // v319 sinyal aktif tidak hilang diam-diam: per pair+style terpilih,
+        // feed kosong sesaat tidak menghapus sinyal aktif tampilan. Sinyal
+        // lama hanya dilepas bila (a) ada pengganti aktif, (b) penutupannya
+        // berlabel tercatat di feed (masuk Riwayat + toast INFO), atau
+        // (c) 10 menit feed tetap kosong tanpa penutupan -> penutupan jujur
+        // dicatat lokal di Riwayat, bukan hilang begitu saja.
+        var selActive = function (list) { return (list || []).filter(function (x) { return x && isSelectedSig(x, reqPair, reqMode) && (x.status === 'PENDING' || x.status === 'RUNNING'); })[0] || null; };
+        var freshSel = selActive(freshSignals);
+        var prevSel = selActive(ibSrvSignals) || (ibSrvLastGood ? selActive(ibSrvLastGood.signals) : null);
+        var closureSel = prevSel ? freshSignals.filter(function (x) { return x && x.id === prevSel.id && x.status === 'CLOSED' && x.reason; })[0] : null;
+        if (freshSel) {
           ibSrvSignals = freshSignals;
           ibSrvLastGood = { signals: freshSignals, status: sr.data.status || (ibSrvLastGood && ibSrvLastGood.status) || null, at: Date.now() };
-          if (!sr.data.status && ibSrvLastGood.status) sr.data.status = ibSrvLastGood.status;
+        } else if (prevSel && !closureSel && Date.now() - ((ibSrvLastGood && ibSrvLastGood.at) || 0) < 600000) {
+          // Tahan sinyal aktif terakhir; gabung penutupan lain dari feed segar.
+          var held = freshSignals.filter(function (x) { return x && x.id !== prevSel.id; });
+          held.push(prevSel);
+          sr.data.signals = held;
+          ibSrvSignals = held;
+          if (!sr.data.status && ibSrvLastGood) sr.data.status = ibSrvLastGood.status;
+          if (sr.data.status) sr.data.status = Object.assign({}, sr.data.status, { reason: 'feed sesaat kosong tanpa penutupan berlabel; sinyal aktif terakhir dipertahankan menunggu konfirmasi server' });
+        } else {
+          if (prevSel && !closureSel) {
+            // 10 menit kosong tanpa penutupan server: catat jujur di jurnal.
+            try {
+              var jj = jLoad();
+              if (!jj.some(function (r) { return r && r.id === prevSel.id; })) {
+                jj.push({ id: prevSel.id, src: 'SERVER', symbol: prevSel.symbol, mode: prevSel.mode, style: prevSel.style, scenario: prevSel.scenario, signal: prevSel.signal, orderLabel: prevSel.orderLabel, zoneLabel: prevSel.zoneLabel, zoneLow: prevSel.zoneLow, zoneHigh: prevSel.zoneHigh, entry: +prevSel.entry, sl: +prevSel.sl, origSl: +(prevSel.origSl != null ? prevSel.origSl : prevSel.sl), tp1: +prevSel.tp1, tp2: +prevSel.tp2, tp3: +prevSel.tp3, tpStage: prevSel.tpStage || 0, candidate: !!prevSel.candidate, execution: prevSel.execution || 'LIMIT', status: 'CLOSED', reason: 'CANCEL', cancelReason: 'Feed server kosong 10 menit tanpa penutupan berlabel; sinyal ditutup di riwayat, menunggu kandidat berikutnya.', pips: 0, ts: Number(prevSel.ts) || Date.now(), filledTs: prevSel.filledTs || 0, closedTs: Date.now() });
+                jSave(jj);
+              }
+            } catch (_) {}
+          }
+          ibSrvSignals = freshSignals;
+          ibSrvLastGood = { signals: freshSignals, status: sr.data.status || (ibSrvLastGood && ibSrvLastGood.status) || null, at: Date.now() };
         }
-        if (ibRunning) srvDiff(ibSrvSignals); else { ibSrvPrimed = false; } renderRunning(); renderHistory(); renderBadge(currentPlan());
+        if (!sr.data.status && ibSrvLastGood && ibSrvLastGood.status) sr.data.status = ibSrvLastGood.status;
+        srvDiff(ibSrvSignals); renderRunning(); renderHistory(); renderBadge(currentPlan());
       }
       if (sr && sr.ok && sr.data && sr.data.botQuota) renderBotQuota(sr.data.botQuota);
       if (sr && sr.ok && sr.data && Array.isArray(sr.data.signals)) {
         renderSrvFeed(sr.data.signals, sr.data.status, reqPair, reqMode);
-        if (sr.data.signals.some(function (x) { return x && (x.status === 'PENDING' || x.status === 'RUNNING'); })) saveFeedSnap(sr.data.signals, sr.data.status);
+        if (sr.data.signals.length) saveFeedSnap(sr.data.signals, sr.data.status); // v319 penutupan berlabel ikut tersimpan
       }
     } catch (_) {}
   };
