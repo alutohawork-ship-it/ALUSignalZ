@@ -9620,7 +9620,7 @@ mountAluSignalZLogo('#aluHeaderLogo', { showText: false, width: 42 });
   const histAttemptAt = {};
 
   async function pollStaleTickers() {
-    if (busy || document.hidden || (window.__aluApiRateLimitedUntil > Date.now()) || typeof MARKETS === 'undefined' || typeof prices === 'undefined') return;
+    if (busy || document.hidden || typeof MARKETS === 'undefined' || typeof prices === 'undefined') return; // v315: jangan blokir saat worker utama limit, bridge failover ke cadangan
     busy = true;
     try {
       const now = Date.now();
@@ -9629,7 +9629,7 @@ mountAluSignalZLogo('#aluHeaderLogo', { showText: false, width: 42 });
       const allKeys = Object.keys(MARKETS).filter(k => k !== 'VISION');
       const staleKeys = allKeys.filter(k => {
         const p = prices[k];
-        return !p || !p.recv || (now - p.recv > 12000);
+        return !p || !p.recv || (now - p.recv > 8000);
       });
       // 1. Ambil harga live Biquote untuk pair yang stale via POST /api/candles mode=live
       if (staleKeys.length) {
@@ -9821,7 +9821,9 @@ mountAluSignalZLogo('#aluHeaderLogo', { showText: false, width: 42 });
   setTimeout(mountAndRenderUnified, 1200);
   setInterval(() => { if (!document.hidden) mountAndRenderUnified(); }, 4500);
   setTimeout(pollStaleTickers, 1500);
-  setInterval(pollStaleTickers, 15000);
+  setInterval(pollStaleTickers, 5000); // v315: cek tick basi tiap 5 dtk (request digabung cache bridge)
+  document.addEventListener('visibilitychange', function () { if (!document.hidden) pollStaleTickers(); });
+  window.addEventListener('online', function () { pollStaleTickers(); });
 })();
 </script>
 

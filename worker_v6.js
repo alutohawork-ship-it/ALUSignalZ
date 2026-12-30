@@ -3621,7 +3621,7 @@ async function fetchFallbackLiveSnapshot(syms) {
   const bqMap = await fetchBiquoteLive(syms).catch(() => new Map());
   return [...new Set(bqMap.values())];
 }
-const LIVE_TTL_MS = 800;
+const LIVE_TTL_MS = 2000; // v315: snapshot live dicache 2 dtk, kurangi subrequest Biquote
 const LIVE_SYMS = ['XAUUSD', 'BTCUSD', ...ADDED_PAIRS, 'BTCUSDT', 'ETHUSDT'];
 const LIVE_ALIAS = { ...SYMBOL_ALIAS };
 let liveSnap = { exp: 0, rows: [], at: 0, source: 'fallback-live' };
@@ -3693,7 +3693,7 @@ async function handleLive(body, res) {
         if (!rows.length) rows = await fetchFallbackLiveSnapshot(toFetch);
         for (const r of rows) {
           const item = { symbol: r.symbol, bid: r.bid, ask: r.ask, price: r.bid, t: r.t };
-          extraLiveCache.set(r.symbol, { exp: Date.now() + 1500, row: item, at: Date.now() });
+          extraLiveCache.set(r.symbol, { exp: Date.now() + 2500, row: item, at: Date.now() });
           quotes.push(item);
         }
       }
@@ -3705,6 +3705,7 @@ async function handleLive(body, res) {
         source: src,
         at: latestAt,
         stale: Date.now() - latestAt > 10000,
+        ageMs: Math.max(0, Date.now() - latestAt),
       });
     }
     if (liveSnap.rows.length && signalKeys.size) {
@@ -6268,7 +6269,7 @@ const { monitorLTFStructure, calculatePreciseSL, LTF_TF } = __m['lib/ltf-dynamic
 const { renderSignalChart } = __m['lib/chart-render.js'];
 
 const config = { maxDuration: 60 };
-const VERSION = 'v314-subrequest-budget';
+const VERSION = 'v315-live-tick';
 const HYBRID = process.env.HYBRID_VISION !== '0';
 const TL_BASE = 'https://api.tickerlayer.com';
 

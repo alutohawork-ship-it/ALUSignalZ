@@ -97,7 +97,7 @@
   }
 
   // ── Penggabung request harga live: banyak poller -> satu request (Full Biquote) ──
-  var LIVE_TTL = 450;           // umur cache saat tab terlihat (0.45 dtk, responsif per-detik)
+  var LIVE_TTL = 1800;          // v315: cache live 1,8 dtk; polling 1 dtk x banyak user menghabiskan kuota worker (1027) lalu tick freeze
   var LIVE_TTL_HIDDEN = 60000;  // umur cache saat tab tersembunyi
   var rateLimitUntil = 0;
   var liveCache = {};           // SYM -> { q, at, stale }
@@ -203,7 +203,7 @@
       Object.keys(liveSeen)
         .filter(function (s) { return now - liveSeen[s] < 60000 && prio.indexOf(s) === -1; })
         .sort(function (a, b) { return (liveSeen[b] || 0) - (liveSeen[a] || 0); })
-    ).filter(function (x, i, a) { return x && a.indexOf(x) === i; }).slice(0, 16);
+    ).filter(function (x, i, a) { return x && a.indexOf(x) === i; }).slice(0, 10);
     var b = forceBiquotePayload(Object.assign({}, body, { symbols: want, nocache: true, _t: now }));
     return fetchWithFailover(u, Object.assign({}, o, { body: JSON.stringify(b) })).then(function (r) {
       if (r.status === 429) {
@@ -1214,14 +1214,15 @@
     };
     return fetchWithTimeout(API_BASE + u, o, timeoutMs).then(function (r) {
       var failStatus = r && (r.status === 429 || r.status === 502 || r.status === 503 || r.status === 504);
-      // v314: Cloudflare 1027 kadang bukan 429; periksa isi respons generate.
-      var __maybe1027 = isGenerateCall && r && !r.ok && !failStatus && attempt + 1 < maxAttempts;
+      // v315: 1027 batas paket juga untuk live/candles (sebelumnya hanya generate,
+      // sehingga tick freeze walau worker cadangan sehat). Periksa isi respons.
+      var __maybe1027 = r && !r.ok && !failStatus && attempt + 1 < maxAttempts;
       var __check1027 = __maybe1027 ? r.clone().text().then(function (t) {
         return /1027|temporarily rate limited|plan limits/i.test(String(t || ''));
       }, function () { return false; }) : Promise.resolve(failStatus);
       return __check1027.then(function (isFail) {
       if (isFail && maxAttempts > 1 && attempt + 1 < maxAttempts) {
-        workerCooldownUntil[API_BASE] = Date.now() + 20000;
+        workerCooldownUntil[API_BASE] = Date.now() + 60000;
         var nextIdx = pickHealthyBaseIdx((idx + 1) % n);
         if (nextIdx !== -1 && nextIdx !== idx) {
           activeBaseIdx = nextIdx;
@@ -1229,7 +1230,9 @@
           return fetchWithFailover(u, o, attempt + 1, nextIdx);
         }
       }
-      if (r && r.status === 429) {
+      if (r && r.status === 429 && attempt + 1 >= maxAttempts) {
+        // v315: cooldown global hanya bila semua worker gagal; failover yang
+        // berhasil tidak boleh memblokir poller tick lain.
         rateLimitUntil = Date.now() + 15000;
         window.__aluApiRateLimitedUntil = rateLimitUntil;
       }
@@ -1425,6 +1428,10 @@
   var pollStartedAt = 0;
   var lastQuoteSig = '';
   var sameQuoteCount = 0;
+  var pollBackoffUntil = 0;   // v315: jeda bertingkat saat gagal/limit, bukan hammer 1 dtk
+  var pollFailCount = 0;
+  window.__aluLastTickAt = 0;
+  window.__aluTickAgeMs = function () { return window.__aluLastTickAt ? Date.now() - window.__aluLastTickAt : null; };
 
   function poll() {
     var now = Date.now();
@@ -1439,6 +1446,7 @@
     var email = getPollCred();
     if (!email || typeof window.onQuote !== 'function') return;
     if (document.hidden) return;
+    if (now < pollBackoffUntil) return;
     pollBusy = true;
     pollStartedAt = now;
     window.fetch('/api/candles', {
@@ -1465,13 +1473,17 @@
         });
         var sig = sigParts.join('|');
         if (sig && sig === lastQuoteSig) sameQuoteCount++;
-        else { lastQuoteSig = sig; sameQuoteCount = 0; }
+        else { lastQuoteSig = sig; sameQuoteCount = 0; window.__aluLastTickAt = Date.now(); }
+        pollFailCount = 0;
         apiFailStreak = 0;
-        apiOk = j.stale ? 'stale' : true;
+        // v315: harga sama persis >=8 poll (~16 dtk) = feed diam, label jujur BASI.
+        apiOk = (j.stale || sameQuoteCount >= 8) ? 'stale' : true;
         setBadge();
       })
       .catch(function () {
         apiFailStreak++;
+        pollFailCount++;
+        pollBackoffUntil = Date.now() + Math.min(30000, 2000 * Math.pow(2, Math.min(4, pollFailCount - 1)));
         if (apiOk !== 'limit' && apiFailStreak >= 3) apiOk = false;
         setBadge();
       })
@@ -1481,7 +1493,7 @@
   function setBadge() {
     if (typeof window.wsBadge !== 'function') return;
     if (apiOk === 'limit') return window.wsBadge('API LIMIT', 'red');
-    if (apiOk === 'stale') return window.wsBadge('API STALE', 'yellow');
+    if (apiOk === 'stale') { var _age = window.__aluTickAgeMs(); return window.wsBadge('TICK BASI' + (_age != null ? ' ' + Math.round(_age / 1000) + 'd' : ''), 'yellow'); }
     var okLabel = activeBaseIdx > 0 ? 'API CADANGAN' : 'API LIVE';
     window.wsBadge(apiOk === null ? 'API MENCARI...' : apiOk === true ? okLabel : 'API OFF', apiOk === true ? 'green' : apiOk === false ? 'red' : 'yellow');
   }
@@ -1516,7 +1528,10 @@
     }
     setBadge();
     poll();
-    setInterval(poll, 1000);
+    setInterval(poll, 2000); // v315: 2 dtk cukup untuk candle forming; 1 dtk memicu 1027
+    // v315: reconnect langsung saat tab aktif lagi / jaringan pulih.
+    document.addEventListener('visibilitychange', function () { if (!document.hidden) { pollBackoffUntil = 0; poll(); } });
+    window.addEventListener('online', function () { pollBackoffUntil = 0; pollFailCount = 0; poll(); });
 
     if (typeof window.srcOf === 'function') {
       window.srcOf = function (k, iv) {
