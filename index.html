@@ -857,13 +857,15 @@ function setAdminTab(t) {
                     <button onclick="inlineBotZoom(1.25)" class="text-[9px] font-mono px-2 py-0.5 rounded bg-slate-800 text-gray-200 hover:bg-slate-700">+</button>
                     <button onclick="inlineBotZoom(0.8)" class="text-[9px] font-mono px-2 py-0.5 rounded bg-slate-800 text-gray-200 hover:bg-slate-700">−</button>
                     <button onclick="inlineBotReset()" class="text-[9px] font-mono px-2 py-0.5 rounded bg-slate-800 text-gray-200 hover:bg-slate-700">Reset</button>
+                    <span id="botEntryStatus" class="text-[9px] font-mono font-bold px-2 py-0.5 rounded bg-slate-800 text-gray-400 border border-slate-700">ENTRY: —</span>
+                    <button id="botIndBtn" onclick="toggleBotIndicators()" class="text-[9px] font-mono font-bold px-2 py-0.5 rounded bg-slate-800 text-gray-400 border border-slate-700" title="Indikator zona OB/FVG/demand/supply/BOS/CHoCH/sweep">INDIKATOR: OFF</button>
                   </div>
                 </div>
                 <div class="relative w-full h-[300px] sm:h-[340px] lg:h-[440px] bg-[#080d14] rounded-lg overflow-hidden border border-slate-800">
                   <canvas id="botCanvas" class="w-full h-full block cursor-grab active:cursor-grabbing touch-none"></canvas>
                   <div class="absolute bottom-1.5 left-2 text-[8px] font-mono text-slate-400 bg-black/65 px-2 py-0.5 rounded pointer-events-none">Geser (drag/swipe) · Scroll / +/- zoom</div>
                 </div>
-                <div class="flex flex-wrap justify-center gap-2.5 pt-1 text-[8px] font-mono text-gray-400 border-t border-panelborder/60">
+                <div id="botChartLegend" class="hidden flex-wrap justify-center gap-2.5 pt-1 text-[8px] font-mono text-gray-400 border-t border-panelborder/60">
                   <span><span class="text-emerald-400">■</span> DEMAND/FVG</span><span><span class="text-rose-400">■</span> SUPPLY</span><span><span class="text-sky-400">■</span> OB</span><span><span class="text-violet-400">┄</span> CISD</span><span><span class="text-emerald-400">┄</span> BOS/CHoCH</span>
                   <span><span class="text-rose-400">■</span> OB/FVG SELL</span>
                   <span><span class="text-amber-400">●</span> SWEEP</span>
@@ -6843,7 +6845,15 @@ window.__aluScheduleHtml = function () {
   const s = window.__aluScheduleData;
   const upd = s && s.fetchedAt ? new Date(s.fetchedAt + 7 * 3600000).toISOString().slice(11, 16) + ' WIB' : '';
   const head = '<div class="flex items-center justify-between gap-2 mb-2"><span class="text-[11px] font-black text-cyan-300">📅 JADWAL NEWS COMING</span><span class="text-[9px] font-mono text-gray-500">' + (upd ? 'update ' + upd + ' · ' : '') + (s && s.sources ? esc(s.sources.join(' + ')) : '') + '</span></div>';
-  if (!s) return head + '<p class="text-[11px] font-mono text-gray-500">Memuat jadwal… (bila lama, server makro belum menjawab)</p>';
+  if (!s) {
+    // v309: jangan tampilkan teks loading menetap; ambil /api/macro sekali
+    // (sumber Dashboard) lalu render ulang, selama itu panel disembunyikan.
+    if (!window.__aluScheduleFetchAt || Date.now() - window.__aluScheduleFetchAt > 60000) {
+      window.__aluScheduleFetchAt = Date.now();
+      fetch('/api/macro').then(r => r.json()).then(j => { if (j && j.schedule && window.__aluSyncImaFromMacroPayload) window.__aluSyncImaFromMacroPayload(j); }).catch(() => {});
+    }
+    return '';
+  }
   const items = (s.upcoming && s.upcoming.length) ? s.upcoming : (s.items || []);
   const hols = (s.holidays && s.holidays.length) ? s.holidays : (s.holiday && s.dayIso ? [{ dayKey: s.dayIso, title: s.holiday }] : []);
   const staleNote = s.stale ? '<p class="text-[10px] font-mono text-amber-300 mb-1">⚠ Data kalender basi (terakhir diambil ' + esc(upd || '-') + '), menunggu pembaruan server.</p>' : '';
@@ -11282,8 +11292,21 @@ mountAluSignalZLogo('#aluHeaderLogo', { showText: false, width: 42 });
     }
     if (!box || (Date.now() - (window.__macroRelAt || 0) < 5 * 60 * 1000 && box.dataset.ready === '1')) return;
     window.__macroRelAt = Date.now();
-    fetch('/api/macro-releases').then(r => r.json()).then(j => {
+    fetch('/api/macro-releases').then(r => r.json()).then(j0 => {
+      let j = j0;
       if (!j || !j.ok || !Array.isArray(j.items)) throw new Error('bad');
+      // v309: snapshot lokal terakhir; server gagal total -> tampil basi
+      // berlabel, bukan -- semua.
+      const __hasVal = j.items.some(it => it && it.value != null);
+      try {
+        if (__hasVal) localStorage.setItem('aluMacroRelSnap_v1', JSON.stringify(j));
+        else {
+          const snap = JSON.parse(localStorage.getItem('aluMacroRelSnap_v1') || 'null');
+          if (snap && Array.isArray(snap.items) && snap.items.some(it => it && it.value != null)) {
+            j = { ...snap, stale: true, emptyReason: 'FRED gagal diambil saat ini, menampilkan snapshot terakhir ' + new Date(snap.fetchedAt).toLocaleString('id-ID', { timeZone: 'Asia/Jakarta', day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }) + ' WIB.' };
+          }
+        }
+      } catch (_) {}
       const groups = {};
       j.items.forEach(it => { (groups[it.group] = groups[it.group] || []).push(it); });
       const fmt = (v, u) => v == null ? '--' : (u === 'k' ? Math.round(v).toLocaleString('en-US') : v.toFixed(2)) + (u === '%' ? '%' : (u === 'k' ? 'k' : ''));
@@ -13578,6 +13601,7 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
   var ibReqSeq = 0, ibSrvAt = 0, ibSrvKey = '';
   var ibLastSpokenId = lsGet('aluBotSpokenId_v1', '');
   var ibSoundOn = lsGet('aluBotSound_v1', '1') !== '0';
+  var ibIndOn = lsGet('aluBotInd_v1', '0') === '1'; // v309: indikator chart default OFF, pilihan tersimpan per user
   var ibSrvSignals = [];      // snapshot /api/bot-signals (semua pair & mode)
   var ibSrvLastGood = null;   // v297: snapshot feed valid terakhir (anti fluktuasi 2 -> 0)
   // v298: snapshot feed persisten agar masuk/refresh langsung tampil
@@ -13852,6 +13876,16 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
     if (pill) pill.textContent = ibMode === 'intraday' ? 'M15+H1 → M5' : 'M15 → M1';
     if (title) title.innerHTML = '<i class="fa-solid fa-chart-line"></i> LIVE CHART · ' + ibPair + ' · ' + tfLabel(ibChartTf);
     renderTfBar();
+    var ib2 = $('botIndBtn');
+    if (ib2) {
+      ib2.textContent = ibIndOn ? 'INDIKATOR: ON' : 'INDIKATOR: OFF';
+      ib2.className = ibIndOn
+        ? 'text-[9px] font-mono font-bold px-2 py-0.5 rounded bg-sky-500/20 text-sky-300 border border-sky-500/50'
+        : 'text-[9px] font-mono font-bold px-2 py-0.5 rounded bg-slate-800 text-gray-400 border border-slate-700';
+    }
+    var lg = $('botChartLegend');
+    if (lg) { lg.classList.toggle('hidden', !ibIndOn); lg.classList.toggle('flex', ibIndOn); }
+    renderEntryStatus();
   }
   function renderTfBar() {
     var bar = $('botChartTfBar'); if (!bar) return;
@@ -14990,6 +15024,36 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
       return '<div class="border rounded px-1.5 py-1 ' + cls + '"><div class="flex justify-between text-[9px] font-bold"><span>' + s.name + ' ' + s.dir + '</span><span class="text-[8px]">' + s.passed + '/' + s.total + ' · ' + label + '</span></div><div class="text-[8px] text-gray-500">' + miss + '</div></div>';
     }).join('');
   }
+  // v309: status running entry di samping Reset, pair+style terpilih.
+  // PENDING menunggu sentuh limit + jarak; RUNNING tepat saat harga
+  // menyentuh entry; lalu TP/SL sesuai level yang kena.
+  function renderEntryStatus() {
+    var el = $('botEntryStatus'); if (!el) return;
+    var base = 'text-[9px] font-mono font-bold px-2 py-0.5 rounded border ';
+    var raw = srvActiveSelected();
+    if (!raw) raw = jLoad().filter(function (r) { return r.symbol === ibPair && r.mode === ibMode && (r.status === 'PENDING' || r.status === 'RUNNING'); }).pop() || null;
+    var plan = raw ? normPlan(raw, 'STATUS') : null;
+    if (!plan) { el.textContent = 'ENTRY: —'; el.className = base + 'bg-slate-800 text-gray-400 border-slate-700'; return; }
+    var px = getLivePrice(ibPair), pip = pipOf(ibPair);
+    var dist = px > 0 ? Math.abs(px - plan.entry) / pip : null;
+    var hits = plan.hits || {}, stage = plan.tpStage || 0;
+    var txt, cls;
+    if (hits.sl) { txt = '⛔ SL KENA · ' + plan.signal + ' @ ' + fmtPx(plan.entry); cls = 'bg-rose-500/20 text-rose-300 border-rose-500/50'; }
+    else if (hits.tp3 || stage >= 3) { txt = '🏆 MAX TP · ' + plan.signal + ' @ ' + fmtPx(plan.entry); cls = 'bg-yellow-500/20 text-yellow-200 border-yellow-500/50'; }
+    else if (plan.status === 'RUNNING' || plan.status === 'READY') {
+      var fl = px > 0 ? (plan.signal === 'BUY' ? px - plan.entry : plan.entry - px) / pip : null;
+      txt = '🟢 RUNNING · ' + plan.signal + (plan.execution === 'NOW' ? ' NOW' : '') + ' @ ' + fmtPx(plan.entry) + (stage ? ' · TP' + stage + ' ✓' : '') + (fl != null ? ' · ' + (fl >= 0 ? '+' : '') + fl.toFixed(1) + 'p' : '');
+      cls = 'bg-emerald-500/20 text-emerald-300 border-emerald-500/50';
+    } else {
+      txt = '⏳ PENDING · ' + plan.signal + ' LIMIT @ ' + fmtPx(plan.entry) + (dist != null ? ' · jarak ' + dist.toFixed(1) + ' pip' : '');
+      cls = 'bg-amber-500/20 text-amber-300 border-amber-500/50';
+    }
+    el.textContent = txt; el.className = base + cls;
+  }
+  window.toggleBotIndicators = function () {
+    ibIndOn = !ibIndOn; lsSet('aluBotInd_v1', ibIndOn ? '1' : '0');
+    paintControls(); scheduleDraw();
+  };
   function renderBadge(plan) {
     var b = $('botStateBadge'); if (!b) return;
     var base = 'text-[8.5px] font-mono font-extrabold px-2 py-0.5 rounded border ', txt, cls;
@@ -15300,10 +15364,13 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
       cx.fillText((srv && z.tf ? z.tf + ' ' : '') + (z.kind === 'OB' ? 'OB' + (z.dir === 'BUY' ? '↑' : '↓') : z.kind === 'FVG' ? 'FVG' + (z.dir === 'BUY' ? '↑' : '↓') : z.kind), x0 + 3, top + 2);
     }
     var srvZ = srvValid() && Array.isArray(ibData.zones) ? ibData.zones.filter(function (z) { return !z.mitigated; }) : [];
-    det.zones.forEach(function (z) { zoneBox(z, false); });
-    srvZ.forEach(function (z) { zoneBox(z, true); });
+    // v309: indikator OFF (default) = chart bersih; entry/SL/TP tetap tampil.
+    if (ibIndOn) {
+      det.zones.forEach(function (z) { zoneBox(z, false); });
+      srvZ.forEach(function (z) { zoneBox(z, true); });
+    }
     // Kotak area/kandidat bot (Android + desktop).
-    if (botWaitArea && isFinite(botWaitArea.lo) && isFinite(botWaitArea.hi)) {
+    if (ibIndOn && botWaitArea && isFinite(botWaitArea.lo) && isFinite(botWaitArea.hi)) {
       var ay1 = yOf(botWaitArea.hi), ay2 = yOf(botWaitArea.lo), atop = Math.min(ay1, ay2), ah = Math.max(2, Math.abs(ay2 - ay1));
       cx.fillStyle = 'rgba(250,204,21,.14)'; cx.fillRect(plotL, atop, plotR - plotL, ah);
       cx.strokeStyle = 'rgba(250,204,21,.85)'; cx.setLineDash([4, 3]); cx.strokeRect(plotL + .5, atop + .5, plotR - plotL - 1, ah - 1); cx.setLineDash([]);
@@ -15320,9 +15387,9 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
       var yO = yOf(c.o), yC = yOf(c.c); cx.fillRect(x - bodyW / 2, Math.min(yO, yC), bodyW, Math.max(1, Math.abs(yC - yO)));
     });
 
-    // Struktur: BOS / CHoCH
+    // Struktur: BOS / CHoCH (indikator saja)
     cx.font = 'bold 8px ui-monospace, monospace';
-    det.lines.forEach(function (e) {
+    if (ibIndOn) det.lines.forEach(function (e) {
       var x1 = clampX(xOfT(e.t1)), x2 = clampX(xOfT(e.t2)), y = yOf(e.p);
       if (x2 <= plotL || y < plotT || y > plotB) return;
       var rgb = e.type === 'CHoCH' ? '192,132,252' : e.dir > 0 ? '52,211,153' : '248,113,113';
@@ -15330,16 +15397,16 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
       cx.fillStyle = 'rgba(' + rgb + ',1)'; cx.textAlign = 'center'; cx.textBaseline = e.dir > 0 ? 'bottom' : 'top';
       cx.fillText(e.type + (e.dir > 0 ? ' ↑' : ' ↓'), (x1 + x2) / 2, y + (e.dir > 0 ? -2 : 2));
     });
-    // Sweep
-    det.sweeps.forEach(function (s) {
+    // Sweep (indikator saja)
+    if (ibIndOn) det.sweeps.forEach(function (s) {
       var x1 = clampX(xOfT(s.t0)), x2 = xOfT(s.t), y = yOf(s.p);
       if (x2 <= plotL || y < plotT || y > plotB) return;
       cx.strokeStyle = 'rgba(250,204,21,.9)'; cx.setLineDash([2, 3]); cx.beginPath(); cx.moveTo(x1, y); cx.lineTo(x2, y); cx.stroke(); cx.setLineDash([]);
       cx.fillStyle = '#facc15'; cx.beginPath(); cx.arc(x2, y, 3, 0, 6.283); cx.fill();
       cx.textAlign = 'center'; cx.textBaseline = s.side === 'high' ? 'bottom' : 'top'; cx.fillText('SWEEP', x2, y + (s.side === 'high' ? -5 : 5));
     });
-    // CISD
-    det.cisd.forEach(function (e) {
+    // CISD (indikator saja)
+    if (ibIndOn) det.cisd.forEach(function (e) {
       var x1 = clampX(xOfT(e.t1)), x2 = clampX(xOfT(e.t2)), y = yOf(e.p);
       if (x2 <= plotL || y < plotT || y > plotB) return;
       cx.strokeStyle = 'rgba(167,139,250,.95)'; cx.setLineDash([3, 3]); cx.beginPath(); cx.moveTo(x1, y); cx.lineTo(x2, y); cx.stroke(); cx.setLineDash([]);
@@ -15422,7 +15489,7 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
   document.addEventListener('visibilitychange', function () {
     if (!document.hidden) { paintControls(); window.refreshInlineBotMap(true); }   // balik ke browser/tab → data langsung disegarkan, pair tetap
   });
-  setInterval(function () { if (panelVisible()) { updateCountdown(); scheduleDraw(); } }, 1000);
+  setInterval(function () { if (panelVisible()) { updateCountdown(); renderEntryStatus(); scheduleDraw(); } }, 1000);
   setInterval(function () { if ((panelVisible() || ibRunning) && !document.hidden) window.refreshInlineBotMap(false); }, 3000);
   setInterval(function () { if (ibRunning || jLoad().some(function (r) { return r.status === 'PENDING' || r.status === 'RUNNING'; })) { journalTick(); if (panelVisible()) { renderBadge(currentPlan()); renderRunning(); } } }, 1000);
 })();

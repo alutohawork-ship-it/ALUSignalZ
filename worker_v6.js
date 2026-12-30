@@ -6263,7 +6263,7 @@ const { monitorLTFStructure, calculatePreciseSL, LTF_TF } = __m['lib/ltf-dynamic
 const { renderSignalChart } = __m['lib/chart-render.js'];
 
 const config = { maxDuration: 60 };
-const VERSION = 'v308-macro-news-subtab';
+const VERSION = 'v309-fred-bot-chart';
 const HYBRID = process.env.HYBRID_VISION !== '0';
 const TL_BASE = 'https://api.tickerlayer.com';
 
@@ -11044,6 +11044,32 @@ const MACRO_RELEASE_SERIES = [
 ];
 let __macroRelCache = null;
 let __macroRelLastGood = null; // v308: snapshot sukses terakhir, disajikan basi berlabel bila FRED gagal total
+const __macroRelSeriesGood = {}; // v309: last-good per seri, satu seri gagal tidak mengosongkan panel
+// v309: cadangan DBnomics (mirror FRED, jalur yang sama dipakai Dashboard
+// Makro yang terbukti terisi) bila CSV fredgraph tidak menjawab. Period
+// dipertahankan utuh agar seri mingguan (claims) tidak tertimpa per bulan.
+async function __macroFetchDbNomicsFred(seriesId) {
+  try {
+    const r = await fetch('https://api.db.nomics.world/v22/series/FRED/' + encodeURIComponent(seriesId) + '?observations=1', {
+      headers: { 'User-Agent': 'Mozilla/5.0 (compatible; AluSignalZ/1.0)', 'Accept': 'application/json' },
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!r.ok) return [];
+    const d = await r.json();
+    const doc = d && d.series && d.series.docs && d.series.docs[0];
+    const ps = doc && doc.period, vs = doc && doc.value;
+    if (!Array.isArray(ps) || !Array.isArray(vs)) return [];
+    const out = [];
+    for (let i = 0; i < ps.length; i++) {
+      let p = String(ps[i] || '');
+      if (/^\d{4}-\d{2}$/.test(p)) p += '-01';
+      if (/^\d{4}Q[1-4]$/.test(p)) p = p.slice(0, 4) + '-' + String((Number(p.slice(5)) - 1) * 3 + 1).padStart(2, '0') + '-01';
+      const v = Number(vs[i]);
+      if (/^\d{4}-\d{2}-\d{2}$/.test(p) && p >= '2014-01-01' && Number.isFinite(v)) out.push({ date: p, v });
+    }
+    return out.sort((a, b) => a.date.localeCompare(b.date)).slice(-400);
+  } catch { return []; }
+}
 function __macroCalc(arr, mode) {
   const s = (arr || []).filter(x => Number.isFinite(x.v)).sort((a, b) => a.date.localeCompare(b.date));
   const n = s.length;
@@ -11111,11 +11137,20 @@ async function buildMacroReleases() {
   const fastTimeout = (p, fb, ms = 6000) => Promise.race([p.catch(() => fb), new Promise(r => setTimeout(() => r(fb), ms))]);
   const calP = Promise.resolve().then(() => __m['lib/calendar.js'].getCalendar({ impact: 'High,Medium', currency: 'USD', limit: 100, fromMs: now - 2 * 86400000 })).catch(() => []);
   const __cosd = new Date(now - 4 * 365 * 86400000).toISOString().slice(0, 10);
-  const results = await Promise.all(MACRO_RELEASE_SERIES.map(async sr => {
-    let rows = await fastTimeout(__fundFetchFredSeries(sr.id, __cosd), [], 9000);
-    if (!rows.length) rows = await fastTimeout(__fundFetchFredSeries(sr.id, __cosd), [], 9000); // v308: satu retry, FRED CSV sering lambat sesaat
-    return rows;
-  }));
+  // v309: jangan tembak 11 CSV FRED sekaligus (rate-limit -> semua kosong
+  // padahal Dashboard terisi). Batch 3, lalu cadangan DBnomics, lalu
+  // last-good per seri.
+  const results = new Array(MACRO_RELEASE_SERIES.length).fill(null).map(() => []);
+  for (let b = 0; b < MACRO_RELEASE_SERIES.length; b += 3) {
+    await Promise.all(MACRO_RELEASE_SERIES.slice(b, b + 3).map(async (sr, j) => {
+      let rows = await fastTimeout(__fundFetchFredSeries(sr.id, __cosd), [], 9000);
+      if (!rows.length) rows = await fastTimeout(__macroFetchDbNomicsFred(sr.id), [], 9000);
+      if (!rows.length) rows = await fastTimeout(__fundFetchFredSeries(sr.id, __cosd), [], 9000);
+      if (rows.length) __macroRelSeriesGood[sr.id] = rows;
+      else if (__macroRelSeriesGood[sr.id]) rows = __macroRelSeriesGood[sr.id];
+      results[b + j] = rows;
+    }));
+  }
   const calRows = await fastTimeout(calP, [], 6000);
   const __calFor = (key) => {
     const re = MACRO_CAL_RE[key];
