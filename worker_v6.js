@@ -6162,7 +6162,7 @@ const { monitorLTFStructure, calculatePreciseSL, LTF_TF } = __m['lib/ltf-dynamic
 const { renderSignalChart } = __m['lib/chart-render.js'];
 
 const config = { maxDuration: 60 };
-const VERSION = 'v296-bot-feed-gap';
+const VERSION = 'v297-bot-feed-stable';
 const HYBRID = process.env.HYBRID_VISION !== '0';
 const TL_BASE = 'https://api.tickerlayer.com';
 
@@ -12762,8 +12762,11 @@ const BOT_ALGO_CFG = {
   minConviction: 65,
   // BUY/SELL NOW (market): hanya momentum kuat + limit tidak realistis.
   now: { minBodyAtr: 1.0, minBodyRatio: 0.6, bosLookback: 10, limitDistAtr: 0.75, maxExtendedAtr: 2.5, minRrTp1: 1.0 },
-  scalping: { biasTf: 'h1', zoneTf: 'm15', structTf: 'm5', triggerTf: 'm1', maxSlPips: 60, minSlPips: 20 },
-  intraday: { biasTf: 'h4', zoneTf: 'h1', structTf: 'm15', triggerTf: 'm5', maxSlPips: 150, minSlPips: 35 },
+  // v297: batas jarak entry kandidat dari harga live (x ATR struktur).
+  // Zona lebih jauh dari ini dilewati ke kandidat terdekat berikutnya /
+  // pantulan LTF; kandidat intraday 650 pip tidak boleh terbit lagi.
+  scalping: { biasTf: 'h1', zoneTf: 'm15', structTf: 'm5', triggerTf: 'm1', maxSlPips: 60, minSlPips: 20, maxDistAtr: 3 },
+  intraday: { biasTf: 'h4', zoneTf: 'h1', structTf: 'm15', triggerTf: 'm5', maxSlPips: 150, minSlPips: 35, maxDistAtr: 4 },
 };
 const BOT_ALGO_SL_LIMITS = {
   BTCUSD: { scalping: { minSlPips: 50, maxSlPips: 300 }, intraday: { minSlPips: 100, maxSlPips: 800 } },
@@ -12895,34 +12898,58 @@ function evaluateBotAlgo({ style = 'Scalping', symbol = 'XAUUSD', candles = {}, 
   if (biasNeutral) areas.forEach(z => { z.score = Math.max(0, z.score - 20); z.reasons = z.reasons.filter(r => r !== 'searah bias HTF').concat('bias HTF netral, pantulan LTF'); });
   if (structAgainst) areas.forEach(z => { z.score = Math.max(0, z.score - 10); z.reasons.push('struktur melawan bias HTF'); });
   // Ideal + terdekat: skor dikurangi penalti jarak (ATR struktur), maks 30.
-  const distAtr = z => a > 0 ? Math.abs(price - (z.lo + z.hi) / 2) / a : 99;
-  areas.sort((x, y) => (y.score - Math.min(30, distAtr(y) * 8)) - (x.score - Math.min(30, distAtr(x) * 8)) || distAtr(x) - distAtr(y));
-  let best = areas[0] || null;
+  // v297: jarak diukur ke entry limit di dalam zona, dan zona yang entry-nya
+  // lebih jauh dari maxDistAtr x ATR struktur DILEWATI (bukan sekadar
+  // dipenalti) ke kandidat terdekat berikutnya atau pantulan LTF.
+  const maxDistAtr = cfg.maxDistAtr || 3;
+  const entryOf = z => dir > 0 ? z.hi - 0.4 * (z.hi - z.lo) : z.lo + 0.4 * (z.hi - z.lo);
+  const distAtr = z => a > 0 ? Math.abs(price - entryOf(z)) / a : 99;
+  const sortAreas = list => list.sort((x, y) => (y.score - Math.min(30, distAtr(y) * 8)) - (x.score - Math.min(30, distAtr(x) * 8)) || distAtr(x) - distAtr(y));
+  let nearAreas = sortAreas(areas.filter(z => distAtr(z) <= maxDistAtr));
+  let ltfBounce = false;
+  if (!nearAreas.length) {
+    // Semua zona TF zona terlalu jauh: pantulan LTF dari area struktur
+    // (M5 scalping / M15 intraday) yang masih dalam batas jarak.
+    const ltf = botAlgoAreas(structRows, dir, price)
+      .map(z => ({ ...z, ...botAlgoScore(z, dir, price, rangeHi, rangeLo) }))
+      .filter(z => distAtr(z) <= maxDistAtr);
+    ltf.forEach(z => { z.score = Math.max(0, z.score - 10); z.reasons.push('pantulan LTF terdekat, zona TF utama terlalu jauh (> ' + maxDistAtr + 'x ATR)'); });
+    nearAreas = sortAreas(ltf);
+    ltfBounce = nearAreas.length > 0;
+  }
+  let best = nearAreas[0] || null;
   let swingFallback = false;
   if (!best) {
-    // Tidak ada OB/FVG searah: demand/supply dari swing range terdekat.
+    // Tidak ada OB/FVG dalam batas jarak: demand/supply swing struktur
+    // terdekat, dijepit agar entry tetap dalam batas jarak dari live.
     swingFallback = true;
+    const sRef = structRows.slice(-30);
+    const sHi = Math.max(...sRef.map(c => c.h)), sLo = Math.min(...sRef.map(c => c.l));
     const w = Math.max(a * 0.5, pip * 3);
+    const capPx = maxDistAtr * a;
     if (dir > 0) {
-      const lo = Math.min(rangeLo, price - pip * 3);
-      best = { kind: 'DEMAND', lo, hi: Math.min(price, lo + w), touches: 1, fresh: false, displacement: false,
-        score: 35 + (pos0 < 0.4 ? 10 : 0), reasons: ['demand swing terdekat', pos0 < 0.4 ? 'di area discount' : 'pantulan range'] };
+      const hi = Math.min(price - pip * 3, Math.max(sLo + w, price - capPx * 0.9));
+      const lo = hi - w;
+      best = { kind: 'DEMAND', lo, hi, touches: 1, fresh: false, displacement: false,
+        score: 35 + (pos0 < 0.4 ? 10 : 0), reasons: ['demand swing LTF terdekat dalam batas jarak', pos0 < 0.4 ? 'di area discount' : 'pantulan range'] };
     } else {
-      const hi = Math.max(rangeHi, price + pip * 3);
-      best = { kind: 'SUPPLY', lo: Math.max(price, hi - w), hi, touches: 1, fresh: false, displacement: false,
-        score: 35 + (pos0 > 0.6 ? 10 : 0), reasons: ['supply swing terdekat', pos0 > 0.6 ? 'di area premium' : 'pantulan range'] };
+      const lo = Math.max(price + pip * 3, Math.min(sHi - w, price + capPx * 0.9));
+      const hi = lo + w;
+      best = { kind: 'SUPPLY', lo, hi, touches: 1, fresh: false, displacement: false,
+        score: 35 + (pos0 > 0.6 ? 10 : 0), reasons: ['supply swing LTF terdekat dalam batas jarak', pos0 > 0.6 ? 'di area premium' : 'pantulan range'] };
     }
     if (biasNeutral) best.reasons.push('bias HTF netral, pantulan LTF');
     if (structAgainst) { best.score = Math.max(0, best.score - 10); best.reasons.push('struktur melawan bias HTF'); }
   }
-  const strong = best.score >= BOT_ALGO_CFG.minZoneScore && !biasNeutral && !structAgainst && !swingFallback;
+  const strong = best.score >= BOT_ALGO_CFG.minZoneScore && !biasNeutral && !structAgainst && !swingFallback && !ltfBounce;
   const candidate = !strong;
   const setupLabel = strong ? 'Area Kuat' : 'Kandidat Pantulan Terdekat';
   const areaInfo = {
     kind: best.kind, lo: best.lo, hi: best.hi, score: best.score,
     label: best.kind + ' ' + style + ' skor ' + best.score,
     reasons: best.reasons, candidate, setupLabel,
-    distPips: Math.round(Math.abs(price - (best.lo + best.hi) / 2) / pip * 10) / 10,
+    distPips: Math.round(Math.abs(price - entryOf(best)) / pip * 10) / 10,
+    distAtr: Math.round(distAtr(best) * 100) / 100, maxDistAtr,
   };
   const conviction = candidate ? Math.min(69, best.score) : Math.min(92, best.score);
   // Plan LIMIT pantulan: entry di dalam zona, SL di luar zona + buffer ATR.
@@ -12962,7 +12989,7 @@ function evaluateBotAlgo({ style = 'Scalping', symbol = 'XAUUSD', candles = {}, 
   }
   const { entry, sl, risk } = lp;
   const why = candidate
-    ? 'Kandidat Pantulan Terdekat (bukan area kuat): ' + (biasNeutral ? 'bias HTF netral, pantulan LTF; ' : '') + (structAgainst ? 'struktur melawan bias HTF; ' : '') + 'zona ' + areaInfo.label + ' skor ' + best.score + '/100 (< ' + BOT_ALGO_CFG.minZoneScore + '), jarak ' + areaInfo.distPips + ' pip dari harga. ' + best.reasons.join(', ') + '.'
+    ? 'Kandidat Pantulan Terdekat (bukan area kuat): ' + (biasNeutral ? 'bias HTF netral, pantulan LTF; ' : '') + (structAgainst ? 'struktur melawan bias HTF; ' : '') + 'zona ' + areaInfo.label + ' skor ' + best.score + '/100 (< ' + BOT_ALGO_CFG.minZoneScore + '), jarak entry ' + areaInfo.distPips + ' pip (' + areaInfo.distAtr + 'x ATR, batas ' + maxDistAtr + 'x ATR) dari harga. ' + best.reasons.join(', ') + '.'
     : 'LIMIT di area kuat ' + areaInfo.label + ': ' + best.reasons.join(', ') + '.' + (momentum.strong ? ' Momentum kuat, tetapi harga masih dekat area sehingga limit tetap realistis.' : '');
   return {
     ok: true, status: 'SIGNAL', style, candidate, setupLabel,
@@ -16389,6 +16416,75 @@ async function __autoKvSetNX(key, val, ttlSec) {
     return r === 'OK';
   } catch { return null; }
 }
+// v297 STABILITAS FEED. Akar fluktuasi feed 2 -> 0 -> 2: (1) baca KV yang
+// gagal ditelan menjadi null lalu dianggap feed kosong, dan scan yang
+// membaca kosong menimpa feed valid; (2) lock 40 dtk kedaluwarsa di tengah
+// scan 6 pair sehingga cron + self-healing (dan worker failover lain)
+// scan bersamaan dan saling menimpa daftar sinyal (last-writer-wins);
+// (3) frontend failover bisa dijawab worker cadangan dengan KV berbeda.
+// Perbaikan: baca feed/status secara strict (error != kosong), scan batal
+// bila baca feed gagal atau lock tidak didapat, lock 150 dtk + dilepas
+// pemiliknya, dan setiap tulis daftar sinyal di-merge per id dengan isi
+// KV terbaru sehingga sinyal aktif tidak hilang tertimpa scan lain.
+async function __autoKvGetStrict(key) {
+  const r = await __autoKvRaw(['GET', key]);
+  if (r == null || r === '') return null;
+  if (typeof r === 'string') { try { return JSON.parse(r); } catch { return r; } }
+  return r;
+}
+async function __autoKvDelIfOwner(key, token) {
+  try { await __autoKvRaw(['EVAL', "if redis.call('get',KEYS[1])==ARGV[1] then return redis.call('del',KEYS[1]) else return 0 end", '1', key, token]); } catch {}
+}
+function __autoMergeActiveLists(current, incoming) {
+  const rank = s => s && s.status === 'CLOSED' ? 3 : s && s.status === 'RUNNING' ? 2 : 1;
+  const byId = new Map();
+  for (const s of [...(Array.isArray(current) ? current : []), ...(Array.isArray(incoming) ? incoming : [])]) {
+    if (!s || !s.id) continue;
+    const prev = byId.get(s.id);
+    if (!prev) { byId.set(s.id, s); continue; }
+    const tNew = Number(s.closedTs || s.filledTs || s.ts) || 0;
+    const tOld = Number(prev.closedTs || prev.filledTs || prev.ts) || 0;
+    if (rank(s) > rank(prev) || (rank(s) === rank(prev) && tNew >= tOld)) byId.set(s.id, s);
+  }
+  let merged = [...byId.values()];
+  // Satu sinyal aktif per simbol+mode: duplikat aktif hasil race scan
+  // ditutup, yang dipertahankan area kuat atas kandidat, lalu terawal.
+  const activeByPair = new Map();
+  for (const s of merged) {
+    if (!['PENDING', 'RUNNING'].includes(s.status)) continue;
+    const k = s.symbol + '/' + s.mode;
+    const prev = activeByPair.get(k);
+    if (!prev) { activeByPair.set(k, s); continue; }
+    const keepNew = (prev.candidate && !s.candidate) || (!!prev.candidate === !!s.candidate && (Number(s.ts) || 0) < (Number(prev.ts) || 0));
+    const loser = keepNew ? prev : s;
+    loser.status = 'CLOSED'; loser.reason = 'DUPLICATE'; loser.pips = 0; loser.closedTs = Date.now();
+    if (keepNew) activeByPair.set(k, s);
+  }
+  merged.sort((x, y) => (Number(x.ts) || 0) - (Number(y.ts) || 0));
+  return merged.slice(-40);
+}
+async function __autoSaveActive(list) {
+  let merged = Array.isArray(list) ? list.slice(-40) : [];
+  try {
+    const current = await __autoKvGetStrict(__AUTO_ACTIVE_KEY);
+    merged = __autoMergeActiveLists(Array.isArray(current) ? current : [], merged);
+  } catch { /* baca merge gagal: tulis daftar scan ini apa adanya */ }
+  await __autoKvSet(__AUTO_ACTIVE_KEY, merged, 7 * 86400);
+  return merged;
+}
+// Snapshot feed terakhir yang valid di isolate ini: scan/baca gagal
+// mempertahankan feed terakhir, tidak pernah menyajikan 0 sesaat selama
+// sinyal aktif belum selesai/expired.
+let __autoFeedCache = { signals: null, status: null, at: 0 };
+function __autoFeedCachePut(signals, status) {
+  const hasActive = Array.isArray(signals) && signals.some(s => s && ['PENDING', 'RUNNING'].includes(s.status));
+  const cacheHasActive = Array.isArray(__autoFeedCache.signals) && __autoFeedCache.signals.some(s => s && ['PENDING', 'RUNNING'].includes(s.status));
+  if (hasActive || !cacheHasActive || Date.now() - __autoFeedCache.at > 180000) {
+    __autoFeedCache = { signals: Array.isArray(signals) ? signals : __autoFeedCache.signals, status: status || __autoFeedCache.status, at: Date.now() };
+  } else if (status) {
+    __autoFeedCache.status = status;
+  }
+}
 function __autoPipSize(sym) {
   const u = String(sym || '').toUpperCase();
   if (u.includes('XAU')) return 0.1;
@@ -16795,6 +16891,7 @@ async function __autoAnalyzeAlgo(symbol, mode) {
     zoneHigh: area.hi != null ? r(area.hi) : r(verdict.entry),
     zoneLabel: area.label || ((verdict.candidate ? 'Kandidat Pantulan Terdekat ' : 'Bot Area Kuat ') + style),
     area: verdict.area || null, momentum: verdict.momentum || null,
+    distPips: area.distPips != null ? area.distPips : null, distAtr: area.distAtr != null ? area.distAtr : null,
     score: area.score != null ? area.score : null, conviction: verdict.conviction,
     ai: false, source: 'bot-algorithm', reason: verdict.reason,
   };
@@ -16894,15 +16991,29 @@ async function __autoBotScheduled(env) {
     }
   }
   const nowMs = Date.now();
-  const gotLock = await __autoKvSetNX(__AUTO_LOCK_KEY, `bot2:${nowMs}`, 40);
-  if (gotLock === false) return;
+  const lockToken = `bot2:${nowMs}:${Math.random().toString(36).slice(2, 10)}`;
+  const gotLock = await __autoKvSetNX(__AUTO_LOCK_KEY, lockToken, 150);
+  // Lock tidak didapat ATAU KV error (null): jangan scan tanpa lock,
+  // scan bersamaan adalah sumber feed saling menimpa.
+  if (gotLock !== true) return;
+  try {
 
   const cfg = (await __autoKvGet(__AUTO_GLOBAL_CFG_KEY)) || { enabled: true, mode: 'both' };
   const __st = { lastRunAt: nowMs, cfgEnabled: cfg.enabled !== false, kvOk: true, published: [], skipped: [], perPair: {}, error: null };
   const __saveStatus = async () => { try { await __autoKvSet(__AUTO_STATUS_KEY, __st, 7 * 86400); } catch {} };
   if (cfg.enabled === false) { __st.skipped.push('cfg-off'); await __saveStatus(); return; }
 
-  let list = await __autoKvGet(__AUTO_ACTIVE_KEY);
+  let list;
+  try {
+    list = await __autoKvGetStrict(__AUTO_ACTIVE_KEY);
+  } catch (e) {
+    // Baca feed gagal != feed kosong: batalkan scan, feed valid terakhir
+    // dipertahankan, heartbeat mencatat error-nya secara jujur.
+    __st.error = 'KV baca feed gagal: ' + String((e && e.message) || e);
+    __st.skipped.push('kv-read-error');
+    await __saveStatus();
+    return;
+  }
   if (!Array.isArray(list)) list = [];
   let changed = false;
 
@@ -16955,7 +17066,7 @@ async function __autoBotScheduled(env) {
       }
     }
   }
-  if (changed) await __autoKvSet(__AUTO_ACTIVE_KEY, list.slice(-40), 7 * 86400);
+  if (changed) list = await __autoSaveActive(list);
 
   // v296: tidak ada lagi gap global sebelum scan. Scan selalu jalan;
   // gap anti-spam diperiksa per simbol+mode tepat sebelum terbit dan
@@ -16996,7 +17107,7 @@ async function __autoBotScheduled(env) {
         const lastPublish = Number(await __autoKvGet(__AUTO_PUBLISH_GAP_PREFIX + sym + ':' + mode)) || 0;
         if (nowMs - lastPublish < __AUTO_MIN_GAP_MS) { __st.skipped.push(pairKey + ':gap-anti-spam'); __st.perPair[pairKey] = { status: 'gap-anti-spam', candleCounts: counts, reason: 'jeda terbit per pair, kandidat lama dipertahankan' }; continue; }
         activeSig.status = 'CLOSED'; activeSig.reason = 'REPLACED_STRONG'; activeSig.pips = 0; activeSig.closedTs = nowMs;
-        await __autoKvSet(__AUTO_ACTIVE_KEY, list.slice(-40), 7 * 86400);
+        list = await __autoSaveActive(list);
       }
       const stPip = __autoPipSize(sym);
       const dupe = list.some(s => s && s.symbol === st.symbol && s.mode === st.mode && s.scenario === st.scenario
@@ -17011,7 +17122,7 @@ async function __autoBotScheduled(env) {
       signal: st.signal, execution: st.execution, orderType: st.orderType, orderLabel: st.orderLabel,
       entry: st.entry, sl: st.sl, origSl: st.origSl, tp1: st.tp1, tp2: st.tp2, tp3: st.tp3,
       zoneLow: st.zoneLow, zoneHigh: st.zoneHigh, zoneLabel: st.zoneLabel,
-      candidate: !!st.candidate, setupLabel: st.setupLabel || null,
+      candidate: !!st.candidate, setupLabel: st.setupLabel || null, distPips: st.distPips != null ? st.distPips : null, distAtr: st.distAtr != null ? st.distAtr : null,
       area: st.area || null, momentum: st.momentum || null, score: st.score, conviction: st.conviction,
       ai: false, source: 'bot-algorithm',
       reason: st.reason, tpStage: 0, status: st.execution === 'NOW' ? 'RUNNING' : 'PENDING',
@@ -17020,7 +17131,7 @@ async function __autoBotScheduled(env) {
     list.push(sig);
     __st.published.push(pairKey + (sig.candidate ? ':kandidat' : ':kuat'));
     __st.perPair[pairKey] = { status: sig.candidate ? 'terbit-kandidat' : 'terbit-kuat', candleCounts: counts, reason: sig.orderLabel };
-    await __autoKvSet(__AUTO_ACTIVE_KEY, list.slice(-40), 7 * 86400);
+    list = await __autoSaveActive(list);
     // Timestamp gap ditulis hanya setelah sinyal benar-benar terbit.
     await __autoKvSet(__AUTO_PUBLISH_GAP_PREFIX + sym + ':' + mode, nowMs, 3600);
     await __autoPushNotice(
@@ -17030,29 +17141,68 @@ async function __autoBotScheduled(env) {
     );
     }
   }
+  __st.feedActive = list.filter(s => s && ['PENDING', 'RUNNING'].includes(s.status)).length;
   await __saveStatus();
+  __autoFeedCachePut(list, __st);
+  } finally {
+    await __autoKvDelIfOwner(__AUTO_LOCK_KEY, lockToken);
+  }
 }
 
 let __autoScanInFlight = false;
 async function __autoBotSignalsHandler(req, res) {
-  let status = await __autoKvGet(__AUTO_STATUS_KEY);
+  // v297: feed + heartbeat dibaca sebagai satu snapshot strict. Baca KV
+  // gagal menyajikan snapshot valid terakhir (stale), bukan feed 0 dan
+  // bukan klaim "belum ada heartbeat cron".
+  let status = null, existing = null, readError = null;
+  try {
+    status = await __autoKvGetStrict(__AUTO_STATUS_KEY);
+    existing = await __autoKvGetStrict(__AUTO_ACTIVE_KEY);
+  } catch (e) { readError = String((e && e.message) || e); }
+  if (readError) {
+    const c = __autoFeedCache;
+    return res.status(200).json({
+      ok: true, stale: true,
+      signals: Array.isArray(c.signals) ? c.signals.slice().reverse() : [],
+      status: c.status || { lastRunAt: c.at || null, error: 'KV baca feed gagal: ' + readError, perPair: {}, skipped: ['kv-read-error'] },
+    });
+  }
   // Self-healing: bila cron dashboard tidak jalan (status basi >2 menit)
   // ATAU feed kosong tanpa sinyal aktif, buka feed memicu satu scan
-  // server. Scan tidak lagi ditolak gap global; lock run tetap menjaga
-  // tidak ada scan tumpang tindih, dan scan ulang dibatasi jeda 20 detik
-  // dari heartbeat terakhir agar membuka feed tidak membanjiri server.
-  const existing = await __autoKvGet(__AUTO_ACTIVE_KEY);
+  // server. Lock run + jeda heartbeat menjaga tidak ada scan tumpang
+  // tindih dan membuka feed tidak membanjiri server.
   const feedEmpty = !Array.isArray(existing) || !existing.some(s => s && ['PENDING', 'RUNNING'].includes(s.status));
   const sinceRun = status && status.lastRunAt ? Date.now() - Number(status.lastRunAt) : Infinity;
   const stale = !status || !status.lastRunAt || sinceRun > 120000;
   if ((stale || (feedEmpty && sinceRun > 20000)) && !__autoScanInFlight) {
     __autoScanInFlight = true;
-    try { await __autoBotScheduled(null); } catch (e) { status = { lastRunAt: Date.now(), error: String((e && e.message) || e), skipped: ['scan-error'] }; }
+    try { await __autoBotScheduled(null); } catch (e) { status = { lastRunAt: Date.now(), error: String((e && e.message) || e), skipped: ['scan-error'], perPair: {} }; }
     __autoScanInFlight = false;
-    status = (await __autoKvGet(__AUTO_STATUS_KEY)) || status;
+    try {
+      status = (await __autoKvGetStrict(__AUTO_STATUS_KEY)) || status;
+      existing = await __autoKvGetStrict(__AUTO_ACTIVE_KEY);
+    } catch { /* pertahankan snapshot sebelum scan */ }
   }
-  const list = await __autoKvGet(__AUTO_ACTIVE_KEY);
-  return res.status(200).json({ ok: true, signals: Array.isArray(list) ? list.slice().reverse() : [], status: status || null });
+  let signals = Array.isArray(existing) ? existing : [];
+  // Scan/baca sesaat kosong tidak boleh mengosongkan feed yang barusan
+  // punya sinyal aktif: sajikan snapshot valid terakhir maks 3 menit.
+  const hasActive = signals.some(s => s && ['PENDING', 'RUNNING'].includes(s.status));
+  const cacheHasActive = Array.isArray(__autoFeedCache.signals) && __autoFeedCache.signals.some(s => s && ['PENDING', 'RUNNING'].includes(s.status));
+  let staleFeed = false;
+  if (!hasActive && cacheHasActive && Date.now() - __autoFeedCache.at < 180000) {
+    signals = __autoFeedCache.signals;
+    status = status || __autoFeedCache.status;
+    staleFeed = true;
+  } else {
+    __autoFeedCachePut(signals, status);
+  }
+  // Heartbeat satu sumber dengan feed: bila status KV belum ada tetapi
+  // feed berisi sinyal, status disintesis dari sinyal terakhir, bukan
+  // mengklaim cron belum jalan.
+  if (!status && signals.length) {
+    status = { lastRunAt: Math.max(...signals.map(s => Number(s && s.ts) || 0)) || null, perPair: {}, skipped: [], feedActive: signals.filter(s => s && ['PENDING', 'RUNNING'].includes(s.status)).length };
+  }
+  return res.status(200).json({ ok: true, stale: staleFeed, signals: signals.slice().reverse(), status: status || null });
 }
 async function __autoSignalLatestHandler(req, res) {
   const q = await __autoKvGet(__AUTO_NOTIFS_KEY);
