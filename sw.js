@@ -1,6 +1,6 @@
 importScripts("https://cdn.onesignal.com/sdks/web/v16/OneSignalSDK.sw.js");
 
-const CACHE_NAME = 'alu-signal-z-v34';
+const CACHE_NAME = 'alu-signal-z-v35';
 const STATIC_ASSETS = ['/manifest.json', '/icon-192.png'];
 
 self.addEventListener('install', (event) => {

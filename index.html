@@ -2751,7 +2751,10 @@ async function syncBotServer(email) {
   if (ch) { saveTrades(); renderAll(); }
 }
 function srvBubble(text) {
+  // Satu bubble per teks yang sama: ganti yang lama, jangan bertumpuk.
+  document.querySelectorAll('[data-srv-bubble]').forEach(el => { if (el.getAttribute('data-srv-bubble') === text) el.remove(); });
   const b = document.createElement('div');
+  b.setAttribute('data-srv-bubble', text);
   b.textContent = text;
   b.style.cssText = 'position:fixed;top:12px;left:12px;right:12px;z-index:9999;background:#1e293b;color:#fde68a;border:1px solid #f59e0b;border-radius:10px;padding:8px 12px;font:11px monospace;box-shadow:0 4px 14px rgba(0,0,0,.4)';
   document.body.appendChild(b);
@@ -13628,7 +13631,10 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
         document.body.appendChild(host);
       }
       var col = tone === 'SL' ? '#f43f5e' : tone === 'TP' ? '#22c55e' : tone === 'NEW' ? '#38bdf8' : '#f59e0b';
+      var sig = title + '|' + (body || '');
+      if (host) Array.prototype.forEach.call(host.querySelectorAll('[data-toast-sig]'), function (x) { if (x.getAttribute('data-toast-sig') === sig) x.remove(); });
       var el = document.createElement('div');
+      el.setAttribute('data-toast-sig', sig);
       el.style.cssText = 'background:#0f172a;color:#e2e8f0;border:1px solid ' + col + ';border-left:4px solid ' + col + ';border-radius:10px;padding:8px 12px;font:11px/1.4 monospace;box-shadow:0 6px 18px rgba(0,0,0,.5);pointer-events:auto';
       el.innerHTML = '<b style="color:' + col + '">' + title + '</b><div style="white-space:pre-line;color:#cbd5e1;margin-top:2px">' + (body || '') + '</div>';
       el.onclick = function () { el.remove(); };
@@ -13654,6 +13660,17 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
   function notifyEvent(kind, evId, title, body, phrase) {
     var key = evId + ':' + kind, seen = evSeen();
     if (evId && seen.indexOf(key) > -1) return false;
+    // Kandidat yang sama (judul+level identik) hanya sekali toast walau
+    // record lokal/server dibuat ulang; level berubah material = body
+    // berbeda = toast baru. Status ENTRY/TP/SL beda kind+judul.
+    var sigKey = 'sig:' + kind + ':' + title + '|' + (body || '');
+    var sigSeen = {};
+    try { sigSeen = JSON.parse(lsGet('aluBotToastSeen_v1', '{}')) || {}; } catch (_) {}
+    var ttl = kind === 'NEW' ? 3600000 : 600000;
+    if (sigSeen[sigKey] && Date.now() - sigSeen[sigKey] < ttl) return false;
+    sigSeen[sigKey] = Date.now();
+    Object.keys(sigSeen).forEach(function (k) { if (Date.now() - sigSeen[k] > 86400000) delete sigSeen[k]; });
+    lsSet('aluBotToastSeen_v1', JSON.stringify(sigSeen));
     if (evId) { seen.push(key); lsSet(EVSEEN_KEY, JSON.stringify(seen.slice(-250))); }
     playTone(kind); speak(phrase); toast(title, body, kind); sysNotify(title, body, key);
     try { if (navigator.vibrate) navigator.vibrate([180, 80, 180]); } catch (_) {}
@@ -14709,7 +14726,12 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
           var stCol = s.status === 'RUNNING' ? 'bg-sky-500/20 text-sky-300' : s.status === 'PENDING' ? 'bg-amber-500/20 text-amber-300' : 'bg-slate-800 text-gray-300';
           var resTxt = s.pips != null && s.status === 'CLOSED' ? (' · ' + (s.pips >= 0 ? '+' : '') + s.pips + 'p') : '';
           return '<div class="bg-darkbg border border-panelborder rounded-lg p-1.5 flex flex-col gap-0.5"><div class="flex justify-between items-center"><span class="font-bold ' + col + '">' + (s.symbol || '') + ' ' + (s.orderLabel || s.signal) + ' · ' + (s.style || '') + '</span><span class="px-1.5 py-0.5 rounded text-[7.5px] ' + stCol + '">' + (s.reason && s.status === 'CLOSED' ? s.reason : s.status) + resTxt + '</span></div><div class="text-[8px] text-gray-400">E ' + s.entry + ' | SL ' + s.sl + ' | TP1 ' + s.tp1 + ' | Max ' + s.tp3 + '</div><div class="text-[8px]">' + rrChip(s) + '</div></div>';
-        }).join('') : 'Belum ada sinyal server aktif untuk ' + reqPair + '.';
+        }).join('') : 'Belum ada sinyal server aktif untuk ' + reqPair + '.' + (function () {
+          var st = sr.data.status;
+          if (!st) return ' Status server: belum ada heartbeat cron — periksa Cron Trigger worker utama di dashboard Cloudflare (* * * * *).';
+          var ago = st.lastRunAt ? Math.max(0, Math.round((Date.now() - st.lastRunAt) / 1000)) : null;
+          return ' Status server: scan terakhir ' + (ago == null ? '-' : ago + ' dtk lalu') + (st.error ? ' · error: ' + st.error : '') + (st.skipped && st.skipped.length ? ' · ' + st.skipped.join(', ') : '') + (st.cfgEnabled === false ? ' · bot server OFF di konfigurasi' : '') + '.';
+        })();
       }
     } catch (_) {}
   };
