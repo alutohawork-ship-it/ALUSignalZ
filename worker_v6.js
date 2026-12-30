@@ -3160,9 +3160,12 @@ const countdown = (t, now = Date.now()) => {
 };
 
 let ffCalCache = { at: 0, items: [] };
+let ffCalInflight = null; // v314: dedupe subrequest kalender paralel
 async function fetchForexFactoryAll() {
   const curH = new Date().getUTCHours();
   if (ffCalCache.hour === curH && Date.now() - ffCalCache.at < TTL_MS && ffCalCache.items.length) return ffCalCache.items;
+  if (ffCalInflight) return ffCalInflight; // v314: satu fetch FF untuk semua impact
+  ffCalInflight = (async () => {
   try {
     const r = await fetch('https://nfs.faireconomy.media/ff_calendar_thisweek.json', {
       headers: { 'user-agent': 'Mozilla/5.0 (compatible; AluSignalZ/1.0)' },
@@ -3189,6 +3192,8 @@ async function fetchForexFactoryAll() {
     }
   } catch {}
   return ffCalCache.items;
+  })().finally(() => { ffCalInflight = null; });
+  return ffCalInflight;
 }
 
 async function fetchImportance(imp) {
@@ -6263,7 +6268,7 @@ const { monitorLTFStructure, calculatePreciseSL, LTF_TF } = __m['lib/ltf-dynamic
 const { renderSignalChart } = __m['lib/chart-render.js'];
 
 const config = { maxDuration: 60 };
-const VERSION = 'v313-chartz-lorentzian';
+const VERSION = 'v314-subrequest-budget';
 const HYBRID = process.env.HYBRID_VISION !== '0';
 const TL_BASE = 'https://api.tickerlayer.com';
 
@@ -10561,11 +10566,14 @@ async function __fundFetchDxy() {
     const pct = ((l0 - f0) / f0) * 100;
     return { dir: pct > thr ? 'UP' : pct < -thr ? 'DOWN' : 'FLAT', pct: Number(pct.toFixed(3)), last: Number(l0.toFixed(3)) };
   };
-  const [m15, h1, liveRes] = await Promise.all([
+  // v314: hemat subrequest — snapshot latest hanya bila candle DXY kosong,
+  // arah DXY cukup dari candle m15/h1 pada jalur generate.
+  const [m15, h1] = await Promise.all([
     fetchBiquoteCandles('DXY', 'm15', 14).catch(() => []),
     fetchBiquoteCandles('DXY', 'h1', 20).catch(() => []),
-    fetchJsonSafe(`${BQ_BASE}/latest?symbols=DXY`, bqHeaders(), 3000).catch(() => null),
   ]);
+  const liveRes = (m15.length || h1.length) ? null
+    : await fetchJsonSafe(`${BQ_BASE}/latest?symbols=DXY`, bqHeaders(), 3000).catch(() => null);
   const liveNode = liveRes && (liveRes.DXY || liveRes.dxy || (liveRes.symbol ? liveRes : null));
   const liveMid = liveNode ? (Number(liveNode.mid) || ((Number(liveNode.bid) + Number(liveNode.ask)) / 2) || Number(liveNode.bid)) : null;
   const dayPct = liveNode && Number.isFinite(Number(liveNode.dayDiffPercent)) ? Number(Number(liveNode.dayDiffPercent).toFixed(3)) : null;
@@ -11142,25 +11150,72 @@ const MACRO_CAL_RE = {
   gdp: /\bgdp\b/i,
   sentiment: /consumer sentiment|michigan/i,
 };
-async function buildMacroReleases() {
+// v314: satu request DBnomics untuk semua seri FRED (sebelumnya 11 seri x
+// sampai 3 percobaan = biang 'Too many subrequests' sebelum AI dipanggil).
+async function __macroFetchDbNomicsBatch(seriesIds) {
+  const out = {};
+  try {
+    const ids = seriesIds.map(id => 'FRED/' + id).join(',');
+    const r = await fetch('https://api.db.nomics.world/v22/series?ids=' + encodeURIComponent(ids) + '&observations=1', {
+      headers: { 'User-Agent': 'Mozilla/5.0 (compatible; AluSignalZ/1.0)', 'Accept': 'application/json' },
+      signal: AbortSignal.timeout(9000),
+    });
+    if (!r.ok) return out;
+    const d = await r.json();
+    const docs = (d && d.series && d.series.docs) || [];
+    for (const doc of docs) {
+      const code = String(doc.series_code || doc.code || '').split('/').pop();
+      const ps = doc.period, vs = doc.value;
+      if (!code || !Array.isArray(ps) || !Array.isArray(vs)) continue;
+      const rows = [];
+      for (let i = 0; i < ps.length; i++) {
+        let per = String(ps[i] || '');
+        if (/^\d{4}-\d{2}$/.test(per)) per += '-01';
+        if (/^\d{4}Q[1-4]$/.test(per)) per = per.slice(0, 4) + '-' + String((Number(per.slice(5)) - 1) * 3 + 1).padStart(2, '0') + '-01';
+        const v = Number(vs[i]);
+        if (/^\d{4}-\d{2}-\d{2}$/.test(per) && per >= '2014-01-01' && Number.isFinite(v)) rows.push({ date: per, v });
+      }
+      rows.sort((a, b) => a.date.localeCompare(b.date));
+      if (rows.length) out[code] = rows.slice(-400);
+    }
+  } catch {}
+  return out;
+}
+async function buildMacroReleases(opts = {}) {
+  const __lite = !!(opts && opts.lite); // v314: jalur generate, AI diprioritaskan
   const now = Date.now();
   if (__macroRelCache && now < __macroRelCache.exp) return __macroRelCache.data;
   const fastTimeout = (p, fb, ms = 6000) => Promise.race([p.catch(() => fb), new Promise(r => setTimeout(() => r(fb), ms))]);
-  const calP = Promise.resolve().then(() => __m['lib/calendar.js'].getCalendar({ impact: 'High,Medium', currency: 'USD', limit: 100, fromMs: now - 2 * 86400000 })).catch(() => []);
+  // v314 lite: regime makro tidak butuh kalender forecast; lewati fetch-nya
+  // agar budget subrequest tersisa untuk candle + AI.
+  const calP = __lite ? Promise.resolve([])
+    : Promise.resolve().then(() => __m['lib/calendar.js'].getCalendar({ impact: 'High,Medium', currency: 'USD', limit: 100, fromMs: now - 2 * 86400000 })).catch(() => []);
   const __cosd = new Date(now - 4 * 365 * 86400000).toISOString().slice(0, 10);
   // v309: jangan tembak 11 CSV FRED sekaligus (rate-limit -> semua kosong
   // padahal Dashboard terisi). Batch 3, lalu cadangan DBnomics, lalu
   // last-good per seri.
   const results = new Array(MACRO_RELEASE_SERIES.length).fill(null).map(() => []);
-  for (let b = 0; b < MACRO_RELEASE_SERIES.length; b += 3) {
-    await Promise.all(MACRO_RELEASE_SERIES.slice(b, b + 3).map(async (sr, j) => {
-      // v310: DBnomics dulu (tanpa FRED_API_KEY), CSV publik cadangan.
-      let rows = await fastTimeout(__macroFetchDbNomicsFred(sr.id), [], 9000);
-      if (!rows.length) rows = await fastTimeout(__fundFetchFredSeries(sr.id, __cosd), [], 9000);
-      if (rows.length) __macroRelSeriesGood[sr.id] = rows;
-      else if (__macroRelSeriesGood[sr.id]) rows = __macroRelSeriesGood[sr.id];
-      results[b + j] = rows;
-    }));
+  // v314: batch dulu (1 subrequest untuk 11 seri). Seri yang kosong memakai
+  // last-good; fallback per-seri hanya untuk panel penuh, bukan generate,
+  // supaya fetch pendukung tidak menghabiskan budget sebelum AI.
+  const __batch = await fastTimeout(__macroFetchDbNomicsBatch(MACRO_RELEASE_SERIES.map(sr => sr.id)), {}, 10000);
+  const __missing = [];
+  MACRO_RELEASE_SERIES.forEach((sr, i) => {
+    let rows = __batch[sr.id] || [];
+    if (rows.length) __macroRelSeriesGood[sr.id] = rows;
+    else if (__macroRelSeriesGood[sr.id]) rows = __macroRelSeriesGood[sr.id];
+    else __missing.push(i);
+    results[i] = rows;
+  });
+  if (__missing.length && !__lite) {
+    for (let b = 0; b < __missing.length; b += 3) {
+      await Promise.all(__missing.slice(b, b + 3).map(async (i) => {
+        const sr = MACRO_RELEASE_SERIES[i];
+        let rows = await fastTimeout(__macroFetchDbNomicsFred(sr.id), [], 9000);
+        if (!rows.length) rows = await fastTimeout(__fundFetchFredSeries(sr.id, __cosd), [], 9000);
+        if (rows.length) { __macroRelSeriesGood[sr.id] = rows; results[i] = rows; }
+      }));
+    }
   }
   const calRows = await fastTimeout(calP, [], 6000);
   const __calFor = (key) => {
@@ -11215,7 +11270,11 @@ function macroBiasFor(symbol, usdBias) {
 // Satu-satunya sumber bias makro untuk setup news & payload AI (menggantikan DXY/US10Y bila data rilis tersedia)
 async function getMacroRegime(symbol) {
   try {
-    const data = await buildMacroReleases();
+    // v314: data rilis makro berubah bulanan/mingguan; snapshot <6 jam cukup
+    // untuk regime generate, tanpa subrequest sama sekali.
+    const __lg = __macroRelLastGood;
+    const data = (__lg && __lg.regime && Date.now() - (__lg.fetchedAt || 0) < 6 * 3600 * 1000)
+      ? __lg : await buildMacroReleases({ lite: true });
     const r = data && data.regime;
     if (!r) return null;
     return { bias: macroBiasFor(symbol, r.usdBias), usdBias: r.usdBias, score: r.score, reasons: r.reasons, source: 'macro_releases', fetchedAt: data.fetchedAt };

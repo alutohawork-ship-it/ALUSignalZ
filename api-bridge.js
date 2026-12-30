@@ -1187,11 +1187,40 @@
     // lama menjawab panel FRED kosong banner FRED_API_KEY (live v309).
     var isMacroCall = typeof u === 'string' && u.indexOf('/api/macro') === 0;
     if (isMacroCall && !attempt) { idx = 0; activeBaseIdx = 0; API_BASE = API_BASES[0]; }
-    var maxAttempts = isMacroCall ? 1 : (isAuthCall ? Math.min(2, n) : (u.indexOf('/api/generate') === 0 ? 1 : n)); // v280: generate tidak diulang ke worker lain (idempotency + waktu)
+    var isGenerateCall = typeof u === 'string' && u.indexOf('/api/generate') === 0;
+    // v314: generate BOLEH failover hanya bila worker utama menolak di pintu
+    // (1027 batas paket/429/502/503/504) dengan idempotencyKey yang sama;
+    // timeout AI tidak diulang agar tidak dobel kuota/waktu.
+    var maxAttempts = isMacroCall ? 1 : (isAuthCall ? Math.min(2, n) : n);
     var timeoutMs = isNewsCal ? 20000 : (isLiveOrCandle ? 3000 : (isAiCall ? 95000 : (isAuthCall ? 25000 : 25000))); // v286: selaras budget worker (fetch+AI VISION 45dtk+audit 18dtk), jangan abort sebelum AI menjawab
+    var __workerLabel = idx === 0 ? 'utama' : ('cadangan' + idx);
+    var __annotateWorker = function (r) {
+      if (!isGenerateCall || !r || !r.ok) return Promise.resolve(r);
+      return r.clone().json().then(function (j) {
+        if (!j || typeof j !== 'object') return r;
+        j.diag = j.diag || {};
+        j.diag.worker = __workerLabel;
+        j.diag.workerVersion = j.diag.version || j.version || null;
+        if (attempt > 0) j.diag.failoverFrom = 'utama-1027/rate-limit';
+        if (j.signal && j.signal.aiDiagnosis) {
+          j.signal.aiDiagnosis.worker = __workerLabel;
+          j.signal.aiDiagnosis.workerVersion = j.diag.workerVersion;
+          if (j.signal.aiDiagnosis.message && j.signal.aiDiagnosis.message.indexOf('[worker ') === -1) {
+            j.signal.aiDiagnosis.message += ' [worker ' + __workerLabel + (j.diag.workerVersion ? ' ' + j.diag.workerVersion : '') + ']';
+          }
+        }
+        return new Response(JSON.stringify(j), { status: r.status, headers: { 'content-type': 'application/json' } });
+      }, function () { return r; });
+    };
     return fetchWithTimeout(API_BASE + u, o, timeoutMs).then(function (r) {
       var failStatus = r && (r.status === 429 || r.status === 502 || r.status === 503 || r.status === 504);
-      if (failStatus && maxAttempts > 1 && attempt + 1 < maxAttempts) {
+      // v314: Cloudflare 1027 kadang bukan 429; periksa isi respons generate.
+      var __maybe1027 = isGenerateCall && r && !r.ok && !failStatus && attempt + 1 < maxAttempts;
+      var __check1027 = __maybe1027 ? r.clone().text().then(function (t) {
+        return /1027|temporarily rate limited|plan limits/i.test(String(t || ''));
+      }, function () { return false; }) : Promise.resolve(failStatus);
+      return __check1027.then(function (isFail) {
+      if (isFail && maxAttempts > 1 && attempt + 1 < maxAttempts) {
         workerCooldownUntil[API_BASE] = Date.now() + 20000;
         var nextIdx = pickHealthyBaseIdx((idx + 1) % n);
         if (nextIdx !== -1 && nextIdx !== idx) {
@@ -1204,8 +1233,12 @@
         rateLimitUntil = Date.now() + 15000;
         window.__aluApiRateLimitedUntil = rateLimitUntil;
       }
-      return r;
+      return __annotateWorker(r);
+      });
     }, function (err) {
+      // v314: generate yang timeout/abort tidak diulang ke cadangan.
+      var __isTimeout = err && (err.name === 'AbortError' || /timeout|aborted/i.test(String(err.message || err)));
+      if (isGenerateCall && __isTimeout) throw err;
       if (maxAttempts > 1 && attempt + 1 < maxAttempts) {
         workerCooldownUntil[API_BASE] = Date.now() + 15000;
         var nextIdx = pickHealthyBaseIdx((idx + 1) % n);
