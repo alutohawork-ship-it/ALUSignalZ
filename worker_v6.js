@@ -3173,6 +3173,9 @@ async function fetchForexFactoryAll() {
           t: Date.parse(x.date),
           forecast: x.forecast == null ? '' : String(x.forecast),
           previous: x.previous == null ? '' : String(x.previous),
+          // v292: actual + revisi previous dipetakan (sebelumnya dibuang).
+          actual: x.actual == null ? '' : String(x.actual),
+          previousRevised: (x.previousRevised ?? x.revisedPrevious ?? x.previous_revised) == null ? '' : String(x.previousRevised ?? x.revisedPrevious ?? x.previous_revised),
           timeLabel: '',
           source: 'ForexFactory',
         })).filter(x => x.title && Number.isFinite(x.t));
@@ -3205,6 +3208,8 @@ async function fetchImportance(imp) {
           t: Date.parse(x.time),
           forecast: x.forecast == null ? '' : String(x.forecast),
           previous: x.previous == null ? '' : String(x.previous),
+          actual: (x.actual ?? x.actualValue ?? x.actual_value) == null ? '' : String(x.actual ?? x.actualValue ?? x.actual_value),
+          previousRevised: (x.previousRevised ?? x.revisedPrevious ?? x.previous_revised) == null ? '' : String(x.previousRevised ?? x.revisedPrevious ?? x.previous_revised),
           timeLabel: '',
           source: 'Biquote',
         })).filter(x => Number.isFinite(x.t)) : [];
@@ -3212,9 +3217,23 @@ async function fetchImportance(imp) {
     })(),
   ]);
   const ffFiltered = ffAll.filter(x => String(x.impact || '').toLowerCase() === String(imp || '').toLowerCase());
-  // Forex Factory jadi sumber utama (forecast/previous lebih cepat terisi). Biquote hanya jika FF kosong.
-  const combined = ffFiltered.length ? ffFiltered : (bqRes.length ? bqRes : bqItems);
-  cache.set(imp, { at: Date.now(), hour: curH, items: combined });
+  // v292: FF sumber utama, tetapi field kosong (terutama actual pasca-rilis)
+  // dilengkapi dari Biquote untuk event yang sama; event Biquote yang tidak
+  // ada di FF ikut digabung. Last-good basi >15 menit tidak disajikan lagi.
+  let combined;
+  if (ffFiltered.length || bqRes.length) {
+    const byKey = new Map();
+    for (const x of bqRes) byKey.set(x.title + '|' + x.t + '|' + x.country, { ...x });
+    for (const x of ffFiltered) {
+      const k = x.title + '|' + x.t + '|' + x.country;
+      const bq = byKey.get(k);
+      byKey.set(k, bq ? { ...bq, ...x, actual: x.actual || bq.actual || '', forecast: x.forecast || bq.forecast || '', previous: x.previous || bq.previous || '', previousRevised: x.previousRevised || bq.previousRevised || '' } : { ...x });
+    }
+    combined = [...byKey.values()];
+    cache.set(imp, { at: Date.now(), hour: curH, items: combined });
+  } else {
+    combined = (hit && Date.now() - hit.at <= 15 * 60 * 1000) ? bqItems : [];
+  }
   return combined;
 }
 
@@ -3225,12 +3244,17 @@ async function getCalendar({ impact = 'High,Medium', currency = '', limit = 30, 
   const cur = String(currency || '').toUpperCase();
   const now = Date.now();
   const seen = new Set();
-  return lists.flat()
+  const deduped = lists.flat()
     .filter(x => !cur || x.country === cur)
     .filter(x => !fromMs || x.t >= fromMs)
-    .filter(x => { const k = x.title + x.t + x.country; return seen.has(k) ? false : (seen.add(k), true); })
+    .filter(x => { const k = x.title + x.t + x.country; return seen.has(k) ? false : (seen.add(k), true); });
+  // v292: high-impact diprioritaskan SEBELUM limit agar news malam tidak
+  // terpotong event low/medium pagi; hasil akhir tetap kronologis.
+  const lim = Math.min(Math.max(limit, 1), 200);
+  const high = deduped.filter(x => /high|3/i.test(String(x.impact || ''))).sort((a, b) => a.t - b.t);
+  const rest = deduped.filter(x => !/high|3/i.test(String(x.impact || ''))).sort((a, b) => a.t - b.t);
+  return [...high.slice(0, lim), ...rest.slice(0, Math.max(0, lim - high.length))]
     .sort((a, b) => a.t - b.t)
-    .slice(0, Math.min(Math.max(limit, 1), 100))
     .map(x => ({ ...x, wib: fmtWib(x.t), cd: countdown(x.t, now), upcoming: x.t > now }));
 }
 
@@ -6138,7 +6162,7 @@ const { monitorLTFStructure, calculatePreciseSL, LTF_TF } = __m['lib/ltf-dynamic
 const { renderSignalChart } = __m['lib/chart-render.js'];
 
 const config = { maxDuration: 60 };
-const VERSION = 'v291-signalz-news-waiting';
+const VERSION = 'v292-signalz-news-data';
 const HYBRID = process.env.HYBRID_VISION !== '0';
 const TL_BASE = 'https://api.tickerlayer.com';
 
@@ -6655,10 +6679,46 @@ function buildLiveLiq(smc) {
     if (!b || !Array.isArray(b.liq)) continue;
     for (const p of b.liq.slice(0, 8)) {
       const v = Number(p.p);
-      if (Number.isFinite(v) && (p.side === 'BSL' || p.side === 'SSL')) out.push({ tf: SMC_TF_LABEL[iv], side: p.side, p: v });
+      if (Number.isFinite(v) && (p.side === 'BSL' || p.side === 'SSL')) out.push({ tf: SMC_TF_LABEL[iv], side: p.side, p: v, source: 'browser-unverified' });
     }
   }
   return out;
+}
+// v292: likuiditas BSL/SSL plan bersama dihitung dari candle SERVER saja
+// (swing high/low M15/H1/H4 yang belum tersapu), bukan smcLive klien
+// pembuat plan, agar data satu user tidak mencemari plan semua user.
+function buildServerLiq(data, price) {
+  const out = [];
+  const tfMap = { m15: 'M15', h1: 'H1', h4: 'H4' };
+  for (const [tf, label] of Object.entries(tfMap)) {
+    const rows = data && Array.isArray(data[tf]) ? data[tf] : [];
+    if (rows.length < 20 || !(price > 0)) continue;
+    const { hs, ls } = ctzPivots(rows, 3);
+    const idxOf = t => rows.findIndex(r => tsMs(r.t) === tsMs(t));
+    const unsweptHigh = hs.filter(x => x.p > price && rows.slice(idxOf(x.t) + 1).every(r => r.h <= x.p)).sort((a, b) => a.p - b.p).slice(0, 3);
+    const unsweptLow = ls.filter(x => x.p < price && rows.slice(idxOf(x.t) + 1).every(r => r.l >= x.p)).sort((a, b) => b.p - a.p).slice(0, 3);
+    for (const x of unsweptHigh) out.push({ tf: label, side: 'BSL', p: x.p, source: 'server-candles' });
+    for (const x of unsweptLow) out.push({ tf: label, side: 'SSL', p: x.p, source: 'server-candles' });
+  }
+  return out;
+}
+// v292: bias dari actual vs forecast pasca-rilis. Actual di atas forecast
+// umumnya USD menguat (XAU/BTC/ETH tertekan); unemployment/claims terbalik.
+function newsActualBias(events, symbol) {
+  const parseN = v => { const m = String(v == null ? '' : v).replace(/,/g, '').match(/-?\d+(\.\d+)?/); return m ? Number(m[0]) : NaN; };
+  let vote = 0, used = 0;
+  for (const e of (Array.isArray(events) ? events : [])) {
+    const a = parseN(e.actual), f = parseN(e.forecast);
+    if (!Number.isFinite(a) || !Number.isFinite(f) || a === f) continue;
+    const inverse = /unemployment|jobless|claims/i.test(String(e.title || ''));
+    const usdStrong = inverse ? a < f : a > f;
+    vote += usdStrong ? 1 : -1; used++;
+  }
+  if (!used || vote === 0) return null;
+  const usdStrong = vote > 0;
+  const sym = String(symbol || '').toUpperCase();
+  const pairBull = /^(XAU|BTC|ETH|XAG)/.test(sym) ? !usdStrong : usdStrong;
+  return { bias: pairBull ? 'BULLISH' : 'BEARISH', usdStrong, eventsUsed: used };
 }
 
 // ── V269: UNIFIED STYLE CONFIG, TOP-DOWN HTF REGIME, CE 50% SINGLE-SOURCE ZONE & SHARED NEWS ENGINE ──
@@ -7347,18 +7407,30 @@ function v269DecideNewsReleaseSetup({ symbol, price, pip, dec, pipScale, atrRef,
   return { ...plan, rule_id, zone: zRes.zone, zone_id: zRes.zone_id, zone_lo: zRes.lo, zone_hi: zRes.hi, escalated: zRes.escalated, noteId, noteEn, macroBias: macroStr, setup_kind: 'NEWS_STRATEGY', setup_label: 'News Strategy' };
 }
 
-function v269IsNewsLockValid(cached, livePrice) {
+function v269IsNewsLockValid(cached, livePrice, opts = {}) {
   if (!cached || !Number.isFinite(Number(cached.entry)) || !Number.isFinite(Number(cached.sl)) || !Number.isFinite(Number(cached.tp1))) {
     return { valid: false, reason: 'missing_fields' };
   }
   const px = Number(livePrice), e = Number(cached.entry), sl = Number(cached.sl), tp1 = Number(cached.tp1);
+  const nowMs = Number(opts.nowMs) || Date.now();
+  // v292: plan terkunci berbatas umur 15 menit; sesudah itu dibuat ulang
+  // dari data segar, bukan disajikan basi sampai T+60.
+  const genAt = Number(cached.generatedAt) || Number(cached.createdAt) || 0;
+  if (genAt > 0 && nowMs - genAt > 15 * 60 * 1000) return { valid: false, reason: 'plan_age_gt_15m', recreate: true };
+  // v292: actual baru tersedia pasca-rilis sedangkan plan dibuat pra-rilis
+  // -> revalidasi: plan dibuat ulang memakai actual vs forecast.
+  if (opts.actualAvailable && !(cached.news && cached.news.actualAvailable)) return { valid: false, reason: 'actual_revalidation', recreate: true };
   if (!Number.isFinite(px) || px <= 0) return { valid: true, reason: 'no_live_price' };
   const isBuy = String(cached.signal || '').toUpperCase() === 'BUY';
   if (isBuy ? px <= sl : px >= sl) return { valid: false, reason: 'sl_breached' };
   if (isBuy ? px >= tp1 : px <= tp1) return { valid: false, reason: 'tp1_breached' };
+  const r = Math.abs(e - sl);
   if (cached.rule_id === 'NEWS_IMPULSE_DIRECT' || String(cached.orderType || '').toUpperCase() === 'MARKET') {
-    const r = Math.abs(e - sl);
-    if (r > 0 && Math.abs(px - e) > r * 0.35) return { valid: false, reason: 'now_drift_gt_035R' };
+    if (r > 0 && Math.abs(px - e) > r * 0.35) return { valid: false, reason: 'now_drift_gt_035R', recreate: true };
+  } else if (r > 0 && Math.abs(px - e) > r * 2.5) {
+    // v292: LIMIT yang entry-nya sudah tertinggal >2,5R dari harga live
+    // dianggap basi dan dibuat ulang, bukan dikunci terus.
+    return { valid: false, reason: 'limit_drift_gt_25R', recreate: true };
   }
   return { valid: true, reason: 'locked' };
 }
@@ -10444,9 +10516,14 @@ async function getWorkerFundamentalContext({ symbol, style = 'intraday' }) {
     withT(getNews({ limit: 45 }), [], 3200),
     withT(getCalendar({ impact: 'High,Medium,Low', limit: 150, fromMs: wibDayStartMs() }), null, 5000),
   ]);
-  // Last-good: jika kalender timeout/kosong, pakai data terakhir yang berhasil (cegah item hilang-muncul).
-  if (Array.isArray(rawCalIn) && rawCalIn.length) __fundCache.calLast = rawCalIn;
-  const rawCal = (Array.isArray(rawCalIn) && rawCalIn.length) ? rawCalIn : (__fundCache.calLast || []);
+  // Last-good berbatas umur 15 menit (v292): kalender lama tidak disajikan
+  // tanpa batas seolah segar; statusnya dilaporkan jujur ke pemanggil.
+  if (Array.isArray(rawCalIn) && rawCalIn.length) __fundCache.calLast = { at: Date.now(), rows: rawCalIn };
+  const __calLast = __fundCache.calLast && Array.isArray(__fundCache.calLast.rows) ? __fundCache.calLast : null;
+  const __calStaleOk = !!(__calLast && Date.now() - __calLast.at <= 15 * 60 * 1000);
+  const rawCal = (Array.isArray(rawCalIn) && rawCalIn.length) ? rawCalIn : (__calStaleOk ? __calLast.rows : []);
+  const calendarState = (Array.isArray(rawCalIn) && rawCalIn.length) ? 'fresh' : (__calStaleOk ? 'last-good' : 'unknown');
+  const calendarAgeSec = calendarState === 'fresh' ? 0 : (__calLast ? Math.round((Date.now() - __calLast.at) / 1000) : null);
 
   const nowMs = Date.now();
   const curSet = new Set(drv.cur);
@@ -10478,7 +10555,10 @@ async function getWorkerFundamentalContext({ symbol, style = 'intraday' }) {
     wib: String(detectNewsEv.wib || ''),
     minutesToNews: detectNewsEv.diffMin,
     forecast: detectNewsEv.forecast ?? detectNewsEv.fc ?? '-',
-    previous: detectNewsEv.previous ?? detectNewsEv.prev ?? '-'
+    previous: detectNewsEv.previous ?? detectNewsEv.prev ?? '-',
+    actual: detectNewsEv.actual ? String(detectNewsEv.actual) : '',
+    actualAvailable: !!detectNewsEv.actual,
+    previousRevised: detectNewsEv.previousRevised ? String(detectNewsEv.previousRevised) : ''
   } : null;
   const highWarn = imminentHigh.length ? `WASPADA NEWS HIGH-IMPACT (${imminentHigh.map(e => `${e.country || e.currency || ''} ${e.title || e.name || 'Event'} ${e.wib || ''}`).join('; ')})` : 'Tidak ada High-Impact terdekat.';
 
@@ -10497,7 +10577,7 @@ async function getWorkerFundamentalContext({ symbol, style = 'intraday' }) {
     .slice(0, 2)
     .map(n => {
       const ttl = String(n.title || n.headline || '').trim();
-      const src = String(n.source || n.provider || '').trim();
+      const src = String(n.source || n.src || n.provider || '').trim(); // v292 field sumber headline
       return ttl ? (src ? `[${src}] ${ttl}` : ttl) : '';
     })
     .filter(Boolean);
@@ -10537,6 +10617,8 @@ async function getWorkerFundamentalContext({ symbol, style = 'intraday' }) {
   if (normSt === 'scalping') {
     return {
       symbol: sym, style: 'scalping', session: sess, bias: microBias, regime, highImpactWarning: imminentHigh.length > 0 || geoAlerts.length > 0,
+      dxy, calendarState, calendarAgeSec, preNews,
+      headlines: pairNews.map(n => ({ title: String(n.title || n.headline || ''), source: String(n.source || n.src || n.provider || 'Feed'), t: n.t || null })),
       geoExplainId, geoExplainEn,
       promptText: `[KONTEKS SCALPING · ${sym} (${drv.alias}) · Sesi ${sess}] ${srcList} | DXY Live${dxy.last ? ' ' + dxy.last : ''} M15 [Biquote]: ${dxy.microDir} (${dxy.microPct}%${dxy.dayPct != null ? ', harian ' + dxy.dayPct + '%' : ''}) -> bias cepat ${microBias}. ${highWarn}${geoExplainId ? ' | ' + geoExplainId : ''}`,
       promptTextEn: `[SCALPING CONTEXT · ${sym} (${drv.alias}) · ${sess} Session] Sources: DXY/US500/USOIL [Biquote], US10Y/VIX [Yahoo], JGB10Y/DE10Y [FRED], Calendar [Forex Factory/Biquote], News [FXStreet/ForexLive/BBC World] | Live DXY M15: ${dxy.microDir} (${dxy.microPct}%) -> quick bias ${microBias}. ${geoExplainEn || 'No imminent High-Impact release.'}`
@@ -10549,7 +10631,7 @@ async function getWorkerFundamentalContext({ symbol, style = 'intraday' }) {
   const spUsJp = (yv.us10y && yv.jp10y) ? (yv.us10y.yieldPct - yv.jp10y.yieldPct).toFixed(2) + '%' : 'N/A';
   const oilTxt = yv.oil ? `$${yv.oil.last}(${yv.oil.dir} ${yv.oil.pct}%)` : 'N/A';
   const us500Txt = yv.us500 ? `${yv.us500.last}(${yv.us500.dir} ${yv.us500.pct}%)` : 'N/A';
-  const newsTxt = pairNews.map((n, idx) => `${idx + 1}) [${n.source || n.provider || 'Feed'}] ${n.title || n.headline || ''}`).join(' | ') || 'Tidak ada headline spesifik.';
+  const newsTxt = pairNews.map((n, idx) => `${idx + 1}) [${n.source || n.src || n.provider || 'Feed'}] ${n.title || n.headline || ''}`).join(' | ') || 'Tidak ada headline spesifik.';
   const calTxt = pairCal.slice(0, 3).map(c => `[${c.source || 'ForexFactory/Biquote'}|${c.country || c.currency || 'USD'}|${c.impact}] ${c.title || c.name || ''} (${c.wib || ''})`).join('; ') || 'Tenang';
   const preNewsTimeTxt = preNews
     ? (preNews.minutesToNews >= 0 ? `${preNews.minutesToNews} menit lagi` : `${Math.abs(preNews.minutesToNews)} menit setelah rilis`)
@@ -10569,6 +10651,8 @@ async function getWorkerFundamentalContext({ symbol, style = 'intraday' }) {
     : '';
   return {
     symbol: sym, style: normSt, session: sess, bias: macroBias, regime, highImpactWarning: imminentHigh.length > 0 || geoAlerts.length > 0,
+    dxy, calendarState, calendarAgeSec,
+    headlines: pairNews.map(n => ({ title: String(n.title || n.headline || ''), source: String(n.source || n.src || n.provider || 'Feed'), t: n.t || null })),
     preNews,
     geoExplainId, geoExplainEn,
     dominantFactors: domFactors,
@@ -10780,9 +10864,28 @@ async function newsPhaseFor(symbol, tzOffsetMin) {
     const ev = evs[0];
     if (!ev) {
       const un = await unscheduledCatalystFor(symbol, tzOffsetMin);
-      // Kalender kosong/gagal ditandai jujur; sinyal tetap always-signal non-news.
-      return { ...un, calendarKnown: Array.isArray(rawCal) && rawCal.length > 0 };
+      const calendarKnown = Array.isArray(rawCal) && rawCal.length > 0;
+      // v292 fail-safe: kalender tidak terverifikasi di jam rawan rilis
+      // (hari kerja 19:00-22:00 WIB) = potensi news, bukan jalan normal.
+      const wib = new Date(now + 7 * 3600000);
+      const wibDay = wib.getUTCDay(), wibHour = wib.getUTCHours();
+      const calendarRisky = !calendarKnown && wibDay >= 1 && wibDay <= 5 && wibHour >= 19 && wibHour < 22;
+      return { ...un, calendarKnown, calendarRisky, potentialNews: calendarRisky };
     }
+    // v292: event bersamaan satu jendela rilis (mis. NFP + Unemployment +
+    // Average Hourly Earnings) digabung semua, bukan hanya evs[0].
+    const group = evs.filter(c => Math.abs(c.t - ev.t) <= 120000).sort((a, b) => a.t - b.t);
+    const events = group.map(c => ({
+      title: String(c.title || c.name || 'High-Impact News'),
+      currency: String(c.country || c.currency || 'USD').toUpperCase(),
+      impact: String(c.impact || 'High'), atMs: c.t,
+      forecast: c.forecast ?? '-', previous: c.previous ?? '-',
+      previousRevised: c.previousRevised ? String(c.previousRevised) : '',
+      actual: c.actual ? String(c.actual) : '',
+      actualAvailable: !!c.actual,
+      source: c.source || 'ForexFactory/Biquote',
+    }));
+    const actualAvailable = events.some(e => e.actualAvailable);
     let phase = 'NONE';
     if (ev.diffMin > 30 && ev.diffMin <= 120) phase = 'WARN_2H';
     else if (ev.diffMin >= 1 && ev.diffMin <= 30) phase = 'PRE_SETUP';
@@ -10799,10 +10902,17 @@ async function newsPhaseFor(symbol, tzOffsetMin) {
       releaseAtMs: ev.t,
       forecast: ev.forecast ?? '-',
       previous: ev.previous ?? '-',
-      calendarKnown: true,
+      previousRevised: ev.previousRevised ? String(ev.previousRevised) : '',
+      actual: ev.actual ? String(ev.actual) : '',
+      actualAvailable,
+      actualLabel: actualAvailable ? 'actual tersedia' : 'actual belum tersedia',
+      events,
+      calendarKnown: true, calendarRisky: false, potentialNews: false,
     };
   } catch (_) {
-    return { phase: 'NONE', calendarKnown: false };
+    const wib = new Date(Date.now() + 7 * 3600000);
+    const calendarRisky = wib.getUTCDay() >= 1 && wib.getUTCDay() <= 5 && wib.getUTCHours() >= 19 && wib.getUTCHours() < 22;
+    return { phase: 'NONE', calendarKnown: false, calendarRisky, potentialNews: calendarRisky };
   }
 }
 // ===== Blokir scalping & swing: PRE_SETUP (30m s/d 1m sebelum) dan MACRO (saat rilis s/d 60m sesudah) — sama dengan prompt =====
@@ -11226,7 +11336,10 @@ async function runManual(ctx, d, style, forceFresh = false, reqBody = null) {
   __timing.fetchMs = Date.now() - __tRun0;
   const liveFundBias = String((fundamentalCtx && fundamentalCtx.bias) || '').toUpperCase();
   const fredBias = macroRegimeNow && macroRegimeNow.bias ? String(macroRegimeNow.bias).toUpperCase() : '';
-  const newsBiasTxt = (/BULL|BEAR/.test(liveFundBias) ? liveFundBias : (fredBias || 'NEUTRAL'));
+  // v292: pasca-rilis (MACRO) actual vs forecast mengalahkan bias pra-rilis.
+  const __actualBias = (newsSetupOn && ctx.newsPhase && ctx.newsPhase.phase === 'MACRO' && ctx.newsPhase.actualAvailable)
+    ? newsActualBias(ctx.newsPhase.events, ctx.symbol) : null;
+  const newsBiasTxt = __actualBias ? __actualBias.bias : (/BULL|BEAR/.test(liveFundBias) ? liveFundBias : (fredBias || 'NEUTRAL'));
   const forcedNewsDir = !newsSetupOn ? 0 : /BULL/.test(newsBiasTxt) ? 1 : /BEAR/.test(newsBiasTxt) ? -1 : 0;
   const mmMacro = fundamentalCtx ? {
     bias: /BULL/i.test(fundamentalCtx.bias) ? 'bull' : /BEAR/i.test(fundamentalCtx.bias) ? 'bear' : /MIX/i.test(fundamentalCtx.bias) ? 'mixed' : 'neutral',
@@ -11469,7 +11582,7 @@ MODEL ENTRY NEWS (wajib jika news_phase WARN_2H, PRE_SETUP, atau MACRO, atau ada
 
 2. Berita (news_phase):
    - WARN_2H: beri peringatan di reason (judul berita, jam lokal news_phase.localTime, forecast vs previous). Setup boleh tetap diambil.
-   - PRE_SETUP T-30 s/d T-2 (HANYA kalender high-impact): WAITING NEWS, plan belum keluar. T-2 s/d T-1/MACRO: satu plan intraday news terkunci sama untuk semua user, jenis eksekusi NOW atau LIMIT ditentukan kondisi saat T-2. Mid/low impact TIDAK mengunci apa pun. Headline dadakan (phase HEADLINE) hanya peringatan, tidak mengunci. SL di balik struktur H1/H4 + buffer berita. TP tetap RR 1:1 / 1:1.5 / 1:2 dari jarak entry-SL (dihitung sistem). Reason wajib menyebut nama berita, jam lokal, forecast vs previous, dan rencana BE setelah TP1.
+   - PRE_SETUP T-30 s/d T-2 (HANYA kalender high-impact): WAITING NEWS, plan belum keluar. T-2 s/d T-1/MACRO: satu plan intraday news terkunci sama untuk semua user, jenis eksekusi NOW atau LIMIT ditentukan kondisi saat T-2. Mid/low impact TIDAK mengunci apa pun. Headline dadakan (phase HEADLINE) hanya peringatan, tidak mengunci. SL di balik struktur H1/H4 + buffer berita. TP tetap RR 1:1 / 1:1.5 / 1:2 dari jarak entry-SL (dihitung sistem). Reason wajib menyebut nama berita, jam lokal, forecast vs previous, actual bila news_phase.actualAvailable (bila tidak, tulis actual belum tersedia), semua event di news_phase.events, spread dari live_spread bila ada, dan rencana BE setelah TP1.
 3. Makro: macro_regime adalah satu-satunya sumber bias makro jika ada. Jangan membalik arahnya. Setup melawan bias makro hanya boleh jika H4 dan H1 sama-sama CHoCH, dan wajib disebut di reason.
 4. fundamental_map (DXY, US10Y, VIX, kalender, berita) hanya konfluensi. Jika searah makro, boleh targetkan TP2 dan TP3. Jika berlawanan, beri catatan risiko di reason. Jangan memblokir setup teknikal yang bersih kecuali news_phase aktif.
 5. Jika high_impact_warning aktif: pilih zona terdalam yang fresh (kekuatan >= 70) di balik inducement, dan catat risiko halangan, TP tetap RR 1:1/1:1.5/1:2.
@@ -11521,7 +11634,7 @@ FORMAT OUTPUT (HANYA JSON valid):
   const __sigMode = String(process.env.SIGNAL_PROMPT_MODE || 'split').trim().toLowerCase();
   const __rxAvail = (ctx.dataQuality && ctx.dataQuality.availableTimeframes) || [];
   const __alwaysRules = '\nATURAN ALWAYS-SIGNAL (keputusan pemilik, wajib): SignalZ request on demand selalu memberi SATU sinyal terkuat yang tersedia, tidak ada WAIT/STANDBY. Urutan pencarian: (1) zona utama style, (2) zona TF lanjutan searah, (3) pantulan LTF (scalping M1/M5, intraday M5/M15, swing M15/H1) dari swing/OB/FVG + konfirmasi momentum candle closed. Setup cadangan wajib dilabeli Pantulan LTF di setup/reason dengan conviction lebih rendah, tidak boleh disamarkan jadi zona utama. Melawan bias HTF/makro wajib dilabeli COUNTER-TREND dan conviction diturunkan. News dialihkan ke strategi intraday khusus berlabel News Strategy.';
-  const __rxRules = __alwaysRules + '\nATURAN RECEIVER DATA (wajib): TF yang tersedia hanya ' + (__rxAvail.join(', ') || 'tidak ada') + ' sesuai data_quality. Hanya bahas TF/data itu; data yang tidak ada (termasuk spread, volume, SMT, TF di luar daftar) wajib ditulis Tidak tersedia dan dilarang dikarang. Candle forming:true belum close dan tidak boleh disebut momentum/BOS/CHoCH terkonfirmasi. Zona verified:false/strength:null adalah petunjuk browser belum terverifikasi, bukan zona kuat. Sebut data yang kurang/basi dari data_quality di thinking_steps. OUTPUT RINGKAS WAJIB (JSON saja, tanpa markdown/narasi di luar JSON, field hanya sesuai skema): setup maks 80 karakter, reason maks 280 karakter (2 kalimat), reasonEn maks 220 karakter, thinking_steps tepat 4 item maks 160 karakter per item, thinking_steps_en tepat 4 item maks 120 karakter per item, entry_trigger bila ada maks 120 karakter. Jangan menulis ulang seluruh data payload di output.';
+  const __rxRules = __alwaysRules + '\nATURAN RECEIVER DATA (wajib): TF yang tersedia hanya ' + (__rxAvail.join(', ') || 'tidak ada') + ' sesuai data_quality. Hanya bahas TF/data itu; data yang tidak ada (termasuk volume, SMT, TF di luar daftar; spread hanya dari live_spread bila terisi) wajib ditulis Tidak tersedia dan dilarang dikarang. Candle forming:true belum close dan tidak boleh disebut momentum/BOS/CHoCH terkonfirmasi. Zona verified:false/strength:null adalah petunjuk browser belum terverifikasi, bukan zona kuat. Sebut data yang kurang/basi dari data_quality di thinking_steps. OUTPUT RINGKAS WAJIB (JSON saja, tanpa markdown/narasi di luar JSON, field hanya sesuai skema): setup maks 80 karakter, reason maks 280 karakter (2 kalimat), reasonEn maks 220 karakter, thinking_steps tepat 4 item maks 160 karakter per item, thinking_steps_en tepat 4 item maks 120 karakter per item, entry_trigger bila ada maks 120 karakter. Jangan menulis ulang seluruh data payload di output.';
   const SYS_SIGNAL = (__sigMode === 'legacy' ? SYS_PROMPT
     : (__npPhase !== 'NONE' || __fundWarn ? SYS_NEWS : SYS_TECH)) + __rxRules;
   const SIGNAL_PROMPT_KIND = __sigMode === 'legacy' ? 'legacy' : (SYS_SIGNAL === SYS_NEWS ? 'news' : 'tech');
@@ -11606,7 +11719,7 @@ FORMAT OUTPUT (HANYA JSON valid):
   // Peta SMC untuk AI: selalu dikirim (zona OB/FVG, swing S/R, BSL/SSL, sweep, grab, fibonacci), tanpa candle mentah (sudah ada di recent_ohlc).
   const smcMapSlim = Object.fromEntries(Object.entries(smcMap || {}).filter(([k, v]) => v && __styleTfs.includes(k)).map(([k, v]) => { const { candles, ...rest } = v; for (const _k of Object.keys(rest)) if (Array.isArray(rest[_k]) && rest[_k].length > 3) rest[_k] = rest[_k].slice(0, 3); return [k, rest]; }));
   // Sinkronisasi langsung dengan badge LIVE AREA dari #smcPanel (prioritas teratas)
-  const _panelLiveAreas = (reqBody && reqBody.smcLiveAreas && reqBody.smcLiveAreas.ready) ? reqBody.smcLiveAreas : null;
+  const _panelLiveAreas = (!newsSetupOn && reqBody && reqBody.smcLiveAreas && reqBody.smcLiveAreas.ready) ? reqBody.smcLiveAreas : null; // v292 plan news server-only
   const _panelChartTf = String((_panelLiveAreas && _panelLiveAreas.tf) || (reqBody && reqBody.scanTf) || '').toUpperCase();
   if (_panelLiveAreas) {
     const _baseZones = Array.isArray(ctx.liveZones) ? ctx.liveZones.slice() : [];
@@ -11629,7 +11742,7 @@ FORMAT OUTPUT (HANYA JSON valid):
     _pushPanelZ(_panelLiveAreas.fvgBear, 'SUPPLY', 'FVG');
     ctx.liveZones = _baseZones;
   }
-  const extraLevels = { pdh, pdl, pivot_levels, poolsSummary, proTrendConsensus: ctx.receiverVerified ? (reqBody && reqBody.proTrendConsensus) : null };
+  const extraLevels = { pdh, pdl, pivot_levels, poolsSummary, proTrendConsensus: (!newsSetupOn && ctx.receiverVerified) ? (reqBody && reqBody.proTrendConsensus) : null };
   const liveAreaMap = v269BuildLiveAreaMap({ liveZones: ctx.liveZones || [], marketMapPayload, smcMap, extraLevels, price: Number(ctx.price), dec: ctx.dec });
   const payloadAI = {
     symbol: ctx.symbol,
@@ -11643,9 +11756,11 @@ FORMAT OUTPUT (HANYA JSON valid):
     news_auto_style: !!ctx.newsAutoStyle,
     structure: ctzBuildStructure(d, f(ctx.price)),
     live_candles_momentum: liveMomentum,
-    smc_live_zones: (ctx.liveZones || []).slice(0, 10),
-    smc_live_liquidity: (ctx.liveLiq || []).slice(0, 6),
-    zona_rule: 'Zona browser berstatus unverified (strength null) hanya petunjuk visual, bukan prioritas dan bukan bukti kekuatan. Entry/SL memakai zona terverifikasi server/market_map bila ada. Analisa hanya TF di data_quality.availableTimeframes; TF yang tidak ada wajib disebut tidak tersedia, dilarang mengarang zona/level TF itu. Spread, volume, dan SMT tidak disediakan: dilarang mengklaim nilainya.',
+    smc_live_zones: newsSetupOn ? [] : (ctx.liveZones || []).slice(0, 10), // v292 zona klien tidak masuk plan bersama
+    smc_live_liquidity: ((newsSetupOn && ctx.serverLiq) ? ctx.serverLiq : (ctx.liveLiq || [])).slice(0, 6),
+    liquidity_source: newsSetupOn ? 'server-candles' : 'browser-unverified',
+    live_spread: ctx.spread || null,
+    zona_rule: 'Zona browser berstatus unverified (strength null) hanya petunjuk visual, bukan prioritas dan bukan bukti kekuatan. Entry/SL memakai zona terverifikasi server/market_map bila ada. Analisa hanya TF di data_quality.availableTimeframes; TF yang tidak ada wajib disebut tidak tersedia, dilarang mengarang zona/level TF itu. Spread disediakan di live_spread bila terukur (bid/ask server); volume dan SMT tidak disediakan: dilarang mengklaim nilainya. news_phase.events memuat semua event bersamaan beserta forecast/previous/actual; bila actualAvailable=false wajib tulis actual belum tersedia, dilarang mengarang actual.',
     recent_ohlc: recentOhlc,
     active_chart_tf: _panelChartTf || null,
     panel_live_areas: null, // v280: zona panel sudah tergabung di smc_live_zones, tidak dikirim dobel
@@ -11669,8 +11784,8 @@ FORMAT OUTPUT (HANYA JSON valid):
     tdo_1100_wib: tdo1100,
     fundamental_map: fundamentalCtx ? { bias: fundamentalCtx.bias, regime: fundamentalCtx.regime, session: fundamentalCtx.session, high_impact_warning: fundamentalCtx.highImpactWarning, summary: String(fundamentalCtx.promptText || '').slice(0, 700) } : null,
     market_map: marketMapPayload,
-    pro_trend_consensus: (ctx.receiverVerified && reqBody && reqBody.proTrendConsensus) ? { ...reqBody.proTrendConsensus, verified: true } : null,
-    candle_structure_map: (reqBody && reqBody.candleStructureText) ? String(reqBody.candleStructureText).slice(0, 900) : null,
+    pro_trend_consensus: (!newsSetupOn && ctx.receiverVerified && reqBody && reqBody.proTrendConsensus) ? { ...reqBody.proTrendConsensus, verified: true } : null,
+    candle_structure_map: (!newsSetupOn && reqBody && reqBody.candleStructureText) ? String(reqBody.candleStructureText).slice(0, 900) : null,
     liquidity_pools: poolsSummary,
     smc_map: smcMapSlim,
   };
@@ -12129,7 +12244,7 @@ const _sharedKey = `sig_shared_v1:${ctx.symbol}:${style}:${_sharedBucket}${newsS
       atrRef, macroBias: newsBiasTxt, liveZones: ctx.liveZones || [],
       fallbackZones: v269CollectFallbackZones(marketMapPayload, ['M15', 'H1', 'H4']),
       bounceZones: v269CollectBounceAreas({ marketMapPayload, smcMap, extraLevels, dir: forcedNewsDir || 1, price: ctx.price, allowedTfs: ['M5', 'M15', 'H1', 'H4'], pip: ctx.pip, atrRef }),
-      liveLiq: ctx.liveLiq || [],
+      liveLiq: ctx.serverLiq || buildServerLiq(d, ctx.price),
       smcMap, newsPhase: npx, d
     });
     _activeRuleId = nd.rule_id;
@@ -12162,12 +12277,12 @@ const _sharedKey = `sig_shared_v1:${ctx.symbol}:${style}:${_sharedBucket}${newsS
       conviction: nd.riskTier === 'HIGH_RISK' ? 45 : nd.riskTier === 'HIGH' ? 52 : 58,
       entry_model: nd.rule_id,
       setup: `News Strategy · NEWS ${npx.currency || 'USD'} · ${nd.signal} ${_orderLbl} · ${nd.rule_id}`,
-      reason: `[NEWS STRATEGY] [${nd.rule_id}] NEWS ${npx.title} (${whenId}): ${nd.signal} ${_orderLbl} @ ${nd.entry} | SL ${nd.sl} | TP1 ${nd.tp1} | TP2 ${nd.tp2} | TP3 ${nd.tp3}. ${nd.noteId} Pakai lot kecil, spread bisa melebar.`,
-      reasonEn: `[${nd.rule_id}] NEWS ${npx.title} (${whenEn}): ${nd.signal} ${_orderLbl} @ ${nd.entry} | SL ${nd.sl} | TP1 ${nd.tp1} | TP2 ${nd.tp2} | TP3 ${nd.tp3}. ${nd.noteEn} Use small size, spread may widen.`,
+      reason: `[NEWS STRATEGY] [${nd.rule_id}] NEWS ${npx.title} (${whenId}): ${nd.signal} ${_orderLbl} @ ${nd.entry} | SL ${nd.sl} | TP1 ${nd.tp1} | TP2 ${nd.tp2} | TP3 ${nd.tp3}. ${nd.noteId} ${(npx.events || []).map(e => `${e.title}: forecast ${e.forecast} vs previous ${e.previous}${e.previousRevised ? ' (revisi ' + e.previousRevised + ')' : ''} vs actual ${e.actualAvailable ? e.actual : 'belum tersedia'}`).join('; ')}. ${ctx.spread ? 'Spread terukur ' + ctx.spread.spreadPips + ' pip saat plan dibuat.' : 'Spread belum terukur.'} Pakai lot kecil, spread bisa melebar.`,
+      reasonEn: `[${nd.rule_id}] NEWS ${npx.title} (${whenEn}): ${nd.signal} ${_orderLbl} @ ${nd.entry} | SL ${nd.sl} | TP1 ${nd.tp1} | TP2 ${nd.tp2} | TP3 ${nd.tp3}. ${nd.noteEn} ${(npx.events || []).map(e => `${e.title}: forecast ${e.forecast} vs previous ${e.previous} vs actual ${e.actualAvailable ? e.actual : 'not yet available'}`).join('; ')}. ${ctx.spread ? 'Measured spread ' + ctx.spread.spreadPips + ' pips at plan creation.' : 'Spread not measured.'} Use small size, spread may widen.`,
       thinking_steps: [
         `1. Sesi & Jendela News (${npx.title} | ${whenId}): Mode Intraday News Release aktif, semua client dikunci ke setup yang sama.`,
-        `2. Makro Live & Fundamental: Prioritas DXY H1 live (${liveFundBias || 'NETRAL'})${fredBias ? ` | FRED pendukung (${fredBias})` : ''} → bias ${newsBiasTxt}.`,
-        `3. Likuiditas & Zona Chart-Z (${nd.zone.tf} ${nd.zone.side}): ${nd.zone_lo.toFixed(ctx.dec)}–${nd.zone_hi.toFixed(ctx.dec)} [${nd.zone_id}].`,
+        `2. Makro Live & Fundamental: ${__actualBias ? 'Actual vs forecast pasca-rilis menentukan bias ' + newsBiasTxt + ' (' + __actualBias.eventsUsed + ' event).' : 'Prioritas DXY H1 live (' + (liveFundBias || 'NETRAL') + ')' + (fredBias ? ' | FRED pendukung (' + fredBias + ')' : '') + ' → bias ' + newsBiasTxt + '.'} Event: ${(npx.events || []).map(e => e.title + ' fc ' + e.forecast + '/prev ' + e.previous + '/actual ' + (e.actualAvailable ? e.actual : 'belum tersedia')).join('; ')}.`,
+        `3. Likuiditas server (candle M15/H1/H4) & Zona terverifikasi (${nd.zone.tf} ${nd.zone.side}): ${nd.zone_lo.toFixed(ctx.dec)}–${nd.zone_hi.toFixed(ctx.dec)} [${nd.zone_id}].`,
         `4. Aturan News [${nd.rule_id}]: ${nd.noteId}`,
         `5. Hasil & Eksekusi: ${nd.signal} ${_orderLbl} @ ${nd.entry} | SL ${nd.sl} | TP1 ${nd.tp1} | TP2 ${nd.tp2} | TP3 ${nd.tp3} (Risk ${nd.riskPips} pip · ${nd.riskTier}).`
       ],
@@ -13306,7 +13421,7 @@ async function handleCandles(body, lang, res, isBot, email) {
   const pipScale = pipScaleOf(symbol);
   const pipVal = pipOf(symbol, dec);
 
-  const data = {}, rxSources = {}, rxDeviations = {};
+  const data = {}, rxSources = {}, rxDeviations = {}, serverData = {}; // v292 candle server murni per TF
   for (const tf of ['m1', 'm5', 'm15', 'm30', 'h1', 'h4', 'd1']) {
     let inc = rxClean((body.candles || {})[tf] ?? (body.mtfCandles || {})[tf] ?? body[tf]);
     if (tf === 'm1' && inc.length >= 10) inc = sanitizeCandles(inc, atr(inc) || pipVal * 10, 4);
@@ -13333,6 +13448,7 @@ async function handleCandles(body, lang, res, isBot, email) {
     try {
       const fb = await fetchFallbackCandles(symbol, tf, 300);
       const serverRows = rxClean(fb && fb.rows);
+      if (serverRows.length) serverData[tf] = serverRows;
       if (serverRows.length) {
         const dev = rxDeviation(clientRows, serverRows);
         const tol = rxTolerance(symbol, price || serverRows[serverRows.length - 1].c, pipVal);
@@ -13356,11 +13472,13 @@ async function handleCandles(body, lang, res, isBot, email) {
 
   // Harga: cocokkan ke snapshot server; deviasi jauh -> harga server dipakai.
   let priceCheck = { clientPrice, serverPrice: null, deviation: null, tolerance: null, verified: false, used: clientPrice ? 'client-unverified' : 'candle-close' };
+  let spreadInfo = null; // v292 bid/ask/spread server dicatat eksplisit
   try {
     const snap = await fetchFallbackLiveSnapshot([symbol]);
     const q = Array.isArray(snap) ? snap.find(x => x && normSymbol(x.symbol || symbol) === symbol) || snap[0] : null;
     if (q && q.bid > 0) {
       const mid = q.ask > 0 ? (q.bid + q.ask) / 2 : q.bid;
+      if (q.ask > 0 && q.ask >= q.bid) spreadInfo = { bid: Number(Number(q.bid).toFixed(dec)), ask: Number(Number(q.ask).toFixed(dec)), spread: Number((q.ask - q.bid).toFixed(dec)), spreadPips: Number(((q.ask - q.bid) / pipVal).toFixed(1)), atMs: Date.now(), source: 'server-biquote' };
       const tol = rxTolerance(symbol, mid, pipVal);
       priceCheck = { clientPrice, serverPrice: Number(mid.toFixed(dec)), deviation: clientPrice ? Number(Math.abs(clientPrice - mid).toFixed(dec)) : null, tolerance: Number(tol.toFixed(dec)), verified: true, used: 'server' };
       if (!clientPrice || Math.abs(clientPrice - mid) > tol) price = mid;
@@ -13377,6 +13495,9 @@ async function handleCandles(body, lang, res, isBot, email) {
   const ctx = { symbol, dec, price, pip: pipVal, pipScale, dp: v => Math.round(num(v) * pipScale), f: v => Number(num(v, price).toFixed(dec)) };
   ctx.liveZones = buildLiveZones(body.smcLive, price, pipVal);
   ctx.liveLiq = buildLiveLiq(body.smcLive);
+  ctx.serverData = serverData;
+  ctx.spread = spreadInfo;
+  ctx.serverLiq = buildServerLiq(serverData, price);
   ctx.dataQuality = rxQuality(data, isBot ? botStyle : style, rxSources, priceCheck);
   ctx.dataQuality.deviations = rxDeviations;
   ctx.dataQuality.idempotencyKey = body.idempotencyKey || null;
@@ -13405,6 +13526,12 @@ async function handleCandles(body, lang, res, isBot, email) {
       const __npw = ctx.newsPhase;
       const __isNewsActive = !!__npw && (__npw.phase === 'PRE_SETUP' || __npw.phase === 'MACRO');
       if (__npw && __npw.calendarKnown === false && !__isNewsActive) ctx.calendarUnverified = true;
+      // v292 fail-safe: kalender tidak terverifikasi di jam rawan rilis
+      // diperlakukan potensi news: scalping dialihkan intraday + cap.
+      if (__npw && __npw.potentialNews && !__isNewsActive) {
+        ctx.calendarPotentialNews = true;
+        if (style === 'Scalping') { style = 'Intraday'; ctx.newsAutoStyle = true; }
+      }
       if (__isNewsActive && Number.isFinite(__npw.atMs)) {
         const __nowMs = Date.now();
         const __msToNews = __npw.atMs - __nowMs;
@@ -13419,14 +13546,44 @@ async function handleCandles(body, lang, res, isBot, email) {
           title: __npw.title, currency: __npw.currency || 'USD',
           releaseAtMs: __npw.atMs, planAtMs: __planAtMs,
           localTime: __npw.localTime, forecast: __npw.forecast, previous: __npw.previous,
+          previousRevised: __npw.previousRevised || '',
+          actual: __npw.actual || '', actualAvailable: !!__npw.actualAvailable,
+          actualLabel: __npw.actualLabel || (__npw.actualAvailable ? 'actual tersedia' : 'actual belum tersedia'),
+          events: __npw.events || [],
+          spread: ctx.spread || null,
           secondsToNews: Math.round(__msToNews / 1000),
           secondsToPlan: Math.max(0, Math.round((__planAtMs - __nowMs) / 1000)),
           requestedStyle: __requestedStyle, effectiveStyle: 'Intraday',
         };
+        // v292: thinking WAITING menjalankan cek macro/fundamental
+        // sungguhan (DXY, FRED/macro_regime, headline, kalender) +
+        // structure server, bukan sekadar teks klaim. Tanpa potong kuota.
+        let __waitCheck = null;
+        if (__npw.phase === 'PRE_SETUP' && __msToNews > 120000) {
+          const __race = (pr, ms) => Promise.race([Promise.resolve(pr).catch(() => null), new Promise(r => setTimeout(() => r(null), ms))]);
+          const [__fundW, __macroW] = await Promise.all([
+            __race(getWorkerFundamentalContext({ symbol, style: 'Intraday' }), 4500),
+            __race(getMacroRegime(symbol), 4500),
+          ]);
+          __waitCheck = { fund: __fundW, macro: __macroW, checkedAtMs: Date.now() };
+          __newsInfo.waitingCheck = {
+            checkedAtMs: __waitCheck.checkedAtMs,
+            dxy: __fundW && __fundW.dxy ? { last: __fundW.dxy.last, microDir: __fundW.dxy.microDir, macroDir: __fundW.dxy.macroDir } : null,
+            fundamentalBias: __fundW ? __fundW.bias : null,
+            regime: __fundW ? __fundW.regime : null,
+            macroRegimeBias: __macroW ? __macroW.bias : null,
+            calendarState: __fundW ? __fundW.calendarState : null,
+            headlines: __fundW && Array.isArray(__fundW.headlines) ? __fundW.headlines.slice(0, 3) : [],
+          };
+        }
+        const __evTxt = (__npw.events || []).map(e => `${e.title} forecast ${e.forecast} vs previous ${e.previous}${e.previousRevised ? ' (revisi ' + e.previousRevised + ')' : ''} vs actual ${e.actualAvailable ? e.actual : 'belum tersedia'}`).join('; ');
+        const __fundW = __waitCheck && __waitCheck.fund, __macroW = __waitCheck && __waitCheck.macro;
         const __waitingSteps = [
-          `1. Kalender: ${__npw.currency || 'USD'} ${__npw.title} rilis jam ${__npw.localTime || '--:--'} waktu device · forecast ${__npw.forecast} vs previous ${__npw.previous}.`,
-          `2. Macro & fundamental: bias awal dicek dari kalender/forecast; analisa final AI (DXY, FRED, fundamental) dijalankan saat plan keluar di T-2.`,
-          `3. Structure: M15 ${__trendOf(data.m15)} · H1 ${__trendOf(data.h1)} · H4 ${__trendOf(data.h4)} (cek awal candle terverifikasi; zona final ditentukan di T-2).`,
+          `1. Kalender (dicek ${new Date().toISOString().slice(11, 19)} UTC): ${__npw.currency || 'USD'} rilis jam ${__npw.localTime || '--:--'} waktu device · ${__evTxt || (__npw.title + ' forecast ' + __npw.forecast + ' vs previous ' + __npw.previous)}.`,
+          __fundW
+            ? `2. Macro & fundamental (cek sungguhan saat waiting): DXY ${__fundW.dxy && __fundW.dxy.last ? __fundW.dxy.last : 'tidak tersedia'} H1 ${__fundW.dxy ? __fundW.dxy.macroDir : '-'} · bias fundamental ${__fundW.bias} · regime ${__fundW.regime} · macro_regime FRED ${__macroW ? __macroW.bias : 'tidak tersedia'} · headline: ${(__fundW.headlines || []).slice(0, 2).map(h => '[' + h.source + '] ' + h.title).join(' | ') || 'tidak ada headline spesifik'}. Analisa final AI dijalankan di T-2.`
+            : `2. Macro & fundamental: cek awal tidak terkonfirmasi (sumber lambat/gagal) — tidak diklaim sudah dicek; analisa final AI dijalankan di T-2.`,
+          `3. Structure candle server: M15 ${__trendOf(serverData.m15 || data.m15)} · H1 ${__trendOf(serverData.h1 || data.h1)} · H4 ${__trendOf(serverData.h4 || data.h4)} · likuiditas server ${(ctx.serverLiq || []).slice(0, 4).map(x => x.side + ' ' + x.tf + ' ' + x.p).join(', ') || 'tidak ada swing belum tersapu terdekat'}${ctx.spread ? ' · spread terukur ' + ctx.spread.spreadPips + ' pip' : ' · spread belum terukur'} (zona final ditentukan di T-2).`,
           `4. WAITING NEWS: plan entry/SL/TP belum dikeluarkan. Sinyal final keluar otomatis maksimal 2 menit sebelum news; jenis eksekusi BUY/SELL NOW atau LIMIT ditentukan dari kondisi saat itu.`,
         ];
         const __waitingPayload = (status, retryAfterSec) => ({
@@ -13451,14 +13608,15 @@ async function handleCandles(body, lang, res, isBot, email) {
         style = 'Intraday';
         __bypassStickyForNews = true;
         __npWinAt = __npw.atMs;
-        __npWinKey = `newsplan:v291:${symbol}:${__npw.atMs}`;
-        __newsClaimKey = `newsplanclaim:v291:${symbol}:${__npw.atMs}`;
+        __npWinKey = `newsplan:v292:${symbol}:${__npw.atMs}`;
+        __newsClaimKey = `newsplanclaim:v292:${symbol}:${__npw.atMs}`;
+        const __lockOpts = () => ({ nowMs: Date.now(), actualAvailable: !!__npw.actualAvailable });
         const __readLockedPlan = async () => {
           try {
             const __hit = await __m['lib/quota.js'].qkvCmd(['GET', __npWinKey]);
             const __cached = __hit ? JSON.parse(__hit) : null;
             if (!__cached || (__cached.signal !== 'BUY' && __cached.signal !== 'SELL')) return null;
-            if (!v269IsNewsLockValid(__cached, price).valid) return null;
+            if (!v269IsNewsLockValid(__cached, price, __lockOpts()).valid) return null;
             return __cached;
           } catch { return null; }
         };
@@ -13471,6 +13629,35 @@ async function handleCandles(body, lang, res, isBot, email) {
         };
         const __existing = await __readLockedPlan();
         if (__existing) return __lockedResponse(__existing);
+        // v292: plan lama yang basi/actual-revalidasi/drift dihapus agar
+        // dibuat ulang segar oleh satu creator berikutnya (klaim atomik).
+        try {
+          const __rawOld = await __m['lib/quota.js'].qkvCmd(['GET', __npWinKey]);
+          const __old = __rawOld ? JSON.parse(__rawOld) : null;
+          if (__old && (__old.signal === 'BUY' || __old.signal === 'SELL')) {
+            const __v = v269IsNewsLockValid(__old, price, __lockOpts());
+            if (!__v.valid && __v.recreate) {
+              await __m['lib/quota.js'].qkvCmd(['DEL', __npWinKey]);
+              await __m['lib/quota.js'].qkvCmd(['DEL', __newsClaimKey]);
+            }
+          }
+        } catch {}
+        // v292 gerbang kesegaran khusus news: plan T-2 hanya dibuat dari
+        // candle M5 <=10 menit, M15 <=20 menit, harga/spread <=60 detik.
+        {
+          const __ageSec = rows => (Array.isArray(rows) && rows.length) ? Math.max(0, Math.round((Date.now() - tsMs(rows[rows.length - 1].t)) / 1000)) : null;
+          const __m5Age = __ageSec(serverData.m5), __m15Age = __ageSec(serverData.m15);
+          const __pxAge = ctx.spread && ctx.spread.atMs ? Math.round((Date.now() - ctx.spread.atMs) / 1000) : null;
+          const __staleNews = [];
+          if (__m5Age == null || __m5Age > 600) __staleNews.push('M5 ' + (__m5Age == null ? 'tidak ada candle server' : __m5Age + ' dtk > 600 dtk'));
+          if (__m15Age == null || __m15Age > 1200) __staleNews.push('M15 ' + (__m15Age == null ? 'tidak ada candle server' : __m15Age + ' dtk > 1200 dtk'));
+          if (__pxAge == null || __pxAge > 60) __staleNews.push('harga/spread server ' + (__pxAge == null ? 'belum terukur' : __pxAge + ' dtk > 60 dtk'));
+          if (__staleNews.length) {
+            __newsInfo.dataStale = __staleNews;
+            return res.status(200).json(__waitingPayload('WAITING_NEWS_PLAN', 10));
+          }
+          __newsInfo.freshness = { m5AgeSec: __m5Age, m15AgeSec: __m15Age, priceAgeSec: __pxAge, limits: { m5Sec: 600, m15Sec: 1200, priceSec: 60 } };
+        }
         // Klaim atomik pembuat plan: INCR pertama = creator, sisanya
         // menunggu plan terkunci yang sama (bukan membuat level sendiri).
         let __claim = 0;
@@ -13564,6 +13751,21 @@ async function handleCandles(body, lang, res, isBot, email) {
       // v291: scalping/swing di jendela news sudah dialihkan ke plan
       // intraday news terkunci di atas; tidak ada standby mati.
     }
+    if (!isBot && __newsPlanCreator && __npWinKey) {
+      // v292: plan bersama dibuat dari candle server murni; candle/zona/
+      // likuiditas klien pembuat plan tidak ikut menentukan level bersama.
+      for (const __tf of Object.keys(data)) {
+        if (Array.isArray(serverData[__tf]) && serverData[__tf].length) { data[__tf] = serverData[__tf]; rxSources[__tf] = 'server-biquote-only'; }
+        else if (['m5', 'm15', 'm30', 'h1', 'h4', 'd1'].includes(__tf)) { data[__tf] = []; rxSources[__tf] = 'server-unavailable'; }
+      }
+      ctx.liveZones = [];
+      ctx.liveLiq = [];
+      ctx.serverLiq = buildServerLiq(data, price);
+      ctx.dataQuality = rxQuality(data, 'Intraday', rxSources, priceCheck);
+      ctx.dataQuality.serverOnly = true;
+      ctx.receiverVerified = !!(ctx.dataQuality.ok && priceCheck.verified);
+      ctx.dataQuality.verified = ctx.receiverVerified;
+    }
     if (!out) out = isBot ? runBot(ctx, data, botStyle) : await runManual(ctx, data, style, forceFresh, body);
   }
   catch (e) { console.error('[v238] engine error:', e.message, e.stack); out = standby(ctx, style, 'Engine error: ' + e.message); }
@@ -13632,6 +13834,28 @@ async function handleCandles(body, lang, res, isBot, email) {
       signal.calendarUnverified = true;
       signal.calendarLabel = 'Kalender tidak terverifikasi';
       if (signal.reason && !/Kalender tidak terverifikasi/.test(signal.reason)) signal.reason = '[Kalender tidak terverifikasi] ' + signal.reason;
+    }
+    if (!isBot && ctx.calendarPotentialNews) {
+      // v292 fail-safe potensi news: label jelas + conviction dibatasi.
+      signal.calendarPotentialNews = true;
+      signal.calendarLabel = 'Kalender tidak terverifikasi · potensi news (jam rawan rilis)';
+      signal.conviction = Math.min(Number(signal.conviction) || 45, 52);
+      if (signal.reason && !/potensi news/i.test(signal.reason)) signal.reason = '[Kalender tidak terverifikasi · potensi news jam rawan rilis: scalping dialihkan intraday, conviction dibatasi 52] ' + signal.reason;
+    }
+    if (!isBot && ctx.spread) signal.spread = ctx.spread;
+    if (!isBot && __np && (__np.phase === 'PRE_SETUP' || __np.phase === 'MACRO')) {
+      signal.news = {
+        title: __np.title, currency: __np.currency || 'USD', phase: __np.phase,
+        releaseAtMs: __np.atMs, localTime: __np.localTime,
+        forecast: __np.forecast, previous: __np.previous,
+        previousRevised: __np.previousRevised || '',
+        actual: __np.actual || '', actualAvailable: !!__np.actualAvailable,
+        actualLabel: __np.actualLabel || (__np.actualAvailable ? 'actual tersedia' : 'actual belum tersedia'),
+        events: __np.events || [],
+        spread: ctx.spread || null,
+        serverOnly: !!__newsPlanCreator,
+        liquiditySource: 'server-candles',
+      };
     }
     if (!isBot) syncSignalReasonLevels(signal); // v289: TP/SL teks = level final kartu setelah norm3TP
   }

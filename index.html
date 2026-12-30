@@ -1870,7 +1870,18 @@ function szSourceHtml(t) {
   const parts = ['Sumber: ' + src];
   if (genAt) parts.push('Generate ' + new Date(genAt).toLocaleTimeString(lang === 'id' ? 'id-ID' : 'en-US', { hour12: false }));
   if (t.previous || t.sticky) parts.push('Sinyal sebelumnya' + (ageSec != null ? ' · umur ' + szAgeTxt(ageSec) : ''));
-  return esc(parts.join(' · '));
+  const lines = [parts.join(' · ')];
+  // v292: kartu final menampilkan event news + actual + spread terukur.
+  const nw = t.news || (t.card && t.card.news) || null;
+  if (nw && Array.isArray(nw.events) && nw.events.length) {
+    lines.push('News: ' + nw.events.map(e => e.title + ' forecast ' + e.forecast + ' vs previous ' + e.previous + (e.previousRevised ? ' (revisi ' + e.previousRevised + ')' : '') + ' vs actual ' + (e.actualAvailable ? e.actual : 'belum tersedia')).join('; '));
+  } else if (nw) {
+    lines.push('News: ' + (nw.title || '') + ' forecast ' + (nw.forecast ?? '-') + ' vs previous ' + (nw.previous ?? '-') + ' vs actual ' + (nw.actualAvailable ? nw.actual : 'belum tersedia'));
+  }
+  const sp = t.spread || (nw && nw.spread) || null;
+  if (sp && sp.spreadPips != null) lines.push('Spread terukur: ' + sp.spreadPips + ' pip (bid ' + sp.bid + ' / ask ' + sp.ask + ')');
+  if (t.calendarLabel) lines.push(t.calendarLabel);
+  return lines.map(esc).join('<br>');
 }
 function renderSzSourceLine(t) {
   const el = $('szSourceLine');
@@ -7022,7 +7033,7 @@ function showNewsWaiting(data) {
         <p class="text-[22px] font-black font-mono text-white leading-none my-2">${data.status === 'WAITING_NEWS_PLAN' ? 'MENYIAPKAN PLAN…' : mm + ':' + ss}</p>
         <p class="text-[10px] font-mono text-gray-300 leading-relaxed">${data.status === 'WAITING_NEWS_PLAN' ? 'Plan news final sedang dibuat dan dikunci server. Level yang sama akan diterima semua user.' : 'Plan entry/SL/TP keluar otomatis maksimal 2 menit sebelum rilis (jam ' + esc(nw.localTime || '--:--') + '). Jenis eksekusi BUY/SELL NOW atau LIMIT ditentukan dari kondisi saat itu.'}</p>
         <p class="text-[10px] font-mono text-gray-400 whitespace-pre-line leading-relaxed mt-2">${esc(steps.join('\n'))}</p>
-        <p class="text-[9px] font-mono text-gray-500 mt-2">Forecast ${esc(String(nw.forecast ?? '-'))} vs previous ${esc(String(nw.previous ?? '-'))} · Kuota tidak dipotong untuk waiting · Tetap buka halaman ini sampai plan keluar.</p>
+        <p class="text-[9px] font-mono text-gray-500 mt-2">${esc((Array.isArray(nw.events) && nw.events.length ? nw.events.map(e => e.title + ': forecast ' + e.forecast + ' vs previous ' + e.previous + (e.previousRevised ? ' (revisi ' + e.previousRevised + ')' : '') + ' vs actual ' + (e.actualAvailable ? e.actual : 'belum tersedia')).join('; ') : 'Forecast ' + String(nw.forecast ?? '-') + ' vs previous ' + String(nw.previous ?? '-') + ' vs actual ' + (nw.actualAvailable ? nw.actual : 'belum tersedia')))}${nw.spread && nw.spread.spreadPips != null ? ' · Spread terukur ' + esc(String(nw.spread.spreadPips)) + ' pip' : ''} · Kuota tidak dipotong untuk waiting · Tetap buka halaman ini sampai plan keluar.</p>
       </div>`;
     }
   };
@@ -7283,6 +7294,8 @@ async function generateSignal() {
         sourceLabel: sig.sourceLabel || (sig.ai_used === true ? 'AI' : sig.ai_used === false ? 'Fallback' : null),
         ai_error: sig.ai_error || null,
         aiDiagnosis: sig.aiDiagnosis || null, // v283: tersimpan bersama trade/history
+        news: sig.news || null, spread: sig.spread || null, // v292 actual/spread tersimpan di kartu/history
+        calendarLabel: sig.calendarLabel || null, calendarPotentialNews: !!sig.calendarPotentialNews,
         timing: sig.timing || null,
         card: { reason: cleanReason(sig.reason), reasons: pickReasons(sig, lang), reasonLang: lang, dataQuality: data.dataQuality || window.__szDataQuality || null, aiDiagnosis: sig.aiDiagnosis || null }
       };
