@@ -6162,7 +6162,7 @@ const { monitorLTFStructure, calculatePreciseSL, LTF_TF } = __m['lib/ltf-dynamic
 const { renderSignalChart } = __m['lib/chart-render.js'];
 
 const config = { maxDuration: 60 };
-const VERSION = 'v300-bot-dynamic-limit';
+const VERSION = 'v301-bot-no-silent-close';
 const HYBRID = process.env.HYBRID_VISION !== '0';
 const TL_BASE = 'https://api.tickerlayer.com';
 
@@ -16527,10 +16527,16 @@ function __autoMergeActiveLists(current, incoming) {
     if (keepNew) activeByPair.set(k, s);
   }
   merged.sort((x, y) => (Number(x.ts) || 0) - (Number(y.ts) || 0));
-  return merged.slice(-40);
+  // v301: pemotongan daftar tidak boleh membuang sinyal aktif atau
+  // penutupan hari ini diam-diam (akar signal hilang tanpa riwayat).
+  // Semua aktif dipertahankan; tertutup dipertahankan 7 hari, maks 160.
+  const keepClosedAfter = Date.now() - 7 * 86400000;
+  const act = merged.filter(x => ['PENDING', 'RUNNING'].includes(x.status));
+  const closed = merged.filter(x => !['PENDING', 'RUNNING'].includes(x.status) && (Number(x.closedTs || x.ts) || 0) >= keepClosedAfter).slice(-160);
+  return [...closed, ...act].sort((x, y) => (Number(x.ts) || 0) - (Number(y.ts) || 0));
 }
 async function __autoSaveActive(list) {
-  let merged = Array.isArray(list) ? list.slice(-40) : [];
+  let merged = Array.isArray(list) ? list.slice() : [];
   try {
     const current = await __autoKvGetStrict(__AUTO_ACTIVE_KEY);
     merged = __autoMergeActiveLists(Array.isArray(current) ? current : [], merged);
@@ -17060,16 +17066,20 @@ async function __autoBotScheduled(env) {
   }
   const nowMs = Date.now();
   const lockToken = `bot2:${nowMs}:${Math.random().toString(36).slice(2, 10)}`;
-  const gotLock = await __autoKvSetNX(__AUTO_LOCK_KEY, lockToken, 150);
+  const gotLock = await __autoKvSetNX(__AUTO_LOCK_KEY, lockToken, 90);
   // Lock tidak didapat ATAU KV error (null): jangan scan tanpa lock,
   // scan bersamaan adalah sumber feed saling menimpa.
-  if (gotLock !== true) return;
+  if (gotLock !== true) return { ran: false, lockBusy: gotLock === false, kvError: gotLock === null };
   try {
 
   const cfg = (await __autoKvGet(__AUTO_GLOBAL_CFG_KEY)) || { enabled: true, mode: 'both' };
-  const __st = { lastRunAt: nowMs, cfgEnabled: cfg.enabled !== false, kvOk: true, published: [], skipped: [], perPair: {}, error: null };
-  const __saveStatus = async () => { try { await __autoKvSet(__AUTO_STATUS_KEY, __st, 7 * 86400); } catch {} };
-  if (cfg.enabled === false) { __st.skipped.push('cfg-off'); await __saveStatus(); return; }
+  const __st = { lastRunAt: nowMs, updatedAt: nowMs, running: true, cfgEnabled: cfg.enabled !== false, kvOk: true, published: [], skipped: [], perPair: {}, error: null };
+  const __saveStatus = async () => { __st.updatedAt = Date.now(); try { await __autoKvSet(__AUTO_STATUS_KEY, __st, 7 * 86400); } catch {} };
+  // v301: heartbeat ditulis di AWAL scan (bukan hanya akhir). Scan 6 pair
+  // bisa berjalan lama; status lama membuat heartbeat tampak basi >4 mnt
+  // dan feed kosong sesaat di tengah scan tanpa penjelasan.
+  await __saveStatus();
+  if (cfg.enabled === false) { __st.running = false; __st.skipped.push('cfg-off'); await __saveStatus(); return { ran: true }; }
 
   let list;
   try {
@@ -17078,9 +17088,9 @@ async function __autoBotScheduled(env) {
     // Baca feed gagal != feed kosong: batalkan scan, feed valid terakhir
     // dipertahankan, heartbeat mencatat error-nya secara jujur.
     __st.error = 'KV baca feed gagal: ' + String((e && e.message) || e);
-    __st.skipped.push('kv-read-error');
+    __st.skipped.push('kv-read-error'); __st.running = false;
     await __saveStatus();
-    return;
+    return { ran: true };
   }
   if (!Array.isArray(list)) list = [];
   let changed = false;
@@ -17134,7 +17144,7 @@ async function __autoBotScheduled(env) {
       }
     }
   }
-  if (changed) list = await __autoSaveActive(list);
+  /* v301: simpan sekali di akhir scan agar feed tidak kosong sesaat di tengah scan (penutupan EXPIRED/CANCEL terlihat bersama penggantinya). */
 
   // v296: tidak ada lagi gap global sebelum scan. Scan selalu jalan;
   // gap anti-spam diperiksa per simbol+mode tepat sebelum terbit dan
@@ -17161,6 +17171,7 @@ async function __autoBotScheduled(env) {
       let analysis = null;
       try { analysis = await __autoAnalyzeAlgo(sym, mode); }
       catch (e) { __st.error = String((e && e.message) || e); __st.skipped.push(pairKey + ':error'); __st.perPair[pairKey] = { status: 'error', reason: __st.error }; continue; }
+      await __saveStatus(); // heartbeat progres per pair (v301)
       const st = analysis && analysis.setup;
       const counts = (analysis && analysis.candleCounts) || null;
       if (!st) {
@@ -17180,7 +17191,7 @@ async function __autoBotScheduled(env) {
           activeSig.status = 'CLOSED'; activeSig.reason = 'CANCEL-REVERSAL'; activeSig.pips = 0; activeSig.closedTs = nowMs;
           activeSig.cancelReason = reversal.reason; activeSig.reversal = reversal;
           if (st.price > 0) activeSig.distPips = Math.round(Math.abs(st.price - activeSig.entry) / __autoPipSize(sym) * 10) / 10;
-          list = await __autoSaveActive(list);
+          /* simpan ditunda ke akhir scan (v301) */
           __st.skipped.push(pairKey + ':cancel-reversal (' + reversal.reason + ')');
         } else if (!activeSig.candidate) {
           // Area kuat pending tanpa reversal terkonfirmasi: pertahankan,
@@ -17189,7 +17200,7 @@ async function __autoBotScheduled(env) {
             activeSig.distPips = Math.round(Math.abs(st.price - activeSig.entry) / __autoPipSize(sym) * 10) / 10;
             const atrK = Number(st.atrStruct) || Number(activeSig.atrStruct) || 0;
             if (atrK > 0) { activeSig.distAtr = Math.round(Math.abs(st.price - activeSig.entry) / atrK * 100) / 100; activeSig.atrStruct = atrK; }
-            list = await __autoSaveActive(list);
+            /* simpan ditunda ke akhir scan (v301) */
           }
           __st.skipped.push(pairKey + ':kuat-lama'); __st.perPair[pairKey] = { status: 'kuat-lama', candleCounts: counts, reason: 'limit area kuat dipertahankan, belum ada reversal terkonfirmasi' }; continue;
         }
@@ -17204,7 +17215,7 @@ async function __autoBotScheduled(env) {
           activeSig.status = 'CLOSED'; activeSig.reason = 'DIGANTI-JARAK'; activeSig.pips = 0; activeSig.closedTs = nowMs;
           activeSig.distPips = Math.round(Math.abs(st.price - activeSig.entry) / __autoPipSize(sym) * 10) / 10;
           activeSig.distAtr = Math.round(oldDistAtr * 100) / 100;
-          list = await __autoSaveActive(list);
+          /* simpan ditunda ke akhir scan (v301) */
           replacedDistance = true;
           __st.skipped.push(pairKey + ':diganti-jarak (' + oldDistAtr.toFixed(2) + 'x ATR > ' + maxDistNow + 'x ATR)');
         } else if (!reversal && st.candidate) {
@@ -17214,7 +17225,7 @@ async function __autoBotScheduled(env) {
             activeSig.distPips = Math.round(Math.abs(st.price - activeSig.entry) / __autoPipSize(sym) * 10) / 10;
             if (atrNow > 0) { activeSig.distAtr = Math.round(oldDistAtr * 100) / 100; activeSig.atrStruct = atrNow; }
             activeSig.maxDistAtr = maxDistNow;
-            list = await __autoSaveActive(list);
+            /* simpan ditunda ke akhir scan (v301) */
           }
           __st.skipped.push(pairKey + ':kandidat-lama'); __st.perPair[pairKey] = { status: 'kandidat-lama', candleCounts: counts, reason: 'kandidat pending dalam batas jarak dipertahankan' }; continue;
         }
@@ -17225,7 +17236,7 @@ async function __autoBotScheduled(env) {
           const lastPublish = Number(await __autoKvGet(__AUTO_PUBLISH_GAP_PREFIX + sym + ':' + mode)) || 0;
           if (nowMs - lastPublish < __AUTO_MIN_GAP_MS) { __st.skipped.push(pairKey + ':gap-anti-spam'); __st.perPair[pairKey] = { status: 'gap-anti-spam', candleCounts: counts, reason: 'jeda terbit per pair, kandidat lama dipertahankan' }; continue; }
           activeSig.status = 'CLOSED'; activeSig.reason = 'REPLACED_STRONG'; activeSig.pips = 0; activeSig.closedTs = nowMs;
-          list = await __autoSaveActive(list);
+          /* simpan ditunda ke akhir scan (v301) */
         }
       }
       const stPip = __autoPipSize(sym);
@@ -17233,7 +17244,10 @@ async function __autoBotScheduled(env) {
         && (s.execution || 'LIMIT') === (st.execution || 'LIMIT')
         && Math.abs((Number(s.zoneLow) || 0) - st.zoneLow) <= stPip * 3
         && nowMs - (Number(s.ts) || 0) < 60 * 60 * 1000);
-      if (dupe && !replacedDistance && !reversal) { __st.skipped.push(pairKey + ':duplikat-1jam'); __st.perPair[pairKey] = { status: 'duplikat-1jam', candleCounts: counts, reason: 'zona sama dalam 1 jam' }; continue; }
+      const pairNowActive = list.some(x => x && x.symbol === sym && x.mode === mode && ['PENDING', 'RUNNING'].includes(x.status));
+      // v301: feed pair kosong tidak boleh ditahan duplikat 1 jam; kandidat
+      // pantulan terdekat langsung terbit pada scan ini, tanpa standby.
+      if (dupe && pairNowActive && !replacedDistance && !reversal) { __st.skipped.push(pairKey + ':duplikat-1jam'); __st.perPair[pairKey] = { status: 'duplikat-1jam', candleCounts: counts, reason: 'zona sama dalam 1 jam' }; continue; }
     const sig = {
       id: `BOT_${mode.toUpperCase()}_${st.symbol}_${nowMs}`,
       symbol: st.symbol, mode: st.mode, style: st.style,
@@ -17253,7 +17267,7 @@ async function __autoBotScheduled(env) {
     list.push(sig);
     __st.published.push(pairKey + (reversal ? ':cancel-reversal' : sig.candidate ? ':kandidat' : ':kuat'));
     __st.perPair[pairKey] = { status: reversal ? 'terbit-reversal' : sig.candidate ? 'terbit-kandidat' : 'terbit-kuat', candleCounts: counts, reason: reversal ? reversal.reason : sig.orderLabel };
-    list = await __autoSaveActive(list);
+    /* simpan ditunda ke akhir scan (v301) */
     // Timestamp gap ditulis hanya setelah sinyal benar-benar terbit.
     await __autoKvSet(__AUTO_PUBLISH_GAP_PREFIX + sym + ':' + mode, nowMs, 3600);
     await __autoPushNotice(
@@ -17263,7 +17277,21 @@ async function __autoBotScheduled(env) {
     );
     }
   }
+  // v301: satu kali simpan di akhir; merge per id tetap menjaga sinyal
+  // aktif scan lain, dan setiap penutupan tercatat berlabel di daftar.
+  list = await __autoSaveActive(list);
+  // Heartbeat jujur sesuai isi feed akhir: status 'dipertahankan/aktif'
+  // tidak boleh tampil bila pair itu ternyata tidak punya sinyal aktif.
+  for (const [pk, pp] of Object.entries(__st.perPair)) {
+    const [psym, pmode] = pk.split('/');
+    const has = list.some(x => x && x.symbol === psym && x.mode === pmode && ['PENDING', 'RUNNING'].includes(x.status));
+    if (!has && ['kandidat-lama', 'kuat-lama', 'aktif', 'gap-anti-spam'].includes(pp.status)) {
+      pp.status = 'kosong'; pp.reason = 'tidak ada sinyal aktif pair ini setelah scan; kandidat baru diterbitkan pada scan berikutnya';
+    }
+    pp.feedActive = has;
+  }
   __st.feedActive = list.filter(s => s && ['PENDING', 'RUNNING'].includes(s.status)).length;
+  __st.running = false; __st.finishedAt = Date.now();
   await __saveStatus();
   __autoFeedCachePut(list, __st);
   } finally {
@@ -17317,10 +17345,18 @@ async function __autoBotSignalsHandler(req, res) {
   // ATAU feed kosong tanpa sinyal aktif, buka feed memicu satu scan
   // server. Lock run + jeda heartbeat menjaga tidak ada scan tumpang
   // tindih dan membuka feed tidak membanjiri server.
-  const feedEmpty = !Array.isArray(existing) || !existing.some(s => s && ['PENDING', 'RUNNING'].includes(s.status));
+  const q = (req && req.query) || {};
+  const qSym = String(q.symbol || '').toUpperCase(), qMode = String(q.mode || '').toLowerCase();
+  const pairEmpty = __AUTO_SYMBOLS.includes(qSym) && (qMode === 'scalping' || qMode === 'intraday')
+    ? !(Array.isArray(existing) && existing.some(s => s && s.symbol === qSym && s.mode === qMode && ['PENDING', 'RUNNING'].includes(s.status)))
+    : (!Array.isArray(existing) || !existing.some(s => s && ['PENDING', 'RUNNING'].includes(s.status)));
   const sinceRun = status && status.lastRunAt ? Date.now() - Number(status.lastRunAt) : Infinity;
-  const stale = !status || !status.lastRunAt || sinceRun > 120000;
-  if ((stale || (feedEmpty && sinceRun > 20000)) && !__autoScanInFlight) {
+  const sinceUpdate = status && (status.updatedAt || status.lastRunAt) ? Date.now() - Number(status.updatedAt || status.lastRunAt) : Infinity;
+  const scanRunningFresh = !!(status && status.running && sinceUpdate < 60000);
+  const stale = !status || !status.lastRunAt || sinceUpdate > 60000;
+  // v301: heartbeat >60 dtk ATAU feed pair+style kosong memicu scan saat
+  // feed dibuka, kecuali scan lain benar-benar sedang berjalan segar.
+  if (!scanRunningFresh && (stale || pairEmpty) && !__autoScanInFlight) {
     __autoScanInFlight = true;
     try { await __autoBotScheduled(null); } catch (e) { status = { lastRunAt: Date.now(), error: String((e && e.message) || e), skipped: ['scan-error'], perPair: {} }; }
     __autoScanInFlight = false;
@@ -17335,7 +17371,8 @@ async function __autoBotSignalsHandler(req, res) {
   const hasActive = signals.some(s => s && ['PENDING', 'RUNNING'].includes(s.status));
   const cacheHasActive = Array.isArray(__autoFeedCache.signals) && __autoFeedCache.signals.some(s => s && ['PENDING', 'RUNNING'].includes(s.status));
   let staleFeed = false;
-  if (!hasActive && cacheHasActive && Date.now() - __autoFeedCache.at < 180000) {
+  const closureRecorded = Array.isArray(__autoFeedCache.signals) && __autoFeedCache.signals.some(c => c && ['PENDING', 'RUNNING'].includes(c.status) && signals.some(x => x && x.id === c.id && x.status === 'CLOSED' && x.reason));
+  if (!hasActive && cacheHasActive && !closureRecorded && Date.now() - __autoFeedCache.at < 180000) {
     signals = __autoFeedCache.signals;
     status = status || __autoFeedCache.status;
     staleFeed = true;

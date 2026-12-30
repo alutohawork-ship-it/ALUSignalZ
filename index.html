@@ -14333,7 +14333,13 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
 
   // ───────── Jurnal signal lokal (PENDING → RUNNING → TP/SL) — sumber riwayat & winrate ─────────
   function jLoad() { try { var a = JSON.parse(lsGet(JOURNAL_KEY, '[]')); return Array.isArray(a) ? a : []; } catch (_) { return []; } }
-  function jSave(a) { lsSet(JOURNAL_KEY, JSON.stringify(a.slice(-120))); }
+  function jSave(a) {
+    // v301: pemotongan jurnal tidak membuang sinyal aktif/penutupan hari
+    // ini diam-diam; semua aktif + tertutup terbaru dipertahankan.
+    var act = a.filter(function (r) { return r && (r.status === 'PENDING' || r.status === 'RUNNING'); });
+    var closed = a.filter(function (r) { return r && r.status !== 'PENDING' && r.status !== 'RUNNING'; }).slice(-160);
+    lsSet(JOURNAL_KEY, JSON.stringify(closed.concat(act)));
+  }
   // ── Hapus riwayat bot hari ini (Asia/Jakarta), sinkron tab History ──
   var HIST_CLEAR_KEY = 'aluBotHistCleared_v2';
   function jakartaDay(ts) {
@@ -14449,7 +14455,10 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
     });
     if (replacedDistance) jSave(j);
     if (j.some(function (r) { return r.symbol === st.symbol && r.mode === st.mode && (r.status === 'PENDING' || r.status === 'RUNNING'); })) return;
-    if (!replacedDistance && !reversal && j.some(function (r) { return r.symbol === st.symbol && r.mode === st.mode && r.scenario === st.scenario && Math.abs(r.zoneLow - st.zoneLow) <= pipOf(st.symbol) * 3 && Date.now() - r.ts < 3600000; })) return;
+    // v301: tidak ada aktif pair+style ini -> kandidat terdekat langsung
+    // terbit (tanpa standby/duplikat 1 jam), kecuali zona sama baru saja
+    // kena SL/MAX TP (<15 mnt) agar tidak entry ulang seketika.
+    if (!replacedDistance && !reversal && j.some(function (r) { return r.symbol === st.symbol && r.mode === st.mode && r.status === 'CLOSED' && (r.reason === 'SL' || r.reason === 'MAX TP') && Math.abs(r.zoneLow - st.zoneLow) <= pipOf(st.symbol) * 3 && Date.now() - (Number(r.closedTs) || Number(r.ts) || 0) < 900000; })) return;
     if (srvCoversSetup(st)) return;
     var now = Date.now(), imm = !!st.inZone || st.execution === 'NOW';
     var rec = {
@@ -14622,6 +14631,7 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
         else if (x.status === 'CLOSED' && prev && prev.indexOf('CLOSED') !== 0) {
           var win = (x.tpStage || 0) > 0 || Number(x.pips) > 0;
           if (x.reason !== 'CANCEL' && x.reason !== 'EXPIRED' && x.reason !== 'DIGANTI-JARAK' && x.reason !== 'CANCEL-REVERSAL' && x.reason !== 'REPLACED_STRONG') notifyEvent(win ? 'TP' : 'SL', x.id + '_end', (win ? '✅ ' : '🛑 ') + tag + ' ' + (x.reason || 'CLOSED') + ' ' + (Number(x.pips) >= 0 ? '+' : '') + (x.pips || 0) + ' pip', '', win ? 'Closed in profit' : 'Stop loss hit');
+          else notifyEvent('INFO', x.id + '_end', '⌛ ' + tag + ' ' + (x.reason || 'CLOSED'), 'Signal ditutup tercatat di riwayat.', ''); // v301: penutupan tidak diam-diam
         }
       }
       ibSrvPrev[x.id] = cur;
@@ -14916,7 +14926,8 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
         var freshSignals = sr.data.signals.filter(function (x) { return !isClearedToday(Number(x && x.ts) || 0); });
         var freshActive = freshSignals.some(function (x) { return x && (x.status === 'PENDING' || x.status === 'RUNNING'); });
         var lastActive = ibSrvLastGood && ibSrvLastGood.signals.some(function (x) { return x && (x.status === 'PENDING' || x.status === 'RUNNING'); });
-        if (!freshActive && lastActive && Date.now() - ibSrvLastGood.at < 180000) {
+        var closureRecorded = lastActive && ibSrvLastGood.signals.some(function (c) { return c && (c.status === 'PENDING' || c.status === 'RUNNING') && freshSignals.some(function (x) { return x && x.id === c.id && x.status === 'CLOSED' && x.reason; }); });
+        if (!freshActive && lastActive && !closureRecorded && Date.now() - ibSrvLastGood.at < 180000) {
           // Snapshot sesaat kosong tidak mengosongkan feed aktif terakhir.
           sr.data.signals = ibSrvLastGood.signals;
           if (!sr.data.status) sr.data.status = ibSrvLastGood.status;
