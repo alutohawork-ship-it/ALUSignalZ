@@ -1385,8 +1385,8 @@ const PILL = {
 const TXT = { green: 'text-emerald-400', yellow: 'text-yellow-400', red: 'text-red-400', blue: 'text-blue-400', gray: 'text-gray-400' };
 const CONF_CLS = { HIGH: PILL.green, MEDIUM: PILL.yellow, LOW: PILL.red };
 const RISK_CLS = { LOW: PILL.green, MEDIUM: PILL.yellow, HIGH: PILL.red };
-const BIAS_CLS = { BULLISH: PILL.green, BEARISH: PILL.red, NETRAL: PILL.yellow, WAIT: PILL.gray };
-const BIAS_TXT = { BULLISH: 'Bullish', BEARISH: 'Bearish', NETRAL: 'Netral', WAIT: 'Loading' };
+const BIAS_CLS = { BULLISH: PILL.green, BEARISH: PILL.red, NETRAL: PILL.yellow, WAIT: PILL.gray, NODATA: PILL.gray };
+const BIAS_TXT = { BULLISH: 'Bullish', BEARISH: 'Bearish', NETRAL: 'Netral', WAIT: 'Loading', NODATA: 'Data —' };
 
 const I18N = {
   id: {
@@ -4345,16 +4345,23 @@ function refreshCard() {
   }
 }
 
+let __biasTriedAt = 0;
 async function refreshBias(force) {
   if (market === 'VISION') return;
-  await Promise.all(BIAS_TF.map(tf => fetchSeries(market, tf.iv, !!force)));
+  __biasTriedAt = Date.now();
+  // v317: bias tidak boleh Loading selamanya; batas 12 dtk lalu label jujur.
+  await Promise.race([
+    Promise.all(BIAS_TF.map(tf => fetchSeries(market, tf.iv, !!force))),
+    new Promise(r => setTimeout(r, 12000))
+  ]);
   renderBias();
 }
 function renderBias() {
   if (market === 'VISION') return;
   const el = $('biasGrid');
   if (!el) return;
-  const list = BIAS_TF.map(tf => calcBias(seriesRows(market, tf.iv)));
+  const __biasStale = __biasTriedAt && Date.now() - __biasTriedAt > 12000;
+  const list = BIAS_TF.map(tf => { const b = calcBias(seriesRows(market, tf.iv)); return b.bias === 'WAIT' && __biasStale ? { bias: 'NODATA', score: 0 } : b; });
   el.innerHTML = BIAS_TF.map((tf, i) => {
     const b = list[i];
     const sc = b.bias !== 'WAIT' ? `${lang === 'en' ? 'score' : 'skor'} ${b.score > 0 ? '+' : ''}${b.score}` : '';
@@ -4364,7 +4371,7 @@ function renderBias() {
       <p class="text-[7px] text-gray-500 font-mono">${sc}</p></div>`;
   }).join('');
   const cnt = v => list.filter(b => b.bias === v).length;
-  setTxt('biasInfo', `${cnt('BULLISH')} Bullish · ${cnt('BEARISH')} Bearish · ${cnt('NETRAL')} Netral · ${cnt('WAIT')} Loading · update ${new Date().toLocaleTimeString('id-ID', { hour12: false })}`);
+  setTxt('biasInfo', `${cnt('BULLISH')} Bullish · ${cnt('BEARISH')} Bearish · ${cnt('NETRAL')} Netral · ${cnt('WAIT') + cnt('NODATA')} ${cnt('NODATA') ? 'data belum cukup (tap Refresh)' : 'Loading'} · update ${new Date().toLocaleTimeString('id-ID', { hour12: false })}`);
 }
 
 const WEEKDAYS = ['Sen', 'Sel', 'Rab', 'Kam', 'Jum', 'Sab', 'Min'];
@@ -7006,7 +7013,9 @@ function showManualStandby(sig) {
   const sv = $('standbyView');
   const ac = $('activeCard');
   if (ac && !activeId) ac.classList.add('hidden');
-  if (activeTrade()) { standbyNote = 'STANDBY · sinyal aktif tetap berjalan\n' + text; renderAll(); return; }
+  // v317: hasil generate wajib terlihat walau ada sinyal aktif lama;
+  // sebelumnya standby disembunyikan sehingga generate tampak diam.
+  if (activeTrade()) standbyNote = 'STANDBY · sinyal aktif tetap berjalan\n' + text;
   if (sv) {
     sv.classList.remove('hidden');
     sv.innerHTML = `<div class="text-left bg-darkbg border border-panelborder rounded-lg p-2.5 max-h-[60vh] overflow-y-auto">
@@ -7201,7 +7210,12 @@ async function generateSignal() {
         : null
     };
 
-    const res = await post('/api/generate', payload);
+    // v317 watchdog: generate tidak boleh diam >115 dtk; selalu berakhir
+    // kartu sinyal/WAITING/DATA_TIDAK_CUKUP/pesan error berdiagnosa.
+    const res = await Promise.race([
+      post('/api/generate', payload),
+      new Promise(resolve => setTimeout(() => resolve({ ok: false, status: 408, data: { ok: false, status: 'GENERATE_TIMEOUT', reason: 'Generate melewati 115 detik tanpa hasil dari server (timeout frontend). Kuota tidak dipastikan terpotong; coba generate lagi. Diagnosa: tahap frontend-watchdog, style ' + style + ', simbol ' + market + '.' } }), 115000))
+    ]);
     const data = res.data;
 
     if (!res.ok || !data || !data.ok) {
@@ -7213,7 +7227,7 @@ async function generateSignal() {
         ? '\nData kurang/basi: ' + [...(_dq.missingCore || []), ...(_dq.staleCore || [])].join(', ').toUpperCase()
         : '';
       if (data && data.status === 'DATA_TIDAK_CUKUP') { showManualStandby({ reason: (data.reason || 'Data tidak cukup.') + _dqTxt }); return; }
-      alert((data?.reason || data?.error || data?.msg || 'Belum ada setup valid.') + _dqTxt);
+      showManualStandby({ reason: '⚠️ Generate belum menghasilkan sinyal.\n' + (data?.reason || data?.error || data?.msg || 'Belum ada setup valid.') + _dqTxt + '\nDiagnosa: HTTP ' + (res.status || 0) + (data && data.status ? ' · ' + data.status : '') + ' · ' + Math.round((Date.now() - __szT0) / 1000) + ' dtk' });
       return;
     }
     if (data.dataQuality) window.__szDataQuality = data.dataQuality;
@@ -7358,7 +7372,7 @@ async function generateSignal() {
     stopThinkingInline();
     refreshCard();
     console.error(e);
-    alert('Gagal generate sinyal: ' + e.message);
+    showManualStandby({ reason: '⚠️ Gagal generate sinyal: ' + e.message + '\nDiagnosa: exception frontend setelah ' + Math.round((Date.now() - __szT0) / 1000) + ' dtk. Coba generate lagi.' });
   } finally {
     clearInterval(__szTick);
     btnText.textContent = originalText;
