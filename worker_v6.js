@@ -6162,7 +6162,7 @@ const { monitorLTFStructure, calculatePreciseSL, LTF_TF } = __m['lib/ltf-dynamic
 const { renderSignalChart } = __m['lib/chart-render.js'];
 
 const config = { maxDuration: 60 };
-const VERSION = 'v301-bot-no-silent-close';
+const VERSION = 'v302-bot-dynamic-structure';
 const HYBRID = process.env.HYBRID_VISION !== '0';
 const TL_BASE = 'https://api.tickerlayer.com';
 
@@ -12828,36 +12828,60 @@ function botAlgoStructEvent(rows, L = 2) {
   }
   return ev;
 }
-// Keputusan cancel-reversal: limit pending lama hanya dibatalkan bila arah
-// baru berlawanan DAN ada konfirmasi struktur (bias HTF berbalik searah baru
-// atau CHoCH/BOS close TF struktur searah baru) PLUS penguat (harga menjauh
-// >=0.5 ATR dari limit lama tanpa menjemput, atau area lawan skor >= lama+10
-// / area kuat). Area lawan harus valid dalam batas jarak (setup baru sudah
-// melewati batas v297). Sinyal RUNNING tidak pernah dibatalkan di sini.
-function botReversalDecision(oldSig, setup, price) {
+// v302 dinamis struktur berjalan (luruskan keputusan pemilik): tiap scan
+// setup adalah area valid terdekat dari struktur/harga terbaru, arah buy
+// atau sell mengikuti struktur baru itu. Limit pending lama diganti bila
+// areanya sudah tidak relevan: reversal terkonfirmasi (CANCEL-REVERSAL),
+// jarak melewati batas (DIGANTI-JARAK), atau struktur baru terkonfirmasi
+// membentuk area terdekat baru yang material lebih dekat (DIGANTI-STRUKTUR,
+// termasuk arah sama). BUY/SELL NOW terkonfirmasi tidak diturunkan jadi
+// limit dan tidak ditahan limit pending lama. Anti flip-flop: geseran entry
+// <0.5 ATR / area sama dipertahankan; ganti area butuh konfirmasi struktur
+// atau jarak berlebih. Sinyal RUNNING tidak pernah diganti di sini.
+function botDynamicDecision(oldSig, setup, price) {
   if (!oldSig || oldSig.status !== 'PENDING' || (oldSig.execution || 'LIMIT') === 'NOW') return null;
-  if (!setup || !setup.signal || setup.signal === oldSig.signal) return null;
+  if (!setup || !setup.signal) return null;
   const newDir = setup.signal === 'BUY' ? 1 : -1;
+  const oldDir = oldSig.signal === 'BUY' ? 1 : -1;
   const atr = Number(setup.atrStruct) || Number(oldSig.atrStruct) || 0;
   const px = Number(price) || Number(setup.price) || 0;
   if (!(atr > 0) || !(px > 0)) return null;
-  const biasFlip = Number(setup.biasDir) === newDir;
-  const ev = setup.structEvent;
-  const structConfirm = Number(setup.structDir) === newDir && ev && Number(ev.dir) === newDir && (ev.type === 'CHoCH' || ev.type === 'BOS');
-  if (!biasFlip && !structConfirm) return null;
-  const oldDir = oldSig.signal === 'BUY' ? 1 : -1;
-  const awayAtr = oldDir * (px - Number(oldSig.entry)) / atr; // >0 = harga menjauh dari limit lama
+  const maxDistAtr = Number(setup.maxDistAtr) || Number(oldSig.maxDistAtr) || 3;
+  const oldDistAtr = Math.abs(px - Number(oldSig.entry)) / atr;
+  const newDistAtr = setup.execution === 'NOW' ? 0 : Math.abs(px - Number(setup.entry)) / atr;
+  const shiftAtr = Math.abs(Number(setup.entry) - Number(oldSig.entry)) / atr;
   const newScore = Number(setup.score != null ? setup.score : (setup.area && setup.area.score)) || 0;
   const oldScore = Number(oldSig.score != null ? oldSig.score : (oldSig.area && oldSig.area.score)) || 0;
-  const stronger = newScore >= 70 || newScore >= oldScore + 10;
-  if (awayAtr < 0.5 && !stronger) return null;
-  if (newScore < 40) return null; // area lawan harus valid, bukan zona lemah asal
+  const ev = setup.structEvent;
+  const structConfirm = Number(setup.structDir) === newDir && ev && Number(ev.dir) === newDir && (ev.type === 'CHoCH' || ev.type === 'BOS');
+  const biasAligned = Number(setup.biasDir) === newDir;
+  const nowConfirmed = setup.execution === 'NOW' && (structConfirm || biasAligned) && (!setup.momentum || setup.momentum.strong !== false);
+  const awayAtr = oldDir * (px - Number(oldSig.entry)) / atr;
   const parts = [];
-  if (biasFlip) parts.push('bias HTF berbalik ' + (newDir > 0 ? 'BULLISH' : 'BEARISH'));
   if (structConfirm) parts.push(ev.type + ' TF struktur searah ' + setup.signal + ' (close tembus ' + ev.level + ')');
-  if (awayAtr >= 0.5) parts.push('harga menjauh ' + awayAtr.toFixed(2) + 'x ATR dari limit lama tanpa menjemput');
-  if (stronger) parts.push('area lawan skor ' + newScore + '/100' + (oldScore ? ' vs lama ' + oldScore + '/100' : ''));
-  return { reason: 'CANCEL-REVERSAL: limit ' + oldSig.signal + ' @ ' + oldSig.entry + ' dibatalkan, pindah ' + setup.signal + ' ' + (setup.execution || 'LIMIT') + ' — ' + parts.join('; ') + '.', awayAtr: Math.round(awayAtr * 100) / 100, biasFlip, structConfirm, newScore, oldScore };
+  if (biasAligned) parts.push('bias HTF searah ' + (newDir > 0 ? 'BULLISH' : 'BEARISH'));
+  let label = null;
+  if (nowConfirmed) {
+    label = newDir !== oldDir ? 'CANCEL-REVERSAL' : 'DIGANTI-STRUKTUR';
+    parts.push(setup.signal + ' NOW terkonfirmasi struktur/momentum, eksekusi NOW dipertahankan');
+  } else if (newDir !== oldDir) {
+    const stronger = newScore >= 70 || newScore >= oldScore + 10;
+    if ((!biasAligned && !structConfirm) || (awayAtr < 0.5 && !stronger) || newScore < 40) return null;
+    label = 'CANCEL-REVERSAL';
+    if (awayAtr >= 0.5) parts.push('harga menjauh ' + awayAtr.toFixed(2) + 'x ATR dari limit lama tanpa menjemput');
+    if (stronger) parts.push('area struktur baru skor ' + newScore + '/100' + (oldScore ? ' vs lama ' + oldScore + '/100' : ''));
+  } else if (oldDistAtr > maxDistAtr && newDistAtr <= maxDistAtr) {
+    label = 'DIGANTI-JARAK';
+    parts.push('jarak limit lama ' + oldDistAtr.toFixed(2) + 'x ATR melewati batas ' + maxDistAtr + 'x ATR, area terdekat baru ' + newDistAtr.toFixed(2) + 'x ATR');
+  } else if ((structConfirm || (biasAligned && newScore >= 70 && oldSig.candidate)) && shiftAtr >= 0.5 && newDistAtr <= oldDistAtr - 0.5 && newScore >= 40) {
+    label = 'DIGANTI-STRUKTUR';
+    parts.push('struktur berjalan membentuk area terdekat baru ' + newDistAtr.toFixed(2) + 'x ATR dari live vs area lama ' + oldDistAtr.toFixed(2) + 'x ATR, skor ' + newScore + '/100');
+  } else return null;
+  return { label, reason: label + ': limit ' + oldSig.signal + ' @ ' + oldSig.entry + ' diganti area struktur berjalan ' + setup.signal + ' ' + (setup.execution || 'LIMIT') + ' @ ' + setup.entry + ' — ' + parts.join('; ') + '.', awayAtr: Math.round(awayAtr * 100) / 100, oldDistAtr: Math.round(oldDistAtr * 100) / 100, newDistAtr: Math.round(newDistAtr * 100) / 100, shiftAtr: Math.round(shiftAtr * 100) / 100, biasFlip: biasAligned && newDir !== oldDir, structConfirm, nowConfirmed, newScore, oldScore };
+}
+function botReversalDecision(oldSig, setup, price) {
+  const d = botDynamicDecision(oldSig, setup, price);
+  return d && d.label === 'CANCEL-REVERSAL' ? d : null;
 }
 function botAlgoAreas(rows, dir, price) {
   const a = botAlgoAtr(rows);
@@ -12944,9 +12968,12 @@ function evaluateBotAlgo({ style = 'Scalping', symbol = 'XAUUSD', candles = {}, 
   // Arah kandidat: bias HTF utama; bias netral -> struktur, lalu trigger LTF,
   // terakhir pantulan dari posisi premium/discount range.
   const pos0 = rangeHi > rangeLo ? (price - rangeLo) / (rangeHi - rangeLo) : 0.5;
-  const dir = bias || struct || botAlgoTrend(triggerRows) || (pos0 > 0.6 ? -1 : 1);
+  // v302: arah mengikuti struktur berjalan; CHoCH terkonfirmasi TF struktur
+  // mengalahkan bias lama (reversal), selain itu bias HTF utama.
+  const chochDir = structEvent && structEvent.type === 'CHoCH' && Number(structEvent.dir) === struct ? struct : 0;
+  const dir = chochDir || bias || struct || botAlgoTrend(triggerRows) || (pos0 > 0.6 ? -1 : 1);
   const biasNeutral = !bias;
-  const structAgainst = !!(bias && struct && struct !== bias);
+  const structAgainst = !!(bias && struct && struct !== bias) && !chochDir;
   const momentum = botAlgoMomentum(triggerRows, dir);
   let areas = botAlgoAreas(zoneRows, dir, price)
     .map(z => ({ ...z, ...botAlgoScore(z, dir, price, rangeHi, rangeLo) }));
@@ -17165,8 +17192,8 @@ async function __autoBotScheduled(env) {
       // tidak mengganti kandidat lama tiap menit.
       const pairKey = sym + '/' + mode;
       const activeSig = list.find(s => s && s.symbol === sym && s.mode === mode && ['PENDING', 'RUNNING'].includes(s.status));
-      // v300: sinyal RUNNING tidak diganggu; limit PENDING (kandidat/kuat)
-      // dievaluasi ulang tiap scan untuk limit dinamis cancel-reversal.
+      // v302: sinyal RUNNING tidak diganggu; limit PENDING dievaluasi ulang
+      // tiap scan mengikuti struktur berjalan (area terdekat terbaru).
       if (activeSig && activeSig.status !== 'PENDING') { __st.skipped.push(pairKey + ':aktif'); __st.perPair[pairKey] = { status: 'aktif', reason: 'sinyal berjalan sudah entry' }; continue; }
       let analysis = null;
       try { analysis = await __autoAnalyzeAlgo(sym, mode); }
@@ -17182,17 +17209,20 @@ async function __autoBotScheduled(env) {
       }
       let replacedDistance = false;
       let reversal = null;
+      let dynamic = null;
       if (activeSig) {
-        // v300 limit dinamis: struktur reversal terkonfirmasi + area lawan
-        // valid -> limit lama CANCEL-REVERSAL, langsung pindah arah baru
-        // pada scan ini, tanpa STANDBY/expiry dan tanpa ditahan gap/duplikat.
-        reversal = botReversalDecision(activeSig, st, st.price);
-        if (reversal) {
-          activeSig.status = 'CLOSED'; activeSig.reason = 'CANCEL-REVERSAL'; activeSig.pips = 0; activeSig.closedTs = nowMs;
-          activeSig.cancelReason = reversal.reason; activeSig.reversal = reversal;
+        // v302 dinamis struktur berjalan: area lama tidak relevan/jauh atau
+        // struktur baru terkonfirmasi -> diganti area terdekat terbaru pada
+        // scan ini (arah sama atau reversal), NOW terkonfirmasi dipertahankan,
+        // tanpa STANDBY/expiry dan tanpa ditahan gap/duplikat.
+        dynamic = botDynamicDecision(activeSig, st, st.price);
+        reversal = dynamic && dynamic.label === 'CANCEL-REVERSAL' ? dynamic : null;
+        if (dynamic) {
+          activeSig.status = 'CLOSED'; activeSig.reason = dynamic.label; activeSig.pips = 0; activeSig.closedTs = nowMs;
+          activeSig.cancelReason = dynamic.reason; activeSig.dynamic = dynamic; if (reversal) activeSig.reversal = reversal;
           if (st.price > 0) activeSig.distPips = Math.round(Math.abs(st.price - activeSig.entry) / __autoPipSize(sym) * 10) / 10;
           /* simpan ditunda ke akhir scan (v301) */
-          __st.skipped.push(pairKey + ':cancel-reversal (' + reversal.reason + ')');
+          __st.skipped.push(pairKey + ':' + dynamic.label.toLowerCase() + ' (' + dynamic.reason + ')');
         } else if (!activeSig.candidate) {
           // Area kuat pending tanpa reversal terkonfirmasi: pertahankan,
           // hanya label jarak diperbarui dari live scan ini.
@@ -17211,14 +17241,14 @@ async function __autoBotScheduled(env) {
         const atrNow = Number(st.atrStruct) || Number(activeSig.atrStruct) || 0;
         const maxDistNow = Number(st.maxDistAtr) || (mode === 'intraday' ? 4 : 3);
         const oldDistAtr = atrNow > 0 && st.price > 0 ? Math.abs(st.price - activeSig.entry) / atrNow : 0;
-        if (!reversal && activeSig.candidate && activeSig.status === 'PENDING' && oldDistAtr > maxDistNow) {
+        if (!dynamic && activeSig.candidate && activeSig.status === 'PENDING' && oldDistAtr > maxDistNow) {
           activeSig.status = 'CLOSED'; activeSig.reason = 'DIGANTI-JARAK'; activeSig.pips = 0; activeSig.closedTs = nowMs;
           activeSig.distPips = Math.round(Math.abs(st.price - activeSig.entry) / __autoPipSize(sym) * 10) / 10;
           activeSig.distAtr = Math.round(oldDistAtr * 100) / 100;
           /* simpan ditunda ke akhir scan (v301) */
           replacedDistance = true;
           __st.skipped.push(pairKey + ':diganti-jarak (' + oldDistAtr.toFixed(2) + 'x ATR > ' + maxDistNow + 'x ATR)');
-        } else if (!reversal && st.candidate) {
+        } else if (!dynamic && st.candidate) {
           // Kandidat lama masih dalam batas jarak: perbarui label jaraknya
           // dari harga live scan ini, lalu pertahankan.
           if (st.price > 0) {
@@ -17232,7 +17262,7 @@ async function __autoBotScheduled(env) {
         // Gap anti-spam per simbol+mode: hanya di sini, saat pair sudah
         // punya sinyal aktif dan sinyal sebelumnya benar-benar terbit.
         // Feed pair kosong (sinyal pertama) tidak pernah sampai sini.
-        if (!replacedDistance && !reversal) {
+        if (!replacedDistance && !dynamic) {
           const lastPublish = Number(await __autoKvGet(__AUTO_PUBLISH_GAP_PREFIX + sym + ':' + mode)) || 0;
           if (nowMs - lastPublish < __AUTO_MIN_GAP_MS) { __st.skipped.push(pairKey + ':gap-anti-spam'); __st.perPair[pairKey] = { status: 'gap-anti-spam', candleCounts: counts, reason: 'jeda terbit per pair, kandidat lama dipertahankan' }; continue; }
           activeSig.status = 'CLOSED'; activeSig.reason = 'REPLACED_STRONG'; activeSig.pips = 0; activeSig.closedTs = nowMs;
@@ -17247,7 +17277,7 @@ async function __autoBotScheduled(env) {
       const pairNowActive = list.some(x => x && x.symbol === sym && x.mode === mode && ['PENDING', 'RUNNING'].includes(x.status));
       // v301: feed pair kosong tidak boleh ditahan duplikat 1 jam; kandidat
       // pantulan terdekat langsung terbit pada scan ini, tanpa standby.
-      if (dupe && pairNowActive && !replacedDistance && !reversal) { __st.skipped.push(pairKey + ':duplikat-1jam'); __st.perPair[pairKey] = { status: 'duplikat-1jam', candleCounts: counts, reason: 'zona sama dalam 1 jam' }; continue; }
+      if (dupe && pairNowActive && !replacedDistance && !dynamic) { __st.skipped.push(pairKey + ':duplikat-1jam'); __st.perPair[pairKey] = { status: 'duplikat-1jam', candleCounts: counts, reason: 'zona sama dalam 1 jam' }; continue; }
     const sig = {
       id: `BOT_${mode.toUpperCase()}_${st.symbol}_${nowMs}`,
       symbol: st.symbol, mode: st.mode, style: st.style,
@@ -17259,19 +17289,20 @@ async function __autoBotScheduled(env) {
       atrStruct: st.atrStruct || null, maxDistAtr: st.maxDistAtr || null,
       area: st.area || null, momentum: st.momentum || null, score: st.score, conviction: st.conviction,
       biasDir: st.biasDir || 0, structDir: st.structDir || 0, structEvent: st.structEvent || null,
+      dynamicFrom: dynamic ? { id: activeSig.id, signal: activeSig.signal, entry: activeSig.entry, label: dynamic.label, reason: dynamic.reason } : null,
       reversalFrom: reversal ? { id: activeSig.id, signal: activeSig.signal, entry: activeSig.entry, reason: reversal.reason } : null,
       ai: false, source: 'bot-algorithm',
-      reason: (reversal ? reversal.reason + ' ' : '') + st.reason, tpStage: 0, status: st.execution === 'NOW' ? 'RUNNING' : 'PENDING',
+      reason: (dynamic ? dynamic.reason + ' ' : '') + st.reason, tpStage: 0, status: st.execution === 'NOW' ? 'RUNNING' : 'PENDING',
       filledTs: st.execution === 'NOW' ? nowMs : null, ts: nowMs,
     };
     list.push(sig);
-    __st.published.push(pairKey + (reversal ? ':cancel-reversal' : sig.candidate ? ':kandidat' : ':kuat'));
-    __st.perPair[pairKey] = { status: reversal ? 'terbit-reversal' : sig.candidate ? 'terbit-kandidat' : 'terbit-kuat', candleCounts: counts, reason: reversal ? reversal.reason : sig.orderLabel };
+    __st.published.push(pairKey + (dynamic ? ':' + dynamic.label.toLowerCase() : sig.candidate ? ':kandidat' : ':kuat'));
+    __st.perPair[pairKey] = { status: dynamic ? 'terbit-' + dynamic.label.toLowerCase() : sig.candidate ? 'terbit-kandidat' : 'terbit-kuat', candleCounts: counts, reason: dynamic ? dynamic.reason : sig.orderLabel };
     /* simpan ditunda ke akhir scan (v301) */
     // Timestamp gap ditulis hanya setelah sinyal benar-benar terbit.
     await __autoKvSet(__AUTO_PUBLISH_GAP_PREFIX + sym + ':' + mode, nowMs, 3600);
     await __autoPushNotice(
-      `${reversal ? '↩️ CANCEL-REVERSAL pindah arah · ' : sig.candidate ? 'Kandidat Pantulan Terdekat · ' : ''}${sig.execution === 'NOW' ? (sig.signal + ' NOW') : (sig.signal + ' LIMIT')} ${sig.symbol} [${sig.style}]`,
+      `${dynamic ? '🔄 ' + dynamic.label + ' · ' : sig.candidate ? 'Kandidat Pantulan Terdekat · ' : ''}${sig.execution === 'NOW' ? (sig.signal + ' NOW') : (sig.signal + ' LIMIT')} ${sig.symbol} [${sig.style}]`,
       `${sig.orderLabel} (${sig.zoneTf} → ${sig.confirmTf})\nEntry: ${__autoFmtPrice(sig.entry, sig.symbol)}\nSL: ${__autoFmtPrice(sig.sl, sig.symbol)}\nTP1: ${__autoFmtPrice(sig.tp1, sig.symbol)} | TP2: ${__autoFmtPrice(sig.tp2, sig.symbol)} | Max TP: ${__autoFmtPrice(sig.tp3, sig.symbol)}\n${sig.reason}`,
       { type: 'NEW_SIGNAL', signalId: sig.id, symbol: sig.symbol, mode: sig.mode, signal: sig }
     );
