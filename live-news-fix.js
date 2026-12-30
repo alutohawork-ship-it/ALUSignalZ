@@ -81,6 +81,9 @@
     const node = tmp.firstElementChild;
     const old = document.getElementById('alu-news');
     if (old) old.replaceWith(node); else host.insertBefore(node, host.firstChild);
+    // v310: hapus placeholder "Memuat jadwal rilis berita..." bawaan wadah
+    // yang menetap di bawah berita/kalender yang sudah terisi.
+    host.querySelectorAll('p').forEach(p => { if (/Memuat jadwal rilis berita/.test(p.textContent || '')) p.remove(); });
     // sembunyikan placeholder bawaan frontend ("Wadah Berita Rilis siap ...")
     try {
       const w = document.createTreeWalker(host.parentNode || host, NodeFilter.SHOW_TEXT);

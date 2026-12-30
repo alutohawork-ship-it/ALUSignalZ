@@ -99,6 +99,7 @@
     tmp.innerHTML = buildCalHtml(state.items, Date.now(), state);
     const node = tmp.firstElementChild;
     const old = document.getElementById('alu-cal');
+    host.querySelectorAll('p').forEach(p => { if (/Memuat jadwal rilis berita/.test(p.textContent || '')) p.remove(); }); // v310
     if (old) old.replaceWith(node);
     else { const news = document.getElementById('alu-news'); if (news && host.contains(news)) news.insertAdjacentElement('afterend', node); else host.insertBefore(node, host.firstChild); }
     document.querySelectorAll('#alu-cal').forEach(n => { if (n !== node && !host.contains(n)) n.remove(); });

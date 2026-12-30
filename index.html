@@ -14868,6 +14868,16 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
     var act = dedupeActive((ibSrvSignals || []).filter(function (x) { return isSelectedSig(x); }));
     return act.length ? act[0] : null;
   }
+  // v310: plan chart/status tidak bergantung scanner lokal. Sinyal aktif
+  // server/jurnal pair+style terpilih tetap digambar walau scanner OFF dan
+  // indikator OFF (kasus live v309: status PENDING tampil, garis hilang).
+  function chartPlan() {
+    var srvAct = srvActiveSelected();
+    if (srvAct) return normPlan(srvAct, 'SERVER');
+    var jr = jLoad().filter(function (r) { return r.symbol === ibPair && r.mode === ibMode && (r.status === 'PENDING' || r.status === 'RUNNING'); }).pop();
+    if (jr) return normPlan(jr, 'LOKAL');
+    return null;
+  }
   function currentPlan() {
     if (!ibRunning) return null;
     var srvAct = srvActiveSelected();
@@ -15320,7 +15330,7 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
       return idx < 0 ? plotL : xI(idx);
     };
     var clampX = function (x) { return Math.max(plotL, Math.min(plotR, x)); };
-    var plan = currentPlan(), live = getLivePrice(ibPair);
+    var plan = chartPlan() || currentPlan(), live = getLivePrice(ibPair); // v310: level selalu tampil
     var lo2 = Infinity, hi2 = -Infinity;
     vis.forEach(function (c) { if (c.l < lo2) lo2 = c.l; if (c.h > hi2) hi2 = c.h; });
     if (live != null) { if (live < lo2) lo2 = live; if (live > hi2) hi2 = live; }
@@ -15417,6 +15427,7 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
     var tags = [];
     if (plan) {
       var xs = clampX(xI(Math.max(0, vis.length - 14))), yE = yOf(plan.entry), yS = yOf(plan.sl), yT = yOf(plan.tp3);
+      var lx0 = ibIndOn ? xs : plotL; // v310: indikator OFF garis level selebar chart
       cx.fillStyle = 'rgba(52,211,153,.09)'; cx.fillRect(xs, Math.min(yE, yT), plotR - xs, Math.abs(yT - yE));
       cx.fillStyle = 'rgba(248,113,113,.11)'; cx.fillRect(xs, Math.min(yE, yS), plotR - xs, Math.abs(yS - yE));
       var planHits = plan.hits || {};
@@ -15427,8 +15438,8 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
         ['MAX TP', plan.tp3, '#facc15', [5, 3], 1.2, !!planHits.tp3 || (plan.tpStage || 0) >= 3]];
       cx.font = 'bold 8px ui-monospace, monospace'; cx.textAlign = 'left'; cx.textBaseline = 'bottom';
       lv.forEach(function (l) {
-        var y = yOf(l[1]); cx.strokeStyle = l[2]; cx.lineWidth = l[4]; cx.setLineDash(l[3]); cx.beginPath(); cx.moveTo(xs, y); cx.lineTo(plotR, y); cx.stroke(); cx.setLineDash([]);
-        cx.fillStyle = l[2]; cx.fillText((l[5] ? '✓ ' : '') + (l[0] === 'ENTRY' ? (plan.signal + ' ' + (plan.status === 'RUNNING' ? 'ENTRY' : 'LIMIT')) : l[0]), xs + 3, y - 1);
+        var y = yOf(l[1]); cx.strokeStyle = l[2]; cx.lineWidth = ibIndOn ? l[4] : Math.max(1.4, l[4]); cx.setLineDash(l[3]); cx.beginPath(); cx.moveTo(lx0, y); cx.lineTo(plotR, y); cx.stroke(); cx.setLineDash([]);
+        cx.fillStyle = l[2]; cx.fillText((l[5] ? '✓ ' : '') + (l[0] === 'ENTRY' ? (plan.signal + ' ' + (plan.status === 'RUNNING' ? 'ENTRY' : 'LIMIT')) : l[0]), lx0 + 3, y - 1);
         tags.push({ text: (l[5] ? '✓ ' : '') + l[0] + ' ' + fmtPx(l[1]), c: l[2], y: y });
       });
     }
