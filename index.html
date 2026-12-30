@@ -12740,6 +12740,7 @@ var IND=[
 ['BILL WILLIAMS','Fractals',0,{},function(){var R=S.rows;function f(k,s){return col(function(r,i){if(i<2||i>R.length-3)return null;return[-2,-1,1,2].every(function(j){return(R[i+j][k]-r[k])*s<0})?r[k]:null})}return[ln(f('h',1),'#c0c0c0','▲'),ln(f('l',-1),'#c0c0c0','▼')]}],
 ['BILL WILLIAMS','Gator Oscillator',1,GAT,function(v){var g=gat(v).map(function(x){return x.d.map(function(_,i){return i>=x.sh?x.d[i-x.sh]:null})});return[ln(zip(g[0],g[1],function(a,b){return Math.abs(a-b)}),'#22ab94','hist2'),ln(zip(g[1],g[2],function(a,b){return-Math.abs(a-b)}),'#ef5350','hist2')]}],
 ['BILL WILLIAMS','Market Facilitation Index',1,{},function(){return[ln(col(function(r){return r.v?(r.h-r.l)/r.v:0}),'#22ab94','hist2')]}],
+['MACHINE LEARNING','ML Lorentzian Classification',0,{Neighbors:8,MaxBarsBack:2000,FeatureCount:5,ColorCompression:1,F1:'RSI',F1A:14,F1B:1,F2:'WT',F2A:10,F2B:11,F3:'CCI',F3A:20,F3B:1,F4:'ADX',F4A:20,F4B:2,F5:'RSI',F5A:9,F5B:1,VolFilter:1,RegimeFilter:1,RegimeThreshold:-0.1,AdxFilter:0,AdxThreshold:20,EmaFilter:0,EmaPeriod:200,SmaFilter:0,SmaPeriod:200,KernelFilter:1,ShowKernel:1,KernelSmoothing:0,KernelH:8,KernelR:8,KernelX:25,KernelLag:2,BarColors:1,PredictionValues:1,AtrOffset:1,ConfidenceGradient:1,ShowExits:0,DynamicExits:0,TradeStats:1,WorstCase:0,IncludeFullHistory:0},function(){return[]}],
 ['LAINNYA','Period Separators',0,{},function(){return[]}]];
 var IM={};IND.forEach(function(x){IM[x[1]]=x});
 var act=jget('alu_ind',[]).filter(function(a){return IM[a.n]});
@@ -13307,6 +13308,336 @@ setInterval(function(){
     info.textContent+='  ⚠ BASI '+new Date(cz312StaleAt).toLocaleTimeString('id-ID',{hour:'2-digit',minute:'2-digit'})+' WIB';
 },1000);
 cz312StaleLoad();
+
+/* ===== Chart-Z v313: ML Lorentzian Classification =====
+   Konversi dari Pine Script "Machine Learning: Lorentzian Classification"
+   v2.0 oleh jdehorty, lisensi MPL 2.0 (open-source):
+   https://id.tradingview.com/script/WhBzgfDu-Machine-Learning-Lorentzian-Classification/
+   Library Pine MLExtensions/KernelFunctions tidak ikut disertakan pengguna,
+   jadi normalisasi fitur, filter regime (KLMF), dan kernel diimplementasikan
+   ulang mengikuti rumus publiknya; hasil bisa beda tipis dari TradingView.
+   ANN Lorentzian, label 4 bar, filter, entry/exit mengikuti script utama.
+   Performa HP: prediksi dihitung untuk maks 350 bar terakhir, tetangga
+   dicari dalam jendela maks 1000 bar, hasil di-cache 2 detik. */
+var CZLOR_NAME='ML Lorentzian Classification';
+var CZLOR_KEY='alu_chartz_lorentz_v1';
+var CZLOR_DEF={Neighbors:8,MaxBarsBack:2000,FeatureCount:5,ColorCompression:1,
+ F1:'RSI',F1A:14,F1B:1,F2:'WT',F2A:10,F2B:11,F3:'CCI',F3A:20,F3B:1,
+ F4:'ADX',F4A:20,F4B:2,F5:'RSI',F5A:9,F5B:1,
+ VolFilter:1,RegimeFilter:1,RegimeThreshold:-0.1,AdxFilter:0,AdxThreshold:20,
+ EmaFilter:0,EmaPeriod:200,SmaFilter:0,SmaPeriod:200,
+ KernelFilter:1,ShowKernel:1,KernelSmoothing:0,KernelH:8,KernelR:8,KernelX:25,KernelLag:2,
+ BarColors:1,PredictionValues:1,AtrOffset:1,ConfidenceGradient:1,
+ ShowExits:0,DynamicExits:0,TradeStats:1,WorstCase:0,IncludeFullHistory:0};
+var czLorMap=jget(CZLOR_KEY,{})||{};
+var czLorLastKey='';
+function czLorCfg(){return czLorMap[cz312Key()]||null}
+function czLorSync(){
+  var k=cz312Key();czLorLastKey=k;
+  var cfg=czLorMap[k],idx=-1;
+  act.forEach(function(a,i){if(a.n===CZLOR_NAME)idx=i});
+  if(!cfg&&idx>=0){cfg={on:1,v:Object.assign({},CZLOR_DEF,act[idx].v)};czLorMap[k]=cfg;jset(CZLOR_KEY,czLorMap)}
+  if(cfg&&cfg.on){
+    var v=Object.assign({},CZLOR_DEF,cfg.v);
+    if(idx<0)act.push({n:CZLOR_NAME,v:v});else act[idx].v=v;
+  }else if(idx>=0)act.splice(idx,1);
+  jset('alu_ind',act);
+}
+var czLorSetSym=setSym,czLorSetTf=setTf;
+setSym=function(s){czLorSetSym(s);czLorSync();renderToolbar();markDirty()};
+setTf=function(t){czLorSetTf(t);czLorSync();renderToolbar();markDirty()};
+var czLorIndSheet=indSheet;
+indSheet=function(){czLorSync();czLorIndSheet()};
+
+/* ---- seri dasar ---- */
+function czLorEma(a,n){var o=[],k=2/(n+1),p=null;for(var i=0;i<a.length;i++){var v=a[i];if(v==null){o[i]=null;continue}p=p==null?v:v*k+p*(1-k);o[i]=p}return o}
+function czLorSma(a,n){var o=[],s=0,c=0;for(var i=0;i<a.length;i++){var v=a[i];if(v!=null){s+=v;c++}if(i>=n&&a[i-n]!=null){s-=a[i-n];c--}o[i]=(i>=n-1&&c)?s/c:null}return o}
+function czLorRma(a,n){var o=[],p=null;for(var i=0;i<a.length;i++){var v=a[i];if(v==null){o[i]=null;continue}p=p==null?v:(p*(n-1)+v)/n;o[i]=p}return o}
+function czLorRsi(src,n){var up=[],dn=[];for(var i=0;i<src.length;i++){var d=i?src[i]-src[i-1]:0;up[i]=Math.max(d,0);dn[i]=Math.max(-d,0)}var ru=czLorRma(up,n),rd=czLorRma(dn,n);return src.map(function(_,i){if(ru[i]==null||rd[i]==null)return null;if(rd[i]===0)return 100;return 100-100/(1+ru[i]/rd[i])})}
+function czLorAtr(n){return czLorRma(tr(),n)}
+function czLorAdx(n){
+  var R=S.rows,pdm=[],mdm=[],trs=tr();
+  for(var i=0;i<R.length;i++){if(!i){pdm[i]=0;mdm[i]=0;continue}var u=R[i].h-R[i-1].h,d=R[i-1].l-R[i].l;pdm[i]=u>d&&u>0?u:0;mdm[i]=d>u&&d>0?d:0}
+  var sp=czLorRma(pdm,n),sm=czLorRma(mdm,n),st=czLorRma(trs,n),dx=[];
+  for(var i=0;i<R.length;i++){if(!st[i]){dx[i]=null;continue}var pdi=100*sp[i]/st[i],mdi=100*sm[i]/st[i];dx[i]=(pdi+mdi)?100*Math.abs(pdi-mdi)/(pdi+mdi):0}
+  return czLorRma(dx,n);
+}
+function czLorCci(src,n){var m=czLorSma(src,n);return src.map(function(v,i){if(m[i]==null)return null;var d=0;for(var j=i-n+1;j<=i;j++)d+=Math.abs(src[j]-m[i]);d/=n;return d?(v-m[i])/(0.015*d):0})}
+function czLorWt(src,a,b){
+  var esa=czLorEma(src,a);
+  var dev=czLorEma(src.map(function(v,i){return esa[i]==null?null:Math.abs(v-esa[i])}),a);
+  var ci=src.map(function(v,i){return(esa[i]==null||!dev[i])?null:(v-esa[i])/(0.015*dev[i])});
+  var wt1=czLorEma(ci,b),wt2=czLorSma(wt1,4);
+  return wt1.map(function(v,i){return(v==null||wt2[i]==null)?null:v-wt2[i]});
+}
+/* normalisasi 0..1 terhadap min/max bergulir 1000 bar (MLExtensions) */
+function czLorNorm(a){
+  var o=new Array(a.length),mn=[],mx=[],W=1000;
+  for(var i=0;i<a.length;i++){
+    var v=a[i];
+    if(v!=null){
+      while(mn.length&&a[mn[mn.length-1]]>=v)mn.pop();mn.push(i);
+      while(mx.length&&a[mx[mx.length-1]]<=v)mx.pop();mx.push(i);
+    }
+    while(mn.length&&mn[0]<=i-W)mn.shift();
+    while(mx.length&&mx[0]<=i-W)mx.shift();
+    if(v==null||!mn.length){o[i]=null;continue}
+    var lo=a[mn[0]],hi=a[mx[0]];
+    o[i]=hi>lo?(v-lo)/(hi-lo):0.5;
+  }
+  return o;
+}
+function czLorFeature(kind,A,B){
+  var close=price('Close'),hlc3=price('Typical');
+  if(kind==='WT')return czLorNorm(czLorWt(hlc3,A,B));
+  if(kind==='CCI')return czLorNorm(czLorEma(czLorCci(close,A),B));
+  if(kind==='ADX')return czLorNorm(czLorAdx(A));
+  return czLorNorm(czLorEma(czLorRsi(close,A),B)); /* RSI */
+}
+/* kernel rational quadratic + gaussian (KernelFunctions, non-repaint) */
+function czLorKernel(src,h,r,x,gauss){
+  var o=new Array(src.length),lim=250;
+  for(var t=0;t<src.length;t++){
+    var sw=0,sv=0,m=Math.min(t,lim);
+    for(var i=0;i<=m;i++){
+      var d=i+x,w=gauss?Math.exp(-(d*d)/(2*h*h)):Math.pow(1+(d*d)/(2*r*h*h),-r);
+      sv+=src[t-i]*w;sw+=w;
+    }
+    o[t]=sw?sv/sw:null;
+  }
+  return o;
+}
+/* regime filter KLMF (MLExtensions) */
+function czLorRegime(src,threshold){
+  var v1=0,v2=0,klmf=null,slopes=[],o=new Array(src.length),R=S.rows;
+  for(var i=0;i<src.length;i++){
+    if(i){v1=0.2*(src[i]-src[i-1])+0.8*v1;v2=0.1*(R[i].h-R[i].l)+0.8*v2}
+    var lam=v2?Math.abs(v1/v2):0;
+    var alpha=(-lam*lam+Math.sqrt(Math.pow(lam,4)+16*lam*lam))/8;
+    var prev=klmf;klmf=klmf==null?src[i]:alpha*src[i]+(1-alpha)*klmf;
+    slopes[i]=prev==null?0:Math.abs(klmf-prev);
+  }
+  var ema=czLorEma(slopes,200);
+  for(var i=0;i<src.length;i++)o[i]=ema[i]?((slopes[i]-ema[i])/ema[i]>=threshold):true;
+  return o;
+}
+
+var czLorCache=null;
+function czLorCompute(v){
+  var R=S.rows,n=R.length;
+  var key=S.sym+'|'+S.tf+'|'+n+'|'+(n?R[n-1].t:0)+'|'+JSON.stringify(v);
+  if(czLorCache&&czLorCache.key===key&&Date.now()-czLorCache.at<2000)return czLorCache.res;
+  var res={ok:false,msg:''};
+  var need=120;
+  if(n<need){res.msg='ML Lorentzian: candle belum cukup ('+n+'/'+need+'), prediksi tidak dibuat.';czLorCache={key:key,at:Date.now(),res:res};return res}
+  var close=price('Close'),ohlc4=col(function(r){return(r.o+r.h+r.l+r.c)/4});
+  var fc=Math.max(2,Math.min(5,v.FeatureCount|0||5));
+  var feats=[];
+  for(var f=1;f<=fc;f++)feats.push(czLorFeature(v['F'+f],Math.max(1,v['F'+f+'A']|0||14),Math.max(1,v['F'+f+'B']|0||1)));
+  var yTrain=new Array(n);
+  for(var i=0;i<n;i++)yTrain[i]=i<4?0:(close[i-4]<close[i]?-1:close[i-4]>close[i]?1:0);
+  var atr1=czLorAtr(1),atr10=czLorAtr(10),adx14=czLorAdx(14);
+  var regime=czLorRegime(ohlc4,+v.RegimeThreshold);
+  var emaF=czLorEma(close,Math.max(1,v.EmaPeriod|0||200));
+  var smaF=czLorSma(close,Math.max(1,v.SmaPeriod|0||200));
+  var yhat1=czLorKernel(close,Math.max(1,+v.KernelH||8),Math.max(0.25,+v.KernelR||8),Math.max(0,v.KernelX|0),false);
+  var yhat2=czLorKernel(close,Math.max(1,(+v.KernelH||8)-(+v.KernelLag||0)),1,Math.max(0,v.KernelX|0),true);
+  var neighbors=Math.max(1,Math.min(100,v.Neighbors|0||8));
+  var maxBack=Math.min(1000,Math.max(50,v.MaxBarsBack|0||2000));
+  var startBar=Math.max(50,n-350);
+  var pred=new Array(n).fill(null),signal=new Array(n).fill(0);
+  var buy=new Array(n).fill(false),sell=new Array(n).fill(false);
+  var exitL=new Array(n).fill(false),exitS=new Array(n).fill(false);
+  var sig=0,barsHeld=0,earlyFlips=0;
+  function emaUp(i){return !v.EmaFilter||emaF[i]==null||close[i]>emaF[i]}
+  function emaDn(i){return !v.EmaFilter||emaF[i]==null||close[i]<emaF[i]}
+  function smaUp(i){return !v.SmaFilter||smaF[i]==null||close[i]>smaF[i]}
+  function smaDn(i){return !v.SmaFilter||smaF[i]==null||close[i]<smaF[i]}
+  for(var t=startBar;t<n;t++){
+    /* ANN Lorentzian: kronologis, tiap 4 bar, tetangga terjauh dibuang */
+    var p=0,valid=true;
+    for(var f2=0;f2<fc;f2++)if(feats[f2][t]==null)valid=false;
+    if(valid){
+      var from=v.IncludeFullHistory?0:Math.max(0,t-maxBack);
+      var lastD=-1,dists=[],preds=[];
+      for(var j=from;j<=t-4;j++){
+        if(j%4===0)continue;
+        var d=0,bad=false;
+        for(var f3=0;f3<fc;f3++){var fv=feats[f3][j];if(fv==null){bad=true;break}d+=Math.log(1+Math.abs(feats[f3][t]-fv))}
+        if(bad)continue;
+        if(d>=lastD){
+          lastD=d;dists.push(d);preds.push(yTrain[j]);
+          if(preds.length>neighbors){
+            lastD=dists[Math.round(neighbors*3/4)]||lastD;
+            dists.shift();preds.shift();
+          }
+        }
+      }
+      p=preds.reduce(function(s,x){return s+x},0);
+    }
+    pred[t]=p;
+    var filterAll=(!v.VolFilter||(atr1[t]!=null&&atr10[t]!=null&&atr1[t]>atr10[t]))
+      &&(!v.RegimeFilter||regime[t])
+      &&(!v.AdxFilter||(adx14[t]!=null&&adx14[t]>+v.AdxThreshold));
+    var prevSig=sig;
+    sig=(p>0&&filterAll)?1:(p<0&&filterAll)?-1:sig;
+    signal[t]=sig;
+    var changed=sig!==prevSig;
+    barsHeld=changed?0:barsHeld+1;
+    if(changed&&t>startBar+3&&(signal[t-1]!==signal[t-2]||signal[t-2]!==signal[t-3]||signal[t-3]!==signal[t-4]))earlyFlips++;
+    var isBullRate=t>0&&yhat1[t-1]<yhat1[t],isBearRate=t>0&&yhat1[t-1]>yhat1[t];
+    var bullSmooth=yhat2[t]>=yhat1[t],bearSmooth=yhat2[t]<=yhat1[t];
+    var isBullish=!v.KernelFilter||(v.KernelSmoothing?bullSmooth:isBullRate);
+    var isBearish=!v.KernelFilter||(v.KernelSmoothing?bearSmooth:isBearRate);
+    var isBuy=sig===1&&emaUp(t)&&smaUp(t),isSell=sig===-1&&emaDn(t)&&smaDn(t);
+    buy[t]=!!(isBuy&&changed&&isBullish);
+    sell[t]=!!(isSell&&changed&&isBearish);
+    var lastBuy=t>=4&&signal[t-4]===1&&emaUp(t-4)&&smaUp(t-4);
+    var lastSell=t>=4&&signal[t-4]===-1&&emaDn(t-4)&&smaDn(t-4);
+    var dynValid=!v.EmaFilter&&!v.SmaFilter&&!v.KernelSmoothing;
+    if(v.DynamicExits&&dynValid){
+      var bearChange=t>1&&isBearRate&&yhat1[t-2]<yhat1[t-1];
+      var bullChange=t>1&&isBullRate&&yhat1[t-2]>yhat1[t-1];
+      exitL[t]=!!bearChange;exitS[t]=!!bullChange;
+    }else{
+      exitL[t]=!!(((barsHeld===4&&lastBuy)||(barsHeld>0&&barsHeld<4&&isSell&&changed&&lastBuy))&&t>=4&&buy[t-4]);
+      exitS[t]=!!(((barsHeld===4&&lastSell)||(barsHeld>0&&barsHeld<4&&isBuy&&changed&&lastSell))&&t>=4&&sell[t-4]);
+    }
+  }
+  /* trade stats sederhana (kalibrasi, bukan backtest) */
+  var wins=0,losses=0,trades=0,open=null;
+  for(var t2=startBar;t2<n;t2++){
+    if(!open&&(buy[t2]||sell[t2]))open={dir:buy[t2]?1:-1,px:close[Math.min(n-1,t2+(v.WorstCase?1:0))]};
+    else if(open&&((open.dir>0&&exitL[t2])||(open.dir<0&&exitS[t2]))){
+      trades++;if((close[t2]-open.px)*open.dir>0)wins++;else losses++;open=null;
+    }
+  }
+  res={ok:true,pred:pred,signal:signal,buy:buy,sell:sell,exitL:exitL,exitS:exitS,
+    kernel:yhat1,kernelBull:yhat2,atr:czLorAtr(1),startBar:startBar,
+    stats:{trades:trades,wins:wins,losses:losses,earlyFlips:earlyFlips}};
+  czLorCache={key:key,at:Date.now(),res:res};
+  return res;
+}
+
+/* ---- overlay ---- */
+var czLorDraw=drawDrawings;
+drawDrawings=function(){
+  czLorDraw();
+  if(czLorLastKey!==cz312Key()){czLorSync();renderToolbar()}
+  var a=null;act.forEach(function(x){if(x.n===CZLOR_NAME)a=x});
+  if(!a||a.hide||!shown(a)||!S.rows.length)return;
+  var v=Object.assign({},CZLOR_DEF,a.v);
+  var res=czLorCompute(v);
+  ctx.save();
+  ctx.font='bold 9px sans-serif';
+  if(!res.ok){
+    ctx.fillStyle='#f59e0b';ctx.fillText(res.msg,8,26);ctx.restore();return;
+  }
+  var i0=Math.max(0,Math.floor(G.iL)),i1=Math.min(S.rows.length-1,Math.ceil(G.iR));
+  var bw=Math.max(1,G.bw*0.7);
+  for(var i=i0;i<=i1;i++){
+    var p=res.pred[i];if(p==null)continue;
+    var r=S.rows[i],x=xOf(i);
+    if(v.BarColors){
+      var inten=v.ConfidenceGradient?Math.min(1,Math.abs(p)/Math.max(1,(v.Neighbors|0||8)/(+v.ColorCompression||1))):1;
+      ctx.fillStyle=p>0?'rgba(0,153,136,'+(0.15+0.55*inten)+')':p<0?'rgba(204,51,17,'+(0.15+0.55*inten)+')':'rgba(120,123,134,0.25)';
+      ctx.fillRect(x-bw/2,yOf(r.h),bw,Math.max(1,yOf(r.l)-yOf(r.h)));
+    }
+    if(v.PredictionValues&&G.bw>=7){
+      var off=v.AtrOffset?(res.atr[i]||0):(r.h-r.l)*0.2;
+      ctx.fillStyle=p>0?'#009988':p<0?'#CC3311':'#787b86';
+      ctx.textAlign='center';
+      ctx.fillText(String(p),x,p>0?yOf(r.h+off)-2:yOf(r.l-off)+10);
+      ctx.textAlign='left';
+    }
+    if(res.buy[i]){
+      ctx.fillStyle='#009988';ctx.beginPath();
+      ctx.moveTo(x,yOf(r.l)+16);ctx.lineTo(x-6,yOf(r.l)+26);ctx.lineTo(x+6,yOf(r.l)+26);ctx.closePath();ctx.fill();
+    }
+    if(res.sell[i]){
+      ctx.fillStyle='#CC3311';ctx.beginPath();
+      ctx.moveTo(x,yOf(r.h)-16);ctx.lineTo(x-6,yOf(r.h)-26);ctx.lineTo(x+6,yOf(r.h)-26);ctx.closePath();ctx.fill();
+    }
+    if(v.ShowExits&&(res.exitL[i]||res.exitS[i])){
+      var ey=res.exitL[i]?yOf(r.h)-8:yOf(r.l)+8;
+      ctx.strokeStyle=res.exitL[i]?'#009988':'#CC3311';ctx.lineWidth=1.6;
+      ctx.beginPath();ctx.moveTo(x-4,ey-4);ctx.lineTo(x+4,ey+4);ctx.moveTo(x+4,ey-4);ctx.lineTo(x-4,ey+4);ctx.stroke();
+    }
+  }
+  if(v.ShowKernel){
+    ctx.lineWidth=2;
+    for(var i2=Math.max(i0,1);i2<=i1;i2++){
+      if(res.kernel[i2]==null||res.kernel[i2-1]==null)continue;
+      var bull=v.KernelSmoothing?res.kernelBull[i2]>=res.kernel[i2]:res.kernel[i2-1]<res.kernel[i2];
+      ctx.strokeStyle=bull?'rgba(0,153,136,0.85)':'rgba(204,51,17,0.85)';
+      ctx.beginPath();ctx.moveTo(xOf(i2-1),yOf(res.kernel[i2-1]));ctx.lineTo(xOf(i2),yOf(res.kernel[i2]));ctx.stroke();
+    }
+  }
+  ctx.fillStyle='#c4b5fd';
+  ctx.fillText('ML Lorentzian · © jdehorty · MPL-2.0',8,26);
+  if(v.TradeStats&&res.stats.trades){
+    var st=res.stats,wr=st.trades?(100*st.wins/st.trades).toFixed(1):'0.0';
+    var lines=['Trade Stats (kalibrasi)','Winrate '+wr+'%','Trades '+st.trades+' ('+st.wins+'|'+st.losses+')','Early flips '+st.earlyFlips];
+    ctx.font='10px sans-serif';
+    var tw=132,th=lines.length*14+8,tx=G.X1-tw-6,ty=8;
+    ctx.fillStyle='rgba(19,23,34,0.88)';ctx.fillRect(tx,ty,tw,th);
+    ctx.strokeStyle='#2a2e39';ctx.strokeRect(tx,ty,tw,th);
+    ctx.fillStyle='#d1d4dc';
+    lines.forEach(function(s,k){ctx.fillText(s,tx+8,ty+16+k*14)});
+  }
+  ctx.restore();
+};
+
+/* ---- setting sheet khusus ---- */
+var czLorSetSheet=setSheet;
+setSheet=function(a,isNew){
+  if(a.n!==CZLOR_NAME)return czLorSetSheet(a,isNew);
+  czLorSync();
+  var cfg=czLorCfg();
+  var on=cfg?!!cfg.on:!isNew;
+  var v=Object.assign({},CZLOR_DEF,cfg?cfg.v:a.v);
+  var u=sheet(CZLOR_NAME);
+  h('div',{text:'Konversi Pine Script Machine Learning: Lorentzian Classification v2.0 © jdehorty, lisensi MPL 2.0. Setting tersimpan per pair+TF ('+S.sym+' '+S.tf+').',style:'color:#787b86;font-size:11px;line-height:1.5'},u.body);
+  var onBtn;
+  function drawOn(){onBtn.textContent=on?'● AKTIF di pair+TF ini':'○ NONAKTIF di pair+TF ini';onBtn.style.borderColor=on?'#009988':'';onBtn.style.color=on?'#009988':''}
+  onBtn=B(u.body,'',function(){on=!on;drawOn()});onBtn.style.cssText+=';display:block;width:100%;margin:10px 0';drawOn();
+  function grp(t){h('div',{text:t,style:'font-weight:700;border-bottom:2px solid #555;padding:14px 0 6px'},u.body)}
+  function row(label,el){var r=h('label',{style:'display:flex;justify-content:space-between;align-items:center;margin:10px 0;gap:8px'},u.body);h('span',{text:label},r);r.appendChild(el);return r}
+  function num(label,key,step){var e=h('input',{type:'number',step:step||'1',style:BX+'width:38%;font-size:13px;padding:8px'});e.value=v[key];e.onchange=function(){v[key]=+e.value};row(label,e)}
+  function tog(label,key){var e=h('input',{type:'checkbox',style:'width:22px;height:22px'});e.checked=!!v[key];e.onchange=function(){v[key]=e.checked?1:0};row(label,e)}
+  function sel(label,key,opts){var e=h('select',{style:BX+'width:38%'});opts.forEach(function(o){var op=h('option',{value:o,text:o},e);if(v[key]===o)op.selected=true});e.onchange=function(){v[key]=e.value};row(label,e)}
+  grp('General Settings');
+  num('Neighbors Count','Neighbors');num('Max Bars Back (maks efektif 1000)','MaxBarsBack');
+  num('Color Compression','ColorCompression');tog('Show Default Exits','ShowExits');
+  tog('Use Dynamic Exits','DynamicExits');tog('Show Trade Stats','TradeStats');
+  tog('Use Worst Case Estimates','WorstCase');tog('Include Full History','IncludeFullHistory');
+  grp('Feature Engineering');
+  num('Feature Count (2-5)','FeatureCount');
+  for(var f=1;f<=5;f++){sel('Feature '+f,'F'+f,['RSI','WT','CCI','ADX']);num('Feature '+f+' Parameter A','F'+f+'A');num('Feature '+f+' Parameter B','F'+f+'B')}
+  grp('Filters');
+  tog('Use Volatility Filter','VolFilter');tog('Use Regime Filter','RegimeFilter');
+  num('Regime Threshold','RegimeThreshold','0.1');tog('Use ADX Filter','AdxFilter');
+  num('ADX Threshold','AdxThreshold');tog('Use EMA Filter','EmaFilter');num('EMA Period','EmaPeriod');
+  tog('Use SMA Filter','SmaFilter');num('SMA Period','SmaPeriod');
+  grp('Kernel Settings');
+  tog('Trade with Kernel','KernelFilter');tog('Show Kernel Estimate','ShowKernel');
+  tog('Enhance Kernel Smoothing','KernelSmoothing');num('Lookback Window (h)','KernelH');
+  num('Relative Weighting (r)','KernelR','0.25');num('Regression Level (x)','KernelX');num('Lag','KernelLag');
+  grp('Display Settings');
+  tog('Show Bar Colors','BarColors');tog('Show Bar Prediction Values','PredictionValues');
+  tog('Use ATR Offset','AtrOffset');tog('Use Confidence Gradient','ConfidenceGradient');
+  var ftr=h('div',{style:'display:flex;justify-content:flex-end;gap:10px'},u.o);
+  B(ftr,'Default',function(){v=Object.assign({},CZLOR_DEF);u.o.remove();setSheet({n:CZLOR_NAME,v:v},isNew)}).style.marginRight='auto';
+  B(ftr,'Batal',function(){u.o.remove()});
+  B(ftr,'Ok',function(){
+    v.FeatureCount=Math.max(2,Math.min(5,v.FeatureCount|0||5));
+    v.Neighbors=Math.max(1,Math.min(100,v.Neighbors|0||8));
+    czLorMap[cz312Key()]={on:on?1:0,v:v};jset(CZLOR_KEY,czLorMap);
+    czLorCache=null;czLorSync();u.o.remove();renderToolbar();markDirty();
+  },true);
+};
+czLorSync();
+
 renderToolbar();markDirty();
 })();
 
