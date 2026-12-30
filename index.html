@@ -6843,15 +6843,18 @@ window.__aluScheduleHtml = function () {
   const s = window.__aluScheduleData;
   const upd = s && s.fetchedAt ? new Date(s.fetchedAt + 7 * 3600000).toISOString().slice(11, 16) + ' WIB' : '';
   const head = '<div class="flex items-center justify-between gap-2 mb-2"><span class="text-[11px] font-black text-cyan-300">📅 JADWAL NEWS COMING</span><span class="text-[9px] font-mono text-gray-500">' + (upd ? 'update ' + upd + ' · ' : '') + (s && s.sources ? esc(s.sources.join(' + ')) : '') + '</span></div>';
-  if (!s) return head + '<p class="text-[11px] font-mono text-gray-500">Memuat jadwal…</p>';
+  if (!s) return head + '<p class="text-[11px] font-mono text-gray-500">Memuat jadwal… (bila lama, server makro belum menjawab)</p>';
   const items = (s.upcoming && s.upcoming.length) ? s.upcoming : (s.items || []);
   const hols = (s.holidays && s.holidays.length) ? s.holidays : (s.holiday && s.dayIso ? [{ dayKey: s.dayIso, title: s.holiday }] : []);
-  if (!items.length && !hols.length) return head + '<p class="text-[13px] font-mono font-bold text-gray-400 py-2">No event</p>';
+  const staleNote = s.stale ? '<p class="text-[10px] font-mono text-amber-300 mb-1">⚠ Data kalender basi (terakhir diambil ' + esc(upd || '-') + '), menunggu pembaruan server.</p>' : '';
+  if (!items.length && !hols.length) return head + staleNote + '<p class="text-[11px] font-mono text-gray-400 py-2">' + esc(s.emptyReason || 'Tidak ada event kalender saat ini.') + '</p>';
   const groups = {};
   items.forEach(function (x) { const k = x.dayKey || new Date(x.t + 7 * 3600000).toISOString().slice(0, 10); (groups[k] = groups[k] || { items: [], hol: [] }).items.push(x); });
   hols.forEach(function (h) { if (!h.dayKey) return; (groups[h.dayKey] = groups[h.dayKey] || { items: [], hol: [] }).hol.push(h.title); });
   const ic = { High: ['🔴 HIGH', 'bg-red-500/20 text-red-300'], Medium: ['🟠 MEDIUM', 'bg-amber-500/20 text-amber-300'], Low: ['🟢 LOW', 'bg-emerald-500/15 text-emerald-300'] };
-  let html = head;
+  let html = head + staleNote;
+  const nextHigh = items.filter(function (x) { return x.impact === 'High' && x.t > Date.now(); }).sort(function (a, b) { return a.t - b.t; })[0];
+  if (nextHigh) html += '<div class="mb-2 rounded px-2 py-1.5 text-[11px] text-red-200 bg-red-500/10 border border-red-400/40">⏰ Rilis HIGH berikutnya: <b>' + esc(nextHigh.currency) + ' ' + esc(nextHigh.title) + '</b> · ' + esc(__aluDayLabel(nextHigh.t)) + ' ' + esc(nextHigh.wib) + ' WIB · <span class="font-mono" data-news-t="' + nextHigh.t + '">' + __aluFmtCd(nextHigh.t - Date.now()) + '</span></div>';
   Object.keys(groups).sort().forEach(function (k) {
     const g = groups[k];
     const anchor = g.items.length ? g.items[0].t : Date.parse(k + 'T00:00:00+07:00');
@@ -6864,7 +6867,8 @@ window.__aluScheduleHtml = function () {
       html += '<div class="flex items-center justify-between gap-2 border-b border-panelborder/50 py-1.5 last:border-0 text-[11px] ' + (past ? 'opacity-50' : '') + '">'
         + '<div class="min-w-0"><div class="flex items-center gap-1.5 flex-wrap"><span class="font-mono font-bold text-gray-200">' + esc(it.wib) + '</span>'
         + '<span class="px-1.5 py-0.5 rounded text-[9px] font-black ' + b[1] + '">' + b[0] + '</span><span class="text-[9px] font-mono text-gray-400">' + esc(it.currency) + '</span></div>'
-        + '<p class="text-gray-200 leading-snug mt-0.5 truncate">' + esc(it.title) + '</p></div>'
+        + '<p class="text-gray-200 leading-snug mt-0.5">' + esc(it.title) + '</p>'
+        + '<p class="text-[9px] font-mono text-gray-500">F ' + esc(it.forecast || '-') + ' · P ' + esc(it.previous || '-') + (it.previousRevised ? ' (revisi ' + esc(it.previousRevised) + ')' : '') + ' · A ' + (it.actualAvailable ? '<b class="text-emerald-300">' + esc(it.actual) + '</b>' : 'belum tersedia') + (it.source ? ' · ' + esc(it.source) : '') + '</p></div>'
         + '<span class="shrink-0 font-mono text-[10px] text-amber-300" data-news-t="' + it.t + '">' + (past ? 'rilis' : __aluFmtCd(it.t - Date.now())) + '</span></div>';
     });
     html += '</div>';
@@ -6883,10 +6887,10 @@ window.__aluPairNewsHtml = function () {
   let html = head;
   if (!ev.length && !news.length) return html + '<p class="text-[11px] font-mono text-gray-400">Tidak ada news khusus ' + esc(sym) + ' saat ini.</p>';
   ev.forEach(function (it) {
-    html += '<div class="flex items-center justify-between gap-2 border-b border-panelborder/50 py-1 text-[11px]"><div class="min-w-0"><span class="font-mono text-gray-300">' + esc(__aluDayLabel(it.t)) + ' ' + esc(it.wib) + '</span> <span class="text-[9px] font-black ' + (it.impact === 'High' ? 'text-red-300' : it.impact === 'Medium' ? 'text-amber-300' : 'text-emerald-300') + '">' + esc(it.impact.toUpperCase()) + '</span> <span class="text-[9px] font-mono text-gray-400">' + esc(it.currency) + '</span><p class="text-gray-200 truncate">' + esc(it.title) + '</p></div><span class="shrink-0 font-mono text-[10px] text-amber-300" data-news-t="' + it.t + '">' + __aluFmtCd(it.t - Date.now()) + '</span></div>';
+    html += '<div class="flex items-center justify-between gap-2 border-b border-panelborder/50 py-1 text-[11px]"><div class="min-w-0"><span class="font-mono text-gray-300">' + esc(__aluDayLabel(it.t)) + ' ' + esc(it.wib) + ' WIB</span> <span class="text-[9px] font-black ' + (it.impact === 'High' ? 'text-red-300' : it.impact === 'Medium' ? 'text-amber-300' : 'text-emerald-300') + '">' + esc(it.impact.toUpperCase()) + '</span> <span class="text-[9px] font-mono text-gray-400">' + esc(it.currency) + '</span><p class="text-gray-200">' + esc(it.title) + '</p><p class="text-[9px] font-mono text-gray-500">F ' + esc(it.forecast || '-') + ' · P ' + esc(it.previous || '-') + ' · A ' + (it.actualAvailable ? esc(it.actual) : 'belum tersedia') + (it.source ? ' · ' + esc(it.source) : '') + '</p></div><span class="shrink-0 font-mono text-[10px] text-amber-300" data-news-t="' + it.t + '">' + (it.t > Date.now() ? __aluFmtCd(it.t - Date.now()) : 'rilis') + '</span></div>';
   });
   news.forEach(function (n) {
-    html += '<div class="py-1 border-b border-panelborder/50 last:border-0"><p class="text-[11px] text-gray-200 leading-snug">' + esc(n.title) + '</p><p class="text-[9px] font-mono text-gray-500">' + esc(n.source) + '</p></div>';
+    html += '<div class="py-1 border-b border-panelborder/50 last:border-0"><p class="text-[11px] text-gray-200 leading-snug">' + (n.link ? '<a class="hover:text-sky-300" target="_blank" rel="noopener" href="' + esc(n.link) + '">' + esc(n.title) + '</a>' : esc(n.title)) + '</p><p class="text-[9px] font-mono text-gray-500">' + esc(n.source) + (n.ago ? ' · ' + esc(n.ago) : ' · umur tidak diketahui') + '</p></div>';
   });
   return html;
 };
@@ -11298,12 +11302,12 @@ mountAluSignalZLogo('#aluHeaderLogo', { showText: false, width: 42 });
             '<div class="text-[10px] text-gray-300">' + esc(it.label) + '</div>' +
             '<div class="flex items-end justify-between mt-1"><span class="text-base font-mono font-bold text-white">' + fmt(it.value, it.unit) + '</span>' +
             '<span class="text-[9px] font-mono ' + cls + '">prev ' + fmt(it.prev, it.unit) + '</span></div>' +
-            '<div class="text-[9px] font-mono text-amber-300 mt-1">Forecast ' + (it.forecast != null ? esc(String(it.forecast)) : '--') + (it.calPrev != null ? ' · Prev kalender ' + esc(String(it.calPrev)) : '') + '</div>' +
+            '<div class="text-[9px] font-mono text-amber-300 mt-1">Forecast ' + (it.forecast != null ? esc(String(it.forecast)) : '--') + (it.calPrev != null ? ' · Prev kalender ' + esc(String(it.calPrev)) : '') + (it.calPrevRevised != null ? ' (revisi ' + esc(String(it.calPrevRevised)) + ')' : '') + ' · Actual ' + (it.calActual != null ? esc(String(it.calActual)) : 'belum tersedia') + (it.calTime ? ' · ' + esc(new Date(it.calTime).toLocaleString('id-ID', { timeZone: 'Asia/Jakarta', day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })) + ' WIB' : '') + (it.calSource ? ' · ' + esc(it.calSource) : '') + '</div>' +
             '<div class="text-[8px] text-gray-500 mt-1">' + esc(it.date || '--') + ' · ' + esc(it.impact) + '</div></div>';
         });
         html += '</div>';
       });
-      html += '<div class="text-[8px] text-gray-500">Sumber: ' + esc(j.source || 'FRED') + ' · diperbarui ' + new Date(j.fetchedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) + '</div></div>';
+      html += '<div class="text-[8px] text-gray-500">Sumber: ' + esc(j.source || 'FRED') + ' · diperbarui ' + new Date(j.fetchedAt).toLocaleTimeString('id-ID', { timeZone: 'Asia/Jakarta', hour: '2-digit', minute: '2-digit' }) + ' WIB' + (Date.now() - j.fetchedAt > 3600000 ? ' · ⚠ snapshot basi' : '') + (j.emptyReason ? ' · ' + esc(j.emptyReason) : '') + '</div></div>';
       box.innerHTML = html;
       box.dataset.ready = '1';
     }).catch(() => {
@@ -11340,7 +11344,7 @@ mountAluSignalZLogo('#aluHeaderLogo', { showText: false, width: 42 });
           <div>
             <div class="flex items-center gap-2">
               <span class="text-xs sm:text-sm font-black text-white tracking-wide"><i class="fa-solid fa-globe text-sky-400 mr-1.5"></i>${txt('US & Global Macro Dashboard', 'US & Global Macro Dashboard')}</span>
-              <span class="text-[9px] font-mono px-2 py-0.5 rounded-full ${macroLoading ? 'bg-sky-500/15 text-sky-300 border-sky-500/30' : 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30'} border">${macroLoading ? txt('MENYINKRONKAN...', 'SYNCING...') : 'LIVE FEED'}</span>
+              <span class="text-[9px] font-mono px-2 py-0.5 rounded-full ${macroLoading ? 'bg-sky-500/15 text-sky-300 border-sky-500/30' : 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30'} border">${macroLoading ? txt('MENYINKRONKAN...', 'SYNCING...') : ((macroData.stale || (macroData.updatedAt && Date.now() - macroData.updatedAt > 600000)) ? txt('DATA BASI', 'STALE DATA') : 'LIVE FEED')}</span>
             </div>
             <p class="text-[10px] font-mono text-gray-400 mt-0.5">FRED (FEDFUNDS, CPI, DGS10, T10Y2Y, DE10Y, JGB10Y) · Biquote (DXY, USOIL, US500) · Yahoo (US10Y, VIX)</p>
           </div>
@@ -11452,7 +11456,7 @@ mountAluSignalZLogo('#aluHeaderLogo', { showText: false, width: 42 });
           <div class="rounded-xl border border-panelborder bg-cardbg p-3 space-y-2">
             <h4 class="text-xs font-black text-amber-300"><i class="fa-solid fa-fire mr-1.5"></i>${txt('Katalis Geopolitik & Makro Panas', 'Hot Geopolitical & Macro Catalysts')}</h4>
             ${(macroData.geopolitics && macroData.geopolitics.length)
-              ? macroData.geopolitics.map(g => `<div class="border-b border-panelborder/50 pb-1.5 last:border-0 last:pb-0"><p class="text-[11px] text-gray-200 leading-snug">${esc(g.title)}</p><p class="text-[9px] font-mono text-gray-500 mt-0.5">${esc(g.source)}</p></div>`).join('')
+              ? macroData.geopolitics.map(g => `<div class="border-b border-panelborder/50 pb-1.5 last:border-0 last:pb-0"><p class="text-[11px] text-gray-200 leading-snug">${g.url ? `<a class="hover:text-sky-300" target="_blank" rel="noopener" href="${esc(g.url)}">${esc(g.title)}</a>` : esc(g.title)}</p><p class="text-[9px] font-mono text-gray-500 mt-0.5">${esc(g.source)}${g.ago ? ' · ' + esc(g.ago) : ' · umur tidak diketahui'}</p></div>`).join('')
               : `<p class="text-[11px] text-gray-500 font-mono">${txt('Belum ada eskalasi geopolitik baru di feed saat ini.', 'No major geopolitical escalation in feed right now.')}</p>`}
           </div>
           <div class="rounded-xl border border-panelborder bg-cardbg p-3 md:col-span-2">
