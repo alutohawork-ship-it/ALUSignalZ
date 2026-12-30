@@ -6269,7 +6269,7 @@ const { monitorLTFStructure, calculatePreciseSL, LTF_TF } = __m['lib/ltf-dynamic
 const { renderSignalChart } = __m['lib/chart-render.js'];
 
 const config = { maxDuration: 60 };
-const VERSION = 'v315-live-tick';
+const VERSION = 'v316-ai-parse';
 const HYBRID = process.env.HYBRID_VISION !== '0';
 const TL_BASE = 'https://api.tickerlayer.com';
 
@@ -7856,6 +7856,77 @@ function capPayloadChars(payload, cap = 15000) {
   return size();
 }
 
+// v316: parsing jawaban AI toleran. AI kadang membalas narasi/markdown di
+// sekitar JSON, JSON rusak ringan (koma ekor, kutip lengkung, kunci tanpa
+// kutip, True/None ala Python), atau JSON terpotong di tengah. Ekstrak
+// objek seimbang pertama yang valid, perbaiki kerusakan ringan, dan tutup
+// kurung yang belum tertutup sebelum menyerah ke fallback.
+function _aiJsonSnippet(txt) {
+  return String(txt || '').replace(/\s+/g, ' ').trim().slice(0, 160)
+    .replace(/(sk|Bearer)[-\s][A-Za-z0-9_\-.]{8,}/gi, '$1-[redacted]')
+    .replace(/[A-Za-z0-9_\-]{40,}/g, '[redacted]');
+}
+function _closeTruncatedJson(s) {
+  const stack = []; let inStr = false, esc = false;
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (inStr) { if (esc) esc = false; else if (c === '\\') esc = true; else if (c === '"') inStr = false; continue; }
+    if (c === '"') inStr = true;
+    else if (c === '{' || c === '[') stack.push(c);
+    else if (c === '}' || c === ']') stack.pop();
+  }
+  let out = s;
+  if (esc) out = out.slice(0, -1);
+  if (inStr) out += '"';
+  out = out.replace(/,\s*$/, '');
+  if (/:\s*$/.test(out)) out += 'null';
+  for (let i = stack.length - 1; i >= 0; i--) out += stack[i] === '{' ? '}' : ']';
+  return out;
+}
+function _repairAiJson(s) {
+  let out = String(s)
+    .replace(/[“”]/g, '"').replace(/[‘’]/g, "'")
+    .replace(/[\u0000-\u001F]+/g, ' ')
+    .replace(/,\s*([}\]])/g, '$1')
+    .replace(/([{,]\s*)([A-Za-z_][A-Za-z0-9_]*)(\s*:)/g, '$1"$2"$3')
+    .replace(/'([A-Za-z_][A-Za-z0-9_]*)'\s*:/g, '"$1":')
+    .replace(/:\s*True\b/g, ': true').replace(/:\s*False\b/g, ': false')
+    .replace(/:\s*(None|NaN|Infinity|-Infinity)\b/g, ': null');
+  return _closeTruncatedJson(out);
+}
+function parseAiJsonTolerant(txt) {
+  const clean = String(txt || '').replace(/^\uFEFF/, '').replace(/```(?:json)?/gi, '').replace(/```/g, '').trim();
+  if (!clean) return null;
+  const candidates = [];
+  // Objek seimbang dari tiap kurung buka (maks 20), lalu rentang serakah
+  // kurung pertama..terakhir sebagai kandidat terakhir.
+  let starts = 0;
+  for (let i = 0; i < clean.length && starts < 20; i++) {
+    if (clean[i] !== '{') continue;
+    starts++;
+    let depth = 0, inStr = false, esc = false, end = -1;
+    for (let j = i; j < clean.length; j++) {
+      const c = clean[j];
+      if (inStr) { if (esc) esc = false; else if (c === '\\') esc = true; else if (c === '"') inStr = false; continue; }
+      if (c === '"') inStr = true;
+      else if (c === '{') depth++;
+      else if (c === '}' && --depth === 0) { end = j; break; }
+    }
+    candidates.push(end > i ? clean.slice(i, end + 1) : clean.slice(i));
+  }
+  const a = clean.indexOf('{'), b = clean.lastIndexOf('}');
+  if (a >= 0 && b > a) candidates.push(clean.slice(a, b + 1));
+  for (const cand of candidates) {
+    for (const attempt of [cand, _repairAiJson(cand)]) {
+      try {
+        const obj = JSON.parse(attempt);
+        if (obj && typeof obj === 'object' && !Array.isArray(obj)) return obj;
+      } catch {}
+    }
+  }
+  return null;
+}
+
 let lastAiErr = null; // penyebab terakhir AI gagal (dikirim ke UI sebagai ai_error)
 async function aiJson(sys, obj, ms, opts = {}) {
   lastAiErr = null;
@@ -7943,29 +8014,21 @@ async function aiJson(sys, obj, ms, opts = {}) {
         if (typeof _msg.content === 'string') txt = _msg.content;
         else if (Array.isArray(_msg.content)) txt = _msg.content.map(x => typeof x === 'string' ? x : (x && (x.text || x.content) || '')).join('');
         if (!txt && typeof _msg.reasoning_content === 'string' && _msg.reasoning_content.includes('{')) txt = _msg.reasoning_content;
-        txt = txt.replace(/```(?:json)?/gi, '').replace(/```/g, '');
-        const a = txt.indexOf('{'), b = txt.lastIndexOf('}');
-        if (a >= 0 && b > a) {
-          try { const _j = JSON.parse(txt.slice(a, b + 1)); _j.__finishReason = _ch.finish_reason || null; _j.__reasoningEffort = r.__effort || null; _lastGoodKeyEnv = _ke.env; return _j; }
-          catch (e) {
-            if (_ch.finish_reason === 'length' && _retry === 0 && Math.min(end, _attemptEnd) - Date.now() > 6000) {
-              _keyAttempts.push(_ke.env + '@' + _ke.host + ':truncated-retry');
-              _maxTokens = Math.min(9000, Math.max(7000, _maxTokens * 2));
-              _sysUse = sys + '\nOUTPUT ULANG ULTRA-RINGKAS: balas HANYA satu objek JSON valid sesuai skema, tanpa markdown/narasi. reason maks 240 karakter, reasonEn maks 180, thinking_steps tepat 4 item maks 120 karakter per item, thinking_steps_en tepat 4 item maks 90 karakter per item.';
-              continue;
-            }
-            _keyAttempts.push(_ke.env + '@' + _ke.host + ':parse'); lastAiErr = { status: 'parse', stage: 'ai-parse', model: m, base: _ke.base, keyEnv: _ke.env, finishReason: _ch.finish_reason || null, msg: 'AI membalas teks yang bukan JSON valid (' + txt.length + ' char)' }; continue keyLoop; }
-        } else {
-          if (_ch.finish_reason === 'length' && _retry === 0 && Math.min(end, _attemptEnd) - Date.now() > 6000) {
-            _keyAttempts.push(_ke.env + '@' + _ke.host + ':truncated-retry');
-            _maxTokens = Math.min(9000, Math.max(7000, _maxTokens * 2));
-            _sysUse = sys + '\nOUTPUT ULANG ULTRA-RINGKAS: balas HANYA satu objek JSON valid sesuai skema, tanpa markdown/narasi. reason maks 240 karakter, reasonEn maks 180, thinking_steps tepat 4 item maks 120 karakter per item, thinking_steps_en tepat 4 item maks 90 karakter per item.';
-            continue;
-          }
-          _keyAttempts.push(_ke.env + '@' + _ke.host + ':' + (_ch.finish_reason === 'length' ? 'truncated' : 'no-json'));
-          lastAiErr = { status: _ch.finish_reason === 'length' ? 'truncated' : 'no-json', stage: 'ai-parse', model: m, base: _ke.base, keyEnv: _ke.env, finishReason: _ch.finish_reason || null, msg: _ch.finish_reason === 'length' ? 'Output AI terpotong max_tokens sebelum JSON selesai' : 'AI tidak mengembalikan objek JSON (content ' + txt.length + ' char)' };
-          continue keyLoop;
+        // v316: ekstrak + perbaiki JSON dari teks/markdown sebelum menyerah.
+        const _j = parseAiJsonTolerant(txt);
+        if (_j) { _j.__finishReason = _ch.finish_reason || null; _j.__reasoningEffort = r.__effort || null; _lastGoodKeyEnv = _ke.env; return _j; }
+        const _trunc = _ch.finish_reason === 'length';
+        if (_retry === 0 && Math.min(end, _attemptEnd) - Date.now() > 6000) {
+          // Parse gagal / terpotong: retry SEKALI kunci yang sama, minta
+          // JSON saja ultra-ringkas (token lebih besar bila terpotong).
+          _keyAttempts.push(_ke.env + '@' + _ke.host + ':' + (_trunc ? 'truncated-retry' : 'parse-retry'));
+          if (_trunc) _maxTokens = Math.min(9000, Math.max(7000, _maxTokens * 2));
+          _sysUse = sys + '\nOUTPUT ULANG: jawaban sebelumnya bukan JSON valid. Balas HANYA satu objek JSON valid sesuai skema, tanpa markdown, tanpa narasi, tanpa teks sebelum/sesudah JSON. reason maks 240 karakter, reasonEn maks 180, thinking_steps tepat 4 item maks 120 karakter per item, thinking_steps_en tepat 4 item maks 90 karakter per item.';
+          continue;
         }
+        _keyAttempts.push(_ke.env + '@' + _ke.host + ':' + (_trunc ? 'truncated' : 'parse'));
+        lastAiErr = { status: _trunc ? 'truncated' : 'parse', stage: 'ai-parse', model: m, base: _ke.base, keyEnv: _ke.env, finishReason: _ch.finish_reason || null, snippet: _aiJsonSnippet(txt), msg: (_trunc ? 'Output AI terpotong max_tokens sebelum JSON selesai' : 'AI membalas teks yang bukan JSON valid (' + txt.length + ' char)') + ' · awal jawaban: "' + _aiJsonSnippet(txt) + '"' };
+        continue keyLoop;
       } catch (e) {
         // Abort/timeout satu kunci dicatat lalu lanjut kunci berikutnya selama
         // budget total masih ada; tidak menghentikan rotasi.
@@ -8040,13 +8103,10 @@ async function aiToolLoop(sys, obj, tools, exec, ms, maxSteps = 6) {
       }
       continue;
     }
-    let txt = String(msg.content || '').replace(/```(?:json)?/gi, '').replace(/```/g, '');
-    const a = txt.indexOf('{'), b = txt.lastIndexOf('}');
-    if (a >= 0 && b > a) {
-      try { const j = JSON.parse(txt.slice(a, b + 1)); j.__toolCalls = calls; return j; }
-      catch (e) { lastAiErr = { status: 'parse', model, msg: 'AI (mode tool) membalas teks yang bukan JSON valid' }; return null; }
-    }
-    lastAiErr = { status: 'no-json', model, msg: 'AI (mode tool) tidak mengembalikan JSON' };
+    const txt = String(msg.content || '');
+    const j = parseAiJsonTolerant(txt);
+    if (j) { j.__toolCalls = calls; return j; }
+    lastAiErr = { status: 'parse', stage: 'ai-parse', model, snippet: _aiJsonSnippet(txt), msg: 'AI (mode tool) membalas teks yang bukan JSON valid · awal jawaban: "' + _aiJsonSnippet(txt) + '"' };
     return null;
   }
   lastAiErr = { status: 'tool-limit', model, msg: 'AI melebihi batas panggilan tool' };
