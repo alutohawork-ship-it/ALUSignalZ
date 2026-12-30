@@ -11282,6 +11282,12 @@ mountAluSignalZLogo('#aluHeaderLogo', { showText: false, width: 42 });
   const localTzLabel = window.localTzLabel || (() => 'WIB');
   const formatLocalClock = window.formatLocalClock || (ms => ms ? new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '--');
   const formatEventLocalTime = window.formatEventLocalTime || (ev => (ev && ev.wib) || '--');
+  // v311: panel FRED subtab Berita & Kalender membaca payload macro
+  // Dashboard yang sama persis (macroData dari /api/macro), tidak lagi
+  // mengambil seri sendiri lewat /api/macro-releases yang gagal total
+  // live. Nilai/tanggal/sumber identik dengan Dashboard; payload basi
+  // berlabel DATA BASI. Panel dibuat + dirender langsung saat subtab
+  // dibuka, tidak menunggu kunjungan Dashboard.
   function loadMacroReleases() {
     let box = document.getElementById('aluMacroReleases');
     if (!box) {
@@ -11290,56 +11296,55 @@ mountAluSignalZLogo('#aluHeaderLogo', { showText: false, width: 42 });
       anchor.insertAdjacentHTML('afterend', '<div id="aluMacroReleases" class="mt-3"></div>');
       box = document.getElementById('aluMacroReleases');
     }
-    if (!box || (Date.now() - (window.__macroRelAt || 0) < 5 * 60 * 1000 && box.dataset.ready === '1')) return;
-    window.__macroRelAt = Date.now();
-    fetch('/api/macro-releases').then(r => r.json()).then(j0 => {
-      let j = j0;
-      if (!j || !j.ok || !Array.isArray(j.items)) throw new Error('bad');
-      // v309: snapshot lokal terakhir; server gagal total -> tampil basi
-      // berlabel, bukan -- semua.
-      const __hasVal = j.items.some(it => it && it.value != null);
-      try {
-        if (__hasVal) localStorage.setItem('aluMacroRelSnap_v1', JSON.stringify(j));
-        else {
-          const snap = JSON.parse(localStorage.getItem('aluMacroRelSnap_v1') || 'null');
-          if (snap && Array.isArray(snap.items) && snap.items.some(it => it && it.value != null)) {
-            j = { ...snap, stale: true, emptyReason: 'FRED gagal diambil saat ini, menampilkan snapshot terakhir ' + new Date(snap.fetchedAt).toLocaleString('id-ID', { timeZone: 'Asia/Jakarta', day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }) + ' WIB.' };
-          }
-        }
-      } catch (_) {}
-      const groups = {};
-      j.items.forEach(it => { (groups[it.group] = groups[it.group] || []).push(it); });
-      const fmt = (v, u) => v == null ? '--' : (u === 'k' ? Math.round(v).toLocaleString('en-US') : v.toFixed(2)) + (u === '%' ? '%' : (u === 'k' ? 'k' : ''));
-      const RG = { USD_STRONG: ['USD kuat', 'text-emerald-400'], USD_WEAK: ['USD lemah', 'text-red-400'], MIXED: ['Campuran', 'text-gray-300'] };
-      let html = '<div class="rounded-xl border border-panelborder bg-cardbg p-3 space-y-3">';
-      html += '<div class="text-[10px] font-black text-gray-300">DATA RILIS MAKRO (FRED)' + (j.stale ? ' <span class="text-amber-300">· ⚠ SNAPSHOT BASI</span>' : '') + '</div>';
-      if (j.emptyReason) html += '<div class="rounded-lg border border-amber-500/40 bg-amber-500/10 p-2 text-[10px] text-amber-200">' + esc(j.emptyReason) + '</div>';
-      if (j.regime) {
-        const rg = RG[j.regime.usdBias] || RG.MIXED;
-        html += '<div class="rounded-lg border border-panelborder bg-darkbg p-2 text-[10px]"><span class="font-bold ' + rg[1] + '">Makro: ' + rg[0] + '</span> <span class="text-gray-500">· skor ' + j.regime.score + '</span>' +
-          '<div class="text-[8px] text-gray-500 mt-1">' + (j.regime.reasons || []).map(esc).join(' · ') + '</div></div>';
-      }
-      Object.keys(groups).forEach(g => {
-        html += '<div class="text-[9px] font-black text-sky-300 mt-1">' + esc(g).toUpperCase() + '</div><div class="grid grid-cols-1 sm:grid-cols-2 gap-2">';
-        groups[g].forEach(it => {
-          const d = (it.value != null && it.prev != null) ? it.value - it.prev : null;
-          const cls = d == null ? 'text-gray-400' : (d > 0 ? 'text-emerald-400' : d < 0 ? 'text-red-400' : 'text-gray-400');
-          html += '<div class="rounded-lg border border-panelborder bg-darkbg p-2">' +
-            '<div class="text-[10px] text-gray-300">' + esc(it.label) + '</div>' +
-            '<div class="flex items-end justify-between mt-1"><span class="text-base font-mono font-bold text-white">' + fmt(it.value, it.unit) + '</span>' +
-            '<span class="text-[9px] font-mono ' + cls + '">prev ' + fmt(it.prev, it.unit) + '</span></div>' +
-            '<div class="text-[9px] font-mono text-amber-300 mt-1">Forecast ' + (it.forecast != null ? esc(String(it.forecast)) : '--') + (it.calPrev != null ? ' · Prev kalender ' + esc(String(it.calPrev)) : '') + (it.calPrevRevised != null ? ' (revisi ' + esc(String(it.calPrevRevised)) + ')' : '') + ' · Actual ' + (it.calActual != null ? esc(String(it.calActual)) : 'belum tersedia') + (it.calTime ? ' · ' + esc(new Date(it.calTime).toLocaleString('id-ID', { timeZone: 'Asia/Jakarta', day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })) + ' WIB' : '') + (it.calSource ? ' · ' + esc(it.calSource) : '') + '</div>' +
-            '<div class="text-[8px] text-gray-500 mt-1">' + esc(it.date || '--') + ' · ' + esc(it.impact) + '</div></div>';
-        });
-        html += '</div>';
-      });
-      html += '<div class="text-[8px] text-gray-500">Sumber: ' + esc(j.source || 'FRED') + ' · diperbarui ' + new Date(j.fetchedAt).toLocaleTimeString('id-ID', { timeZone: 'Asia/Jakarta', hour: '2-digit', minute: '2-digit' }) + ' WIB' + (Date.now() - j.fetchedAt > 3600000 ? ' · ⚠ snapshot basi' : '') + (j.emptyReason ? ' · ' + esc(j.emptyReason) : '') + '</div></div>';
-      box.innerHTML = html;
-      box.dataset.ready = '1';
-    }).catch(() => {
-      box.innerHTML = '<div class="rounded-xl border border-panelborder bg-cardbg p-3 text-[10px] font-mono text-gray-400">Data rilis makro gagal dimuat (server tidak menjawab). <button type="button" onclick="window.__macroRelAt=0;window.__aluReloadMacro&&window.__aluReloadMacro()" class="text-sky-300 font-bold">Muat ulang</button></div>';
+    if (!box) return;
+    box.style.display = activeSubTab === 'news' ? '' : 'none';
+    if (!macroData || !macroData.ok) {
+      box.innerHTML = '<div class="rounded-xl border border-panelborder bg-cardbg p-3 text-[10px] font-mono text-gray-400">' +
+        (macroErr ? esc(macroErr) : txt('Memuat data makro Dashboard...', 'Loading Dashboard macro data...')) +
+        ' <button type="button" onclick="window.__aluReloadMacro&&window.__aluReloadMacro()" class="text-sky-300 font-bold">' + txt('Muat ulang', 'Reload') + '</button></div>';
       box.dataset.ready = '0';
+      if (!macroLoading && typeof loadMacroData === 'function') loadMacroData(false);
+      return;
+    }
+    const m = macroData.metrics || {};
+    const hl = (macroData.metricsMeta && macroData.metricsMeta.histLatest) || {};
+    const series = Array.isArray(macroData.series) ? macroData.series : [];
+    const lastPt = series.length ? series[series.length - 1] : null;
+    const prevPt = series.length > 1 ? series[series.length - 2] : null;
+    const stale = !!(macroData.stale || (macroData.updatedAt && Date.now() - macroData.updatedAt > 600000));
+    const fmt = v => (v == null || !Number.isFinite(Number(v))) ? '--' : Number(v).toFixed(2) + '%';
+    const cards = [
+      ['Fed Funds Rate (FEDFUNDS)', m.fedFunds, prevPt && prevPt.fedFunds, hl.fedFunds || (lastPt && lastPt.date)],
+      ['CPI YoY (CPIAUCSL)', m.cpiYoy, prevPt && prevPt.cpiYoy, hl.cpi || (lastPt && lastPt.date)],
+      ['US 10Y Yield (DGS10)', (m.us10y && m.us10y.yieldPct != null) ? m.us10y.yieldPct : m.dgs10, prevPt && prevPt.dgs10, hl.dgs10 || (lastPt && lastPt.date)],
+      ['Yield Curve 10Y-2Y (T10Y2Y)', m.spread10y2y, prevPt && prevPt.spread10y2y, hl.spread10y2y || (lastPt && lastPt.date)],
+      ['Real Policy Rate (FF - CPI)', m.realRate, prevPt && prevPt.realRate, hl.fedFunds || (lastPt && lastPt.date)],
+      ['DE10Y (Jerman 10Y)', m.de10y && m.de10y.yieldPct, null, null],
+      ['JGB10Y (Jepang 10Y)', m.jp10y && m.jp10y.yieldPct, null, null],
+    ];
+    let html = '<div class="rounded-xl border border-panelborder bg-cardbg p-3 space-y-3">';
+    html += '<div class="text-[10px] font-black text-gray-300">DATA RILIS MAKRO (FRED)' +
+      (stale ? ' <span class="text-amber-300">\u00b7 \u26a0 DATA BASI</span>' : '') + '</div>';
+    html += '<div class="rounded-lg border border-panelborder bg-darkbg p-2 text-[10px]"><span class="font-bold text-gray-200">' +
+      txt('Regime Makro', 'Macro Regime') + ': ' + esc(macroData.regime || 'MIXED') + '</span></div>';
+    html += '<div class="grid grid-cols-1 sm:grid-cols-2 gap-2">';
+    cards.forEach(c => {
+      const d = (c[1] != null && c[2] != null) ? Number(c[1]) - Number(c[2]) : null;
+      const cls = d == null ? 'text-gray-400' : (d > 0 ? 'text-emerald-400' : d < 0 ? 'text-red-400' : 'text-gray-400');
+      html += '<div class="rounded-lg border border-panelborder bg-darkbg p-2">' +
+        '<div class="text-[10px] text-gray-300">' + esc(c[0]) + '</div>' +
+        '<div class="flex items-end justify-between mt-1"><span class="text-base font-mono font-bold text-white">' + fmt(c[1]) + '</span>' +
+        '<span class="text-[9px] font-mono ' + cls + '">prev ' + fmt(c[2]) + '</span></div>' +
+        '<div class="text-[8px] text-gray-500 mt-1">' + esc(c[3] || '--') + '</div></div>';
     });
+    html += '</div>';
+    html += '<div class="text-[8px] text-gray-500">' +
+      txt('Sumber: payload Dashboard Makro yang sama (FRED \u00b7 Biquote \u00b7 Yahoo)', 'Source: same Macro Dashboard payload (FRED \u00b7 Biquote \u00b7 Yahoo)') +
+      ' \u00b7 ' + txt('diperbarui', 'updated') + ' ' +
+      (macroData.updatedAt ? new Date(macroData.updatedAt).toLocaleTimeString('id-ID', { timeZone: 'Asia/Jakarta', hour: '2-digit', minute: '2-digit' }) + ' WIB' : '--') +
+      (stale ? ' \u00b7 \u26a0 ' + txt('data basi', 'stale data') : '') + '</div></div>';
+    box.innerHTML = html;
+    box.dataset.ready = '1';
   }
   function renderMacroDashboard() {
     renderSubTabBarLabels();
@@ -11609,7 +11614,10 @@ mountAluSignalZLogo('#aluHeaderLogo', { showText: false, width: 42 });
     });
     dash.style.display = sub === 'macro' ? 'block' : 'none';
     hideStrayVisionPanels(sub === 'macro' && isNewsTabActive());
-    if (sub === 'macro') loadMacroData(false);
+    // v311: subtab Berita pun memuat payload Dashboard yang sama agar
+    // panel FRED tampil langsung tanpa kunjungan Dashboard dulu.
+    loadMacroReleases();
+    loadMacroData(false);
   }
 
   let navRenamedDone = false;
