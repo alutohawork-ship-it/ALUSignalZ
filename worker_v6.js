@@ -6263,7 +6263,7 @@ const { monitorLTFStructure, calculatePreciseSL, LTF_TF } = __m['lib/ltf-dynamic
 const { renderSignalChart } = __m['lib/chart-render.js'];
 
 const config = { maxDuration: 60 };
-const VERSION = 'v309-fred-bot-chart';
+const VERSION = 'v310-bot-chart-levels';
 const HYBRID = process.env.HYBRID_VISION !== '0';
 const TL_BASE = 'https://api.tickerlayer.com';
 
@@ -11049,12 +11049,20 @@ const __macroRelSeriesGood = {}; // v309: last-good per seri, satu seri gagal ti
 // Makro yang terbukti terisi) bila CSV fredgraph tidak menjawab. Period
 // dipertahankan utuh agar seri mingguan (claims) tidak tertimpa per bulan.
 async function __macroFetchDbNomicsFred(seriesId) {
+  // v310: DBnomics tanpa kunci adalah jalur utama panel FRED (sama seperti
+  // Dashboard). Dua bentuk URL dicoba karena dataset FRED di DBnomics
+  // terindeks sebagai FRED/<seri> maupun ids=FRED/<seri>.
+  const urls = [
+    'https://api.db.nomics.world/v22/series/FRED/' + encodeURIComponent(seriesId) + '?observations=1',
+    'https://api.db.nomics.world/v22/series?ids=' + encodeURIComponent('FRED/' + seriesId) + '&observations=1',
+  ];
+  for (const url of urls) {
   try {
-    const r = await fetch('https://api.db.nomics.world/v22/series/FRED/' + encodeURIComponent(seriesId) + '?observations=1', {
+    const r = await fetch(url, {
       headers: { 'User-Agent': 'Mozilla/5.0 (compatible; AluSignalZ/1.0)', 'Accept': 'application/json' },
       signal: AbortSignal.timeout(8000),
     });
-    if (!r.ok) return [];
+    if (!r.ok) continue;
     const d = await r.json();
     const doc = d && d.series && d.series.docs && d.series.docs[0];
     const ps = doc && doc.period, vs = doc && doc.value;
@@ -11067,8 +11075,11 @@ async function __macroFetchDbNomicsFred(seriesId) {
       const v = Number(vs[i]);
       if (/^\d{4}-\d{2}-\d{2}$/.test(p) && p >= '2014-01-01' && Number.isFinite(v)) out.push({ date: p, v });
     }
-    return out.sort((a, b) => a.date.localeCompare(b.date)).slice(-400);
-  } catch { return []; }
+    const sorted = out.sort((a, b) => a.date.localeCompare(b.date)).slice(-400);
+    if (sorted.length) return sorted;
+  } catch {}
+  }
+  return [];
 }
 function __macroCalc(arr, mode) {
   const s = (arr || []).filter(x => Number.isFinite(x.v)).sort((a, b) => a.date.localeCompare(b.date));
@@ -11143,8 +11154,8 @@ async function buildMacroReleases() {
   const results = new Array(MACRO_RELEASE_SERIES.length).fill(null).map(() => []);
   for (let b = 0; b < MACRO_RELEASE_SERIES.length; b += 3) {
     await Promise.all(MACRO_RELEASE_SERIES.slice(b, b + 3).map(async (sr, j) => {
-      let rows = await fastTimeout(__fundFetchFredSeries(sr.id, __cosd), [], 9000);
-      if (!rows.length) rows = await fastTimeout(__macroFetchDbNomicsFred(sr.id), [], 9000);
+      // v310: DBnomics dulu (tanpa FRED_API_KEY), CSV publik cadangan.
+      let rows = await fastTimeout(__macroFetchDbNomicsFred(sr.id), [], 9000);
       if (!rows.length) rows = await fastTimeout(__fundFetchFredSeries(sr.id, __cosd), [], 9000);
       if (rows.length) __macroRelSeriesGood[sr.id] = rows;
       else if (__macroRelSeriesGood[sr.id]) rows = __macroRelSeriesGood[sr.id];
@@ -11187,7 +11198,7 @@ async function buildMacroReleases() {
     __macroRelCache = { exp: now + 60 * 1000, data: staleData };
     return staleData;
   }
-  const data = { ok: true, items, regime, fetchedAt: now, stale: false, source: 'FRED (St. Louis Fed, CSV publik) + kalender ForexFactory/Biquote', emptyReason: __okAny ? (__okCount < items.length ? (items.length - __okCount) + ' dari ' + items.length + ' seri FRED gagal diambil, sisanya tampil.' : null) : 'Semua ' + items.length + ' seri FRED gagal diambil saat ini (CSV fredgraph tidak menjawab/kosong), coba muat ulang.' };
+  const data = { ok: true, items, regime, fetchedAt: now, stale: false, source: 'DBnomics mirror FRED (tanpa kunci) + CSV publik FRED + kalender ForexFactory/Biquote', emptyReason: __okAny ? (__okCount < items.length ? (items.length - __okCount) + ' dari ' + items.length + ' seri FRED gagal diambil, sisanya tampil.' : null) : 'Semua ' + items.length + ' seri FRED gagal diambil saat ini (DBnomics dan CSV publik tidak menjawab/kosong), coba muat ulang.' };
   if (__okAny) __macroRelLastGood = data;
   __macroRelCache = { exp: now + (__okAny ? 30 * 60 * 1000 : 60 * 1000), data };
   return data;

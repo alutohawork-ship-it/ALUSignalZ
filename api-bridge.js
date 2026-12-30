@@ -1183,7 +1183,11 @@
     // /api/generate & Chart-Z AI menunggu AI (model baru lebih lambat): beri waktu lebih panjang dari Worker
     var isAiCall = typeof u === 'string' && (u.indexOf('/api/generate') === 0 || u.indexOf('/api/chart-indicator-ai') === 0);
     var isAuthCall = typeof u === 'string' && (u.indexOf('/api/login') === 0 || u.indexOf('/api/user-info') === 0);
-    var maxAttempts = isAuthCall ? Math.min(2, n) : (u.indexOf('/api/generate') === 0 ? 1 : n); // v280: generate tidak diulang ke worker lain (idempotency + waktu)
+    // v310: macro/macro-releases dipin ke worker utama. Worker cadangan versi
+    // lama menjawab panel FRED kosong banner FRED_API_KEY (live v309).
+    var isMacroCall = typeof u === 'string' && u.indexOf('/api/macro') === 0;
+    if (isMacroCall && !attempt) { idx = 0; activeBaseIdx = 0; API_BASE = API_BASES[0]; }
+    var maxAttempts = isMacroCall ? 1 : (isAuthCall ? Math.min(2, n) : (u.indexOf('/api/generate') === 0 ? 1 : n)); // v280: generate tidak diulang ke worker lain (idempotency + waktu)
     var timeoutMs = isNewsCal ? 20000 : (isLiveOrCandle ? 3000 : (isAiCall ? 95000 : (isAuthCall ? 25000 : 25000))); // v286: selaras budget worker (fetch+AI VISION 45dtk+audit 18dtk), jangan abort sebelum AI menjawab
     return fetchWithTimeout(API_BASE + u, o, timeoutMs).then(function (r) {
       var failStatus = r && (r.status === 429 || r.status === 502 || r.status === 503 || r.status === 504);
