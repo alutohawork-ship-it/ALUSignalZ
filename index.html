@@ -715,12 +715,12 @@ function setAdminTab(t) {
             <option value="VISION">Vision Chart (Upload)</option>
           </select>
 
-          <!-- PANEL AUTOBOT SMC v2 (DUAL MODE: SCALPING M15->M1 & INTRADAY M15+H1->M5) -->
+          <!-- PANEL AUTOBOT SMC v2 (DUAL MODE: SCALPING M15>M5>M1 & INTRADAY H4>H1>M15) -->
           <div id="botPanel" class="hidden bg-darkbg border border-panelborder rounded-xl p-2.5 lg:p-3 space-y-2.5">
             <div class="flex flex-wrap justify-between items-center gap-2 border-b border-panelborder pb-2">
               <div class="flex items-center gap-2 flex-wrap">
                 <span class="text-[10px] font-extrabold text-white flex items-center gap-1.5 tracking-wide"><i class="fa-solid fa-robot text-sky-400"></i> AUTOBOT SMC · <span id="botPairTitle" class="text-amber-300">XAUUSD</span></span>
-                <span id="botModePill" class="text-[8px] font-mono font-bold px-1.5 py-0.5 rounded bg-sky-500/20 text-sky-300 border border-sky-500/40">M15 → M1</span>
+                <span id="botModePill" class="text-[8px] font-mono font-bold px-1.5 py-0.5 rounded bg-sky-500/20 text-sky-300 border border-sky-500/40">M15&gt;M5&gt;M1</span>
                 <span id="botTrendPill" class="text-[8px] font-mono font-bold px-1.5 py-0.5 rounded bg-slate-800 text-gray-300 border border-slate-700">LOADING...</span>
                 <span id="botStateBadge" class="text-[8.5px] font-mono font-extrabold px-2 py-0.5 rounded border bg-slate-800 text-gray-300 border-slate-700">⏹ OFF</span>
               </div>
@@ -742,8 +742,8 @@ function setAdminTab(t) {
 
                 <!-- Toggle Dual Mode -->
                 <div class="grid grid-cols-2 gap-1.5 bg-cardbg/70 p-1 rounded-xl border border-panelborder">
-                  <button id="botTabScalp" onclick="setInlineBotMode('scalping')" class="text-[9.5px] font-mono font-extrabold py-1.5 rounded-lg bg-sky-600 text-white shadow">SCALPING<br><span class="text-[8px] font-normal opacity-90">Zona M15 → M1</span></button>
-                  <button id="botTabIntra" onclick="setInlineBotMode('intraday')" class="text-[9.5px] font-mono font-extrabold py-1.5 rounded-lg text-gray-300 hover:bg-slate-800">INTRADAY<br><span class="text-[8px] font-normal opacity-80">Zona M15+H1 → M5</span></button>
+                  <button id="botTabScalp" onclick="setInlineBotMode('scalping')" class="text-[9.5px] font-mono font-extrabold py-1.5 rounded-lg bg-sky-600 text-white shadow">SCALPING<br><span class="text-[8px] font-normal opacity-90">M15&gt;M5&gt;M1</span></button>
+                  <button id="botTabIntra" onclick="setInlineBotMode('intraday')" class="text-[9.5px] font-mono font-extrabold py-1.5 rounded-lg text-gray-300 hover:bg-slate-800">INTRADAY<br><span class="text-[8px] font-normal opacity-80">H4&gt;H1&gt;M15</span></button>
                 </div>
 
                 <!-- Skenario Aktif -->
@@ -13845,8 +13845,8 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
         <span id="amScenarioBadge" class="text-[10px] font-mono px-2 py-0.5 rounded bg-amber-500/20 text-amber-300 hidden"></span>
       </div>
       <div class="flex items-center gap-1.5">
-        <button id="amTabScalp" onclick="setAutoMapMode('scalping')" class="text-[10px] font-mono font-bold px-2.5 py-1 rounded bg-sky-600 text-white">SCALPING (M15 → M1)</button>
-        <button id="amTabIntra" onclick="setAutoMapMode('intraday')" class="text-[10px] font-mono font-bold px-2.5 py-1 rounded bg-slate-800 text-gray-300">INTRADAY (M15+H1 → M5)</button>
+        <button id="amTabScalp" onclick="setAutoMapMode('scalping')" class="text-[10px] font-mono font-bold px-2.5 py-1 rounded bg-sky-600 text-white">SCALPING (M15&gt;M5&gt;M1)</button>
+        <button id="amTabIntra" onclick="setAutoMapMode('intraday')" class="text-[10px] font-mono font-bold px-2.5 py-1 rounded bg-slate-800 text-gray-300">INTRADAY (H4&gt;H1&gt;M15)</button>
         <button onclick="amZoom(1.25)" class="text-[10px] px-2 py-1 rounded bg-slate-800 text-gray-200 hover:bg-slate-700">+</button>
         <button onclick="amZoom(0.8)" class="text-[10px] px-2 py-1 rounded bg-slate-800 text-gray-200 hover:bg-slate-700">−</button>
         <button onclick="amResetView()" class="text-[10px] px-2 py-1 rounded bg-slate-800 text-gray-200 hover:bg-slate-700">Reset</button>
@@ -14130,8 +14130,8 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
 
   var ibPair = lsGet(LS_PAIR, 'XAUUSD') === 'BTCUSD' ? 'BTCUSD' : 'XAUUSD';
   var ibMode = lsGet(LS_MODE, 'scalping') === 'intraday' ? 'intraday' : 'scalping';
-  var ibChartTf = lsGet(LS_TF, ibMode === 'intraday' ? '5m' : '1m');
-  if (ALL_TFS.indexOf(ibChartTf) === -1) ibChartTf = ibMode === 'intraday' ? '5m' : '1m';
+  var ibChartTf = lsGet(LS_TF, ibMode === 'intraday' ? '15m' : '1m');
+  if (ALL_TFS.indexOf(ibChartTf) === -1) ibChartTf = ibMode === 'intraday' ? '15m' : '1m';
   var ibRunning = lsGet(RUN_KEY, '0') === '1';
   var ibData = null;      // hasil analisa server (map)
   var ibLocal = null;     // hasil analisa lokal (fallback + realtime)
@@ -14416,7 +14416,7 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
     var off = 'text-[9.5px] font-mono font-extrabold py-1.5 rounded-lg text-gray-300 hover:bg-slate-800';
     if (s) s.className = ibMode === 'scalping' ? on : off;
     if (i) i.className = ibMode === 'intraday' ? on : off;
-    if (pill) pill.textContent = ibMode === 'intraday' ? 'M15+H1 → M5' : 'M15 → M1';
+    if (pill) pill.textContent = ibMode === 'intraday' ? 'H4>H1>M15' : 'M15>M5>M1';
     if (title) title.innerHTML = '<i class="fa-solid fa-chart-line"></i> LIVE CHART · ' + ibPair + ' · ' + tfLabel(ibChartTf);
     renderTfBar();
     var ib2 = $('botIndBtn');
@@ -14620,8 +14620,8 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
     return d && d.label === 'CANCEL-REVERSAL' ? d : null;
   }
   function botDataWaitText(pair, mode) {
-    var tfs = mode === 'intraday' ? [['H4', '4h'], ['H1', '1h'], ['M15', '15m'], ['M5', '5m']]
-      : [['H1', '1h'], ['M15', '15m'], ['M5', '5m'], ['M1', '1m']];
+    var tfs = mode === 'intraday' ? [['H4', '4h'], ['H1', '1h'], ['M15', '15m']]
+      : [['M15', '15m'], ['M5', '5m'], ['M1', '1m']];
     var parts = [], kurang = [];
     tfs.forEach(function (x) {
       var n = readChartZCandles(pair, x[1]).length;
@@ -14634,12 +14634,13 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
   }
   function analyzeSmcEaLocal(pair, mode) {
     var isIntra = mode === 'intraday';
-    // Scalping: bias H1, zona M15, struktur M5, trigger M1.
-    // Intraday: bias H4, zona H1, struktur M15, trigger M5.
-    var biasTf = isIntra ? '4h' : '1h';
-    var areaTf = isIntra ? '1h' : '15m';
-    var structTf = isIntra ? '15m' : '5m';
-    var entryTf = isIntra ? '5m' : '1m';
+    // v321 hierarki pemilik: Scalping M15>M5>M1 (bias M15, zona+struktur
+    // M5, trigger M1); Intraday H4>H1>M15 (bias H4, zona+struktur H1,
+    // trigger M15). Sama dengan server evaluateBotAlgo.
+    var biasTf = isIntra ? '4h' : '15m';
+    var areaTf = isIntra ? '1h' : '5m';
+    var structTf = isIntra ? '1h' : '5m';
+    var entryTf = isIntra ? '15m' : '1m';
     var biasRows = readChartZCandles(pair, biasTf);
     var structRows = readChartZCandles(pair, structTf);
     var areaRows = readChartZCandles(pair, areaTf), entryRows = readChartZCandles(pair, entryTf);
@@ -14660,10 +14661,10 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
     var __livePx = getLivePrice(pair);
     var price = (__livePx > 0) ? __livePx : entryRows[entryRows.length - 1].c;
     var atr = calcEaAtr(entryRows, ATRP) || calcEaAtr(areaRows, ATRP) || pip * 15;
-    // v297: batas jarak entry kandidat dari live, sama dengan server:
-    // scalping maks 3x ATR struktur (M5), intraday maks 4x ATR struktur (M15).
+    // v297/v321: batas jarak entry kandidat dari live, sama dengan server:
+    // scalping maks 3x ATR M5, intraday maks 2x ATR H1 (setara 4x ATR M15 lama).
     var atrStructCap = calcEaAtr(structRows, ATRP) || calcEaAtr(areaRows, ATRP) || atr;
-    var maxDistAtr = isIntra ? 4 : 3;
+    var maxDistAtr = isIntra ? 2 : 3;
     var maxDistPx = maxDistAtr * atrStructCap;
 
     var lb = areaRows.length >= SWL * 2 + 6 ? SWL : (areaRows.length >= 12 ? 3 : 2), swings = [], i, j;
@@ -14995,13 +14996,13 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
       }
       if (planZone && !setup) {
         var entry = inZone ? price : limitEntry;
-        // v318: buffer SL dari ATR struktur (M15 intraday / M5 scalping),
+        // v318/v321: buffer SL dari ATR struktur (H1 intraday / M5 scalping),
         // bukan ATR TF entry kecil yang membuat intraday rasa scalping.
         var sl = dir === 'BUY' ? planZone.low - atrStructCap * 0.25 : planZone.high + atrStructCap * 0.25;
         var risk = Math.abs(entry - sl);
         // Risiko dalam batas pip: terlalu sempit SL dilebarkan, terlalu besar
         // entry digeser lebih dalam ke zona (kandidat tidak ditolak).
-        var minRiskL = Math.max(slLim[0] * pip, atrStructCap * (isIntra ? 1.6 : 0.8));
+        var minRiskL = Math.max(slLim[0] * pip, atrStructCap * 0.8); // v321: 0.8x ATR H1 intraday setara 1.6x ATR M15 lama
         if (risk < minRiskL) { sl = entry - sg * minRiskL; risk = minRiskL; }
         if (risk / pip > slLim[1]) { entry = sl + sg * slLim[1] * pip; risk = slLim[1] * pip; }
         setup = {
@@ -15027,7 +15028,7 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
       return { name: name, scenario: key, dir: dirTxt, state: ready ? 'READY' : (forming ? 'FORMING' : 'SCAN'), passed: passed, total: total, missing: missing };
     };
     return {
-      ok: true, source: 'LOCAL', symbol: pair, mode: mode, zoneTf: areaTf.toUpperCase(), confirmTf: entryTf.toUpperCase(), price: price,
+      ok: true, source: 'LOCAL', symbol: pair, mode: mode, zoneTf: areaTf.toUpperCase(), confirmTf: entryTf.toUpperCase(), tfHierarchy: isIntra ? 'H4>H1>M15' : 'M15>M5>M1', price: price,
       htfTrend: trendDir === 1 ? 'BULLISH' : trendDir === -1 ? 'BEARISH' : 'SIDEWAYS',
       pdPos: Number((rHi > rLo ? ((price - rLo) / (rHi - rLo)) * 100 : 50).toFixed(1)), scenario: scenario,
       stats: { swings: swings.length, obs: freshObs.length, fvgs: fvgs.length, sweeps: sweeps.length, bos: hasBos, choch: hasChoch, lastEvent: lastType, lastBreakPrice: lastP, atr: atr, rr: RR, atrMultSl: ATRM },
@@ -15560,7 +15561,7 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
     if (!ibRunning) {
       var sp = $('botScenarioPanel'); if (sp) sp.innerHTML = '';
       wrap.classList.add('hidden'); var ck = $('botChecklist'); if (ck) ck.classList.add('hidden'); var rb1 = $('bzRr'); if (rb1) rb1.classList.add('hidden');
-      box.textContent = 'Scanner bot nonaktif. Tekan START SCANNER BOT untuk memindai ' + ibPair + ' (' + (ibMode === 'intraday' ? 'M15+H1 → M5' : 'M15 → M1') + ').';
+      box.textContent = 'Scanner bot nonaktif. Tekan START SCANNER BOT untuk memindai ' + ibPair + ' (' + (ibMode === 'intraday' ? 'H4>H1>M15' : 'M15>M5>M1') + ').';
       return;
     }
     if (!plan) { wrap.classList.add('hidden'); var rb0 = $('bzRr'); if (rb0) rb0.classList.add('hidden'); return; }
@@ -15619,7 +15620,7 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
   function renderBotScenarios(d, plan) {
     var box = $('botInlineSetupBox'), panel = $('botScenarioPanel'), evBox = $('botInlineEvents'), tp = $('botTrendPill'), pd = $('botInlinePd');
     if (!ibRunning) return;
-    if (!d) { if (tp) tp.textContent = 'MEMUAT'; if (box && !plan) box.textContent = 'Memuat data candle ' + (ibMode === 'intraday' ? 'H4/H1/M15/M5' : 'H1/M15/M5/M1') + ' ' + ibPair + ' untuk menghitung kandidat pantulan terdekat + skor.'; if (panel) panel.innerHTML = ''; return; }
+    if (!d) { if (tp) tp.textContent = 'MEMUAT'; if (box && !plan) box.textContent = 'Memuat data candle ' + (ibMode === 'intraday' ? 'H4/H1/M15' : 'M15/M5/M1') + ' ' + ibPair + ' untuk menghitung kandidat pantulan terdekat + skor.'; if (panel) panel.innerHTML = ''; return; }
     var st = d.status || 'SCANNING', stats = d.stats || {};
     var candSt = !!(d.candidate || (d.candidateSetup && d.candidateSetup.candidate) || (d.setup && d.setup.candidate));
     var stCls = st === 'SETUP' && !candSt ? 'text-emerald-300' : 'text-amber-300';
@@ -15628,7 +15629,7 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
     if (tp) tp.textContent = d.htfTrend || 'LIVE';
     if (pd) pd.textContent = 'PD: ' + (d.pdPos != null ? d.pdPos + '%' : '--%');
     if (box && !plan) {
-      var biasTfTxt = d.biasTf || (ibMode === 'intraday' ? 'H4' : 'H1');
+      var biasTfTxt = d.biasTf || (ibMode === 'intraday' ? 'H4' : 'M15');
       var biasTxt = 'Bias ' + biasTfTxt + ': <b>' + (d.biasDir === 1 ? 'BULLISH (cari BUY)' : d.biasDir === -1 ? 'BEARISH (cari SELL)' : 'belum jelas') + '</b>' + (d.structTf ? ' · Struktur ' + d.structTf + ': ' + (d.structDir === 1 ? 'BULLISH' : d.structDir === -1 ? 'BEARISH' : 'netral') : '');
       var cst = d.candidateSetup || d.setup || null;
       var candLevels = cst ? '<div class="text-[9px] text-gray-200 mb-1"><b>' + (cst.candidate ? 'Kandidat Pantulan Terdekat' : 'Area Kuat') + ' · ' + cst.signal + ' ' + (cst.execution || 'LIMIT') + '</b> · Entry <b>' + fmtPx(cst.entry) + '</b> · SL <b>' + fmtPx(cst.sl) + '</b> · TP1 <b>' + fmtPx(cst.tp1) + '</b> · TP2 <b>' + fmtPx(cst.tp2) + '</b> · TP3 <b>' + fmtPx(cst.tp3) + '</b> · RR 1:1/1:1.5/1:2</div>' : '';
@@ -15740,7 +15741,7 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
   };
   window.setInlineBotMode = function (mode) {
     ibMode = mode === 'intraday' ? 'intraday' : 'scalping'; lsSet(LS_MODE, ibMode);
-    ibChartTf = ibMode === 'intraday' ? '5m' : '1m'; lsSet(LS_TF, ibChartTf); switchContext();
+    ibChartTf = ibMode === 'intraday' ? '15m' : '1m'; lsSet(LS_TF, ibChartTf); switchContext();
   };
   window.setInlineChartTf = function (tf) {
     if (ALL_TFS.indexOf(tf) === -1) return;

@@ -6269,7 +6269,7 @@ const { monitorLTFStructure, calculatePreciseSL, LTF_TF } = __m['lib/ltf-dynamic
 const { renderSignalChart } = __m['lib/chart-render.js'];
 
 const config = { maxDuration: 60 };
-const VERSION = 'v320-bot-28des';
+const VERSION = 'v321-bot-tf-hierarchy';
 const HYBRID = process.env.HYBRID_VISION !== '0';
 const TL_BASE = 'https://api.tickerlayer.com';
 
@@ -13035,8 +13035,9 @@ const _sharedKey = `sig_shared_v1:${ctx.symbol}:${style}:${_sharedBucket}${newsS
 }
 
 // ── BOT FULL ALGORITMA TANPA API AI (port lib/bot-core.js, tab Bot saja) ──
-// Scalping: bias H1, zona M15, struktur M5, trigger M1.
-// Intraday: bias H4, zona H1, struktur M15, trigger M5.
+// v321 keputusan pemilik 2026-12-31: hierarki TF bot
+// Scalping M15 > M5 > M1: bias M15, zona+struktur M5, trigger M1.
+// Intraday H4 > H1 > M15: bias H4, zona+struktur H1, trigger M15.
 // v293 (keputusan pemilik 2026-12-30): WAIT dihapus. Area kuat skor >= 70
 // tetap sinyal utama; bila tidak ada, bot memberi Kandidat Pantulan Terdekat
 // yang ideal/logis (zona OB/FVG/demand/supply terdekat searah bias HTF, atau
@@ -13050,11 +13051,13 @@ const BOT_ALGO_CFG = {
   // v297: batas jarak entry kandidat dari harga live (x ATR struktur).
   // Zona lebih jauh dari ini dilewati ke kandidat terdekat berikutnya /
   // pantulan LTF; kandidat intraday 650 pip tidak boleh terbit lagi.
-  scalping: { biasTf: 'h1', zoneTf: 'm15', structTf: 'm5', triggerTf: 'm1', maxSlPips: 60, minSlPips: 20, maxDistAtr: 3 },
+  scalping: { biasTf: 'm15', zoneTf: 'm5', structTf: 'm5', triggerTf: 'm1', maxSlPips: 60, minSlPips: 20, maxDistAtr: 3 },
   // v318 evaluasi client: intraday tidak boleh rasa scalping. Range
-  // SL/TP intraday XAU 80-240 pip (scalping 20-60), jarak entry maks
-  // 4x ATR M15; TP mengikuti RR dari risiko yang lebih lebar ini.
-  intraday: { biasTf: 'h4', zoneTf: 'h1', structTf: 'm15', triggerTf: 'm5', maxSlPips: 240, minSlPips: 80, maxDistAtr: 4 },
+  // SL/TP intraday XAU 80-240 pip (scalping 20-60); TP mengikuti RR dari
+  // risiko yang lebih lebar ini. v321 ATR struktur intraday kini H1
+  // (~2x ATR M15), jadi batas jarak 2x ATR H1 setara 4x ATR M15 lama
+  // agar kandidat tidak kembali jauh dari harga.
+  intraday: { biasTf: 'h4', zoneTf: 'h1', structTf: 'h1', triggerTf: 'm15', maxSlPips: 240, minSlPips: 80, maxDistAtr: 2 },
 };
 const BOT_ALGO_SL_LIMITS = {
   BTCUSD: { scalping: { minSlPips: 50, maxSlPips: 300 }, intraday: { minSlPips: 200, maxSlPips: 1000 } },
@@ -13327,7 +13330,7 @@ function evaluateBotAlgo({ style = 'Scalping', symbol = 'XAUUSD', candles = {}, 
   let ltfBounce = false;
   if (!nearAreas.length) {
     // Semua zona TF zona terlalu jauh: pantulan LTF dari area struktur
-    // (M5 scalping / M15 intraday) yang masih dalam batas jarak.
+    // struktur (M5 scalping / H1 intraday) yang masih dalam batas jarak.
     const ltf = botAlgoAreas(structRows, dir, price)
       .map(z => ({ ...z, ...botAlgoScore(z, dir, price, rangeHi, rangeLo) }))
       .filter(z => distAtr(z) <= maxDistAtr);
@@ -13365,7 +13368,7 @@ function evaluateBotAlgo({ style = 'Scalping', symbol = 'XAUUSD', candles = {}, 
   const setupLabel = strong ? 'Area Kuat' : (trigger28.confirmed ? 'Kandidat Pantulan Terkonfirmasi 28Des' : 'Kandidat Pantulan Terdekat');
   const areaInfo = {
     kind: best.kind, lo: best.lo, hi: best.hi, score: best.score,
-    label: best.kind + ' ' + style + ' skor ' + best.score,
+    label: best.kind + ' ' + cfg.zoneTf.toUpperCase() + ' ' + style + ' skor ' + best.score,
     reasons: best.reasons, candidate, setupLabel,
     distPips: Math.round(Math.abs(price - entryOf(best)) / pip * 10) / 10,
     distAtr: Math.round(distAtr(best) * 100) / 100, maxDistAtr,
@@ -13379,8 +13382,9 @@ function evaluateBotAlgo({ style = 'Scalping', symbol = 'XAUUSD', candles = {}, 
     let sl = dir > 0 ? best.lo - 0.1 * a : best.hi + 0.1 * a;
     let risk = Math.abs(entry - sl);
     // v318: risiko minimum juga berbasis ATR struktur agar intraday
-    // (ATR M15) selalu lebih lebar dari scalping (ATR M5).
-    const minRisk = Math.max(cfg.minSlPips * pip, a * (style === 'Intraday' ? 1.6 : 0.8)), maxRisk = cfg.maxSlPips * pip;
+    // selalu lebih lebar dari scalping. v321: 0.8x ATR H1 intraday
+    // setara 1.6x ATR M15 lama; scalping tetap 0.8x ATR M5.
+    const minRisk = Math.max(cfg.minSlPips * pip, a * 0.8), maxRisk = cfg.maxSlPips * pip;
     if (risk < minRisk) { sl = entry - dir * minRisk; risk = minRisk; }
     if (risk > maxRisk) { entry = sl + dir * maxRisk; risk = maxRisk; }
     return { entry, sl, risk };
@@ -13433,10 +13437,10 @@ function evaluateBotAlgo({ style = 'Scalping', symbol = 'XAUUSD', candles = {}, 
   if (validNow) {
     const d = validNow.dir, isPrimary = d === dir;
     const areaN = isPrimary ? areaInfo : { kind: oppBest.kind, lo: oppBest.lo, hi: oppBest.hi, score: oppBest.score,
-      label: oppBest.kind + ' ' + style + ' skor ' + oppBest.score, reasons: oppBest.reasons, candidate: false, setupLabel: 'Area Kuat',
+      label: oppBest.kind + ' ' + cfg.zoneTf.toUpperCase() + ' ' + style + ' skor ' + oppBest.score, reasons: oppBest.reasons, candidate: false, setupLabel: 'Area Kuat',
       distPips: 0, distAtr: 0, maxDistAtr };
     return {
-      ok: true, status: 'SIGNAL', style, candidate: false, setupLabel: 'Area Kuat', price, atrStruct: a, maxDistAtr, biasDir: bias, structDir: struct, structEvent, score: validNow.score,
+      ok: true, status: 'SIGNAL', style, candidate: false, setupLabel: 'Area Kuat', price, atrStruct: a, maxDistAtr, biasDir: bias, structDir: struct, structEvent, biasTf: cfg.biasTf.toUpperCase(), structTf: cfg.structTf.toUpperCase(), triggerTf: cfg.triggerTf.toUpperCase(), tfHierarchy: style === 'Intraday' ? 'H4>H1>M15' : 'M15>M5>M1', score: validNow.score,
       signal: validNow.signal, execution: 'NOW', orderType: 'MARKET',
       entry: validNow.entry, sl: validNow.sl,
       tp1: validNow.entry + d * validNow.risk, tp2: validNow.entry + d * validNow.risk * 1.5, tp3: validNow.entry + d * validNow.risk * 2,
@@ -13449,7 +13453,7 @@ function evaluateBotAlgo({ style = 'Scalping', symbol = 'XAUUSD', candles = {}, 
     ? 'Kandidat Pantulan Terdekat (bukan area kuat): ' + (biasNeutral ? 'bias HTF netral, pantulan LTF; ' : '') + (structAgainst ? 'struktur melawan bias HTF; ' : '') + 'zona ' + areaInfo.label + ' skor ' + best.score + '/100 (< ' + BOT_ALGO_CFG.minZoneScore + '), jarak entry ' + areaInfo.distPips + ' pip (' + areaInfo.distAtr + 'x ATR, batas ' + maxDistAtr + 'x ATR) dari harga. ' + best.reasons.join(', ') + '.'
     : 'LIMIT di area kuat ' + areaInfo.label + ': ' + best.reasons.join(', ') + '.' + (momentum.strong ? ' Momentum kuat, tetapi harga masih dekat area sehingga limit tetap realistis.' : '');
   return {
-    ok: true, status: 'SIGNAL', style, candidate, setupLabel, price, atrStruct: a, maxDistAtr, biasDir: bias, structDir: struct, structEvent, score: best.score,
+    ok: true, status: 'SIGNAL', style, candidate, setupLabel, price, atrStruct: a, maxDistAtr, biasDir: bias, structDir: struct, structEvent, biasTf: cfg.biasTf.toUpperCase(), structTf: cfg.structTf.toUpperCase(), triggerTf: cfg.triggerTf.toUpperCase(), tfHierarchy: style === 'Intraday' ? 'H4>H1>M15' : 'M15>M5>M1', score: best.score,
     signal: dir > 0 ? 'BUY' : 'SELL', execution: 'LIMIT', orderType: 'LIMIT',
     entry, sl,
     tp1: entry + dir * risk, tp2: entry + dir * risk * 1.5, tp3: entry + dir * risk * 2,
@@ -13515,7 +13519,7 @@ function runBot(ctx, d, botStyle = 'Scalping') {
     conviction: verdict.conviction, convictionLevel: s.convictionLevel,
     setup: p.setupType.type, scenarioName: p.scenario.name, scenarioWhy: verdict.reason,
     orderReason: verdict.reason, cancelDistPips: 150,
-    tfSummary: [style === 'Intraday' ? 'Bias H4, zona H1, struktur M15' : 'Bias H1, zona M15, struktur M5'],
+    tfSummary: [style === 'Intraday' ? 'H4 > H1 > M15 (bias H4, zona+struktur H1, trigger M15)' : 'M15 > M5 > M1 (bias M15, zona+struktur M5, trigger M1)'],
     visionStatus: 'bot-algorithm',
     preReason: { id: verdict.reason, en: verdict.reason, ai: false },
   };
@@ -16868,8 +16872,8 @@ const generateHandler = __m['api/generate.js'].default;
 
 // ===========================================================================
 // AUTO SIGNAL Z BOT ENGINE v2 (DUAL MODE: SCALPING & INTRADAY)
-// Scalping : Zona M15, Konfirmasi Structure M1 (Live Map M1)
-// Intraday : Zona M15+H1, Konfirmasi Structure M5 (Live Map M5)
+// v321 hierarki pemilik: Scalping M15>M5>M1, Intraday H4>H1>M15
+// (bias > zona+struktur > trigger, sama server dan lokal).
 // Skenario : REVERSAL, CONTINUATION, RETRACEMENT, PULLBACK, SIDEWAYS_RANGING
 // Etos     : Selaras dengan validasi Signal Z (Sweep, CISD/CHoCH/MSS, BOS,
 //            PD OTE 0.618-0.786, IFVG/FVG 50%, SL Struktural + TP1/TP2/Max TP)
@@ -17599,7 +17603,7 @@ async function __autoAnalyzeAlgo(symbol, mode) {
   const candleCounts = { m1: m1.length, m5: m5.length, m15: m15.length, h1: h1.length, h4: h4.length };
   const candleDiag = 'candle m1=' + m1.length + ' m5=' + m5.length + ' m15=' + m15.length + ' h1=' + h1.length + ' h4=' + h4.length
     + ' (perlu >=30 bias/zona/struktur) sumber ' + [d1m.source, d5m.source, d15m.source, d1h.source, d4h.source].filter((v, i, a) => a.indexOf(v) === i).join('/');
-  const trig = isIntra ? m5 : m1;
+  const trig = isIntra ? m15 : m1;
   const last = trig[trig.length - 1] || m5[m5.length - 1] || m15[m15.length - 1];
   const price = last ? Number(last.c) : 0;
   if (!(price > 0)) return { ok: false, status: 'LOADING', reason: 'Harga/candle server kosong: ' + candleDiag, candleCounts, setup: null };
@@ -17610,7 +17614,9 @@ async function __autoAnalyzeAlgo(symbol, mode) {
   const area = verdict.area || {};
   const setup = {
     symbol, mode: isIntra ? 'intraday' : 'scalping', style,
-    zoneTf: isIntra ? 'H1' : 'M15', confirmTf: isIntra ? 'M5' : 'M1',
+    zoneTf: isIntra ? 'H1' : 'M5', confirmTf: isIntra ? 'M15' : 'M1',
+    biasTf: isIntra ? 'H4' : 'M15', structTf: isIntra ? 'H1' : 'M5',
+    tfHierarchy: isIntra ? 'H4>H1>M15' : 'M15>M5>M1',
     scenario: verdict.candidate ? 'BOT_BOUNCE' : 'BOT_ALGO', candidate: !!verdict.candidate,
     setupLabel: verdict.setupLabel || (verdict.candidate ? 'Kandidat Pantulan Terdekat' : 'Area Kuat'), signal: verdict.signal,
     execution: verdict.execution, orderType: verdict.orderType,
@@ -17965,8 +17971,7 @@ async function __autoBotScheduled(env) {
       }
       // v320 disiplin 28Des: kandidat baru (bukan area kuat/NOW/dynamic)
       // sesudah penutupan menunggu cooldown lama (menang/BE 5 mnt, SL 10
-      // mnt) dan hanya terbit pada bucket candle tertutup M5 scalping /
-      // M15 intraday. Kandidat tetap tampil di panel lokal; feed server
+      // mnt). Kandidat tetap tampil di panel lokal; feed server
       // tidak memaksa sinyal tiap menit seperti sebelum 29 Des.
       if (st.candidate && st.execution !== 'NOW' && !dynamic && !replacedDistance) {
         const lastClosed = list.filter(x => x && x.symbol === sym && x.mode === mode && x.status === 'CLOSED' && x.closedTs)
@@ -17991,7 +17996,7 @@ async function __autoBotScheduled(env) {
     const sig = {
       id: `BOT_${mode.toUpperCase()}_${st.symbol}_${nowMs}`,
       symbol: st.symbol, mode: st.mode, style: st.style,
-      zoneTf: st.zoneTf, confirmTf: st.confirmTf, scenario: st.scenario,
+      zoneTf: st.zoneTf, confirmTf: st.confirmTf, biasTf: st.biasTf || null, structTf: st.structTf || null, tfHierarchy: st.tfHierarchy || null, scenario: st.scenario,
       signal: st.signal, execution: st.execution, orderType: st.orderType, orderLabel: st.orderLabel,
       entry: st.entry, sl: st.sl, origSl: st.origSl, tp1: st.tp1, tp2: st.tp2, tp3: st.tp3,
       zoneLow: st.zoneLow, zoneHigh: st.zoneHigh, zoneLabel: st.zoneLabel,
