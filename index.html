@@ -7221,7 +7221,7 @@ function prevSignalOf(t) {
   };
 }
 
-// v291: WAITING NEWS jam mundur; plan final otomatis diminta saat T-2
+// v352: WAITING NEWS jam mundur; plan final otomatis diminta sesudah release+actual (settle 2 menit)
 // tanpa user klik lagi. Scalping/swing dialihkan ke Intraday news.
 let __szNewsWaitTimer = null, __szNewsWaitTick = null, __szNewsPlanRetries = 0;
 document.addEventListener('visibilitychange', () => { if (!document.hidden && !__szNewsWaitTick) { try { __szRestoreNewsWait(); } catch (_) {} } });
@@ -7232,7 +7232,7 @@ function __szSaveNewsWait(data) {
   try {
     const nw = (data && (data.newsWaiting || (data.signal && data.signal.news))) || {};
     if (!nw.releaseAtMs) return;
-    localStorage.setItem(__SZ_NEWS_WAIT_KEY, JSON.stringify({ symbol: data.symbol || market, releaseAtMs: nw.releaseAtMs, planAtMs: nw.planAtMs || nw.releaseAtMs - 120000, savedAt: Date.now(), email: localStorage.getItem(K.email) || '' }));
+    localStorage.setItem(__SZ_NEWS_WAIT_KEY, JSON.stringify({ symbol: data.symbol || market, releaseAtMs: nw.releaseAtMs, planAtMs: nw.planAtMs || nw.releaseAtMs + 120000, savedAt: Date.now(), email: localStorage.getItem(K.email) || '' }));
   } catch {}
 }
 function __szClearSavedNewsWait() { try { localStorage.removeItem(__SZ_NEWS_WAIT_KEY); } catch {} }
@@ -7282,9 +7282,9 @@ function showNewsWaiting(data) {
       sv.innerHTML = `<div class="text-left bg-darkbg border border-yellow-500/40 rounded-lg p-3 max-h-[60vh] overflow-y-auto">
         <p class="text-[11px] font-black text-yellow-400 mb-1">⏳ WAITING NEWS · ${esc(nw.currency || 'USD')} ${esc(nw.title || '')}</p>
         <p class="text-[22px] font-black font-mono text-white leading-none my-2">${data.status === 'WAITING_NEWS_PLAN' ? 'MENYIAPKAN PLAN…' : mm + ':' + ss}</p>
-        <p class="text-[10px] font-mono text-gray-300 leading-relaxed">${data.status === 'WAITING_NEWS_PLAN' ? 'Plan news final sedang dibuat dan dikunci server. Level yang sama akan diterima semua user.' : 'Plan entry/SL/TP keluar otomatis maksimal 2 menit sebelum rilis (jam ' + esc(nw.localTime || '--:--') + '). Eksekusi BUY NOW/SELL NOW sesudah AI menilai geopolitik, katalis, korelasi makro, dan struktur.'}</p>
+        <p class="text-[10px] font-mono text-gray-300 leading-relaxed">${data.status === 'WAITING_NEWS_PLAN' ? 'Plan news final sedang dibuat dan dikunci server. Level yang sama akan diterima semua user.' : 'Plan entry/SL/TP keluar otomatis sesudah release (jam ' + esc(nw.localTime || '--:--') + ') dan actual tersedia, settle 2 menit agar tidak kena spike. Eksekusi BUY NOW/SELL NOW sesudah AI menilai actual vs forecast, geopolitik, katalis, korelasi makro, dan struktur.'}</p>
         <p class="text-[10px] font-mono text-gray-400 whitespace-pre-line leading-relaxed mt-2">${esc(steps.join('\n'))}</p>
-        <p class="text-[9px] font-mono text-gray-500 mt-2">${esc((Array.isArray(nw.events) && nw.events.length ? nw.events.map(e => e.title + ': forecast ' + e.forecast + ' vs previous ' + e.previous + (e.previousRevised ? ' (revisi ' + e.previousRevised + ')' : '') + ' vs actual ' + (e.actualAvailable ? e.actual : 'belum tersedia')).join('; ') : 'Forecast ' + String(nw.forecast ?? '-') + ' vs previous ' + String(nw.previous ?? '-') + ' vs actual ' + (nw.actualAvailable ? nw.actual : 'belum tersedia')))}${nw.spread && nw.spread.spreadPips != null ? ' · Spread terukur ' + esc(String(nw.spread.spreadPips)) + ' pip' : ''} · Kuota tidak dipotong untuk waiting · Sesi tersimpan di server: keluar-masuk browser kartu ini tampil lagi tanpa generate ulang, plan BUY/SELL NOW keluar otomatis di T-2.</p>
+        <p class="text-[9px] font-mono text-gray-500 mt-2">${esc((Array.isArray(nw.events) && nw.events.length ? nw.events.map(e => e.title + ': forecast ' + e.forecast + ' vs previous ' + e.previous + (e.previousRevised ? ' (revisi ' + e.previousRevised + ')' : '') + ' vs actual ' + (e.actualAvailable ? e.actual : 'belum tersedia')).join('; ') : 'Forecast ' + String(nw.forecast ?? '-') + ' vs previous ' + String(nw.previous ?? '-') + ' vs actual ' + (nw.actualAvailable ? nw.actual : 'belum tersedia')))}${nw.spread && nw.spread.spreadPips != null ? ' · Spread terukur ' + esc(String(nw.spread.spreadPips)) + ' pip' : ''} · Kuota tidak dipotong untuk waiting · Sesi tersimpan di server: keluar-masuk browser kartu ini tampil lagi tanpa generate ulang, plan BUY/SELL NOW keluar otomatis sesudah release + actual.</p>
       </div>`;
     }
   };
@@ -13919,7 +13919,7 @@ function build(){var w=document.createElement('div');w.style.cssText='position:r
  cv.onwheel=function(e){e.preventDefault();n=Math.max(20,Math.min(300,n*(e.deltaY>0?1.15:.87)));draw()};
  cv.ondblclick=function(){n=80;off=0;draw()}}
 function draw(){
- var W=cv.clientWidth,H=cv.clientHeight;if(!W)return;var d=window.__aluDprCap?window.__aluDprCap(W,H):Math.min(window.devicePixelRatio||1,2);var _W351=Math.round(W*d),_H351=Math.round(H*d);if(cv.width!==_W351||cv.height!==_H351){cv.width=_W351;cv.height=_H351}cx.setTransform(d,0,0,d,0,0); // v351
+ var W=cv.clientWidth,H=cv.clientHeight;if(!W)return;var d=window.__aluDprCap?window.__aluDprCap(W,H):Math.min(window.devicePixelRatio||1,2);var _W351=Math.round(W*d),_H351=Math.round(H*d);if(cv.width!==_W351||cv.height!==_H351){cv.width=_W351;cv.height=_H351}cx.setTransform(d,0,0,d,0,0);cx.globalAlpha=1;cx.setLineDash([]);cx.fillStyle='#0b0e14';cx.fillRect(0,0,W,H); // v352 clear tiap frame: v351 tidak realloc lagi, tanpa clear gambar bertumpuk glitch
  btn.style.cssText='position:absolute;top:6px;right:66px;padding:4px;border-radius:6px;border:1px solid #2a2e39;color:#fff;background:'+(smc?'#2962ff':'#1e222d');
  if(key!==market){key=market;off=0}
  var t=activeTrade(),iv=getLiveMapTf(t),cz=window.__aluChartZBridge?window.__aluChartZBridge.getBidLineState(market,iv):null;
@@ -13947,7 +13947,7 @@ function draw(){
  for(i=0;i<=6;i++){var v=lo+(hi-lo)*i/6;cx.strokeStyle='#161c26';line(0,y(v),X,y(v));cx.fillStyle='#b2b5be';cx.fillText(v.toFixed(dec),X+4,y(v)+3)}
  cx.save();cx.beginPath();cx.rect(0,0,X,H);cx.clip();
  if(smc&&window.__aluSmc&&R.length>10){var a=window.__aluSmc(R);
-  [[a.fvg,'FVG'],[a.ob,'OB']].forEach(function(g){g[0].forEach(function(z){var lb=g[1]=='FVG'?'FVG':z.d>0?'Demand':'Supply';cx.fillStyle=g[1]=='FVG'?'rgba(56,189,248,.14)':z.d>0?'rgba(16,185,129,.18)':'rgba(239,68,68,.18)';cx.fillRect(x(z.i),y(z.t),X-x(z.i),y(z.b)-y(z.t));cx.fillStyle='#cbd5e1';cx.fillText(lb,Math.max(2,x(z.i)),y(z.t)+9)})});
+  [[a.fvg,'FVG'],[a.ob,'OB']].forEach(function(g){g[0].filter(function(z){return z.t>=lo&&z.b<=hi}).slice(-3).forEach(function(z){var lb=g[1]=='FVG'?'FVG':z.d>0?'Demand':'Supply',zx=Math.max(0,x(z.i));cx.fillStyle=g[1]=='FVG'?'rgba(56,189,248,.12)':z.d>0?'rgba(16,185,129,.14)':'rgba(239,68,68,.14)';cx.fillRect(zx,y(z.t),X-zx,Math.max(2,y(z.b)-y(z.t)));cx.fillStyle='#cbd5e1';cx.fillText(lb,Math.max(2,zx),y(z.t)+9)})}); // v352 zona dibatasi rentang terlihat
   cx.strokeStyle=cx.fillStyle='#facc15';cx.setLineDash([4,4]);a.liq.forEach(function(q){line(x(q.i),y(q.p),X,y(q.p));cx.fillText(q.s>0?'BSL':'SSL',X-22,y(q.p)-2)});cx.setLineDash([]);
   cx.strokeStyle=cx.fillStyle='#e5e7eb';a.str.forEach(function(z){line(x(z.a),y(z.p),x(z.b),y(z.p));cx.fillText(z.t,(x(z.a)+x(z.b))/2-10,y(z.p)-3)})}
  for(i=Math.max(0,Math.floor(iL));i<R.length&&i<iL+n;i++){var c=R[i];cx.strokeStyle=cx.fillStyle=c.c>=c.o?'#26a69a':'#ef5350';line(x(i),y(c.h),x(i),y(c.l));cx.fillRect(x(i)-bw*.35,Math.min(y(c.o),y(c.c)),Math.max(1,bw*.7),Math.abs(y(c.o)-y(c.c))||1)}
