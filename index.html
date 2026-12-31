@@ -15187,7 +15187,7 @@ function evaluateScalpEaLtfLocal({ symbol = 'XAUUSD', candles = {}, price, pip =
   });
   const buffer = Math.max(0.15 * atrM1, 2 * pip);
   const TP_R = 1.0; // v337 hit n run: TP 1,0R maks 35 pip, SL invalidasi zona 12-40 pip (pemilik 2026-12-31 13:45 WIB: scalping tidak harus SL TP jauh, range sesuai invalidasi zona saja)
-  const tpDistFor = risk => Math.min(Math.max(tpDistFor(risk), 12 * pip), 35 * pip);
+  const tpDistFor = risk => Math.min(Math.max(TP_R * risk, 12 * pip), 35 * pip); // v341: dulu tpDistFor(risk) memanggil diri sendiri -> Maximum call stack tiap scan scalping berzona base
   // v329: tiap zona base first-return dihitung level utamanya dulu.
   // LIMIT hanya kandidat bila harga SUDAH masuk range entry-TP utama
   // (0 < jarak dari proximal <= 1,2R, simetris buy/sell); di luar range
