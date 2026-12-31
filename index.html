@@ -183,12 +183,10 @@ button,a,[role="button"],select{touch-action:manipulation;}
   #trMessagesBox::-webkit-scrollbar{width:6px;}
   #trMessagesBox::-webkit-scrollbar-thumb{background:rgba(148,163,184,0.25);border-radius:9999px;}
 }
-@media (min-width: 768px){
-  /* v351: tablet/PC freeze — mask ticker layar lebar + backdrop blur
-     memaksa repaint area besar tiap tick; mobile tidak berubah. */
-  .alu-dyn-ticker{mask-image:none;-webkit-mask-image:none;}
-  .backdrop-blur-md,.backdrop-blur-sm{backdrop-filter:none !important;-webkit-backdrop-filter:none !important;}
-}
+/* v353: mask ticker + backdrop blur memaksa repaint tiap tick di semua
+   perangkat (tablet/PC v351, Android kini juga freeze) — mati total. */
+.alu-dyn-ticker{mask-image:none;-webkit-mask-image:none;}
+.backdrop-blur-md,.backdrop-blur-sm{backdrop-filter:none !important;-webkit-backdrop-filter:none !important;}
 @media (max-width: 420px){
   #navTraderRoomBtn{padding-left:4px !important;padding-right:4px !important;}
 }
@@ -3313,24 +3311,31 @@ let __quoteUiTimer = null, __tickerDomAt = 0, __canvasDrawAt = 0, __canvasTrail 
 window.__aluDprCap = function (w, h) {
   var d = window.devicePixelRatio || 1, a = (w || 0) * (h || 0);
   var cap = a > 650000 ? 1 : a > 320000 ? 1.25 : a > 160000 ? 1.5 : 2;
+  // v353 Android freeze: layar kecil DPR 2-3 menggandakan piksel canvas
+  // berkali lipat; cap 1.25 cukup tajam di HP, jauh lebih ringan.
+  if ((window.innerWidth || 0) < 768) cap = Math.min(cap, 1.25);
   return Math.min(d, cap);
 };
 window.__aluFrameMs = function () {
   var w = window.innerWidth || 0;
-  return w >= 1024 ? 150 : w >= 768 ? 120 : 100;
+  return w >= 1024 ? 150 : w >= 768 ? 120 : 160;
 };
+// v353: satu penanda frame bersama semua jalur gambar. Sebelumnya
+// scheduleLiveUiRefresh dan _czSyncDrawSoon throttle sendiri-sendiri
+// 100ms, jadi drawSMC/chart digambar dua kali per budget di Android.
+window.__aluCanvasDrawAt = window.__aluCanvasDrawAt || 0;
 function scheduleLiveUiRefresh() {
   if (__quoteUiTimer) return;
   __quoteUiTimer = requestAnimationFrame(() => {
     __quoteUiTimer = null;
     if (document.hidden) return;
-    var __now351 = Date.now(), __wait351 = window.__aluFrameMs() - (__now351 - __canvasDrawAt);
+    var __now351 = Date.now(), __wait351 = window.__aluFrameMs() - (__now351 - Math.max(__canvasDrawAt, window.__aluCanvasDrawAt || 0));
     if (__wait351 > 0) {
       if (!__canvasTrail) __canvasTrail = setTimeout(() => { __canvasTrail = null; scheduleLiveUiRefresh(); }, __wait351);
       return;
     }
-    __canvasDrawAt = __now351;
-    if (Date.now() - __tickerDomAt >= 500) {
+    __canvasDrawAt = __now351; window.__aluCanvasDrawAt = __now351;
+    if (Date.now() - __tickerDomAt >= ((window.innerWidth || 0) < 768 ? 1000 : 500)) {
       __tickerDomAt = Date.now();
       const tl = document.getElementById('tickerList');
       if (tl && tl.offsetParent !== null) { try { if (typeof renderTickers === 'function') renderTickers(); } catch (_) {} }
@@ -14099,10 +14104,12 @@ function _czSyncDraw() {
 var __czRaf = 0, __czLastDraw = 0;
 function _czSyncDrawSoon() {
   if (__czRaf) return;
-  // v346: gabung burst tick jadi maks ~10 frame/detik untuk canvas
-  // SignalZ/SMC; state tick tetap seketika, hanya gambar yang di-throttle.
-  var wait = Math.max(0, 100 - (Date.now() - __czLastDraw));
-  var run = function () { __czRaf = requestAnimationFrame(function () { __czRaf = 0; __czLastDraw = Date.now(); _czSyncDraw(); }); };
+  // v353: budget bersama __aluCanvasDrawAt + __aluFrameMs; bila jalur
+  // live UI baru menggambar frame ini, jalur ini tidak menggambar ulang.
+  var frameMs = window.__aluFrameMs ? window.__aluFrameMs() : 160;
+  var lastDraw = Math.max(__czLastDraw, window.__aluCanvasDrawAt || 0);
+  var wait = Math.max(0, frameMs - (Date.now() - lastDraw));
+  var run = function () { __czRaf = requestAnimationFrame(function () { __czRaf = 0; __czLastDraw = Date.now(); window.__aluCanvasDrawAt = __czLastDraw; _czSyncDraw(); }); };
   if (wait > 0) { __czRaf = setTimeout(function () { __czRaf = 0; run(); }, wait); } else run();
 }
 window.addEventListener('alu:tick', _czSyncDrawSoon);
