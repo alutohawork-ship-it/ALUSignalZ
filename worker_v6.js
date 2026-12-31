@@ -3913,7 +3913,17 @@ async function handleNews(body, res) {
   try {
     const source = String(body.source || '').trim();
     const limit = Math.min(Math.max(parseInt(body.limit, 10) || 20, 1), 50);
-    const items = await getNews({ source, limit });
+    let items = await getNews({ source, limit });
+    // v349: mode news kosong padahal katalis macro terisi (cache isolate beda)
+    // -> sajikan baris katalis yang sama, jangan kosong ke UI.
+    if (!items.length) {
+      try {
+        const cats = await getMarketCatalysts();
+        const rows = (cats && cats.news && Array.isArray(cats.news.rows)) ? cats.news.rows : [];
+        const want = source.toLowerCase();
+        items = rows.filter(x => !want || want === 'semua' || String(x.src || x.source || '').toLowerCase() === want).slice(0, limit);
+      } catch (_) {}
+    }
     const meta = (__m['lib/news.js'].getNewsMeta ? __m['lib/news.js'].getNewsMeta() : {});
     return res.status(200).json({ ok: true, items, data: { items }, fetchedAt: meta.fetchedAt || null, sources: meta.sources || [], stale: !!(meta.fetchedAt && Date.now() - meta.fetchedAt > 10 * 60000), emptyReason: items.length ? null : 'Feed berita kosong dari semua sumber saat ini.' });
   } catch (err) {
@@ -6285,7 +6295,7 @@ const { monitorLTFStructure, calculatePreciseSL, LTF_TF } = __m['lib/ltf-dynamic
 const { renderSignalChart } = __m['lib/chart-render.js'];
 
 const config = { maxDuration: 60 };
-const VERSION = 'v348-news-feed-fix';
+const VERSION = 'v349-news-feed-ui';
 const HYBRID = process.env.HYBRID_VISION !== '0';
 const TL_BASE = 'https://api.tickerlayer.com';
 

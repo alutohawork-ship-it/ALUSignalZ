@@ -35,12 +35,35 @@
   // Makro (/api/macro schedule.news terbukti terisi) sebagai cadangan bila
   // mode news kosong/gagal, bukan daftar kosong tanpa alasan.
   function unwrap(r) { return (r && r.data && typeof r.data === 'object') ? r.data : r; }
+  // v349: /api/macro schedule.news + geopolitics adalah sumber utama feed
+  // (segar, tanpa email, failover cadangan). Dulu feed hanya mengandalkan
+  // mode news yang gampang kosong saat worker utama 429, dan fallback macro
+  // ikut mati karena macro dipin ke utama di api-bridge.
   async function loadFallbackMacro() {
     try {
       const r = await fetch('/api/macro');
       const j = await r.json();
       const rows = j && j.schedule && Array.isArray(j.schedule.news) ? j.schedule.news : [];
-      return rows.map(n => ({ src: n.source || 'Biquote', title: n.title || '', link: n.link || '', img: '', t: Number(n.t) || 0, ago: n.ago || '' })).filter(x => x.title);
+      const geo = j && Array.isArray(j.geopolitics) ? j.geopolitics : [];
+      const seen = new Set();
+      const out = [];
+      for (const n of geo) {
+        const title = String(n.title || '').trim();
+        const k = title.toLowerCase().slice(0, 64);
+        if (!title || seen.has(k)) continue;
+        seen.add(k);
+        out.push({ src: 'Geopolitik', title, link: n.url || n.link || '', img: '', t: Number(n.t) || 0, ago: n.ago || '' });
+      }
+      for (const n of rows) {
+        const title = String(n.title || '').trim();
+        const k = title.toLowerCase().slice(0, 64);
+        if (!title || seen.has(k)) continue;
+        seen.add(k);
+        out.push({ src: n.source || n.src || 'Biquote', title, link: n.link || n.url || '', img: n.img || '', t: Number(n.t) || 0, ago: n.ago || '' });
+      }
+      out.sort((a, b) => (b.t || 0) - (a.t || 0));
+      if (out.length) state.fetchedAt = Number(j.updatedAt) || Date.now();
+      return out;
     } catch (e) { return []; }
   }
   async function load(force) {
@@ -50,16 +73,22 @@
     if (!email) { state.err = 'Login dulu untuk memuat berita.'; render(); return; }
     state.loading = true; render();
     let reason = '';
+    // v349: macro dulu (terbukti terisi segar di cadangan), mode news pelengkap.
+    const fb = await loadFallbackMacro();
+    if (fb.length) { state.items = fb; state.at = Date.now(); state.stale = false; state.emptyReason = ''; state.err = ''; }
     try {
       const r = unwrap(await post('/api/candles', { value: email, email: email, mode: 'news', limit: 40 }));
       const items = r && (Array.isArray(r.items) ? r.items : r.data && Array.isArray(r.data.items) ? r.data.items : null);
-      if (items && items.length) { state.items = items; state.at = Date.now(); state.fetchedAt = r.fetchedAt || Date.now(); state.stale = !!r.stale; state.emptyReason = ''; state.err = ''; }
-      else reason = (r && (r.emptyReason || r.error || r.msg)) || 'Feed berita kosong dari server.';
-    } catch (e) { reason = 'Gagal terhubung ke server berita.'; }
-    if (!state.items.length || reason) {
-      const fb = await loadFallbackMacro();
-      if (fb.length) { state.items = fb; state.at = Date.now(); state.fetchedAt = Date.now(); state.stale = false; state.emptyReason = ''; state.err = ''; reason = ''; }
-    }
+      if (items && items.length) {
+        const seen = new Set(state.items.map(x => String(x.title || '').toLowerCase().slice(0, 64)));
+        for (const x of items) {
+          const k = String(x.title || '').toLowerCase().slice(0, 64);
+          if (k && !seen.has(k)) { seen.add(k); state.items.push(x); }
+        }
+        state.items.sort((a, b) => (Number(b.t) || 0) - (Number(a.t) || 0));
+        state.at = Date.now(); state.emptyReason = ''; state.err = '';
+      } else if (!state.items.length) reason = (r && (r.emptyReason || r.error || r.msg)) || 'Feed berita kosong dari server.';
+    } catch (e) { if (!state.items.length) reason = 'Gagal terhubung ke server berita.'; }
     if (reason && !state.items.length) { state.err = reason; state.emptyReason = reason; }
     state.loading = false;
     render();

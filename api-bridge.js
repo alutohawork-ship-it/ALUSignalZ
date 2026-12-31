@@ -1183,16 +1183,17 @@
     // /api/generate & Chart-Z AI menunggu AI (model baru lebih lambat): beri waktu lebih panjang dari Worker
     var isAiCall = typeof u === 'string' && (u.indexOf('/api/generate') === 0 || u.indexOf('/api/chart-indicator-ai') === 0);
     var isAuthCall = typeof u === 'string' && (u.indexOf('/api/login') === 0 || u.indexOf('/api/user-info') === 0);
-    // v310: macro/macro-releases dipin ke worker utama. Worker cadangan versi
-    // lama menjawab panel FRED kosong banner FRED_API_KEY (live v309).
+    // v349: macro TIDAK lagi dipin ke worker utama. Pin v310 membuat
+    // /api/macro mati total saat utama kena 429/1027 walau cadangan sehat
+    // (feed berita kosong + Dashboard basi live v348), padahal cadangan
+    // kini versi sama. Macro failover seperti jalur lain.
     var isMacroCall = typeof u === 'string' && u.indexOf('/api/macro') === 0;
-    if (isMacroCall && !attempt) { idx = 0; activeBaseIdx = 0; API_BASE = API_BASES[0]; }
     var isGenerateCall = typeof u === 'string' && u.indexOf('/api/generate') === 0;
     // v314: generate BOLEH failover hanya bila worker utama menolak di pintu
     // (1027 batas paket/429/502/503/504) dengan idempotencyKey yang sama;
     // timeout AI tidak diulang agar tidak dobel kuota/waktu.
-    var maxAttempts = isMacroCall ? 1 : (isAuthCall ? Math.min(2, n) : n);
-    var timeoutMs = isNewsCal ? 20000 : (isLiveOrCandle ? 3000 : (isAiCall ? 95000 : (isAuthCall ? 25000 : 25000))); // v286: selaras budget worker (fetch+AI VISION 45dtk+audit 18dtk), jangan abort sebelum AI menjawab
+    var maxAttempts = isAuthCall ? Math.min(2, n) : n; // v349: macro boleh failover
+    var timeoutMs = (isNewsCal || isMacroCall) ? 20000 : (isLiveOrCandle ? 3000 : (isAiCall ? 95000 : (isAuthCall ? 25000 : 25000))); // v286: selaras budget worker (fetch+AI VISION 45dtk+audit 18dtk), jangan abort sebelum AI menjawab
     var __workerLabel = idx === 0 ? 'utama' : ('cadangan' + idx);
     var __annotateWorker = function (r) {
       if (!isGenerateCall || !r || !r.ok) return Promise.resolve(r);
@@ -1300,7 +1301,11 @@
       }
       o = Object.assign({}, o, { body: JSON.stringify(parsedBody) });
     }
-    if (isApi && window.__aluApiRateLimitedUntil && Date.now() < window.__aluApiRateLimitedUntil && u.indexOf('/api/generate') !== 0 && u.indexOf('/api/user-info') !== 0 && u.indexOf('/api/telegram/') !== 0) {
+    // v349: news/calendar/macro bebas cooldown global — mereka punya failover
+    // sendiri ke cadangan; gate ini yang membuat feed kosong 15 dtk berulang
+    // tiap ada 429 dari poller lain walau cadangan sehat.
+    var __newsMacroFree = u.indexOf('/api/macro') === 0 || (parsedBody && (parsedBody.mode === 'news' || parsedBody.mode === 'calendar'));
+    if (isApi && !__newsMacroFree && window.__aluApiRateLimitedUntil && Date.now() < window.__aluApiRateLimitedUntil && u.indexOf('/api/generate') !== 0 && u.indexOf('/api/user-info') !== 0 && u.indexOf('/api/telegram/') !== 0) {
       return Promise.resolve(jsonResp({ ok: false, error: 'Worker rate limit cooldown (1027)' }, 429));
     }
 
@@ -1325,7 +1330,7 @@
       p = isApi ? fetchWithFailover(u, o) : _fetch.call(this, u, o);
     }
 
-    if (isApi) {
+    if (isApi && !__newsMacroFree) { // v349: 429 news/macro tidak memblokir jalur lain
       p.then(function (r) {
         if (r && r.status === 429) window.__aluApiRateLimitedUntil = Date.now() + 15000;
       }).catch(function () {});
