@@ -6269,7 +6269,7 @@ const { monitorLTFStructure, calculatePreciseSL, LTF_TF } = __m['lib/ltf-dynamic
 const { renderSignalChart } = __m['lib/chart-render.js'];
 
 const config = { maxDuration: 60 };
-const VERSION = 'v322-bot-scalp-ea-ltf';
+const VERSION = 'v326-bot-base-final';
 const HYBRID = process.env.HYBRID_VISION !== '0';
 const TL_BASE = 'https://api.tickerlayer.com';
 
@@ -13053,7 +13053,7 @@ const BOT_ALGO_CFG = {
   // v297: batas jarak entry kandidat dari harga live (x ATR struktur).
   // Zona lebih jauh dari ini dilewati ke kandidat terdekat berikutnya /
   // pantulan LTF; kandidat intraday 650 pip tidak boleh terbit lagi.
-  scalping: { biasTf: 'm15', zoneTf: 'm5', structTf: 'm5', triggerTf: 'm1', maxSlPips: 60, minSlPips: 20, maxDistAtr: 3 },
+  scalping: { biasTf: 'm15', zoneTf: 'm5', structTf: 'm5', triggerTf: 'm1', maxSlPips: 60, minSlPips: 25, maxDistAtr: 2 },
   // v318 evaluasi client: intraday tidak boleh rasa scalping. Range
   // SL/TP intraday XAU 80-240 pip (scalping 20-60); TP mengikuti RR dari
   // risiko yang lebih lebar ini. v321 ATR struktur intraday kini H1
@@ -13359,11 +13359,84 @@ function botScalpConfirm(dir, trigClosed, atrM1, pip) {
     : Math.max(last.h, prev.h, out.sweepLevel != null ? out.sweepLevel : -Infinity);
   return out;
 }
+
+// v325 klasifikasi skenario scalping (keputusan pemilik 2026-12-31).
+// Prioritas WAJIB: DROP/RALLY > REVERSAL > REJECTION > KOREKSI >
+// RETRACEMENT > KONTINUITAS. dir=arah sinyal, struktur M5 tertutup,
+// bias M15, trigger M1 tertutup. Intraday tidak memakai ini (null).
+function botClassifyScalpScenario({ dir, bias, struct, structEvent, structClosed, trigClosed, price, atrM5, atrM1 }) {
+  const rows = clean(structClosed);
+  const trig = clean(trigClosed);
+  const atr = Number(atrM5) || 0;
+  const atr1 = Number(atrM1) || 0;
+  const labels = { DROP: 'Drop', RALLY: 'Rally', REVERSAL: 'Reversal', REJECTION: 'Rejection', KOREKSI: 'Koreksi', RETRACEMENT: 'Retracement', KONTINUITAS: 'Kontinuitas' };
+  const last6 = rows.slice(-6);
+  const leg = rows.slice(-30);
+  const extreme = leg.length ? (dir > 0 ? Math.max(...leg.map(c => c.h)) : Math.min(...leg.map(c => c.l))) : price;
+  const distAtr = atr > 0 ? (dir > 0 ? extreme - price : price - extreme) / atr : 0;
+  let scenario;
+  // DROP (SELL) / RALLY (BUY): displacement searah body>=1,2xATR M5 dalam
+  // 6 candle M5 terakhir, atau harga bergerak searah >=2xATR M5 dalam 6
+  // candle M5 (open candle pertama jendela -> close terakhir).
+  const impulse = atr > 0 && last6.length === 6 && (last6.some(c => dir * (c.c - c.o) >= 1.2 * atr)
+    || dir * (last6[last6.length - 1].c - last6[0].o) >= 2 * atr);
+  // REJECTION: pin wick M1 tertutup dalam 3 candle terakhir menyapu
+  // extreme 10 M1 sebelumnya, wick penolakan >=0,5xATR M1 dan >=2x body,
+  // close kembali di 40% range searah dir (BUY: wick bawah, close atas).
+  const rejection = atr1 > 0 && trig.length >= 13 && trig.slice(-3).some((c, k, arr) => {
+    const idx = trig.length - arr.length + k;
+    const prior = trig.slice(idx - 10, idx);
+    const range = c.h - c.l, body = Math.abs(c.c - c.o);
+    const wick = dir > 0 ? Math.min(c.o, c.c) - c.l : c.h - Math.max(c.o, c.c);
+    const swept = dir > 0 ? c.l <= Math.min(...prior.map(x => x.l)) : c.h >= Math.max(...prior.map(x => x.h));
+    const closePos = range > 0 ? (dir > 0 ? (c.c - c.l) / range : (c.h - c.c) / range) : 0;
+    return swept && range > 0 && wick >= 0.5 * atr1 && wick >= 2 * body && closePos >= 0.6;
+  });
+  if (impulse) scenario = dir < 0 ? 'DROP' : 'RALLY';
+  // REVERSAL: event struktur M5 segar CHoCH searah dir (<=12 candle,
+  // definisi segar yang sama dengan gerbang struktur scalping).
+  else if (structEvent && structEvent.type === 'CHoCH' && Number(structEvent.dir) === dir && Number(structEvent.barsAgo) <= 12) scenario = 'REVERSAL';
+  else if (rejection) scenario = 'REJECTION';
+  // KOREKSI: pullback dalam >=1,5xATR dari extreme searah leg M5
+  // terakhir (30 candle M5), atau dir melawan bias M15 tanpa CHoCH segar.
+  else if (distAtr >= 1.5 || (bias && bias !== dir)) scenario = 'KOREKSI';
+  // RETRACEMENT: searah bias M15, pullback dangkal 0,5<=jarak<1,5xATR.
+  else if (bias === dir && distAtr >= 0.5 && distAtr < 1.5) scenario = 'RETRACEMENT';
+  // KONTINUITAS: selain di atas (BOS M5 searah dir+bias, harga dekat
+  // extreme searah jarak <0,5xATR, leg lanjutan).
+  else scenario = 'KONTINUITAS';
+  return { scenario, scenarioLabel: 'Skenario: ' + labels[scenario],
+    scenarioDistAtr: Math.round(distAtr * 100) / 100 };
+}
+
+function botCleanCandles(rows) {
+  return (Array.isArray(rows) ? rows : [])
+    .map(c => Array.isArray(c)
+      ? { t: Number(c[0]), o: Number(c[1]), h: Number(c[2]), l: Number(c[3]), c: Number(c[4]) }
+      : c && typeof c === 'object'
+        ? { t: Number(c.t ?? c.time), o: Number(c.o ?? c.open), h: Number(c.h ?? c.high), l: Number(c.l ?? c.low), c: Number(c.c ?? c.close) }
+        : null)
+    .filter(c => c && [c.o, c.h, c.l, c.c].every(Number.isFinite));
+}
+// v326 konfigurasi base final (keputusan pemilik 2026-12-31 09:48 WIB),
+// persis backtest base-iterate: deteksi candle M5 tertutup, leg masuk/keluar
+// gerak bersih >=0,8xATR M5 + minimal satu candle kuat (body >=0,8xATR,
+// body/range >=0,55), base 1-4 candle kecil (body <=0,5xATR, range
+// <=1,1xATR, tinggi zona <=1,4xATR, gerak bersih base <=0,6xATR), leg
+// keluar 1-2 candle close menembus proximal >=0,25xATR, leg masuk 1-3
+// candle. Pola RBD/DBD/DBR saja (RBR dibuang). Zona first-return, LIMIT
+// saat harga dalam 2,0xATR M5 dari proximal, expire pending 60 menit,
+// umur zona maks 24 jam, satu pending/aktif (dijaga server). Entry
+// proximal, SL balik distal + buffer max(0,15xATR M1, 2 pip), risiko
+// <25 atau >60 pip ditolak, TP 0,75R exit penuh: TP1=TP2=MAX TP=0,75R
+// (bukan runner 1,5R/2R yang tidak di-backtest). Tidak ada zona base
+// valid = tidak ada sinyal scalping (WAIT_STRUCTURE jujur). Klasifikasi
+// enam+rejection skenario v325 dipertahankan sebagai label. Intraday
+// tidak memakai fungsi ini.
 function evaluateScalpEaLtf({ symbol = 'XAUUSD', candles = {}, price, pip = 0.1 }) {
-  const cfg = { ...BOT_ALGO_CFG.scalping, ...((BOT_ALGO_SL_LIMITS[symbol] || {}).scalping || {}) };
-  const biasRows = clean(candles.m15);
-  const structClosed = botClosedRows(clean(candles.m5), 300000);
-  const trigClosed = botClosedRows(clean(candles.m1), 60000);
+  const biasRows = botCleanCandles(candles.m15);
+  const structClosed = botClosedRows(botCleanCandles(candles.m5), 300000);
+  const trigClosed = botClosedRows(botCleanCandles(candles.m1), 60000);
   if (!(price > 0) || biasRows.length < 30 || structClosed.length < 30 || trigClosed.length < 30) {
     return { ok: false, status: 'LOADING', style: 'Scalping', reason: 'Data candle M15/M5/M1 belum cukup, scanner memuat data.', area: null, momentum: null };
   }
@@ -13372,120 +13445,172 @@ function evaluateScalpEaLtf({ symbol = 'XAUUSD', candles = {}, price, pip = 0.1 
   const ev = botScalpStructEvent(structClosed);
   const atrM5 = botAlgoAtr(structClosed) || pip * 15;
   const atrM1 = botAlgoAtr(trigClosed) || atrM5 / 3 || pip * 5;
-  const chochDir = ev && ev.type === 'CHoCH' && ev.barsAgo <= 18 ? ev.dir : 0;
-  const dir = chochDir || bias || struct || 0;
-  const dispM5 = dir ? structClosed.slice(-6).some(c => {
-    const b = (c.c - c.o) * dir, rg = c.h - c.l;
-    return rg > 0 && b >= 0.8 * atrM5 && Math.abs(c.c - c.o) / rg >= 0.55;
-  }) : false;
-  const evFresh = !!(dir && ev && ev.dir === dir && ev.barsAgo <= 18);
-  const structFormed = !!(dir && (evFresh || (struct === dir && dispM5)));
-  const confirmation = botScalpConfirm(dir, trigClosed, atrM1, pip);
-  const momentum = dir ? botAlgoMomentum(trigClosed, dir) : { strong: false, displacement: false, bos: false, bodyAtr: 0, bodyRatio: 0, missing: ['arah struktur belum jelas'] };
-  const ltfBase = { formed: false, biasDir: bias, structDir: struct, structEvent: ev, displacementM5: dispM5, confirmation, atrM1, atrM5 };
-  const waitStructure = (missing) => ({
-    ok: false, status: 'WAIT_STRUCTURE', style: 'Scalping', area: null, momentum,
-    biasDir: bias, structDir: struct, structEvent: ev, biasTf: 'M15', structTf: 'M5', triggerTf: 'M1', tfHierarchy: 'M15>M5>M1',
-    ltf: { ...ltfBase, missing },
-    nowCheck: { checked: true, order: 'NOW→LIMIT', valid: false, signal: null,
-      label: 'Cek NOW dulu: BUY/SELL NOW tidak valid (struktur LTF belum terbentuk) → tidak ada LIMIT, menunggu pembentukan struktur.',
-      buy: { valid: false, missing }, sell: { valid: false, missing } },
-    reason: 'Menunggu pembentukan struktur LTF scalping (M15>M5>M1): ' + missing.join('; ')
-      + '. Tidak ada sinyal scalping sampai struktur M5 + konfirmasi candle M1 tertutup terbentuk.',
-  });
-  const missing = [];
-  if (!dir) missing.push('bias M15 dan struktur M5 belum jelas arahnya');
-  else if (!structFormed) missing.push('struktur M5 belum terbentuk searah ' + (dir > 0 ? 'BUY' : 'SELL') + ' (BOS/CHoCH segar atau displacement M5 belum ada' + (struct && struct !== dir ? ', struktur M5 masih melawan' : '') + ')');
-  if (dir && structFormed && !confirmation.confirmed) missing.push('konfirmasi candle M1 tertutup belum terbentuk (engulfing/pin/sweep+reclaim/three-candle searah ' + (dir > 0 ? 'BUY' : 'SELL') + ')');
-  if (missing.length) return waitStructure(missing);
-
-  const signal = dir > 0 ? 'BUY' : 'SELL';
-  const confClose = confirmation.close;
-  // Limit pantulan dekat harga: sedikit berlawanan arah dari close
-  // konfirmasi (sell close 4016.58, ATR M1 ~1.2 -> limit ~4017.00).
-  const bounce = Math.min(Math.max(0.35 * atrM1, 3 * pip), 0.6 * atrM5);
-  let limitEntry = confClose - dir * bounce;
-  const buffer = Math.max(0.2 * atrM1, 2 * pip);
-  const extreme = confirmation.extreme;
-  const pastAtr = atrM5 > 0 ? dir * (price - limitEntry) / atrM5 : 0;
-  if (pastAtr > BOT_ALGO_CFG.now.maxExtendedAtr) {
-    return waitStructure(['harga sudah lanjut ' + pastAtr.toFixed(2) + 'x ATR M5 melewati limit pantulan tanpa mantul (extended, tidak dikejar); menunggu struktur LTF baru']);
+  const nowMs = Date.now();
+  const tMs = c => { const t = Number(c && c.t) || 0; return t > 0 ? (t < 1e12 ? t * 1000 : t) : 0; };
+  // ATR M5 pada saat zona lahir (Wilder 14, sama definisi backtest).
+  const atrSeries = new Array(structClosed.length).fill(0);
+  if (structClosed.length > 14) {
+    const trAt = i => Math.max(structClosed[i].h - structClosed[i].l,
+      Math.abs(structClosed[i].h - structClosed[i - 1].c), Math.abs(structClosed[i].l - structClosed[i - 1].c));
+    let a = 0;
+    for (let i = 1; i <= 14; i++) a += trAt(i);
+    a /= 14; atrSeries[14] = a;
+    for (let i = 15; i < structClosed.length; i++) { a = (a * 13 + trAt(i)) / 14; atrSeries[i] = a; }
   }
-  const rangeRef = structClosed.slice(-60);
-  const rangeHi = Math.max(...rangeRef.map(c => c.h)), rangeLo = Math.min(...rangeRef.map(c => c.l));
-  const pos = rangeHi > rangeLo ? (price - rangeLo) / (rangeHi - rangeLo) : 0.5;
-  let score = 0; const reasons = [];
-  if (bias === dir) { score += 20; reasons.push('bias M15 searah'); }
-  else if (chochDir === dir) { score += 10; reasons.push('CHoCH M5 melawan bias M15 (reversal struktur)'); }
-  if (evFresh) { score += 25; reasons.push(ev.type + ' M5 segar (' + ev.barsAgo + ' candle lalu)'); }
-  if (dispM5) { score += 15; reasons.push('displacement M5'); }
-  score += 25; reasons.push(confirmation.label);
-  if ((dir > 0 && pos < 0.4) || (dir < 0 && pos > 0.6)) { score += 10; reasons.push(dir > 0 ? 'di area discount M5' : 'di area premium M5'); }
-  score = Math.min(92, score);
-  const candidate = score < BOT_ALGO_CFG.minZoneScore;
-  const setupLabel = 'EA Struktur LTF Terkonfirmasi';
-  const areaKind = dir > 0 ? 'MICRO-DEMAND' : 'MICRO-SUPPLY';
-  const mkArea = (entry) => ({
-    kind: areaKind, lo: Math.min(entry, extreme), hi: Math.max(entry, extreme), score,
-    label: areaKind + ' M5/M1 Scalping EA skor ' + score, reasons, candidate, setupLabel,
-    distPips: Math.round(Math.abs(price - entry) / pip * 10) / 10,
-    distAtr: Math.round(Math.abs(price - entry) / atrM5 * 100) / 100, maxDistAtr: 1,
-  });
-  const common = {
-    ok: true, status: 'SIGNAL', style: 'Scalping', candidate, setupLabel, price,
-    atrStruct: atrM5, maxDistAtr: 1, biasDir: bias, structDir: struct, structEvent: ev,
-    biasTf: 'M15', structTf: 'M5', triggerTf: 'M1', tfHierarchy: 'M15>M5>M1', score,
-    signal, scenario: 'EA_LTF', expireMs: 15 * 60000,
-    ltf: { ...ltfBase, formed: true, missing: [] },
-    trigger28: { confirmed: true, label: confirmation.label },
-    conviction: candidate ? Math.min(69, score) : Math.min(92, score),
+  const strongCandle = (c, dir, atr) => {
+    const rg = c.h - c.l;
+    return rg > 0 && dir * (c.c - c.o) >= 0.8 * atr && Math.abs(c.c - c.o) / rg >= 0.55;
   };
-  // NOW hanya displacement kuat: momentum M1 displacement+BOS, displacement
-  // M5, dan harga sudah melewati limit pantulan >0.75x ATR M5 sehingga
-  // limit tidak realistis lagi (tetapi belum extended >2.5x, dicek di atas).
-  if (pastAtr > BOT_ALGO_CFG.now.limitDistAtr && momentum.strong && dispM5) {
-    let sl = extreme - dir * buffer;
-    let risk = Math.abs(price - sl);
-    if (risk < cfg.minSlPips * pip) { sl = price - dir * cfg.minSlPips * pip; risk = cfg.minSlPips * pip; }
-    const liqRoom = dir * ((dir > 0 ? rangeHi : rangeLo) - price);
-    if (risk > cfg.maxSlPips * pip) return waitStructure(['displacement kuat tetapi SL ' + signal + ' NOW ' + Math.round(risk / pip) + ' pip melewati batas scalping ' + cfg.maxSlPips + ' pip; menunggu struktur baru']);
-    if (liqRoom > 0 && liqRoom < risk) return waitStructure(['displacement kuat tetapi ruang ke likuiditas lawan < 1R; menunggu struktur baru']);
-    const nowCheck = { checked: true, order: 'NOW→LIMIT', valid: true, signal,
-      label: 'Cek NOW dulu: ' + signal + ' NOW valid (displacement kuat M5+M1, harga sudah ' + pastAtr.toFixed(2) + 'x ATR M5 melewati limit pantulan) → eksekusi NOW.',
-      buy: { valid: dir > 0, missing: dir > 0 ? [] : ['arah struktur SELL'] },
-      sell: { valid: dir < 0, missing: dir < 0 ? [] : ['arah struktur BUY'] } };
-    return { ...common, execution: 'NOW', orderType: 'MARKET', entry: price, sl,
-      tp1: price + dir * risk, tp2: price + dir * risk * 1.5, tp3: price + dir * risk * 2,
-      area: mkArea(price), momentum, nowCheck,
-      reason: nowCheck.label + ' Struktur LTF terbentuk: ' + reasons.join(', ') + '. SL di balik swing/sweep + buffer ATR M1, TP RR 1:1/1:1.5/1:2.' };
+  const legInfo = (seg, atr) => {
+    const net = seg[seg.length - 1].c - seg[0].o, dir = Math.sign(net);
+    if (!dir || Math.abs(net) < 0.8 * atr) return null;
+    if (!seg.some(c => strongCandle(c, dir, atr))) return null;
+    return { dir, magAtr: Math.abs(net) / atr };
+  };
+  // Deteksi terbaik berakhir di structClosed[endIdx]; semua pola dideteksi
+  // dulu lalu RBR dibuang (urutan dedupe baseStartT sama backtest).
+  const detectAt = endIdx => {
+    const atr = atrSeries[endIdx];
+    if (!(atr > 0)) return null;
+    const rows = structClosed.slice(Math.max(0, endIdx - 11), endIdx + 1), n = rows.length, found = [];
+    for (let depLen = 1; depLen <= 2; depLen++)
+    for (let baseLen = 1; baseLen <= 4; baseLen++)
+    for (let legLen = 1; legLen <= 3; legLen++) {
+      const depStart = n - depLen, baseStart = depStart - baseLen, legStart = baseStart - legLen;
+      if (legStart < 0) continue;
+      const leg = rows.slice(legStart, baseStart), base = rows.slice(baseStart, depStart), dep = rows.slice(depStart);
+      const li = legInfo(leg, atr), lo = legInfo(dep, atr);
+      if (!li || !lo) continue;
+      if (!base.every(c => Math.abs(c.c - c.o) <= 0.5 * atr && c.h - c.l <= 1.1 * atr)) continue;
+      const zoneHi = Math.max(...base.map(c => c.h)), zoneLo = Math.min(...base.map(c => c.l));
+      if (zoneHi - zoneLo > 1.4 * atr) continue;
+      if (Math.abs(base[base.length - 1].c - base[0].o) > 0.6 * atr) continue;
+      const depClose = dep[dep.length - 1].c;
+      if (lo.dir < 0 && depClose > zoneLo - 0.25 * atr) continue;
+      if (lo.dir > 0 && depClose < zoneHi + 0.25 * atr) continue;
+      const pattern = li.dir > 0 ? (lo.dir < 0 ? 'RBD' : 'RBR') : (lo.dir < 0 ? 'DBD' : 'DBR');
+      found.push({ pattern, dir: lo.dir, zoneHi, zoneLo,
+        baseStartT: tMs(base[0]) || (endIdx - depLen - baseLen),
+        bornAt: (tMs(dep[dep.length - 1]) || nowMs) + 300000,
+        depEndIdx: endIdx, baseLen, legLen, depLen,
+        legInAtr: Math.round(li.magAtr * 100) / 100, legOutAtr: Math.round(lo.magAtr * 100) / 100,
+        zoneHeightAtr: Math.round((zoneHi - zoneLo) / atr * 100) / 100,
+        zoneHeightPips: Math.round((zoneHi - zoneLo) / pip * 10) / 10,
+        score: lo.magAtr + li.magAtr - (zoneHi - zoneLo) / atr });
+    }
+    if (!found.length) return null;
+    found.sort((x, y) => y.score - x.score);
+    return found[0];
+  };
+  const seenBase = new Set(), zones = [];
+  for (let e = 20; e < structClosed.length; e++) {
+    const z = detectAt(e);
+    if (z && !seenBase.has(z.baseStartT)) { seenBase.add(z.baseStartT); zones.push(z); }
   }
-  // LIMIT pantulan: entry harus di sisi pantulan harga live. Bila harga
-  // sudah mantul melewati limit awal tetapi belum menembus extreme/SL,
-  // limit digeser sedikit di depan harga live (tetap dekat, bukan area jauh).
-  if (dir * (price - limitEntry) >= 0) {
-    if (dir * (price - extreme) >= 0) return waitStructure(['harga sudah menembus extreme struktur ' + signal + '; struktur batal, menunggu pembentukan struktur LTF baru']);
-    limitEntry = price - dir * Math.max(pip, 0.15 * atrM1);
+  // First-return + umur maks 24 jam: zona gugur bila sesudah leg keluar
+  // harga sudah menyentuh proximal (candle M5 tertutup berikutnya atau
+  // candle M1 tertutup sejak zona lahir), atau ada gap >2 jam sesudahnya.
+  const liveZones = zones.filter(z => {
+    if (!['RBD', 'DBD', 'DBR'].includes(z.pattern)) return false;
+    if (nowMs - z.bornAt > 24 * 3600000) return false;
+    const proximal = z.dir < 0 ? z.zoneLo : z.zoneHi;
+    for (let i = z.depEndIdx + 1; i < structClosed.length; i++) {
+      const c = structClosed[i], p = structClosed[i - 1];
+      if (tMs(c) && tMs(p) && tMs(c) - tMs(p) > 2 * 3600000) return false;
+      if (z.dir < 0 ? c.h >= proximal : c.l <= proximal) return false;
+    }
+    for (const c of trigClosed) {
+      if (tMs(c) && tMs(c) + 60000 <= z.bornAt) continue;
+      if (z.dir < 0 ? c.h >= proximal : c.l <= proximal) return false;
+    }
+    return true;
+  });
+  const momentumFor = dir => botAlgoMomentum(trigClosed, dir);
+  const waitStructure = missing => ({
+    ok: false, status: 'WAIT_STRUCTURE', style: 'Scalping', area: null,
+    momentum: momentumFor(bias || struct || 1),
+    biasDir: bias, structDir: struct, structEvent: ev, biasTf: 'M15', structTf: 'M5', triggerTf: 'M1', tfHierarchy: 'M15>M5>M1',
+    basePattern: null, basePatternLabel: null,
+    ltf: { formed: false, biasDir: bias, structDir: struct, structEvent: ev, displacementM5: false,
+      confirmation: null, atrM1, atrM5, missing, baseZones: liveZones.length },
+    nowCheck: { checked: true, order: 'NOW→LIMIT', valid: false, signal: null,
+      label: 'Cek NOW dulu: BUY/SELL NOW tidak dipakai konfigurasi base final (backtest hanya LIMIT first-return) → tidak ada LIMIT sampai zona base RBD/DBD/DBR valid dalam 2,0x ATR M5 dari proximal.',
+      buy: { valid: false, missing }, sell: { valid: false, missing } },
+    reason: 'Menunggu zona base scalping (M15>M5>M1): ' + missing.join('; ')
+      + '. Tidak ada sinyal scalping sampai zona base RBD/DBD/DBR first-return valid terbentuk dan harga dalam 2,0x ATR M5 dari proximal.',
+  });
+  const cands = liveZones.map(z => {
+    const proximal = z.dir < 0 ? z.zoneLo : z.zoneHi;
+    const distal = z.dir < 0 ? z.zoneHi : z.zoneLo;
+    return { z, proximal, distal, dist: z.dir * (price - proximal) };
+  }).filter(x => x.dist > 0 && x.dist <= 2.0 * atrM5)
+    .sort((x, y) => x.dist - y.dist || y.z.bornAt - x.z.bornAt);
+  const buffer = Math.max(0.15 * atrM1, 2 * pip);
+  let chosen = null; const rejected = [];
+  for (const x of cands) {
+    const entry = x.proximal;
+    const sl = x.z.dir < 0 ? x.z.zoneHi + buffer : x.z.zoneLo - buffer;
+    const risk = Math.abs(entry - sl), riskPips = risk / pip;
+    if (riskPips < 25 || riskPips > 60) {
+      rejected.push('zona ' + x.z.pattern + ' risiko ' + Math.round(riskPips * 10) / 10 + ' pip di luar 25-60 pip ditolak');
+      continue;
+    }
+    chosen = { ...x, entry, sl, risk, riskPips };
+    break;
   }
-  let sl = extreme - dir * buffer;
-  let risk = Math.abs(limitEntry - sl);
-  if (risk < cfg.minSlPips * pip) { sl = limitEntry - dir * cfg.minSlPips * pip; risk = cfg.minSlPips * pip; }
-  if (risk > cfg.maxSlPips * pip) {
-    return waitStructure(['swing/sweep struktur terlalu lebar, risiko LIMIT ' + Math.round(risk / pip) + ' pip melewati batas scalping ' + cfg.maxSlPips + ' pip; menunggu struktur LTF yang lebih rapat']);
+  if (!chosen) {
+    const missing = [];
+    if (!liveZones.length) missing.push('tidak ada zona base RBD/DBD/DBR first-return valid (umur maks 24 jam, RBR dibuang)');
+    else if (!cands.length) {
+      const near = liveZones.map(z => Math.abs(price - (z.dir < 0 ? z.zoneLo : z.zoneHi)) / atrM5)
+        .sort((x, y) => x - y)[0];
+      missing.push(liveZones.length + ' zona base valid menunggu, harga belum dalam 2,0x ATR M5 dari proximal (terdekat '
+        + Math.round(near * 100) / 100 + 'x ATR)');
+    }
+    if (rejected.length) missing.push(rejected.join('; '));
+    return waitStructure(missing);
   }
-  const nowMissing = momentum.strong
-    ? ['displacement ada tetapi harga belum melewati limit pantulan, LIMIT pantulan lebih realistis']
-    : (momentum.missing && momentum.missing.length ? momentum.missing : ['displacement belum kuat']);
+  const z = chosen.z, dir = z.dir, signal = dir > 0 ? 'BUY' : 'SELL';
+  const entry = chosen.entry, sl = chosen.sl, risk = chosen.risk;
+  const tp = entry + dir * risk * 0.75;
+  const patternNames = { RBD: 'Rally-Base-Drop', DBD: 'Drop-Base-Drop', DBR: 'Drop-Base-Rally' };
+  const basePatternLabel = 'Pola Base: ' + z.pattern + ' (' + patternNames[z.pattern] + ')';
+  const scen = botClassifyScalpScenario({ dir, bias, struct, structEvent: ev, structClosed, trigClosed, price, atrM5, atrM1 });
+  const setupLabel = 'Base ' + z.pattern;
+  const distPips = Math.round(Math.abs(price - entry) / pip * 10) / 10;
+  const distAtr = Math.round(chosen.dist / atrM5 * 100) / 100;
+  const reasons = [basePatternLabel, scen.scenarioLabel,
+    'zona first-return umur ' + Math.max(0, Math.round((nowMs - z.bornAt) / 60000)) + ' menit',
+    'leg masuk ' + z.legInAtr + 'x ATR, leg keluar ' + z.legOutAtr + 'x ATR, base ' + z.baseLen + ' candle'];
+  const area = { kind: z.pattern + ' BASE', lo: z.zoneLo, hi: z.zoneHi, score: null,
+    label: 'Zona Base ' + z.pattern + ' M5 ' + z.zoneLo + '–' + z.zoneHi,
+    reasons, candidate: false, setupLabel, distPips, distAtr, maxDistAtr: 2 };
+  const momentum = momentumFor(dir);
   const nowCheck = { checked: true, order: 'NOW→LIMIT', valid: false, signal: null,
-    label: 'Cek NOW dulu: ' + signal + ' NOW tidak valid (' + nowMissing.join('; ') + ') → LIMIT pantulan dekat harga di tepi ' + areaKind.toLowerCase() + '.',
-    buy: { valid: false, missing: dir > 0 ? nowMissing : ['arah struktur SELL'] },
-    sell: { valid: false, missing: dir < 0 ? nowMissing : ['arah struktur BUY'] } };
-  return { ...common, execution: 'LIMIT', orderType: 'LIMIT', entry: limitEntry, sl,
-    tp1: limitEntry + dir * risk, tp2: limitEntry + dir * risk * 1.5, tp3: limitEntry + dir * risk * 2,
-    area: mkArea(limitEntry), momentum, nowCheck,
-    reason: nowCheck.label + ' Struktur LTF terbentuk: ' + reasons.join(', ')
-      + '. Konfirmasi close ' + confClose + ' -> limit pantulan ' + Math.round(limitEntry * 100) / 100
-      + ' (sedikit mantul, bukan ' + signal + ' NOW), SL di balik swing/sweep + buffer ATR M1, TP RR 1:1/1:1.5/1:2. '
-      + 'Batal bila harga lanjut tanpa mantul melewati batas atau limit tidak tersentuh 15 menit.' };
+    label: 'Cek NOW dulu: BUY/SELL NOW tidak dipakai konfigurasi base final (backtest hanya LIMIT first-return) → ' + signal + ' LIMIT di proximal zona ' + z.pattern + '.',
+    buy: { valid: false, missing: dir > 0 ? ['base final hanya LIMIT'] : ['arah zona base SELL'] },
+    sell: { valid: false, missing: dir < 0 ? ['base final hanya LIMIT'] : ['arah zona base BUY'] } };
+  return {
+    ok: true, status: 'SIGNAL', style: 'Scalping', candidate: false, setupLabel, price,
+    atrStruct: atrM5, maxDistAtr: 2, biasDir: bias, structDir: struct, structEvent: ev,
+    biasTf: 'M15', structTf: 'M5', triggerTf: 'M1', tfHierarchy: 'M15>M5>M1',
+    score: null, conviction: null, signal,
+    scenario: scen.scenario, scenarioLabel: scen.scenarioLabel, scenarioDistAtr: scen.scenarioDistAtr,
+    basePattern: z.pattern, basePatternLabel, tpExitR: 0.75, tpFullExit: true,
+    baseZone: { pattern: z.pattern, zoneLo: z.zoneLo, zoneHi: z.zoneHi, proximal: entry,
+      distal: chosen.distal, baseStartT: z.baseStartT, bornAt: z.bornAt, baseLen: z.baseLen,
+      legInAtr: z.legInAtr, legOutAtr: z.legOutAtr, zoneHeightAtr: z.zoneHeightAtr },
+    expireMs: 60 * 60000, execution: 'LIMIT', orderType: 'LIMIT', entry, sl,
+    tp1: tp, tp2: tp, tp3: tp, area, momentum, nowCheck,
+    ltf: { formed: true, biasDir: bias, structDir: struct, structEvent: ev, displacementM5: true,
+      confirmation: null, atrM1, atrM5, missing: [], baseZones: liveZones.length,
+      base: { pattern: z.pattern, label: basePatternLabel, bornAt: z.bornAt, baseStartT: z.baseStartT } },
+    trigger28: { confirmed: true, label: basePatternLabel },
+    reason: nowCheck.label + ' ' + reasons.join(', ')
+      + '. Entry proximal ' + Math.round(entry * 100) / 100 + ', SL balik distal + buffer max(0,15x ATR M1, 2 pip), risiko '
+      + Math.round(chosen.riskPips * 10) / 10 + ' pip (batas 25-60), TP 0,75R exit penuh (TP1=TP2=MAX TP), '
+      + 'pending kedaluwarsa 60 menit, zona first-return umur maks 24 jam.',
+  };
 }
 
 function evaluateBotAlgo({ style = 'Scalping', symbol = 'XAUUSD', candles = {}, price, pip = 0.1 }) {
@@ -13646,7 +13771,7 @@ function evaluateBotAlgo({ style = 'Scalping', symbol = 'XAUUSD', candles = {}, 
       label: oppBest.kind + ' ' + cfg.zoneTf.toUpperCase() + ' ' + style + ' skor ' + oppBest.score, reasons: oppBest.reasons, candidate: false, setupLabel: 'Area Kuat',
       distPips: 0, distAtr: 0, maxDistAtr };
     return {
-      ok: true, status: 'SIGNAL', style, candidate: false, setupLabel: 'Area Kuat', price, atrStruct: a, maxDistAtr, biasDir: bias, structDir: struct, structEvent, biasTf: cfg.biasTf.toUpperCase(), structTf: cfg.structTf.toUpperCase(), triggerTf: cfg.triggerTf.toUpperCase(), tfHierarchy: style === 'Intraday' ? 'H4>H1>M15' : 'M15>M5>M1', score: validNow.score,
+      ok: true, status: 'SIGNAL', style, candidate: false, setupLabel: 'Area Kuat', price, atrStruct: a, maxDistAtr, biasDir: bias, structDir: struct, structEvent, biasTf: cfg.biasTf.toUpperCase(), structTf: cfg.structTf.toUpperCase(), triggerTf: cfg.triggerTf.toUpperCase(), tfHierarchy: style === 'Intraday' ? 'H4>H1>M15' : 'M15>M5>M1', score: validNow.score, scenario: null, scenarioLabel: null,
       signal: validNow.signal, execution: 'NOW', orderType: 'MARKET',
       entry: validNow.entry, sl: validNow.sl,
       tp1: validNow.entry + d * validNow.risk, tp2: validNow.entry + d * validNow.risk * 1.5, tp3: validNow.entry + d * validNow.risk * 2,
@@ -13659,7 +13784,7 @@ function evaluateBotAlgo({ style = 'Scalping', symbol = 'XAUUSD', candles = {}, 
     ? 'Kandidat Pantulan Terdekat (bukan area kuat): ' + (biasNeutral ? 'bias HTF netral, pantulan LTF; ' : '') + (structAgainst ? 'struktur melawan bias HTF; ' : '') + 'zona ' + areaInfo.label + ' skor ' + best.score + '/100 (< ' + BOT_ALGO_CFG.minZoneScore + '), jarak entry ' + areaInfo.distPips + ' pip (' + areaInfo.distAtr + 'x ATR, batas ' + maxDistAtr + 'x ATR) dari harga. ' + best.reasons.join(', ') + '.'
     : 'LIMIT di area kuat ' + areaInfo.label + ': ' + best.reasons.join(', ') + '.' + (momentum.strong ? ' Momentum kuat, tetapi harga masih dekat area sehingga limit tetap realistis.' : '');
   return {
-    ok: true, status: 'SIGNAL', style, candidate, setupLabel, price, atrStruct: a, maxDistAtr, biasDir: bias, structDir: struct, structEvent, biasTf: cfg.biasTf.toUpperCase(), structTf: cfg.structTf.toUpperCase(), triggerTf: cfg.triggerTf.toUpperCase(), tfHierarchy: style === 'Intraday' ? 'H4>H1>M15' : 'M15>M5>M1', score: best.score,
+    ok: true, status: 'SIGNAL', style, candidate, setupLabel, price, atrStruct: a, maxDistAtr, biasDir: bias, structDir: struct, structEvent, biasTf: cfg.biasTf.toUpperCase(), structTf: cfg.structTf.toUpperCase(), triggerTf: cfg.triggerTf.toUpperCase(), tfHierarchy: style === 'Intraday' ? 'H4>H1>M15' : 'M15>M5>M1', score: best.score, scenario: null, scenarioLabel: null,
     signal: dir > 0 ? 'BUY' : 'SELL', execution: 'LIMIT', orderType: 'LIMIT',
     entry, sl,
     tp1: entry + dir * risk, tp2: entry + dir * risk * 1.5, tp3: entry + dir * risk * 2,
@@ -13702,7 +13827,7 @@ function runBot(ctx, d, botStyle = 'Scalping') {
     tps: [verdict.tp1, verdict.tp2, verdict.tp3], tpCount: 3,
     riskPips: ctx.dp(risk / ctx.pip), conviction: verdict.conviction,
     setupType: { type: (verdict.setupLabel ? verdict.setupLabel + ' ' : verdict.candidate ? 'Kandidat Pantulan Terdekat ' : verdict.execution === 'NOW' ? verdict.signal + ' NOW Momentum Kuat ' : 'Bot Area Kuat ') + style, id: verdict.area ? verdict.area.label : 'Bot' },
-    scenario: { id: verdict.scenario || (verdict.candidate ? 'BOT_BOUNCE' : 'BOT_ALGO'), name: (verdict.setupLabel ? verdict.setupLabel + ' ' : verdict.candidate ? 'Kandidat Pantulan Terdekat ' : verdict.execution === 'NOW' ? verdict.signal + ' NOW ' : 'Bot Area Kuat ') + style, why: verdict.reason },
+    scenario: { id: verdict.scenario || null, name: (verdict.scenarioLabel ? verdict.scenarioLabel + ' · ' : '') + ( (verdict.setupLabel ? verdict.setupLabel + ' ' : verdict.candidate ? 'Kandidat Pantulan Terdekat ' : verdict.execution === 'NOW' ? verdict.signal + ' NOW ' : 'Bot Area Kuat ') + style), why: verdict.reason },
     orderReason: verdict.reason, cancelDistPips: verdict.execution === 'NOW' ? 0 : 150, steps: [], zone: null,
   };
   const s = sigOf(p, ctx, style);
@@ -13712,6 +13837,7 @@ function runBot(ctx, d, botStyle = 'Scalping') {
   s.area = verdict.area || null;
   s.candidate = !!verdict.candidate;
   s.setupLabel = verdict.setupLabel || (verdict.candidate ? 'Kandidat Pantulan Terdekat' : 'Area Kuat');
+  s.scenarioLabel = verdict.scenarioLabel || null;
   s.execution = verdict.execution || 'LIMIT';
   s.momentum = verdict.momentum || null;
   s.zoneLabel = verdict.area ? verdict.area.label : '';
@@ -13724,7 +13850,7 @@ function runBot(ctx, d, botStyle = 'Scalping') {
     orderType: s.orderType, execution: s.execution, momentum: verdict.momentum || null, entry: s.entry, sl: s.sl, tp1: s.tp1, tp2: s.tp2, tp3: s.tp3, tp4: null, tp5: null,
     area: verdict.area || null, candidate: !!verdict.candidate, setupLabel: verdict.setupLabel || null, dec: ctx.dec, price: ctx.f(ctx.price),
     conviction: verdict.conviction, convictionLevel: s.convictionLevel,
-    setup: p.setupType.type, scenarioName: p.scenario.name, scenarioWhy: verdict.reason,
+    setup: p.setupType.type, scenarioName: p.scenario.name, scenarioLabel: verdict.scenarioLabel || null, scenarioWhy: verdict.reason,
     orderReason: verdict.reason, cancelDistPips: 150,
     tfSummary: [style === 'Intraday' ? 'H4 > H1 > M15 (bias H4, zona+struktur H1, trigger M15)' : 'M15 > M5 > M1 (bias M15, zona+struktur M5, trigger M1)'],
     visionStatus: 'bot-algorithm',
@@ -16944,6 +17070,17 @@ async function __tgRunScheduled(env) {
       continue;
     }
 
+    // v326 TP base final 0,75R exit penuh (TP1=TP2=MAX): kena sekali
+    // langsung tutup MAX TP berlabel, tanpa geser BE/runner/push bertahap.
+    if ((sig.basePattern || sig.tpFullExit) && (isBuy ? px >= sig.tp1 : px <= sig.tp1)) {
+      sig.tpStage = 3; changed = true;
+      const hitAt = nowMs;
+      sig.hits = { tp1: { at: hitAt, price: sig.tp1 }, tp2: { at: hitAt, price: sig.tp2 }, tp3: { at: hitAt, price: sig.tp3 }, sl: null };
+      const pips = __autoCalcPips(sig, sig.tp1);
+      __autoCloseLabelled(sig, 'MAX TP', pips, nowMs);
+      await __autoPushNotice(`🏆 [${sig.style}] MAX TP 0,75R ${__autoFmtPips(pips)}`, `${sig.symbol} ${sig.orderLabel}${sig.basePatternLabel ? '\n' + sig.basePatternLabel : ''}${sig.scenarioLabel ? '\n' + sig.scenarioLabel : ''}\nTP 0,75R exit penuh selesai di ${__autoFmtPrice(sig.tp1, sig.symbol)}.`, { type: 'MAX_TP', signalId: sig.id, symbol: sig.symbol, mode: sig.mode, pips });
+      continue;
+    }
     for (const [lvl, price] of [[1, sig.tp1], [2, sig.tp2], [3, sig.tp3]]) {
       const reached = isBuy ? px >= price : px <= price;
       if (!reached || sig.tpStage >= lvl) continue;
@@ -17371,38 +17508,72 @@ async function __autoBotKvSnapshotHandler(req, res) {
     return res.status(500).json({ ok: false, msg: String((e && e.message) || e).slice(0, 200) });
   }
 }
+// v324: label penutupan RUNNING yang sah. RUNNING hanya boleh berakhir
+// dengan salah satu label ini, tercatat closedTs+closedAt+closeLabel di
+// riwayat. Label lain (DUPLICATE/CANCEL/dll) tidak pernah menutup RUNNING.
+const __AUTO_RUNNING_CLOSE_LABELS = ['SL', 'MAX TP', 'BE SL+', 'BE', 'EXPIRED'];
+function __autoCloseLabelled(sig, label, pips, nowMs) {
+  sig.status = 'CLOSED'; sig.reason = label; sig.closeLabel = label;
+  sig.pips = pips; sig.closedTs = nowMs; sig.closedAt = nowMs;
+  return sig;
+}
 function __autoMergeActiveLists(current, incoming) {
-  const rank = s => s && s.status === 'CLOSED' ? 3 : s && s.status === 'RUNNING' ? 2 : 1;
   const byId = new Map();
   for (const s of [...(Array.isArray(current) ? current : []), ...(Array.isArray(incoming) ? incoming : [])]) {
     if (!s || !s.id) continue;
     const prev = byId.get(s.id);
     if (!prev) { byId.set(s.id, s); continue; }
-    const tNew = Number(s.closedTs || s.filledTs || s.ts) || 0;
-    const tOld = Number(prev.closedTs || prev.filledTs || prev.ts) || 0;
-    if (rank(s) > rank(prev) || (rank(s) === rank(prev) && tNew >= tOld)) byId.set(s.id, s);
+    // v324 akar RUNNING hilang: salinan CLOSED lama (race scan/KV
+    // cadangan) dulu selalu mengalahkan RUNNING (rank CLOSED>RUnning)
+    // walau penutupannya bukan label sah / mendahului fill. Kini salinan
+    // tertutup hanya menang atas RUNNING bila labelnya sah
+    // (SL/MAX TP/BE/EXPIRED) dan closedTs sesudah filledTs/ts.
+    const closedWins = (closed, other) => closed.status === 'CLOSED'
+      && (other.status !== 'RUNNING'
+        || (__AUTO_RUNNING_CLOSE_LABELS.includes(closed.reason)
+          && (Number(closed.closedTs || closed.closedAt) || 0) >= (Number(other.filledTs || other.ts) || 0)));
+    const rank = x => x.status === 'RUNNING' ? 3 : x.status === 'CLOSED' ? 2 : 1;
+    const tNew = Number(s.closedTs || s.closedAt || s.filledTs || s.ts) || 0;
+    const tOld = Number(prev.closedTs || prev.closedAt || prev.filledTs || prev.ts) || 0;
+    if (closedWins(s, prev) && !closedWins(prev, s)) byId.set(s.id, s);
+    else if (closedWins(prev, s) && !closedWins(s, prev)) { /* pertahankan prev */ }
+    else if (rank(s) > rank(prev) || (rank(s) === rank(prev) && tNew >= tOld)) byId.set(s.id, s);
   }
   let merged = [...byId.values()];
-  // Satu sinyal aktif per simbol+mode: duplikat aktif hasil race scan
-  // ditutup, yang dipertahankan area kuat atas kandidat, lalu terawal.
+  // v324 satu server tetap satu kanonis per simbol+mode, TETAPI dedupe
+  // tidak pernah menutup RUNNING: hanya PENDING duplikat yang ditutup
+  // DUPLICATE. RUNNING tertua adalah kanonis; RUNNING duplikat warisan
+  // race tetap tercatat apa adanya sampai penutupan berlabel sah, dan
+  // tidak ada PENDING baru diterbitkan selama RUNNING aktif (scan).
+  const canonRank = s => (s.status === 'RUNNING' ? 4 : 0) + (s.candidate ? 0 : 2) + ((s.tpStage || 0) > 0 ? 1 : 0);
   const activeByPair = new Map();
   for (const s of merged) {
     if (!['PENDING', 'RUNNING'].includes(s.status)) continue;
     const k = s.symbol + '/' + s.mode;
     const prev = activeByPair.get(k);
     if (!prev) { activeByPair.set(k, s); continue; }
-    const keepNew = (prev.candidate && !s.candidate) || (!!prev.candidate === !!s.candidate && (Number(s.ts) || 0) < (Number(prev.ts) || 0));
+    if (s.status === 'RUNNING' && prev.status === 'RUNNING') {
+      // Kanonis = RUNNING tertua (entry pertama); yang lain TIDAK ditutup.
+      if ((Number(s.ts) || 0) < (Number(prev.ts) || 0)) activeByPair.set(k, s);
+      continue;
+    }
+    const keepNew = canonRank(s) > canonRank(prev) || (canonRank(s) === canonRank(prev) && (Number(s.ts) || 0) > (Number(prev.ts) || 0));
     const loser = keepNew ? prev : s;
-    loser.status = 'CLOSED'; loser.reason = 'DUPLICATE'; loser.pips = 0; loser.closedTs = Date.now();
+    if (loser.status === 'RUNNING') { if (keepNew) activeByPair.set(k, s); continue; }
+    __autoCloseLabelled(loser, 'DUPLICATE', 0, Date.now());
+    loser.cancelReason = 'Duplikat PENDING pair+style ditutup: bot satu server hanya menerbitkan satu sinyal kanonis untuk semua user. RUNNING tidak pernah ditutup dedupe.';
     if (keepNew) activeByPair.set(k, s);
   }
   merged.sort((x, y) => (Number(x.ts) || 0) - (Number(y.ts) || 0));
-  // v301: pemotongan daftar tidak boleh membuang sinyal aktif atau
-  // penutupan hari ini diam-diam (akar signal hilang tanpa riwayat).
-  // Semua aktif dipertahankan; tertutup dipertahankan 7 hari, maks 160.
+  // v324 pemotongan: semua aktif dipertahankan; penutupan berlabel sah
+  // RUNNING (filledTs ada) dipertahankan prioritas agar riwayat labelnya
+  // tidak terpotong slice; tertutup lain 7 hari maks 160.
   const keepClosedAfter = Date.now() - 7 * 86400000;
   const act = merged.filter(x => ['PENDING', 'RUNNING'].includes(x.status));
-  const closed = merged.filter(x => !['PENDING', 'RUNNING'].includes(x.status) && (Number(x.closedTs || x.ts) || 0) >= keepClosedAfter).slice(-160);
+  const closedAll = merged.filter(x => !['PENDING', 'RUNNING'].includes(x.status) && (Number(x.closedTs || x.closedAt || x.ts) || 0) >= keepClosedAfter);
+  const closedRunning = closedAll.filter(x => x.filledTs && __AUTO_RUNNING_CLOSE_LABELS.includes(x.reason));
+  const closedOther = closedAll.filter(x => !(x.filledTs && __AUTO_RUNNING_CLOSE_LABELS.includes(x.reason))).slice(-160);
+  const closed = [...new Map([...closedOther, ...closedRunning].map(x => [x.id, x])).values()];
   return [...closed, ...act].sort((x, y) => (Number(x.ts) || 0) - (Number(y.ts) || 0));
 }
 async function __autoSaveActive(list) {
@@ -17421,7 +17592,11 @@ let __autoFeedCache = { signals: null, status: null, at: 0 };
 function __autoFeedCachePut(signals, status) {
   const hasActive = Array.isArray(signals) && signals.some(s => s && ['PENDING', 'RUNNING'].includes(s.status));
   const cacheHasActive = Array.isArray(__autoFeedCache.signals) && __autoFeedCache.signals.some(s => s && ['PENDING', 'RUNNING'].includes(s.status));
-  if (hasActive || !cacheHasActive || Date.now() - __autoFeedCache.at > 600000) { // v319 tahan snapshot aktif maks 10 mnt
+  const cacheHasRunning = Array.isArray(__autoFeedCache.signals) && __autoFeedCache.signals.some(s => s && s.status === 'RUNNING');
+  // v324: snapshot berisi RUNNING ditahan TANPA batas 10 menit sampai
+  // penutupan berlabel sah / pengganti server tercatat; batas 10 mnt
+  // hanya untuk PENDING (perilaku lama).
+  if (hasActive || !cacheHasActive || (!cacheHasRunning && Date.now() - __autoFeedCache.at > 600000)) {
     __autoFeedCache = { signals: Array.isArray(signals) ? signals : __autoFeedCache.signals, status: status || __autoFeedCache.status, at: Date.now() };
   } else if (status) {
     __autoFeedCache.status = status;
@@ -17802,7 +17977,9 @@ async function __autoAnalyzeAlgo(symbol, mode) {
   const isIntra = String(mode || 'scalping').toLowerCase() === 'intraday';
   const style = isIntra ? 'Intraday' : 'Scalping';
   const [d1m, d5m, d15m, d1h, d4h] = await Promise.all([
-    __autoFetchCandlesDiag(symbol, '1m', 100), __autoFetchCandlesDiag(symbol, '5m', 100),
+    // v326 scalping base final perlu 400 candle M1/M5 tertutup (zona umur
+    // maks 24 jam + ATR saat zona lahir, jendela sama backtest); intraday 100.
+    __autoFetchCandlesDiag(symbol, '1m', isIntra ? 100 : 400), __autoFetchCandlesDiag(symbol, '5m', isIntra ? 100 : 400),
     __autoFetchCandlesDiag(symbol, '15m', 100), __autoFetchCandlesDiag(symbol, '1h', 100),
     __autoFetchCandlesDiag(symbol, '4h', 100),
   ]);
@@ -17813,9 +17990,12 @@ async function __autoAnalyzeAlgo(symbol, mode) {
   const trig = isIntra ? m15 : m1;
   const last = trig[trig.length - 1] || m5[m5.length - 1] || m15[m15.length - 1];
   const price = last ? Number(last.c) : 0;
-  if (!(price > 0)) return { ok: false, status: 'LOADING', reason: 'Harga/candle server kosong: ' + candleDiag, candleCounts, setup: null };
+  if (!(price > 0)) return { ok: false, status: 'LOADING', style, reason: 'Harga/candle server kosong: ' + candleDiag, candleCounts, price: null, priceAt: Date.now(), setup: null };
   const verdict = evaluateBotAlgo({ style, symbol, candles: { m1, m5, m15, h1, h4 }, price, pip: __autoPipSize(symbol) });
-  if (!verdict.ok) return { ok: false, status: verdict.status || 'LOADING', style, reason: verdict.status === 'WAIT_STRUCTURE' ? verdict.reason : (verdict.reason || 'Data candle belum cukup') + ' · ' + candleDiag, candleCounts, area: verdict.area || null, momentum: verdict.momentum || null, trigger28: verdict.trigger28 || null, nowCheck: verdict.nowCheck || null, ltf: verdict.ltf || null, setup: null };
+  // v323 satu server: hasil non-sinyal (WAIT_STRUCTURE scalping / LOADING)
+  // ikut diterbitkan ke status.perPair agar panel semua user menampilkan
+  // checklist + alasan menunggu yang sama dari server, bukan hitungan lokal.
+  if (!verdict.ok) return { ok: false, status: verdict.status || 'LOADING', style, reason: verdict.status === 'WAIT_STRUCTURE' ? verdict.reason : (verdict.reason || 'Data candle belum cukup') + ' · ' + candleDiag, candleCounts, area: verdict.area || null, momentum: verdict.momentum || null, trigger28: verdict.trigger28 || null, nowCheck: verdict.nowCheck || null, ltf: verdict.ltf || null, biasDir: verdict.biasDir || 0, structDir: verdict.structDir || 0, structEvent: verdict.structEvent || null, biasTf: verdict.biasTf || (isIntra ? 'H4' : 'M15'), structTf: verdict.structTf || (isIntra ? 'H1' : 'M5'), tfHierarchy: verdict.tfHierarchy || (isIntra ? 'H4>H1>M15' : 'M15>M5>M1'), price, priceAt: Date.now(), setup: null };
   const dec = symbol === 'BTCUSD' || symbol === 'ETHUSD' || symbol === 'XAUUSD' ? 2 : 5;
   const r = v => Number(Number(v).toFixed(dec));
   const area = verdict.area || {};
@@ -17824,7 +18004,9 @@ async function __autoAnalyzeAlgo(symbol, mode) {
     zoneTf: isIntra ? 'H1' : 'M5', confirmTf: isIntra ? 'M15' : 'M1',
     biasTf: isIntra ? 'H4' : 'M15', structTf: isIntra ? 'H1' : 'M5',
     tfHierarchy: isIntra ? 'H4>H1>M15' : 'M15>M5>M1',
-    scenario: verdict.scenario || (verdict.candidate ? 'BOT_BOUNCE' : 'BOT_ALGO'), candidate: !!verdict.candidate, expireMs: verdict.expireMs || null, ltf: verdict.ltf || null,
+    scenario: isIntra ? null : (verdict.scenario || null), scenarioLabel: isIntra ? null : (verdict.scenarioLabel || null), scenarioDistAtr: verdict.scenarioDistAtr != null ? verdict.scenarioDistAtr : null, candidate: !!verdict.candidate, expireMs: verdict.expireMs || null, ltf: verdict.ltf || null,
+    basePattern: isIntra ? null : (verdict.basePattern || null), basePatternLabel: isIntra ? null : (verdict.basePatternLabel || null),
+    tpExitR: verdict.tpExitR || null, tpFullExit: !!verdict.tpFullExit, baseZone: verdict.baseZone || null,
     setupLabel: verdict.setupLabel || (verdict.candidate ? 'Kandidat Pantulan Terdekat' : 'Area Kuat'), signal: verdict.signal,
     execution: verdict.execution, orderType: verdict.orderType,
     orderLabel: (verdict.setupLabel ? verdict.setupLabel + ' · ' : verdict.candidate ? 'Kandidat Pantulan Terdekat · ' : '') + (verdict.execution === 'NOW' ? verdict.signal + ' NOW' : verdict.signal + ' LIMIT'),
@@ -17834,14 +18016,14 @@ async function __autoAnalyzeAlgo(symbol, mode) {
     zoneLow: area.lo != null ? r(area.lo) : r(verdict.entry),
     zoneHigh: area.hi != null ? r(area.hi) : r(verdict.entry),
     zoneLabel: area.label || ((verdict.candidate ? 'Kandidat Pantulan Terdekat ' : 'Bot Area Kuat ') + style),
-    area: verdict.area || null, momentum: verdict.momentum || null, trigger28: verdict.trigger28 || null,
+    area: verdict.area || null, momentum: verdict.momentum || null, nowCheck: verdict.nowCheck || null, trigger28: verdict.trigger28 || null,
     distPips: area.distPips != null ? area.distPips : null, distAtr: area.distAtr != null ? area.distAtr : null,
     atrStruct: verdict.atrStruct || null, maxDistAtr: verdict.maxDistAtr || area.maxDistAtr || null, price,
     score: area.score != null ? area.score : null, conviction: verdict.conviction,
     biasDir: verdict.biasDir || 0, structDir: verdict.structDir || 0, structEvent: verdict.structEvent || null,
     ai: false, source: 'bot-algorithm', reason: verdict.reason,
   };
-  return { ok: true, status: 'SIGNAL', style, setup, candleCounts, candleDiag };
+  return { ok: true, status: 'SIGNAL', style, setup, candleCounts, candleDiag, price, priceAt: Date.now(), biasDir: setup.biasDir, structDir: setup.structDir, structEvent: setup.structEvent, momentum: setup.momentum, nowCheck: setup.nowCheck, ltf: setup.ltf, area: setup.area };
 }
 
 async function __autoSendExternalPush(title, body, data, emails) {
@@ -17970,6 +18152,33 @@ async function __autoChargeTrigger(sig) {
   return out;
 }
 function pairNowActiveCheck(list, sym, mode) { return list.some(x => x && x.symbol === sym && x.mode === mode && ['PENDING','RUNNING'].includes(x.status)); }
+// v323 satu server: snapshot status per pair+style dari SATU hasil scan
+// server. Panel/checklist semua user membaca field ini (atau field sinyal
+// kanonis bila ada sinyal aktif), tidak menghitung struktur sendiri.
+// Setup yang belum terbit TIDAK dibawa sebagai sinyal di sini; hanya
+// status + alasan + checklist strukturnya.
+function __autoPerPairSnap(analysis, status, reason) {
+  const a = analysis || {}, st = a.setup || null;
+  return {
+    status: status || a.status || 'LOADING',
+    reason: String(reason != null ? reason : (a.reason || (st && st.reason) || '')).slice(0, 300),
+    candleCounts: a.candleCounts || null,
+    price: a.price != null ? a.price : (st && st.price != null ? st.price : null),
+    priceAt: a.priceAt || Date.now(),
+    biasDir: a.biasDir != null ? a.biasDir : (st ? st.biasDir || 0 : 0),
+    structDir: a.structDir != null ? a.structDir : (st ? st.structDir || 0 : 0),
+    structEvent: a.structEvent || (st && st.structEvent) || null,
+    momentum: a.momentum || (st && st.momentum) || null,
+    nowCheck: a.nowCheck || (st && st.nowCheck) || null,
+    ltf: a.ltf || (st && st.ltf) || null,
+    area: a.area || (st && st.area) || null,
+    scenario: st ? (st.scenario || null) : (a.scenario || null),
+    scenarioLabel: st ? (st.scenarioLabel || null) : (a.scenarioLabel || null),
+    basePattern: st ? (st.basePattern || null) : (a.basePattern || null),
+    basePatternLabel: st ? (st.basePatternLabel || null) : (a.basePatternLabel || null),
+    updatedAt: Date.now(),
+  };
+}
 async function __autoBotScheduled(env) {
   if (env && typeof env === 'object') {
     for (const k of ['KV_REST_API_URL', 'KV_REST_API_TOKEN', 'UPSTASH_REDIS_REST_URL', 'UPSTASH_REDIS_REST_TOKEN', 'KV_REST_API_URL_BACKUP', 'KV_REST_API_TOKEN_BACKUP', 'UPSTASH_REDIS_REST_URL_BACKUP', 'UPSTASH_REDIS_REST_TOKEN_BACKUP', 'ONESIGNAL_APP_ID', 'ONESIGNAL_REST_KEY']) {
@@ -17998,7 +18207,7 @@ async function __autoBotScheduled(env) {
   try {
 
   const cfg = (await __autoKvGet(__AUTO_GLOBAL_CFG_KEY)) || { enabled: true, mode: 'both' };
-  __st = { lastRunAt: nowMs, updatedAt: nowMs, running: true, cfgEnabled: cfg.enabled !== false, kvOk: true, published: [], skipped: [], perPair: {}, error: null };
+  __st = { lastRunAt: nowMs, updatedAt: nowMs, running: true, cfgEnabled: cfg.enabled !== false, kvOk: true, published: [], skipped: [], perPair: {}, error: null, version: 'v326-bot-base-final', oneServer: true };
   const __saveStatus = async () => { __st.updatedAt = Date.now(); Object.assign(__st, __autoKvStatus()); try { await __autoKvSet(__AUTO_STATUS_KEY, __st, 7 * 86400); } catch {} };
   // v301: heartbeat ditulis di AWAL scan (bukan hanya akhir). Scan 6 pair
   // bisa berjalan lama; status lama membuat heartbeat tampak basi >4 mnt
@@ -18019,6 +18228,32 @@ async function __autoBotScheduled(env) {
   }
   if (!Array.isArray(list)) list = [];
   let changed = false;
+  // v323 satu server: tepat SATU sinyal aktif kanonis per pair+style untuk
+  // semua user. Duplikat aktif warisan scan lama ditutup berlabel
+  // DUPLICATE sebelum evaluasi trigger, agar tidak ada dua entry/SL/TP
+  // (dan dua potongan kuota) untuk pair+style yang sama. Yang dipertahankan:
+  // RUNNING > PENDING, area kuat > kandidat, tpStage lebih tinggi, terbaru.
+  {
+    const __rank = x => (x.status === 'RUNNING' ? 4 : 0) + (x.candidate ? 0 : 2) + ((x.tpStage || 0) > 0 ? 1 : 0);
+    const __best = {};
+    for (const x of list) {
+      if (!x || !['PENDING', 'RUNNING'].includes(x.status)) continue;
+      const k = x.symbol + '|' + x.mode, cur = __best[k];
+      const __bothRunning = cur && x.status === 'RUNNING' && cur.status === 'RUNNING';
+      if (!cur || __rank(x) > __rank(cur) || (__rank(x) === __rank(cur) && (__bothRunning ? (Number(x.ts) || 0) < (Number(cur.ts) || 0) : (Number(x.ts) || 0) > (Number(cur.ts) || 0)))) __best[k] = x;
+    }
+    for (const x of list) {
+      if (!x || !['PENDING', 'RUNNING'].includes(x.status)) continue;
+      if (__best[x.symbol + '|' + x.mode] === x) continue;
+      // v324: dedupe scan tidak pernah menutup RUNNING (akar OP hilang
+      // berlabel DUPLICATE yang disembunyikan riwayat sebagai VOID).
+      // Hanya PENDING duplikat ditutup; RUNNING berakhir hanya
+      // SL/MAX TP/BE/EXPIRED berlabel tercatat.
+      if (x.status === 'RUNNING') continue;
+      __autoCloseLabelled(x, 'DUPLICATE', 0, nowMs); changed = true;
+      x.cancelReason = 'Duplikat PENDING pair+style ditutup: bot satu server hanya menerbitkan satu sinyal kanonis untuk semua user.';
+    }
+  }
 
   const priceCache = {};
   for (const sig of list) {
@@ -18031,7 +18266,7 @@ async function __autoBotScheduled(env) {
     const isBuy = sig.signal === 'BUY';
     if (sig.status === 'PENDING') {
       if (isBuy ? px <= sig.origSl : px >= sig.origSl) {
-        sig.status = 'CLOSED'; sig.reason = 'CANCEL'; sig.pips = 0; sig.closedTs = nowMs; changed = true;
+        __autoCloseLabelled(sig, 'CANCEL', 0, nowMs); changed = true;
         await __autoPushNotice(`⌛ Cancel [${sig.style}] ${sig.symbol}`, `Harga tembus SL sebelum limit tersentuh (${__autoFmtPrice(px, sig.symbol)}).`, { type: 'CANCEL', signalId: sig.id, symbol: sig.symbol, mode: sig.mode });
         continue;
       }
@@ -18042,15 +18277,15 @@ async function __autoBotScheduled(env) {
       if (isBuy ? (px <= sig.entry + tol && px > sig.origSl) : (px >= sig.entry - tol && px < sig.origSl)) {
         sig.status = 'RUNNING'; sig.filledTs = nowMs; changed = true;
         const __chgFill = await __autoChargeTrigger(sig);
-        await __autoPushNotice(`✅ Entry Triggered [${sig.style}] ${sig.symbol}`, `${sig.orderLabel} aktif @ ${__autoFmtPrice(sig.entry, sig.symbol)} | SL ${__autoFmtPrice(sig.sl, sig.symbol)}`, { type: 'ENTRY', signalId: sig.id, symbol: sig.symbol, mode: sig.mode, excludeEmails: __chgFill.exhausted });
-      } else if (sig.mode === 'scalping' && sig.expireMs && (isBuy ? 1 : -1) * (px - sig.entry) > Math.max(0.8 * (Number(sig.atrStruct) || 0), 2 * Math.abs(sig.entry - sig.origSl))) {
+        await __autoPushNotice(`✅ Entry Triggered [${sig.style}] ${sig.symbol}`, `${sig.orderLabel} aktif @ ${__autoFmtPrice(sig.entry, sig.symbol)} | SL ${__autoFmtPrice(sig.sl, sig.symbol)}${sig.basePatternLabel ? '\n' + sig.basePatternLabel : ''}${sig.scenarioLabel ? '\n' + sig.scenarioLabel : ''}`, { type: 'ENTRY', signalId: sig.id, symbol: sig.symbol, mode: sig.mode, excludeEmails: __chgFill.exhausted });
+      } else if (sig.mode === 'scalping' && !sig.basePattern && sig.expireMs && (isBuy ? 1 : -1) * (px - sig.entry) > Math.max(0.8 * (Number(sig.atrStruct) || 0), 2 * Math.abs(sig.entry - sig.origSl))) {
         // v322 EA LTF: harga lanjut tanpa mantul melewati batas -> limit
         // batal berlabel, bot membaca struktur baru (tidak mengejar).
-        sig.status = 'CLOSED'; sig.reason = 'BATAL-STRUKTUR'; sig.pips = 0; sig.closedTs = nowMs; changed = true;
+        __autoCloseLabelled(sig, 'BATAL-STRUKTUR', 0, nowMs); changed = true;
         sig.cancelReason = 'Harga lanjut tanpa mantul melewati batas limit pantulan; struktur LTF dibaca ulang dari awal.';
         await __autoPushNotice(`⌛ Batal-Struktur [${sig.style}] ${sig.symbol}`, `Harga lanjut tanpa mantul ke limit ${__autoFmtPrice(sig.entry, sig.symbol)}; menunggu struktur LTF baru.`, { type: 'BATAL_STRUKTUR', signalId: sig.id, symbol: sig.symbol, mode: sig.mode });
       } else if (nowMs - sig.ts > (sig.expireMs || (sig.candidate ? (sig.mode === 'intraday' ? __AUTO_PENDING_EXPIRE_MS : 50 * 60 * 1000) : __AUTO_PENDING_EXPIRE_MS))) {
-        sig.status = 'CLOSED'; sig.reason = 'EXPIRED'; sig.pips = 0; sig.closedTs = nowMs; changed = true;
+        __autoCloseLabelled(sig, 'EXPIRED', 0, nowMs); changed = true;
         await __autoPushNotice(`⌛ Expired [${sig.style}] ${sig.symbol}`, `Limit ${__autoFmtPrice(sig.entry, sig.symbol)} tidak tersentuh.`, { type: 'EXPIRED', signalId: sig.id, symbol: sig.symbol, mode: sig.mode });
       }
       continue;
@@ -18058,7 +18293,7 @@ async function __autoBotScheduled(env) {
     if (isBuy ? px <= sig.sl : px >= sig.sl) {
       const label = sig.tpStage === 0 ? 'SL' : 'BE SL+';
       const pips = __autoCalcPips(sig, sig.sl);
-      sig.status = 'CLOSED'; sig.reason = label; sig.pips = pips; sig.closedTs = nowMs; changed = true;
+      __autoCloseLabelled(sig, label, pips, nowMs); changed = true;
       await __autoPushNotice(`${pips >= 0 ? '✅' : '🛑'} [${sig.style}] Hit ${label} ${__autoFmtPips(pips)}`, `${sig.symbol} ${sig.orderLabel} selesai di ${__autoFmtPrice(sig.sl, sig.symbol)}.`, { type: label, signalId: sig.id, symbol: sig.symbol, mode: sig.mode, pips });
       continue;
     }
@@ -18073,7 +18308,7 @@ async function __autoBotScheduled(env) {
         sig.sl = sig.tp1;
         await __autoPushNotice(`🎯 [${sig.style}] Hit TP 2 ${__autoFmtPips(pips)}`, `${sig.symbol} ${sig.orderLabel} → SL geser ke TP1 (${__autoFmtPrice(sig.sl, sig.symbol)}).`, { type: 'TP2', signalId: sig.id, symbol: sig.symbol, mode: sig.mode, pips });
       } else {
-        sig.status = 'CLOSED'; sig.reason = 'MAX TP'; sig.pips = pips; sig.closedTs = nowMs;
+        __autoCloseLabelled(sig, 'MAX TP', pips, nowMs); changed = true;
         await __autoPushNotice(`🏆 [${sig.style}] MAX TP ${__autoFmtPips(pips)}`, `${sig.symbol} ${sig.orderLabel} selesai di MAX TP (${__autoFmtPrice(price, sig.symbol)}).`, { type: 'MAX_TP', signalId: sig.id, symbol: sig.symbol, mode: sig.mode, pips });
         break;
       }
@@ -18107,17 +18342,25 @@ async function __autoBotScheduled(env) {
       const activeSig = list.find(s => s && s.symbol === sym && s.mode === mode && ['PENDING', 'RUNNING'].includes(s.status));
       // v302: sinyal RUNNING tidak diganggu; limit PENDING dievaluasi ulang
       // tiap scan mengikuti struktur berjalan (area terdekat terbaru).
-      if (activeSig && activeSig.status !== 'PENDING') { __st.skipped.push(pairKey + ':aktif'); __st.perPair[pairKey] = { status: 'aktif', reason: 'sinyal berjalan sudah entry' }; continue; }
+      // v326 pending base final dipertahankan apa adanya sampai entry
+      // tersentuh / SL tembus sebelum fill / expire 60 menit (satu
+      // pending/aktif, anti flip-flop); tidak diganti zona lain.
+      if (activeSig && activeSig.status === 'PENDING' && mode === 'scalping' && activeSig.basePattern) {
+        __st.skipped.push(pairKey + ':pending-base');
+        __st.perPair[pairKey] = { status: 'pending-base', reason: 'limit base ' + activeSig.basePattern + ' menunggu entry, expire 60 menit', signalId: activeSig.id, scenario: activeSig.scenario || null, scenarioLabel: activeSig.scenarioLabel || null, basePattern: activeSig.basePattern, basePatternLabel: activeSig.basePatternLabel || null, ltf: activeSig.ltf || null, biasDir: activeSig.biasDir || 0, structDir: activeSig.structDir || 0, structEvent: activeSig.structEvent || null, candleCounts: null, price: priceCache[sym] || null, priceAt: nowMs, updatedAt: nowMs };
+        continue;
+      }
+      if (activeSig && activeSig.status !== 'PENDING') { __st.skipped.push(pairKey + ':aktif'); __st.perPair[pairKey] = { status: 'aktif', reason: 'sinyal berjalan sudah entry', signalId: activeSig.id, scenario: activeSig.scenario || null, scenarioLabel: activeSig.scenarioLabel || null, ltf: activeSig.ltf || null, biasDir: activeSig.biasDir || 0, structDir: activeSig.structDir || 0, structEvent: activeSig.structEvent || null, momentum: activeSig.momentum || null, nowCheck: activeSig.nowCheck || null, updatedAt: Date.now() }; continue; }
       let analysis = null;
       try { analysis = await __autoAnalyzeAlgo(sym, mode); }
-      catch (e) { __st.error = String((e && e.message) || e); __st.skipped.push(pairKey + ':error'); __st.perPair[pairKey] = { status: 'error', reason: __st.error }; continue; }
+      catch (e) { __st.error = String((e && e.message) || e); __st.skipped.push(pairKey + ':error'); __st.perPair[pairKey] = __autoPerPairSnap(null, 'error', __st.error); continue; }
       await __saveStatus(); // heartbeat progres per pair (v301)
       const st = analysis && analysis.setup;
       const counts = (analysis && analysis.candleCounts) || null;
       if (!st) {
         const reason = (analysis && analysis.reason) ? String(analysis.reason).slice(0, 200) : '';
         __st.skipped.push(pairKey + ':' + ((analysis && analysis.status) || 'LOADING') + (reason ? ' (' + reason + ')' : ''));
-        __st.perPair[pairKey] = { status: (analysis && analysis.status) || 'LOADING', candleCounts: counts, reason };
+        __st.perPair[pairKey] = __autoPerPairSnap(analysis, (analysis && analysis.status) || 'LOADING', reason);
         continue;
       }
       let replacedDistance = false;
@@ -18128,10 +18371,10 @@ async function __autoBotScheduled(env) {
         // struktur baru terkonfirmasi -> diganti area terdekat terbaru pada
         // scan ini (arah sama atau reversal), NOW terkonfirmasi dipertahankan,
         // tanpa STANDBY/expiry dan tanpa ditahan gap/duplikat.
-        dynamic = botDynamicDecision(activeSig, st, st.price);
+        dynamic = activeSig.status === 'RUNNING' ? null : botDynamicDecision(activeSig, st, st.price); // v324 RUNNING tidak diganti dinamis
         reversal = dynamic && dynamic.label === 'CANCEL-REVERSAL' ? dynamic : null;
         if (dynamic) {
-          activeSig.status = 'CLOSED'; activeSig.reason = dynamic.label; activeSig.pips = 0; activeSig.closedTs = nowMs; __closedForReplace = activeSig;
+          __autoCloseLabelled(activeSig, dynamic.label, 0, nowMs); __closedForReplace = activeSig;
           activeSig.cancelReason = dynamic.reason; activeSig.dynamic = dynamic; if (reversal) activeSig.reversal = reversal;
           if (st.price > 0) activeSig.distPips = Math.round(Math.abs(st.price - activeSig.entry) / __autoPipSize(sym) * 10) / 10;
           /* simpan ditunda ke akhir scan (v301) */
@@ -18145,7 +18388,7 @@ async function __autoBotScheduled(env) {
             if (atrK > 0) { activeSig.distAtr = Math.round(Math.abs(st.price - activeSig.entry) / atrK * 100) / 100; activeSig.atrStruct = atrK; }
             /* simpan ditunda ke akhir scan (v301) */
           }
-          __st.skipped.push(pairKey + ':kuat-lama'); __st.perPair[pairKey] = { status: 'kuat-lama', candleCounts: counts, reason: 'limit area kuat dipertahankan, belum ada reversal terkonfirmasi' }; continue;
+          __st.skipped.push(pairKey + ':kuat-lama'); __st.perPair[pairKey] = { ...__autoPerPairSnap(analysis, 'kuat-lama', 'limit area kuat dipertahankan, belum ada reversal terkonfirmasi'), signalId: activeSig.id }; continue;
         }
         // v298: kandidat pending lama yang jarak entry-nya dari live kini
         // melewati batas v297 (scalping >3x / intraday >4x ATR struktur)
@@ -18155,7 +18398,7 @@ async function __autoBotScheduled(env) {
         const maxDistNow = Number(st.maxDistAtr) || (mode === 'intraday' ? 4 : 3);
         const oldDistAtr = atrNow > 0 && st.price > 0 ? Math.abs(st.price - activeSig.entry) / atrNow : 0;
         if (!dynamic && activeSig.candidate && activeSig.status === 'PENDING' && oldDistAtr > maxDistNow + 0.5 && (nowMs - (Number(activeSig.ts) || 0) >= (mode === 'intraday' ? 30 * 60000 : 10 * 60000) || oldDistAtr > maxDistNow * 1.5)) {
-          activeSig.status = 'CLOSED'; activeSig.reason = 'DIGANTI-JARAK'; activeSig.pips = 0; activeSig.closedTs = nowMs; __closedForReplace = activeSig;
+          __autoCloseLabelled(activeSig, 'DIGANTI-JARAK', 0, nowMs); __closedForReplace = activeSig;
           activeSig.distPips = Math.round(Math.abs(st.price - activeSig.entry) / __autoPipSize(sym) * 10) / 10;
           activeSig.distAtr = Math.round(oldDistAtr * 100) / 100;
           /* simpan ditunda ke akhir scan (v301) */
@@ -18170,15 +18413,15 @@ async function __autoBotScheduled(env) {
             activeSig.maxDistAtr = maxDistNow;
             /* simpan ditunda ke akhir scan (v301) */
           }
-          __st.skipped.push(pairKey + ':kandidat-lama'); __st.perPair[pairKey] = { status: 'kandidat-lama', candleCounts: counts, reason: 'kandidat pending dalam batas jarak dipertahankan' }; continue;
+          __st.skipped.push(pairKey + ':kandidat-lama'); __st.perPair[pairKey] = { ...__autoPerPairSnap(analysis, 'kandidat-lama', 'kandidat pending dalam batas jarak dipertahankan'), signalId: activeSig.id }; continue;
         }
         // Gap anti-spam per simbol+mode: hanya di sini, saat pair sudah
         // punya sinyal aktif dan sinyal sebelumnya benar-benar terbit.
         // Feed pair kosong (sinyal pertama) tidak pernah sampai sini.
         if (!replacedDistance && !dynamic) {
           const lastPublish = Number(await __autoKvGet(__AUTO_PUBLISH_GAP_PREFIX + sym + ':' + mode)) || 0;
-          if (nowMs - lastPublish < __AUTO_MIN_GAP_MS) { __st.skipped.push(pairKey + ':gap-anti-spam'); __st.perPair[pairKey] = { status: 'gap-anti-spam', candleCounts: counts, reason: 'jeda terbit per pair, kandidat lama dipertahankan' }; continue; }
-          activeSig.status = 'CLOSED'; activeSig.reason = 'REPLACED_STRONG'; activeSig.pips = 0; activeSig.closedTs = nowMs; __closedForReplace = activeSig;
+          if (nowMs - lastPublish < __AUTO_MIN_GAP_MS) { __st.skipped.push(pairKey + ':gap-anti-spam'); __st.perPair[pairKey] = { ...__autoPerPairSnap(analysis, 'gap-anti-spam', 'jeda terbit per pair, kandidat lama dipertahankan'), signalId: activeSig.id }; continue; }
+          __autoCloseLabelled(activeSig, 'REPLACED_STRONG', 0, nowMs); __closedForReplace = activeSig;
           /* simpan ditunda ke akhir scan (v301) */
         }
       }
@@ -18193,9 +18436,19 @@ async function __autoBotScheduled(env) {
           const cdMs = lastClosed.reason === 'SL' ? 10*60000 : 5*60000;
           const left = (Number(lastClosed.closedTs)||0) + cdMs - nowMs;
           if (left > 0 && ['SL','MAX TP','BE SL+'].includes(lastClosed.reason)) {
-            __st.skipped.push(pairKey + ':cooldown-28des'); __st.perPair[pairKey] = { status:'cooldown-28des', candleCounts:counts, reason:'cooldown kandidat sesudah ' + lastClosed.reason + ' sisa ' + Math.ceil(left/1000) + ' dtk (disiplin 28Des); area kuat/NOW tetap bisa terbit' }; continue;
+            __st.skipped.push(pairKey + ':cooldown-28des'); __st.perPair[pairKey] = __autoPerPairSnap(analysis, 'cooldown-28des', 'cooldown kandidat sesudah ' + lastClosed.reason + ' sisa ' + Math.ceil(left/1000) + ' dtk (disiplin 28Des); area kuat/NOW tetap bisa terbit'); continue;
           }
         }
+      }
+      // v326 zona base yang sudah pernah menerbitkan sinyal (pending/
+      // running/tertutup) tidak terbit ulang: first-return sudah terpakai,
+      // sama inventaris backtest yang membuang zona saat sinyal terbit.
+      if (st.basePattern && st.baseZone && list.some(s => s && s.symbol === st.symbol && s.mode === st.mode
+        && s.basePattern === st.basePattern && s.baseZone
+        && Number(s.baseZone.baseStartT) === Number(st.baseZone.baseStartT))) {
+        __st.skipped.push(pairKey + ':base-zona-terpakai');
+        __st.perPair[pairKey] = __autoPerPairSnap(analysis, 'base-zona-terpakai', 'zona base ' + st.basePattern + ' sudah pernah menerbitkan sinyal, menunggu zona first-return berikutnya');
+        continue;
       }
       const stPip = __autoPipSize(sym);
       const dupe = list.some(s => s && s.symbol === st.symbol && s.mode === st.mode && s.scenario === st.scenario
@@ -18205,11 +18458,12 @@ async function __autoBotScheduled(env) {
       const pairNowActive = list.some(x => x && x.symbol === sym && x.mode === mode && ['PENDING', 'RUNNING'].includes(x.status));
       // v301: feed pair kosong tidak boleh ditahan duplikat 1 jam; kandidat
       // pantulan terdekat langsung terbit pada scan ini, tanpa standby.
-      if (dupe && pairNowActive && !replacedDistance && !dynamic) { __st.skipped.push(pairKey + ':duplikat-1jam'); __st.perPair[pairKey] = { status: 'duplikat-1jam', candleCounts: counts, reason: 'zona sama dalam 1 jam' }; continue; }
+      if (dupe && pairNowActive && !replacedDistance && !dynamic) { __st.skipped.push(pairKey + ':duplikat-1jam'); __st.perPair[pairKey] = __autoPerPairSnap(analysis, 'duplikat-1jam', 'zona sama dalam 1 jam; sinyal aktif kanonis dipertahankan'); continue; }
     const sig = {
       id: `BOT_${mode.toUpperCase()}_${st.symbol}_${nowMs}`,
       symbol: st.symbol, mode: st.mode, style: st.style,
-      zoneTf: st.zoneTf, confirmTf: st.confirmTf, biasTf: st.biasTf || null, structTf: st.structTf || null, tfHierarchy: st.tfHierarchy || null, scenario: st.scenario,
+      zoneTf: st.zoneTf, confirmTf: st.confirmTf, biasTf: st.biasTf || null, structTf: st.structTf || null, tfHierarchy: st.tfHierarchy || null, scenario: st.scenario || null, scenarioLabel: st.scenarioLabel || null, scenarioDistAtr: st.scenarioDistAtr != null ? st.scenarioDistAtr : null,
+      basePattern: st.basePattern || null, basePatternLabel: st.basePatternLabel || null, tpExitR: st.tpExitR || null, tpFullExit: !!st.tpFullExit, baseZone: st.baseZone || null,
       signal: st.signal, execution: st.execution, orderType: st.orderType, orderLabel: st.orderLabel,
       entry: st.entry, sl: st.sl, origSl: st.origSl, tp1: st.tp1, tp2: st.tp2, tp3: st.tp3,
       zoneLow: st.zoneLow, zoneHigh: st.zoneHigh, zoneLabel: st.zoneLabel,
@@ -18225,7 +18479,7 @@ async function __autoBotScheduled(env) {
     };
     list.push(sig);
     __st.published.push(pairKey + (dynamic ? ':' + dynamic.label.toLowerCase() : sig.candidate ? ':kandidat' : ':kuat'));
-    __st.perPair[pairKey] = { status: dynamic ? 'terbit-' + dynamic.label.toLowerCase() : sig.candidate ? 'terbit-kandidat' : 'terbit-kuat', candleCounts: counts, reason: dynamic ? dynamic.reason : sig.orderLabel };
+    __st.perPair[pairKey] = { ...__autoPerPairSnap(analysis, dynamic ? 'terbit-' + dynamic.label.toLowerCase() : sig.candidate ? 'terbit-kandidat' : 'terbit-kuat', dynamic ? dynamic.reason : sig.orderLabel), signalId: sig.id };
     /* simpan ditunda ke akhir scan (v301) */
     // Timestamp gap ditulis hanya setelah sinyal benar-benar terbit.
     await __autoKvSet(__AUTO_PUBLISH_GAP_PREFIX + sym + ':' + mode, nowMs, 3600);
@@ -18234,7 +18488,7 @@ async function __autoBotScheduled(env) {
     const __chgNow = sig.execution === 'NOW' ? await __autoChargeTrigger(sig) : { exhausted: [] };
     await __autoPushNotice(
       `${dynamic ? '🔄 ' + dynamic.label + ' · ' : sig.setupLabel ? sig.setupLabel + ' · ' : sig.candidate ? 'Kandidat Pantulan Terdekat · ' : ''}${sig.execution === 'NOW' ? (sig.signal + ' NOW') : (sig.signal + ' LIMIT')} ${sig.symbol} [${sig.style}]`,
-      `${sig.orderLabel} (${sig.zoneTf} → ${sig.confirmTf})\nEntry: ${__autoFmtPrice(sig.entry, sig.symbol)}\nSL: ${__autoFmtPrice(sig.sl, sig.symbol)}\nTP1: ${__autoFmtPrice(sig.tp1, sig.symbol)} | TP2: ${__autoFmtPrice(sig.tp2, sig.symbol)} | Max TP: ${__autoFmtPrice(sig.tp3, sig.symbol)}\n${sig.reason}`,
+      `${sig.orderLabel} (${sig.zoneTf} → ${sig.confirmTf})${sig.basePatternLabel ? '\n' + sig.basePatternLabel : ''}${sig.scenarioLabel ? '\n' + sig.scenarioLabel : ''}\nEntry: ${__autoFmtPrice(sig.entry, sig.symbol)}\nSL: ${__autoFmtPrice(sig.sl, sig.symbol)}\n${sig.basePattern ? 'TP 0,75R exit penuh (TP1=TP2=MAX TP): ' + __autoFmtPrice(sig.tp1, sig.symbol) : 'TP1: ' + __autoFmtPrice(sig.tp1, sig.symbol) + ' | TP2: ' + __autoFmtPrice(sig.tp2, sig.symbol) + ' | Max TP: ' + __autoFmtPrice(sig.tp3, sig.symbol)}\n${sig.reason}`,
       { type: 'NEW_SIGNAL', signalId: sig.id, symbol: sig.symbol, mode: sig.mode, signal: sig, excludeEmails: __chgNow.exhausted }
     );
       } catch (e) {
@@ -18242,13 +18496,13 @@ async function __autoBotScheduled(env) {
         // diam-diam bila terbit pengganti gagal di scan yang sama; sinyal
         // lama dibuka kembali dan dicoba lagi scan berikutnya.
         if (__closedForReplace && !list.some(x => x && x.symbol === sym && x.mode === mode && ['PENDING', 'RUNNING'].includes(x.status))) {
-          __closedForReplace.status = 'PENDING'; __closedForReplace.reason = null; __closedForReplace.closedTs = null; __closedForReplace.pips = null;
+          __closedForReplace.status = 'PENDING'; __closedForReplace.reason = null; __closedForReplace.closeLabel = null; __closedForReplace.closedTs = null; __closedForReplace.closedAt = null; __closedForReplace.pips = null;
         }
         const pairKeyErr = sym + '/' + mode;
         const msgErr = String((e && e.message) || e).slice(0, 200);
         __st.error = msgErr;
         __st.skipped.push(pairKeyErr + ':error (' + msgErr + ')');
-        __st.perPair[pairKeyErr] = { status: 'error', reason: msgErr };
+        __st.perPair[pairKeyErr] = __autoPerPairSnap(null, 'error', msgErr);
         await __saveStatus();
       }
     }
@@ -18271,6 +18525,23 @@ async function __autoBotScheduled(env) {
       pp.status = 'kosong'; pp.reason = 'tidak ada sinyal aktif pair ini setelah scan; kandidat baru diterbitkan pada scan berikutnya';
     }
     pp.feedActive = has;
+  }
+  // v323: status.perPair selalu lengkap 3 pair x 2 style dan menunjuk id
+  // sinyal kanonisnya, agar feed kosong tidak pernah diam-diam tanpa
+  // status/alasan yang sama untuk semua user (mis. WAIT_STRUCTURE scalping
+  // atau mode yang dimatikan konfigurasi global).
+  for (const __sym of __AUTO_SYMBOLS) for (const __mode of ['scalping', 'intraday']) {
+    const __pk = __sym + '/' + __mode;
+    const __act = list.find(x => x && x.symbol === __sym && x.mode === __mode && ['PENDING', 'RUNNING'].includes(x.status)) || null;
+    if (!__st.perPair[__pk]) {
+      __st.perPair[__pk] = __autoPerPairSnap(null, __act ? 'aktif' : 'belum-scan',
+        __act ? 'sinyal kanonis server aktif untuk semua user'
+          : (baseModes.includes(__mode) ? 'scan server belum menghasilkan sinyal pair+style ini; scan berikutnya berjalan otomatis'
+                                         : 'style ini nonaktif di konfigurasi bot server global'));
+    }
+    __st.perPair[__pk].signalId = __act ? __act.id : null;
+    __st.perPair[__pk].feedActive = !!__act;
+    if (__act) { __st.perPair[__pk].scenario = __act.scenario || null; __st.perPair[__pk].scenarioLabel = __act.scenarioLabel || null; __st.perPair[__pk].activeStatus = __act.status; }
   }
   __st.feedActive = list.filter(s => s && ['PENDING', 'RUNNING'].includes(s.status)).length;
   __st.running = false; __st.finishedAt = Date.now();
@@ -18314,9 +18585,13 @@ function __autoFilterFeed(signals, req) {
   list.forEach(x => {
     if (!x || !['PENDING', 'RUNNING'].includes(x.status)) return;
     const k = x.symbol + '|' + x.mode, cur = best[k];
-    if (!cur || rank(x) > rank(cur) || (rank(x) === rank(cur) && (Number(x.ts) || 0) > (Number(cur.ts) || 0))) best[k] = x;
+    const bothRunning = cur && x.status === 'RUNNING' && cur.status === 'RUNNING';
+    if (!cur || rank(x) > rank(cur) || (rank(x) === rank(cur) && (bothRunning ? (Number(x.ts) || 0) < (Number(cur.ts) || 0) : (Number(x.ts) || 0) > (Number(cur.ts) || 0)))) best[k] = x;
   });
-  return list.filter(x => !x || !['PENDING', 'RUNNING'].includes(x.status) || best[x.symbol + '|' + x.mode] === x);
+  // v324: filter feed tidak pernah menyembunyikan RUNNING (dulu RUNNING
+  // non-kanonis hilang dari respons tanpa record penutupan). Hanya
+  // PENDING non-kanonis yang disaring; kanonis = RUNNING tertua.
+  return list.filter(x => !x || x.status === 'RUNNING' || !['PENDING'].includes(x.status) || best[x.symbol + '|' + x.mode] === x);
 }
 // v306: saldo bot client login + riwayat potongan trigger miliknya saja.
 async function __autoBotQuotaFor(emailRaw) {
@@ -18337,40 +18612,18 @@ async function __autoBotQuotaFor(emailRaw) {
     };
   } catch { return { unknown: true, charges: [] }; }
 }
-// Trigger scanner LOKAL dilaporkan frontend ke sini; server yang memotong
-// saldo (idempotent per sinyal lokal+client). Sinyal server (BOT_*) ditolak
-// di endpoint ini karena sudah dipotong mesin server, anti dobel.
+// v323 satu server: trigger hanya dari sinyal kanonis server dan dipotong
+// mesin server per user saat entry tersentuh (__autoChargeTrigger).
+// Laporan trigger sinyal LOKAL (L_*) dari client lama DITOLAK agar tidak
+// ada potongan untuk sinyal yang tidak diterbitkan server. GET tetap
+// menyajikan saldo + riwayat potongan milik user itu sendiri.
 async function __autoBotEntryChargeHandler(req, res) {
   if (req.method === 'GET') {
     const botQuota = await __autoBotQuotaFor(req.query && req.query.email);
     return res.status(200).json({ ok: !!botQuota, botQuota });
   }
   if (req.method !== 'POST') return res.status(405).json({ ok: false, msg: 'Method not allowed' });
-  const b = typeof req.body === 'string' ? JSON.parse(req.body || '{}') : (req.body || {});
-  const em = String(b.email || '').trim().toLowerCase();
-  const sid = String(b.signalId || '').trim();
-  if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(em)) return res.status(401).json({ ok: false, msg: 'Login dulu.' });
-  if (!/^L_[A-Za-z0-9:_-]{3,110}$/.test(sid)) return res.status(400).json({ ok: false, msg: 'signalId lokal tidak valid; sinyal server dipotong mesin server.' });
-  const symbol = String(b.symbol || '').toUpperCase();
-  const mode = String(b.mode || '').toLowerCase();
-  if (!__AUTO_SYMBOLS.includes(symbol) || !['scalping', 'intraday'].includes(mode)) return res.status(400).json({ ok: false, msg: 'symbol/mode tidak valid.' });
-  let client = null;
-  try { client = await __botGetClient(em); } catch (e) { return res.status(200).json({ ok: false, retryable: true, msg: 'Saldo belum terbaca, potongan trigger dicoba lagi.' }); }
-  if (!client || new Date(client.expires_at) <= new Date()) return res.status(200).json({ ok: false, exhausted: true, msg: 'Akun tidak aktif; trigger bot baru berhenti.' });
-  const r = await __botQuota.botChargeOnce(client, em, {
-    signalId: sid, symbol, mode,
-    style: mode === 'intraday' ? 'Intraday' : 'Scalping',
-    signal: String(b.signal || '').toUpperCase().slice(0, 8),
-    execution: String(b.execution || 'LIMIT').toUpperCase().slice(0, 8),
-    entry: Number(b.entry) || null, source: 'lokal',
-  });
-  const botQuota = await __autoBotQuotaFor(em);
-  const msg = r.charged ? 'Saldo bot berkurang 1 karena trigger entry.'
-    : r.duplicate ? 'Trigger ini sudah tercatat, saldo tidak dipotong lagi.'
-    : r.unlimited ? 'Paket unlimited, saldo tidak berkurang.'
-    : r.exhausted ? 'Saldo habis. Bot berhenti memberi trigger baru; sinyal berjalan tetap dipantau TP/SL. Top up untuk lanjut.'
-    : 'Potongan trigger belum tercatat.';
-  return res.status(200).json({ ok: !!r.ok, charged: !!r.charged, duplicate: !!r.duplicate, exhausted: !!r.exhausted, unlimited: !!r.unlimited, retryable: !!r.retryable, msg, botQuota });
+  return res.status(410).json({ ok: false, msg: 'Sinyal lokal dinonaktifkan (bot satu server): saldo hanya dipotong mesin server saat entry sinyal server tersentuh.' });
 }
 async function __autoBotSignalsHandler(req, res) {
   // v297: feed + heartbeat dibaca sebagai satu snapshot strict. Baca KV
@@ -18450,10 +18703,13 @@ async function __autoBotSignalsHandler(req, res) {
   const hasActive = signals.some(s => __sel(s) && ['PENDING', 'RUNNING'].includes(s.status));
   const cacheHasActive = Array.isArray(__autoFeedCache.signals) && __autoFeedCache.signals.some(s => __sel(s) && ['PENDING', 'RUNNING'].includes(s.status));
   let staleFeed = false;
-  const closureRecorded = Array.isArray(__autoFeedCache.signals) && __autoFeedCache.signals.some(c => __sel(c) && ['PENDING', 'RUNNING'].includes(c.status) && signals.some(x => x && x.id === c.id && x.status === 'CLOSED' && x.reason));
-  if (!hasActive && cacheHasActive && !closureRecorded && Date.now() - __autoFeedCache.at < 600000) {
+  const cacheRunningSel = Array.isArray(__autoFeedCache.signals) ? __autoFeedCache.signals.filter(c => __sel(c) && c.status === 'RUNNING') : [];
+  const closureRecorded = Array.isArray(__autoFeedCache.signals) && __autoFeedCache.signals.some(c => __sel(c) && ['PENDING', 'RUNNING'].includes(c.status) && signals.some(x => x && x.id === c.id && x.status === 'CLOSED' && x.reason && (c.status !== 'RUNNING' || __AUTO_RUNNING_CLOSE_LABELS.includes(x.reason))));
+  // v324: RUNNING cache ditahan tanpa batas 10 menit; PENDING perilaku lama.
+  if (!hasActive && cacheHasActive && !closureRecorded && (cacheRunningSel.length > 0 || Date.now() - __autoFeedCache.at < 600000)) {
     signals = __autoFeedCache.signals;
     status = status || __autoFeedCache.status;
+    if (cacheRunningSel.length) status = { ...(status || { perPair: {}, skipped: [] }), heldRunning: true, reason: 'RUNNING terakhir dipertahankan — menunggu konfirmasi penutupan berlabel (SL/MAX TP/BE/EXPIRED) dari server' };
     staleFeed = true;
   } else {
     __autoFeedCachePut(signals, status);
@@ -18471,6 +18727,21 @@ async function __autoBotSignalsHandler(req, res) {
   } else if (!status.lastRunAt && !status.reason) {
     status = { ...status, scanAttemptAt: status.scanAttemptAt || Date.now(), reason: (scanAttempt && scanAttempt.reason) || 'heartbeat scan belum tercatat; scan dipicu saat feed dibuka' };
   }
+  // v323: status pair+style terpilih tidak pernah kosong diam-diam. Bila
+  // heartbeat lama belum punya perPair untuk pilihan ini, sintesis jujur
+  // dari isi feed + alasan scan, sama untuk semua user.
+  status = { ...status, version: 'v326-bot-base-final', oneServer: true, perPair: { ...(status.perPair || {}) } };
+  if (__AUTO_SYMBOLS.includes(qSym) && (qMode === 'scalping' || qMode === 'intraday')) {
+    const pk = qSym + '/' + qMode;
+    const actSel = signals.find(s => s && s.symbol === qSym && s.mode === qMode && ['PENDING', 'RUNNING'].includes(s.status)) || null;
+    if (!status.perPair[pk]) {
+      status.perPair[pk] = __autoPerPairSnap(null, actSel ? 'aktif' : 'belum-scan',
+        actSel ? 'sinyal kanonis server aktif untuk semua user'
+               : (status.reason || 'scan server belum menghasilkan sinyal pair+style ini; scan berikutnya dipicu otomatis'));
+    }
+    if (actSel) status.perPair[pk] = { ...status.perPair[pk], signalId: actSel.id, feedActive: true, activeStatus: actSel.status, scenario: actSel.scenario || null, scenarioLabel: actSel.scenarioLabel || null, basePattern: actSel.basePattern || null, basePatternLabel: actSel.basePatternLabel || null, heldRunning: !!status.heldRunning && actSel.status === 'RUNNING' };
+    if (!actSel && status.perPair[pk].feedActive) status.perPair[pk] = { ...status.perPair[pk], feedActive: false };
+  }
   return res.status(200).json({ ok: true, stale: staleFeed, botQuota, signals: __autoFilterFeed(signals, req).reverse(), status: { ...status, ...__autoKvStatus() } });
 }
 async function __autoSignalLatestHandler(req, res) {
@@ -18484,21 +18755,27 @@ async function __autoSignalMapHandler(req, res) {
     const symbol = __AUTO_SYMBOLS.includes(rawSym) ? rawSym : 'XAUUSD';
     const map = await __autoAnalyzeDualMode(symbol, mode);
     if (!map) return res.status(200).json({ ok: false, msg: 'Data candle belum cukup.' });
-    try { const algo = await __autoAnalyzeAlgo(symbol, mode); map.algoStatus = algo.status; map.algoReason = algo.reason || null; map.algoSetup = algo.setup || null; map.algoArea = algo.area || (algo.setup && algo.setup.area) || null; map.algoLtf = algo.ltf || (algo.setup && algo.setup.ltf) || null;
-      if (mode === 'scalping') {
-        // v322: setup scalping hanya dari EA struktur LTF. Map dual-mode
-        // lama (zona jauh) tidak boleh menampilkan sinyal scalping saat
-        // struktur LTF belum terbentuk.
-        map.setup = algo.setup || null; map.setups = algo.setup ? [algo.setup] : [];
-        map.candidatesCount = algo.setup ? 1 : 0;
-        map.status = algo.setup ? 'SETUP' : (algo.status || 'WAIT_STRUCTURE');
-        map.waitReason = algo.setup ? algo.setup.reason : (algo.reason || null);
-      }
+    try { const algo = await __autoAnalyzeAlgo(symbol, mode); map.algoStatus = algo.status; map.algoReason = algo.reason || null; map.algoArea = algo.area || null; map.algoLtf = algo.ltf || null;
+      // v323 satu server: hasil analisa per-request (algo.setup) BUKAN
+      // sinyal dan tidak lagi disajikan sebagai plan/setup, agar user
+      // yang membuka map di detik berbeda tidak melihat entry berbeda.
+      // Plan satu-satunya = sinyal kanonis terbit di feed server di bawah.
+      map.algoSetup = null;
+      map.setup = null; map.setups = []; map.candidatesCount = 0;
+      map.status = algo.status || (mode === 'scalping' ? 'WAIT_STRUCTURE' : 'SCANNING');
+      map.waitReason = algo.reason || null;
     } catch {}
-    // Sertakan sinyal aktif untuk mode terkait jika ada
+    // Sinyal aktif kanonis pair+style (satu untuk semua user, peringkat
+    // sama dengan feed: RUNNING > PENDING, kuat > kandidat, terbaru).
     const list = (await __autoKvGet(__AUTO_ACTIVE_KEY)) || [];
-    const active = list.slice().reverse().find(s => s && s.symbol === symbol && s.mode === mode && ['PENDING', 'RUNNING'].includes(s.status)) || null;
-    if (active) map.activeSignal = active;
+    const active = __autoFilterFeed(Array.isArray(list) ? list : [], { query: { symbol, mode } })
+      .find(s => s && s.symbol === symbol && s.mode === mode && ['PENDING', 'RUNNING'].includes(s.status)) || null;
+    if (active) {
+      map.activeSignal = active;
+      map.setup = active; map.setups = [active]; map.candidatesCount = 1;
+      map.status = 'SETUP'; map.waitReason = active.reason || null;
+      if (active.ltf) map.algoLtf = active.ltf;
+    }
     return res.status(200).json(map);
   } catch (e) {
     return res.status(200).json({ ok: false, msg: String((e && e.message) || e) });
