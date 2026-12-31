@@ -6295,7 +6295,7 @@ const { monitorLTFStructure, calculatePreciseSL, LTF_TF } = __m['lib/ltf-dynamic
 const { renderSignalChart } = __m['lib/chart-render.js'];
 
 const config = { maxDuration: 60 };
-const VERSION = 'v349-news-feed-ui';
+const VERSION = 'v350-signalz-scalp-now-limit';
 const HYBRID = process.env.HYBRID_VISION !== '0';
 const TL_BASE = 'https://api.tickerlayer.com';
 
@@ -11707,7 +11707,7 @@ async function runManual(ctx, d, style, forceFresh = false, reqBody = null) {
     ? 'SETUP INTRADAY (Bias H4 · Area Entry M15 + H1 · Invalidasi M15): Fokus pada H4, H1, dan M15 (tanpa D1/M5/M1). Bias arah dari H4. Area entry WAJIB dari POI M15 atau H1 (M15 untuk trigger, H1 untuk area utama): Supply/Demand, Order Block, Breaker Block, dan FVG/IFVG pada M15 (zona fresh, kekuatan >= 60). Konfirmasi entry di M15/M5 (CHoCH/CISD). SL invalidasi di tepi jauh zona M15 + buffer ATR; setup batal jika M15 close menembus zona. H1 hanya konteks, bukan sumber entry. Awali field setup dengan "Intraday M15 · ".'
     : style === 'Swing'
       ? 'SETUP SWING (Structure H1+H4 · Entry H1 · Invalidasi H1): Fokus pada H4 dan H1 (TANPA D1 sebagai sumber entry, TANPA M15/M5/M1). Struktur dibaca dari H4 (bias) + H1 (konfirmasi). Entry WAJIB dari POI H1: Supply/Demand, Order Block, Breaker Block, dan FVG/IFVG pada H1. SL invalidasi di tepi jauh zona H1 + buffer ATR; setup batal jika H1 close menembus zona. Beri ruang SL struktur H1 yang memadai. Awali field setup dengan "Swing H1 · ".'
-      : 'SETUP SCALPING (H1+M15+M5 · Area M5): Zona utama M5, lanjutan M15/H1 searah. Bila tidak ada zona bagus, cari pantulan LTF M1/M5 (swing/OB/FVG + momentum candle closed) dan labeli Pantulan LTF dengan conviction rendah. Bias dari H1/M15, SL invalidasi struktur + buffer ATR. Awali field setup dengan "Scalping M5 · " atau "Pantulan LTF · ".';
+      : 'SETUP SCALPING (H1+M15+M5 · Area M5): Zona utama M5, lanjutan M15/H1 searah. Bila tidak ada zona bagus, cari pantulan LTF M1/M5 (swing/OB/FVG + momentum candle closed) dan labeli Pantulan LTF dengan conviction rendah. Bias dari H1/M15, SL invalidasi struktur + buffer ATR. Di luar news eksekusi scalping dicek NOW dulu: konfirmasi kuat (struktur M15 searah + event/displacement M5 tertutup + konfirmasi M1) menjadi BUY/SELL NOW di harga live oleh sistem; bila belum kuat, LIMIT pantulan LTF/zona terdekat. Intraday tidak memakai aturan ini. Awali field setup dengan "Scalping M5 · " atau "Pantulan LTF · ".';
 
   const SYS_PROMPT = `Anda adalah Analis Kuantitatif SMC/ICT Profesional untuk Alu Signal Z.
 ${STYLE_GUIDE}
@@ -12729,6 +12729,64 @@ const _sharedKey = `sig_shared_v1:${ctx.symbol}:${style}:${_sharedBucket}${newsS
       _syncAudit = { single_source: __zRes.source === 'BOUNCE_AREA' ? 'bounce_area_real' : (__zRes.source === 'MARKET_MAP' ? 'market_map' : 'smc_live_zones'), zone_id: __zRes.zone_id, inside_zone: (__planCE.entry > __zRes.lo && __planCE.entry < __zRes.hi), htf_regime: _htfRegimeInfo.regime, rule_id: __finalRule };
     } catch (e) { console.error('[CE50-v269] gagal', e && e.message); }
   }
+  // ===== v350 SIGNALZ SCALPING DI LUAR NEWS: NOW vs LIMIT (keputusan pemilik) =====
+  // Hanya scalping, hanya di luar jendela news. Cek BUY/SELL NOW terkonfirmasi
+  // DULU; konfirmasi kuat -> MARKET di harga live. Bila belum kuat -> LIMIT
+  // pantulan zona/LTF yang sudah terbentuk di atas tetap dipakai. Intraday
+  // dan plan news T-2 tidak diubah. TP tetap RR 1:1/1:1.5/1:2.
+  if (style === 'Scalping' && !newsSetupOn && (aiRes.signal === 'BUY' || aiRes.signal === 'SELL') && String(aiRes.orderType || 'LIMIT').toUpperCase() === 'LIMIT') {
+    try {
+      const _dirN = aiRes.signal === 'BUY' ? 1 : -1;
+      const _pxN = Number(ctx.price);
+      const _atrN = atrRef > 0 ? atrRef : ctx.pip * 20;
+      const _closed = (rows) => (Array.isArray(rows) && rows.length >= 4 ? rows.slice(-4, -1) : []);
+      const _bodyDir = (r) => (Number(r.c) > Number(r.o) ? 1 : Number(r.c) < Number(r.o) ? -1 : 0);
+      const _m5c = _closed(d.m5), _m1c = _closed(d.m1);
+      const _lastM5 = _m5c[_m5c.length - 1] || null;
+      const _lastM1 = _m1c[_m1c.length - 1] || null;
+      const _m15Struct = String((marketMapPayload && marketMapPayload.tf && marketMapPayload.tf.M15 && marketMapPayload.tf.M15.struktur) || '').toLowerCase();
+      const _m15Dir = _m15Struct === 'bull' ? 1 : _m15Struct === 'bear' ? -1 : 0;
+      const _evM5 = ((marketMapPayload && marketMapPayload.tf && marketMapPayload.tf.M5 && marketMapPayload.tf.M5.event_terakhir) || []).slice(-1)[0] || null;
+      const _evDir = _evM5 ? (_evM5.arah === 'bull' ? 1 : _evM5.arah === 'bear' ? -1 : 0) : 0;
+      const _rngM5 = _lastM5 ? Math.max(0, Number(_lastM5.h) - Number(_lastM5.l)) : 0;
+      const _bodyM5 = _lastM5 ? Math.abs(Number(_lastM5.c) - Number(_lastM5.o)) : 0;
+      const _dispM5 = !!(_lastM5 && _bodyDir(_lastM5) === _dirN && _rngM5 > 0 && _bodyM5 >= 0.5 * _rngM5 && _bodyM5 >= 0.35 * _atrN);
+      const _m1Conf = !!(_lastM1 && _bodyDir(_lastM1) === _dirN);
+      const _cont = !!(_lastM5 && (_pxN - Number(_lastM5.c)) * _dirN > 0);
+      const _checks = [
+        ['struktur M15 searah', _m15Dir === _dirN],
+        ['event M5 searah', _evDir === _dirN],
+        ['displacement M5 tertutup', _dispM5],
+        ['konfirmasi M1 tertutup', _m1Conf],
+        ['harga lanjut searah', _cont],
+      ];
+      const _scoreN = _checks.filter(c => c[1]).length;
+      const _distN = Math.abs(_pxN - Number(aiRes.entry));
+      // Zona pantulan sangat dekat (<0.35 ATR): LIMIT lebih baik RR-nya, jangan kejar NOW.
+      // Harga sudah terlalu jauh dari zona (>1.2 ATR): jangan chasing, tetap LIMIT.
+      const _nowOk = _scoreN >= 4 && _dispM5 && _m15Dir !== -_dirN && _distN >= 0.35 * _atrN && _distN <= 1.2 * _atrN;
+      aiRes.executionCheck = { mode: _nowOk ? 'NOW' : 'LIMIT', score: _scoreN, checks: _checks.map(c => c[0] + (c[1] ? ' ✓' : ' ✗')), distAtr: Math.round((_distN / _atrN) * 100) / 100 };
+      if (_nowOk) {
+        const _cfgN = v269StyleCfg('Scalping');
+        const _risk0 = Math.abs(Number(aiRes.entry) - Number(aiRes.sl));
+        const _riskN = Math.min(Math.max(_risk0, v279SlSafeMin('Scalping', _atrN, ctx.pip)), Math.max(v279SlSafeMin('Scalping', _atrN, ctx.pip), _atrN * _cfgN.slMaxAtr));
+        const _entryN = f(_pxN), _slN = f(_pxN - _dirN * _riskN);
+        const _tpN = (r) => f(_pxN + _dirN * _riskN * r);
+        const _sumN = `${aiRes.signal} NOW @ ${_entryN} | SL ${_slN} | TP1 ${_tpN(1)} | TP2 ${_tpN(1.5)} | TP3 ${_tpN(2)}`;
+        aiRes = {
+          ...aiRes, orderType: 'MARKET', fill: 'NOW', entryMode: 'NOW_CONFIRMED',
+          entry: _entryN, sl: _slN, tp1: _tpN(1), tp2: _tpN(1.5), tp3: _tpN(2),
+          setup: `${aiRes.signal} NOW Terkonfirmasi · ` + String(aiRes.setup || 'Scalping M5'),
+          reason: `[NOW vs LIMIT] Konfirmasi kuat (${_scoreN}/5: ${_checks.filter(c => c[1]).map(c => c[0]).join(', ')}) di luar news, eksekusi ${_sumN} (RR 1:1/1:1.5/1:2). ` + String(aiRes.reason || ''),
+          reasonEn: `[NOW vs LIMIT] Strong confirmation (${_scoreN}/5) outside news, execute ${_sumN} (RR 1:1/1:1.5/1:2). ` + String(aiRes.reasonEn || ''),
+          thinking_steps: [...(Array.isArray(aiRes.thinking_steps) ? aiRes.thinking_steps : []), `Cek NOW dulu (scalping di luar news): ${_checks.map(c => c[0] + (c[1] ? ' ✓' : ' ✗')).join('; ')} → ${_sumN}.`],
+          thinking_steps_en: [...(Array.isArray(aiRes.thinking_steps_en) ? aiRes.thinking_steps_en : []), `NOW check first (scalping outside news): ${_scoreN}/5 confirmed → ${_sumN}.`],
+        };
+      } else if (Array.isArray(aiRes.thinking_steps)) {
+        aiRes.thinking_steps = [...aiRes.thinking_steps, `Cek NOW dulu (scalping di luar news): konfirmasi ${_scoreN}/5 belum kuat atau zona pantulan dekat → LIMIT pantulan tetap dipakai.`];
+      }
+    } catch (e) { console.error('[v350-now-limit] gagal', e && e.message); }
+  }
   // ===== v279 PENAJAMAN: fatal -> ganti kandidat alternatif dulu =====
   // Always-signal tetap: setup fatal tidak diterbitkan dengan peringatan saja
   // selama ada kandidat lain (zona utama lebih dekat / TF lanjutan / pantulan
@@ -12967,6 +13025,7 @@ const _sharedKey = `sig_shared_v1:${ctx.symbol}:${style}:${_sharedBucket}${newsS
     counterTrend: !!aiRes.counterTrend,
     counterMacro: !!aiRes.counterMacro,
     convictionPenalties: aiRes.convictionPenalties || [],
+    executionCheck: aiRes.executionCheck || null,
     fatalIssues: aiRes.fatalIssues || [],
     sharpenedFromFatal: aiRes.sharpenedFromFatal || [],
     entryDistAtr: aiRes.entry_dist_atr != null ? aiRes.entry_dist_atr : null,
