@@ -15168,7 +15168,7 @@ function evaluateScalpEaLtfLocal({ symbol = 'XAUUSD', candles = {}, price, pip =
       }
       return null;
     };
-    const preRange = zonePlans.filter(x => x.riskOk && ((x.dist > 0 && x.dist < 20 * pip) || (x.dist > TP_R * x.risk && x.dist <= Math.max(2.0 * atrM5, TP_R * x.risk + atrM5)))) // v332 di luar range / jarak entry <20 pip: watch MSS5, limit belum terbit
+    const preRange = zonePlans.filter(x => x.riskOk && x.dist > TP_R * x.risk && x.dist <= Math.max(2.0 * atrM5, TP_R * x.risk + atrM5)) // v336 MSS5 HANYA jauh dari zona base (di luar range entry-TP); di dalam/dekat range (<20 pip dari entry) utamakan LIMIT base, MSS dilarang keluar
       .sort((x, y) => x.pickScore - y.pickScore || x.dist - y.dist); // v331 terdekat fresh dulu
     for (const x of preRange) {
       const mss = freshMss(x.z.dir);
@@ -15253,12 +15253,14 @@ function evaluateScalpEaLtfLocal({ symbol = 'XAUUSD', candles = {}, price, pip =
         entry, touchAt: null, mss: mss || null, htfWall: wc,
         internal: { kind, label } });
     };
+    const nearBaseDir = d => zonePlans.some(x => x.z.dir === d && x.dist <= TP_R * x.risk) || watchZones.some(w => w.z.dir === d); // v336 harga di dalam/dekat range base utama arah ini
     for (const dir of internalDirs) {
       if (htfTouch && dir !== htfTouch.reactionDir) continue;
+      const baseNear = nearBaseDir(dir); // v336 MSS internal hanya bila jauh dari zona base; dekat base utamakan limit base
       const chochFresh = ev && ev.type === 'CHoCH' && ev.dir === dir && ev.barsAgo <= 18;
       if (bias && dir !== bias && !chochFresh && !(htfTouch && htfTouch.reactionDir === dir)) continue;
-      // 1) MSS internal M1 segar (3 candle tertutup terakhir).
-      for (let i = trigClosed.length - 1; i >= Math.max(5, trigClosed.length - 3); i--) {
+      // 1) MSS internal M1 segar (3 candle tertutup terakhir), hanya jauh dari base.
+      for (let i = baseNear ? -1 : trigClosed.length - 1; i >= Math.max(5, trigClosed.length - 3); i--) {
         const c = trigClosed[i], prior = trigClosed.slice(i - 5, i);
         const swing = dir > 0 ? Math.max(...prior.map(x => x.h)) : Math.min(...prior.map(x => x.l));
         const body = dir * (c.c - c.o);
@@ -15279,7 +15281,7 @@ function evaluateScalpEaLtfLocal({ symbol = 'XAUUSD', candles = {}, price, pip =
         .filter(a => (a.kind === 'OB' || a.kind === 'FVG') && (a.displacement || a.kind === 'OB') && !a.mitigated && (a.fresh || a.touches <= 1))
         .map(a => { const proximal = dir > 0 ? a.hi : a.lo;
           return { ...a, proximal, dist: dir * (price - proximal) }; })
-        .filter(a => a.dist >= 10 * pip && a.dist <= 2.0 * atrM5)
+        .filter(a => a.dist >= 20 * pip && a.dist <= 2.0 * atrM5) // v336 limit area internal juga minimal 20 pip dari entry
         .sort((x, y) => x.dist - y.dist) : [];
       for (const a of areas.slice(0, 3)) {
         mkInternal(dir, 'BASE', 'area ' + a.kind + ' M5 internal terdekat fresh', a.proximal,
@@ -15287,13 +15289,13 @@ function evaluateScalpEaLtfLocal({ symbol = 'XAUUSD', candles = {}, price, pip =
       }
       // 3) Kontinuitas: struktur M5 searah + konfirmasi M1 tertutup,
       // limit pantulan dekat harga mengikuti pergerakan internal.
-      if (struct === dir || (ev && ev.dir === dir && ev.barsAgo <= 18)) {
+      if (!baseNear && (struct === dir || (ev && ev.dir === dir && ev.barsAgo <= 18))) { // v336 kontinuitas dekat base dilarang
         const conf = botScalpConfirmLocal(dir, trigClosed, atrM1, pip);
         if (conf.confirmed) {
           const pull = Math.min(Math.max(0.35 * atrM1, 3 * pip), 0.6 * atrM5);
           const entry = conf.close - dir * pull;
           const dist = dir * (price - entry);
-          if (dist >= 0 && dist <= 1.0 * atrM5) {
+          if (dist >= 20 * pip && dist <= Math.max(1.0 * atrM5, 20 * pip)) { // v336 limit kontinuitas minimal 20 pip dari entry
             mkInternal(dir, 'KONTINUITAS', 'kontinuitas internal ' + conf.label, entry,
               dir > 0 ? conf.extreme - buffer : conf.extreme + buffer,
               Math.min(entry, conf.extreme), Math.max(entry, conf.extreme), entry, null);
@@ -16599,12 +16601,18 @@ function evaluateScalpEaLtfLocal({ symbol = 'XAUUSD', candles = {}, price, pip =
         var RUN_CLOSE = ['SL', 'MAX TP', 'BE SL+', 'BE', 'EXPIRED', 'CANCEL-MSS5', 'TRAILING SL+']; // v329 MSS5 batal; v330 trailing SL terkunci
         var closureSel = prevSel ? freshSignals.filter(function (x) { return x && x.id === prevSel.id && x.status === 'CLOSED' && x.reason && (prevSel.status !== 'RUNNING' || RUN_CLOSE.indexOf(x.reason) > -1); })[0] : null;
         var replacementSel = (prevSel && freshSel && freshSel.id !== prevSel.id) ? freshSel : null;
+        var __pp336 = sr.data.status && sr.data.status.perPair && sr.data.status.perPair[reqPair + '/' + reqMode];
+        var serverEmpty336 = !!(__pp336 && __pp336.feedActive === false && !__pp336.signalId && !__pp336.activeSignal);
+        // v336 sesudah hit SL/Max TP: status server mengonfirmasi kosong
+        // -> visual entry/SL/TP hilang + langsung poll re-scan area baru,
+        // tidak ditahan RUNNING lama tanpa batas.
+        if (serverEmpty336 && prevSel && !freshSel) { closureSel = closureSel || prevSel; ibHeldRunning = null; setTimeout(function () { if (ibPair === reqPair && ibMode === reqMode) window.refreshInlineBotMap(true); }, 1500); }
         var downgradeSel = !!(prevSel && prevSel.status === 'RUNNING' && freshSel && freshSel.id === prevSel.id && freshSel.status !== 'RUNNING');
         if (freshSel && !downgradeSel && (!prevSel || prevSel.status !== 'RUNNING' || freshSel.id === prevSel.id || closureSel || replacementSel)) {
           if (closureSel || replacementSel) ibHeldRunning = null;
           ibSrvSignals = freshSignals;
           ibSrvLastGood = { signals: freshSignals, status: sr.data.status || (ibSrvLastGood && ibSrvLastGood.status) || null, at: Date.now() };
-        } else if (prevSel && !closureSel && (prevSel.status === 'RUNNING' || Date.now() - ((ibSrvLastGood && ibSrvLastGood.at) || 0) < 600000)) {
+        } else if (prevSel && !closureSel && !serverEmpty336 && (prevSel.status === 'RUNNING' || Date.now() - ((ibSrvLastGood && ibSrvLastGood.at) || 0) < 600000)) {
           // v324: RUNNING ditahan TANPA batas 10 menit + catatan menunggu
           // konfirmasi server; PENDING perilaku lama (maks 10 menit).
           if (prevSel.status === 'RUNNING' && (!ibHeldRunning || ibHeldRunning.id !== prevSel.id)) ibHeldRunning = { id: prevSel.id, since: Date.now() };

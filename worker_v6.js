@@ -6269,7 +6269,7 @@ const { monitorLTFStructure, calculatePreciseSL, LTF_TF } = __m['lib/ltf-dynamic
 const { renderSignalChart } = __m['lib/chart-render.js'];
 
 const config = { maxDuration: 60 };
-const VERSION = 'v335-bot-now-publish';
+const VERSION = 'v336-bot-base20-mss-far';
 const HYBRID = process.env.HYBRID_VISION !== '0';
 const TL_BASE = 'https://api.tickerlayer.com';
 
@@ -13751,7 +13751,7 @@ function evaluateScalpEaLtf({ symbol = 'XAUUSD', candles = {}, price, pip = 0.1 
       }
       return null;
     };
-    const preRange = zonePlans.filter(x => x.riskOk && ((x.dist > 0 && x.dist < 20 * pip) || (x.dist > TP_R * x.risk && x.dist <= Math.max(2.0 * atrM5, TP_R * x.risk + atrM5)))) // v332 di luar range / jarak entry <20 pip: watch MSS5, limit belum terbit
+    const preRange = zonePlans.filter(x => x.riskOk && x.dist > TP_R * x.risk && x.dist <= Math.max(2.0 * atrM5, TP_R * x.risk + atrM5)) // v336 MSS5 HANYA jauh dari zona base (di luar range entry-TP); di dalam/dekat range (<20 pip dari entry) utamakan LIMIT base, MSS dilarang keluar
       .sort((x, y) => x.pickScore - y.pickScore || x.dist - y.dist); // v331 terdekat fresh dulu
     for (const x of preRange) {
       const mss = freshMss(x.z.dir);
@@ -13836,12 +13836,14 @@ function evaluateScalpEaLtf({ symbol = 'XAUUSD', candles = {}, price, pip = 0.1 
         entry, touchAt: null, mss: mss || null, htfWall: wc,
         internal: { kind, label } });
     };
+    const nearBaseDir = d => zonePlans.some(x => x.z.dir === d && x.dist <= TP_R * x.risk) || watchZones.some(w => w.z.dir === d); // v336 harga di dalam/dekat range base utama arah ini
     for (const dir of internalDirs) {
       if (htfTouch && dir !== htfTouch.reactionDir) continue;
+      const baseNear = nearBaseDir(dir); // v336 MSS internal hanya bila jauh dari zona base; dekat base utamakan limit base
       const chochFresh = ev && ev.type === 'CHoCH' && ev.dir === dir && ev.barsAgo <= 18;
       if (bias && dir !== bias && !chochFresh && !(htfTouch && htfTouch.reactionDir === dir)) continue;
-      // 1) MSS internal M1 segar (3 candle tertutup terakhir).
-      for (let i = trigClosed.length - 1; i >= Math.max(5, trigClosed.length - 3); i--) {
+      // 1) MSS internal M1 segar (3 candle tertutup terakhir), hanya jauh dari base.
+      for (let i = baseNear ? -1 : trigClosed.length - 1; i >= Math.max(5, trigClosed.length - 3); i--) {
         const c = trigClosed[i], prior = trigClosed.slice(i - 5, i);
         const swing = dir > 0 ? Math.max(...prior.map(x => x.h)) : Math.min(...prior.map(x => x.l));
         const body = dir * (c.c - c.o);
@@ -13862,7 +13864,7 @@ function evaluateScalpEaLtf({ symbol = 'XAUUSD', candles = {}, price, pip = 0.1 
         .filter(a => (a.kind === 'OB' || a.kind === 'FVG') && (a.displacement || a.kind === 'OB') && !a.mitigated && (a.fresh || a.touches <= 1))
         .map(a => { const proximal = dir > 0 ? a.hi : a.lo;
           return { ...a, proximal, dist: dir * (price - proximal) }; })
-        .filter(a => a.dist >= 10 * pip && a.dist <= 2.0 * atrM5)
+        .filter(a => a.dist >= 20 * pip && a.dist <= 2.0 * atrM5) // v336 limit area internal juga minimal 20 pip dari entry
         .sort((x, y) => x.dist - y.dist) : [];
       for (const a of areas.slice(0, 3)) {
         mkInternal(dir, 'BASE', 'area ' + a.kind + ' M5 internal terdekat fresh', a.proximal,
@@ -13870,13 +13872,13 @@ function evaluateScalpEaLtf({ symbol = 'XAUUSD', candles = {}, price, pip = 0.1 
       }
       // 3) Kontinuitas: struktur M5 searah + konfirmasi M1 tertutup,
       // limit pantulan dekat harga mengikuti pergerakan internal.
-      if (struct === dir || (ev && ev.dir === dir && ev.barsAgo <= 18)) {
+      if (!baseNear && (struct === dir || (ev && ev.dir === dir && ev.barsAgo <= 18))) { // v336 kontinuitas dekat base dilarang
         const conf = botScalpConfirm(dir, trigClosed, atrM1, pip);
         if (conf.confirmed) {
           const pull = Math.min(Math.max(0.35 * atrM1, 3 * pip), 0.6 * atrM5);
           const entry = conf.close - dir * pull;
           const dist = dir * (price - entry);
-          if (dist >= 0 && dist <= 1.0 * atrM5) {
+          if (dist >= 20 * pip && dist <= Math.max(1.0 * atrM5, 20 * pip)) { // v336 limit kontinuitas minimal 20 pip dari entry
             mkInternal(dir, 'KONTINUITAS', 'kontinuitas internal ' + conf.label, entry,
               dir > 0 ? conf.extreme - buffer : conf.extreme + buffer,
               Math.min(entry, conf.extreme), Math.max(entry, conf.extreme), entry, null);
@@ -18028,7 +18030,11 @@ function __autoFeedCachePut(signals, status) {
   // v324: snapshot berisi RUNNING ditahan TANPA batas 10 menit sampai
   // penutupan berlabel sah / pengganti server tercatat; batas 10 mnt
   // hanya untuk PENDING (perilaku lama).
-  if (hasActive || !cacheHasActive || (!cacheHasRunning && Date.now() - __autoFeedCache.at > 600000)) {
+  const closureIn = Array.isArray(signals) && Array.isArray(__autoFeedCache.signals) && __autoFeedCache.signals.some(c => c && c.status === 'RUNNING' && signals.some(x => x && x.id === c.id && x.status === 'CLOSED' && __AUTO_RUNNING_CLOSE_LABELS.includes(x.reason)));
+  // v336 penutupan berlabel SL/Max TP/BE/TRAILING wajib mengganti cache
+  // RUNNING agar visual entry/SL/TP hilang; dulu cache RUNNING ditahan
+  // tanpa batas dan garis lama tampil terus walau sudah hit SL/Max TP.
+  if (hasActive || closureIn || !cacheHasActive || (!cacheHasRunning && Date.now() - __autoFeedCache.at > 600000)) {
     __autoFeedCache = { signals: Array.isArray(signals) ? signals : __autoFeedCache.signals, status: status || __autoFeedCache.status, at: Date.now() };
   } else if (status) {
     __autoFeedCache.status = status;
@@ -18679,7 +18685,7 @@ async function __autoBotScheduled(env) {
   // (screenshot pemilik 13:07 WIB scan terakhir 56 dtk). Pertahankan
   // perPair status sebelumnya sampai pair itu selesai di-scan ulang.
   const __prevSt = await __autoKvGet(__AUTO_STATUS_KEY).catch(() => null);
-  __st = { lastRunAt: nowMs, updatedAt: nowMs, running: true, cfgEnabled: cfg.enabled !== false, kvOk: true, published: [], skipped: [], perPair: { ...((__prevSt && __prevSt.perPair) || {}) }, error: null, version: 'v335-bot-now-publish', oneServer: true };
+  __st = { lastRunAt: nowMs, updatedAt: nowMs, running: true, cfgEnabled: cfg.enabled !== false, kvOk: true, published: [], skipped: [], perPair: { ...((__prevSt && __prevSt.perPair) || {}) }, error: null, version: 'v336-bot-base20-mss-far', oneServer: true };
   const __saveStatus = async () => { __st.updatedAt = Date.now(); Object.assign(__st, __autoKvStatus()); try { await __autoKvSet(__AUTO_STATUS_KEY, __st, 7 * 86400); } catch {} };
   // v301: heartbeat ditulis di AWAL scan (bukan hanya akhir). Scan 6 pair
   // bisa berjalan lama; status lama membuat heartbeat tampak basi >4 mnt
@@ -18844,7 +18850,7 @@ async function __autoBotScheduled(env) {
         const __dirM = activeSig.signal === 'BUY' ? 1 : -1;
         const __dMain = __dirM * (__pxM - Number(activeSig.baseZone.mainEntry));
         const __rangeMain = __dirM * (Number(activeSig.baseZone.mainTp) - Number(activeSig.baseZone.mainEntry));
-        if (__pxM > 0 && __rangeMain > 0 && __dMain <= __rangeMain) {
+        if (__pxM > 0 && __rangeMain > 0 && __dMain >= 20 * __autoPipSize(sym) && __dMain <= __rangeMain) { // v336 MSS5 hanya batal bila LIMIT utama benar bisa terbit (dalam range + jarak entry >=20 pip); <20 pip MSS5 dipertahankan, bukan hilang tanpa pengganti
           const __pipsM = activeSig.status === 'RUNNING' ? __autoCalcPips(activeSig, __pxM) : 0;
           __autoCloseLabelled(activeSig, 'CANCEL-MSS5', __pipsM, nowMs); changed = true;
           activeSig.cancelReason = 'Harga masuk range entry-TP utama base ' + (activeSig.basePattern || '') + '; MSS5 batal berlabel, diganti LIMIT utama.';
@@ -18904,7 +18910,7 @@ async function __autoBotScheduled(env) {
         // v335: re-scan v332 hanya mengenali BASE_MSS5; Internal MSS
         // SELL/BUY NOW (v334) tidak mengganti pending base limit dan
         // hilang diam-diam. Semua NOW terkonfirmasi mengganti pending.
-        const __mssNew = !!(__stN && __stN.execution === 'NOW');
+        const __mssNew = !!(__stN && __stN.execution === 'NOW' && (__exitedRange || __distR > __rangeR)); // v336 NOW/MSS tidak mengganti pending base di dalam/dekat range (jarak entry <20 pip utamakan limit base); MSS hanya jauh dari zona base
         if (__exitedRange || __mssNew) {
           const __labelR = __exitedRange ? 'RESCAN-KELUAR-RANGE' : 'DIGANTI-AREA-BARU';
           __autoCloseLabelled(activeSig, __labelR, 0, nowMs); changed = true;
@@ -18966,7 +18972,7 @@ async function __autoBotScheduled(env) {
           if (st.price > 0) activeSig.distPips = Math.round(Math.abs(st.price - activeSig.entry) / __autoPipSize(sym) * 10) / 10;
           /* simpan ditunda ke akhir scan (v301) */
           __st.skipped.push(pairKey + ':' + dynamic.label.toLowerCase() + ' (' + dynamic.reason + ')');
-        } else if (st.execution === 'NOW' && activeSig.status === 'PENDING') {
+        } else if (st.execution === 'NOW' && activeSig.status === 'PENDING' && !(mode === 'scalping' && activeSig.strategy === 'BASE_LIMIT' && st.price > 0 && (activeSig.signal === 'BUY' ? 1 : -1) * (st.price - Number(activeSig.entry)) <= (activeSig.signal === 'BUY' ? 1 : -1) * (Number(activeSig.tp1) - Number(activeSig.entry)))) { // v336 pending base dalam/dekat range tidak diganti MSS/NOW
           // v335 jaminan NOW terbit: pending lama (kuat/kandidat) tidak
           // boleh menelan BUY/SELL NOW terkonfirmasi evaluator walau
           // keputusan dinamis null (ATR/harga scan tidak lengkap).
@@ -19030,7 +19036,10 @@ async function __autoBotScheduled(env) {
           const cdMs = lastClosed.reason === 'SL' ? 10*60000 : 5*60000;
           const left = (Number(lastClosed.closedTs)||0) + cdMs - nowMs;
           if (left > 0 && ['SL','MAX TP','BE SL+','TRAILING SL+'].includes(lastClosed.reason)) {
-            __st.skipped.push(pairKey + ':cooldown-28des'); __st.perPair[pairKey] = __autoPerPairSnap(analysis, 'cooldown-28des', 'cooldown kandidat sesudah ' + lastClosed.reason + ' sisa ' + Math.ceil(left/1000) + ' dtk (disiplin 28Des); area kuat/NOW tetap bisa terbit'); continue;
+            // v336 (case pemilik 2026-12-31 13:42 WIB): sesudah hit
+            // SL/Max TP bot langsung re-scan area baru pada scan yang
+            // sama, tidak ditahan cooldown kandidat 5/10 menit.
+            __st.skipped.push(pairKey + ':rescan-sesudah-' + lastClosed.reason.toLowerCase().replace(/[^a-z]+/g, '-'));
           }
         }
       }
@@ -19331,7 +19340,12 @@ async function __autoBotSignalsHandler(req, res) {
   const cacheRunningSel = Array.isArray(__autoFeedCache.signals) ? __autoFeedCache.signals.filter(c => __sel(c) && c.status === 'RUNNING') : [];
   const closureRecorded = Array.isArray(__autoFeedCache.signals) && __autoFeedCache.signals.some(c => __sel(c) && ['PENDING', 'RUNNING'].includes(c.status) && signals.some(x => x && x.id === c.id && x.status === 'CLOSED' && x.reason && (c.status !== 'RUNNING' || __AUTO_RUNNING_CLOSE_LABELS.includes(x.reason))));
   // v324: RUNNING cache ditahan tanpa batas 10 menit; PENDING perilaku lama.
-  if (!hasActive && cacheHasActive && !closureRecorded && (cacheRunningSel.length > 0 || Date.now() - __autoFeedCache.at < 600000)) {
+  const __ppSel = status && status.perPair && status.perPair[qSym + '/' + qMode];
+  const __serverEmpty = !!(__ppSel && __ppSel.feedActive === false && !__ppSel.signalId && !__ppSel.activeSignal && status.lastRunAt && Date.now() - Number(status.lastRunAt) < 180000);
+  // v336 status scan segar yang mengonfirmasi pair kosong (sesudah
+  // SL/Max TP + re-scan belum ada area baru) dipercaya: visual hilang,
+  // tidak ditahan cache RUNNING lama.
+  if (!hasActive && cacheHasActive && !closureRecorded && !__serverEmpty && (cacheRunningSel.length > 0 || Date.now() - __autoFeedCache.at < 600000)) {
     signals = __autoFeedCache.signals;
     status = status || __autoFeedCache.status;
     if (cacheRunningSel.length) status = { ...(status || { perPair: {}, skipped: [] }), heldRunning: true, reason: 'RUNNING terakhir dipertahankan — menunggu konfirmasi penutupan berlabel (SL/MAX TP/BE/EXPIRED) dari server' };
@@ -19355,7 +19369,7 @@ async function __autoBotSignalsHandler(req, res) {
   // v323: status pair+style terpilih tidak pernah kosong diam-diam. Bila
   // heartbeat lama belum punya perPair untuk pilihan ini, sintesis jujur
   // dari isi feed + alasan scan, sama untuk semua user.
-  status = { ...status, version: 'v335-bot-now-publish', oneServer: true, perPair: { ...(status.perPair || {}) } };
+  status = { ...status, version: 'v336-bot-base20-mss-far', oneServer: true, perPair: { ...(status.perPair || {}) } };
   if (__AUTO_SYMBOLS.includes(qSym) && (qMode === 'scalping' || qMode === 'intraday')) {
     const pk = qSym + '/' + qMode;
     const actSel = signals.find(s => s && s.symbol === qSym && s.mode === qMode && ['PENDING', 'RUNNING'].includes(s.status)) || null;
