@@ -6269,7 +6269,7 @@ const { monitorLTFStructure, calculatePreciseSL, LTF_TF } = __m['lib/ltf-dynamic
 const { renderSignalChart } = __m['lib/chart-render.js'];
 
 const config = { maxDuration: 60 };
-const VERSION = 'v329-bot-limit-mss5-order';
+const VERSION = 'v330-bot-trailing-onoff';
 const HYBRID = process.env.HYBRID_VISION !== '0';
 const TL_BASE = 'https://api.tickerlayer.com';
 
@@ -17661,7 +17661,7 @@ async function __autoBotKvSnapshotHandler(req, res) {
 // v324: label penutupan RUNNING yang sah. RUNNING hanya boleh berakhir
 // dengan salah satu label ini, tercatat closedTs+closedAt+closeLabel di
 // riwayat. Label lain (DUPLICATE/CANCEL/dll) tidak pernah menutup RUNNING.
-const __AUTO_RUNNING_CLOSE_LABELS = ['SL', 'MAX TP', 'BE SL+', 'BE', 'EXPIRED', 'CANCEL-MSS5']; // v329 CANCEL-MSS5 sah: MSS5 batal saat harga masuk range utama, diganti LIMIT
+const __AUTO_RUNNING_CLOSE_LABELS = ['SL', 'MAX TP', 'BE SL+', 'BE', 'EXPIRED', 'CANCEL-MSS5', 'TRAILING SL+']; // v329 CANCEL-MSS5 sah; v330 TRAILING SL+ sah: RUNNING tutup di SL terkunci profit
 function __autoCloseLabelled(sig, label, pips, nowMs) {
   sig.status = 'CLOSED'; sig.reason = label; sig.closeLabel = label;
   sig.pips = pips; sig.closedTs = nowMs; sig.closedAt = nowMs;
@@ -17781,6 +17781,30 @@ function __autoBeSlPrice(sig) {
   const ps = __autoPipSize(sig.symbol);
   const plus = ps * 3;
   return sig.signal === 'BUY' ? Number(sig.entry) + plus : Number(sig.entry) - plus;
+}
+// v330 (keputusan pemilik 2026-12-31 11:44 WIB): Trailing SL+ hanya
+// sesudah harga running mencapai 70% jarak entry -> TP (TP1; scalping
+// TP1=MAX TP exit penuh). SL dikunci profit scalping 10 pip / intraday
+// 20 pip (XAUUSD; BTC/ETH pip yang sama dalam satuan pip simbolnya,
+// jadi proporsional terhadap risiko pip-nya). Satu record server:
+// semua user melihat SL terkunci yang sama. SL hanya digeser bila
+// level kunci lebih baik dari SL berjalan; tidak pernah mundur.
+function __autoTrailingLockPips(sig) { return sig && sig.mode === 'intraday' ? 20 : 10; }
+function __autoMaybeTrailingSl(sig, px, nowMs) {
+  if (!sig || sig.status !== 'RUNNING' || !(px > 0)) return null;
+  if (sig.trailingSl && sig.trailingSl.active) return null;
+  const dir = sig.signal === 'BUY' ? 1 : -1;
+  const entry = Number(sig.entry), tp = Number(sig.tp1);
+  const range = dir * (tp - entry);
+  if (!(range > 0) || !Number.isFinite(entry)) return null;
+  const progress = dir * (px - entry) / range;
+  if (progress < 0.7) return null;
+  const lockPips = __autoTrailingLockPips(sig);
+  const newSl = Math.round((entry + dir * lockPips * __autoPipSize(sig.symbol)) * 100) / 100;
+  if (!(dir * (newSl - Number(sig.sl)) > 0)) return null;
+  sig.sl = newSl;
+  sig.trailingSl = { active: true, lockPips, price: newSl, at: nowMs, progress: Math.round(progress * 1000) / 1000, triggerPct: 70 };
+  return sig.trailingSl;
 }
 
 const __AUTO_TF_KEY = { '1m': 'm1', '5m': 'm5', '15m': 'm15', '30m': 'm30', '1h': 'h1', '4h': 'h4', '1d': 'd1', m1: 'm1', m5: 'm5', m15: 'm15', m30: 'm30', h1: 'h1', h4: 'h4', d1: 'd1' };
@@ -18255,8 +18279,14 @@ async function __autoGetUsers() {
 }
 // null = registry kosong (perilaku lama: broadcast ke semua), array = hanya user dengan pair/mode cocok
 async function __autoTargetEmails(meta) {
-  const users = (await __autoGetUsers()).filter(u => u && u.enabled);
-  if (!users.length) return null;
+  const allUsers = await __autoGetUsers();
+  // v330 ON/OFF bot per user: push hanya user bot ON (enabled/botOn)
+  // yang juga AUTO SERVER push ON. Registry warisan tanpa field
+  // botOn/autoPush mengikuti enabled lama. Registry ada tetapi tidak
+  // ada yang eligible -> [] (tidak broadcast ke user yang botnya OFF);
+  // broadcast lama hanya bila registry benar-benar kosong.
+  const users = allUsers.filter(u => u && u.enabled && u.botOn !== false && u.autoPush !== false);
+  if (!users.length) return allUsers.length ? [] : null;
   const sym = meta && meta.symbol ? String(meta.symbol).toUpperCase() : '';
   const mode = meta && meta.mode ? String(meta.mode) : '';
   const exclude = new Set(((meta && meta.excludeEmails) || []).map(e => String(e).trim().toLowerCase()));
@@ -18275,7 +18305,9 @@ async function __autoTargetEmails(meta) {
 async function __autoChargeTrigger(sig) {
   const out = { charged: [], exhausted: [], unlimited: [], retryable: false, targets: 0 };
   try {
-    const users = (await __autoGetUsers()).filter(u => u && u.enabled && u.email && u.email !== 'global'
+    // v330: potong saldo hanya user yang botnya ON saat trigger;
+    // bot OFF tidak dipotong walau sinyal server trigger untuk user lain.
+    const users = (await __autoGetUsers()).filter(u => u && u.enabled && u.botOn !== false && u.email && u.email !== 'global'
       && String(u.pair || 'XAUUSD').toUpperCase() === sig.symbol
       && (!u.mode || u.mode === 'both' || u.mode === sig.mode));
     const seen = new Set();
@@ -18360,7 +18392,7 @@ async function __autoBotScheduled(env) {
   try {
 
   const cfg = (await __autoKvGet(__AUTO_GLOBAL_CFG_KEY)) || { enabled: true, mode: 'both' };
-  __st = { lastRunAt: nowMs, updatedAt: nowMs, running: true, cfgEnabled: cfg.enabled !== false, kvOk: true, published: [], skipped: [], perPair: {}, error: null, version: 'v329-bot-limit-mss5-order', oneServer: true };
+  __st = { lastRunAt: nowMs, updatedAt: nowMs, running: true, cfgEnabled: cfg.enabled !== false, kvOk: true, published: [], skipped: [], perPair: {}, error: null, version: 'v330-bot-trailing-onoff', oneServer: true };
   const __saveStatus = async () => { __st.updatedAt = Date.now(); Object.assign(__st, __autoKvStatus()); try { await __autoKvSet(__AUTO_STATUS_KEY, __st, 7 * 86400); } catch {} };
   // v301: heartbeat ditulis di AWAL scan (bukan hanya akhir). Scan 6 pair
   // bisa berjalan lama; status lama membuat heartbeat tampak basi >4 mnt
@@ -18444,8 +18476,9 @@ async function __autoBotScheduled(env) {
       continue;
     }
     if (isBuy ? px <= sig.sl : px >= sig.sl) {
-      const label = sig.tpStage === 0 ? 'SL' : 'BE SL+';
+      const label = (sig.trailingSl && sig.trailingSl.active) ? 'TRAILING SL+' : sig.tpStage === 0 ? 'SL' : 'BE SL+';
       const pips = __autoCalcPips(sig, sig.sl);
+      sig.hits = { ...(sig.hits || {}), sl: { at: nowMs, price: sig.sl } };
       __autoCloseLabelled(sig, label, pips, nowMs); changed = true;
       await __autoPushNotice(`${pips >= 0 ? '✅' : '🛑'} [${sig.style}] Hit ${label} ${__autoFmtPips(pips)}`, `${sig.symbol} ${sig.orderLabel} selesai di ${__autoFmtPrice(sig.sl, sig.symbol)}.`, { type: label, signalId: sig.id, symbol: sig.symbol, mode: sig.mode, pips });
       continue;
@@ -18461,12 +18494,20 @@ async function __autoBotScheduled(env) {
       await __autoPushNotice(`🏆 [${sig.style}] MAX TP ${String(sig.tpExitR || 1.2).replace('.', ',')}R ${__autoFmtPips(pips)}`, `${sig.symbol} ${sig.orderLabel}${sig.strategyLabel ? '\n' + sig.strategyLabel : ''}${sig.basePatternLabel ? '\n' + sig.basePatternLabel : ''}${sig.scenarioLabel ? '\n' + sig.scenarioLabel : ''}\nTP ${String(sig.tpExitR || 1.2).replace('.', ',')}R exit penuh selesai di ${__autoFmtPrice(sig.tp1, sig.symbol)}.`, { type: 'MAX_TP', signalId: sig.id, symbol: sig.symbol, mode: sig.mode, pips });
       continue;
     }
+    // v330 Trailing SL+: 70% entry->TP1 tercapai -> SL kunci +10 pip
+    // scalping / +20 pip intraday, push sekali, label di record server.
+    const __trail = __autoMaybeTrailingSl(sig, px, nowMs);
+    if (__trail) {
+      changed = true;
+      await __autoPushNotice(`🔒 [${sig.style}] TRAILING SL+ ${__autoFmtPips(__trail.lockPips)}`, `${sig.symbol} ${sig.orderLabel} sudah 70% menuju TP; SL terkunci di ${__autoFmtPrice(sig.sl, sig.symbol)} (+${__trail.lockPips} pip dari entry).`, { type: 'TRAILING_SL', signalId: sig.id, symbol: sig.symbol, mode: sig.mode, pips: __trail.lockPips });
+    }
     for (const [lvl, price] of [[1, sig.tp1], [2, sig.tp2], [3, sig.tp3]]) {
       if (!(isBuy ? px >= price : px <= price) || (sig.tpStage || 0) >= lvl) continue;
       sig.tpStage = lvl; changed = true;
       const pips = __autoCalcPips(sig, price);
       if (lvl === 1) {
-        sig.sl = Number(__autoBeSlPrice(sig).toFixed(2));
+        const __be = Number(__autoBeSlPrice(sig).toFixed(2));
+        if ((isBuy ? 1 : -1) * (__be - sig.sl) > 0) sig.sl = __be; // v330 BE tidak melemahkan TRAILING SL+ terkunci
         await __autoPushNotice(`✅ [${sig.style}] Hit TP 1 ${__autoFmtPips(pips)}`, `${sig.symbol} ${sig.orderLabel} → SL geser BE SL+ (${__autoFmtPrice(sig.sl, sig.symbol)}).`, { type: 'TP1', signalId: sig.id, symbol: sig.symbol, mode: sig.mode, pips });
       } else if (lvl === 2) {
         sig.sl = sig.tp1;
@@ -18621,7 +18662,7 @@ async function __autoBotScheduled(env) {
         if (lastClosed && !pairNowActiveCheck(list, sym, mode)) {
           const cdMs = lastClosed.reason === 'SL' ? 10*60000 : 5*60000;
           const left = (Number(lastClosed.closedTs)||0) + cdMs - nowMs;
-          if (left > 0 && ['SL','MAX TP','BE SL+'].includes(lastClosed.reason)) {
+          if (left > 0 && ['SL','MAX TP','BE SL+','TRAILING SL+'].includes(lastClosed.reason)) {
             __st.skipped.push(pairKey + ':cooldown-28des'); __st.perPair[pairKey] = __autoPerPairSnap(analysis, 'cooldown-28des', 'cooldown kandidat sesudah ' + lastClosed.reason + ' sisa ' + Math.ceil(left/1000) + ' dtk (disiplin 28Des); area kuat/NOW tetap bisa terbit'); continue;
           }
         }
@@ -18929,7 +18970,7 @@ async function __autoBotSignalsHandler(req, res) {
   // v323: status pair+style terpilih tidak pernah kosong diam-diam. Bila
   // heartbeat lama belum punya perPair untuk pilihan ini, sintesis jujur
   // dari isi feed + alasan scan, sama untuk semua user.
-  status = { ...status, version: 'v329-bot-limit-mss5-order', oneServer: true, perPair: { ...(status.perPair || {}) } };
+  status = { ...status, version: 'v330-bot-trailing-onoff', oneServer: true, perPair: { ...(status.perPair || {}) } };
   if (__AUTO_SYMBOLS.includes(qSym) && (qMode === 'scalping' || qMode === 'intraday')) {
     const pk = qSym + '/' + qMode;
     const actSel = signals.find(s => s && s.symbol === qSym && s.mode === qMode && ['PENDING', 'RUNNING'].includes(s.status)) || null;
@@ -18985,15 +19026,22 @@ async function __autoSignalToggleHandler(req, res) {
   const key = `auto_bot_pref_v2:${emailRaw || 'global'}`;
   if (req.method === 'GET') {
     const pref = await __autoKvGet(key);
-    return res.status(200).json({ ok: true, enabled: !!(pref && pref.enabled), mode: (pref && pref.mode) || 'scalping', pair: (pref && pref.pair) || 'XAUUSD', tf: (pref && pref.tf) || '' });
+    return res.status(200).json({ ok: true, enabled: !!(pref && pref.enabled), botOn: pref && pref.botOn != null ? !!pref.botOn : !!(pref && pref.enabled), autoPush: pref && pref.autoPush != null ? !!pref.autoPush : !!(pref && pref.enabled), mode: (pref && pref.mode) || 'scalping', pair: (pref && pref.pair) || 'XAUUSD', tf: (pref && pref.tf) || '' });
   }
   if (req.method === 'POST') {
     const b = typeof req.body === 'string' ? JSON.parse(req.body) : (req.body || {});
-    const enabled = !!b.enabled;
+    // v330 ON/OFF bot per user: botOn = saklar bot user (sinyal/garis/
+    // toast di aplikasi + potong saldo saat trigger); autoPush = AUTO
+    // SERVER pop-up di luar aplikasi. enabled (eligible server) =
+    // botOn. Klien lama yang hanya mengirim enabled diperlakukan
+    // botOn=autoPush=enabled seperti perilaku sebelumnya.
+    const botOn = b.botOn != null ? !!b.botOn : !!b.enabled;
+    const autoPush = b.autoPush != null ? !!b.autoPush : !!b.enabled;
+    const enabled = botOn;
     const mode = ['scalping', 'intraday', 'both'].includes(b.mode) ? b.mode : 'scalping';
     const pair = __AUTO_SYMBOLS.includes(String(b.pair || '').toUpperCase()) ? String(b.pair).toUpperCase() : 'XAUUSD';
     const tf = ['1m', '5m', '15m', '30m', '1h', '4h'].includes(b.tf) ? b.tf : '';
-    const rec = { enabled, mode, pair, tf, updatedAt: Date.now() };
+    const rec = { enabled, botOn, autoPush, mode, pair, tf, updatedAt: Date.now() };
     await __autoKvSet(key, rec, 365 * 86400);
     // v305: indeks pref agar snapshot/migrasi ikut membawa pref per user.
     try {
@@ -19005,10 +19053,10 @@ async function __autoSignalToggleHandler(req, res) {
     if (emailRaw && emailRaw !== 'global') {
       let users = await __autoGetUsers();
       users = users.filter(u => u && u.email !== emailRaw);
-      users.push({ email: emailRaw, enabled, mode, pair, tf, updatedAt: rec.updatedAt });
+      users.push({ email: emailRaw, enabled, botOn, autoPush, mode, pair, tf, updatedAt: rec.updatedAt });
       await __autoKvSet(__AUTO_USERS_KEY, users.slice(-500), 365 * 86400);
     }
-    return res.status(200).json({ ok: true, enabled, mode, pair, tf });
+    return res.status(200).json({ ok: true, enabled, botOn, autoPush, mode, pair, tf });
   }
   return res.status(405).json({ ok: false, msg: 'Method not allowed' });
 }
