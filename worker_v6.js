@@ -6295,7 +6295,7 @@ const { monitorLTFStructure, calculatePreciseSL, LTF_TF } = __m['lib/ltf-dynamic
 const { renderSignalChart } = __m['lib/chart-render.js'];
 
 const config = { maxDuration: 60 };
-const VERSION = 'v356-bot-m5-candle';
+const VERSION = 'v357-bot-signal-frequency';
 const HYBRID = process.env.HYBRID_VISION !== '0';
 const TL_BASE = 'https://api.tickerlayer.com';
 
@@ -13964,9 +13964,15 @@ function evaluateScalpEaLtf({ symbol = 'XAUUSD', candles = {}, price, pip = 0.1 
       if (!mss) {
         const __distLim = dir * (price - entry);
         const __tpDistLim = tpDistFor(risk);
-        const __tpBufLim = Math.min(3 * pip, Math.max(0, __tpDistLim - 20 * pip));
-        if (__distLim < 20 * pip || __distLim > __tpDistLim - __tpBufLim) {
-          rejected.push(label + ' harga di luar range entry-TP limit (jarak entry ' + Math.round(__distLim / pip * 10) / 10 + ' pip, range TP ' + Math.round(__tpDistLim / pip * 10) / 10 + ' pip) ditolak, menunggu masuk range lagi');
+        // v357 (pemilik 2026-12-31 23:10 WIB: jarak 20-50 pip tidak ada
+        // base zona, sebelum perbaikan bot sering kasih signal): jendela
+        // lama 20..TP-3 pip mustahil untuk risiko <23 pip (TP hit n run
+        // = risiko maks 35) sehingga LIMIT internal hampir tidak pernah
+        // terbit. Kini LIMIT internal terbit jarak entry 20-50 pip tanpa
+        // base; anti-churn dijaga hysteresis server (publish <=50,
+        // RESCAN hanya >53 pip), bukan jendela TP yang sempit.
+        if (__distLim < 20 * pip || __distLim > 50 * pip) {
+          rejected.push(label + ' harga di luar range limit internal 20-50 pip (jarak entry ' + Math.round(__distLim / pip * 10) / 10 + ' pip, range TP ' + Math.round(__tpDistLim / pip * 10) / 10 + ' pip) ditolak, menunggu masuk range 20-50 pip lagi');
           return;
         }
       }
@@ -13981,7 +13987,7 @@ function evaluateScalpEaLtf({ symbol = 'XAUUSD', candles = {}, price, pip = 0.1 
         entry, touchAt: null, mss: mss || null, htfWall: wc,
         internal: { kind, label, now: !!mss } }); // v355 now = entry market terkonfirmasi (MSS/kontinuitas), bukan LIMIT
     };
-    const nearBaseDir = d => zonePlans.some(x => x.z.dir === d && x.dist <= tpDistFor(x.risk)) || watchZones.some(w => w.z.dir === d); // v336 harga di dalam/dekat range base utama arah ini
+    const nearBaseDir = d => zonePlans.some(x => x.z.dir === d && x.dist > -20 * pip && x.dist <= tpDistFor(x.risk)) || watchZones.some(w => w.z.dir === d); // v357 dist negatif besar (harga sudah tembus distal) bukan dekat base; dulu memblokir MSS/kontinuitas internal selamanya // v336 harga di dalam/dekat range base utama arah ini
     for (const dir of internalDirs) {
       if (htfTouch && dir !== htfTouch.reactionDir) continue;
       const baseNear = nearBaseDir(dir); // v336 MSS internal hanya bila jauh dari zona base; dekat base utamakan limit base
@@ -14007,12 +14013,12 @@ function evaluateScalpEaLtf({ symbol = 'XAUUSD', candles = {}, price, pip = 0.1 
       // 2) Area OB/FVG M5 internal terdekat fresh (base/pantulan dinamis).
       const internalAligned = struct === dir || (ev && ev.dir === dir && ev.barsAgo <= 18) || (htfTouch && htfTouch.reactionDir === dir) || (bias === dir && struct !== -dir); // v355 bias M15 searah + struktur M5 tidak melawan cukup untuk area internal dinamis (dulu struct netral/event tua = area tidak pernah dicek, bot kosong)
       const areas = internalAligned ? botAlgoAreas(structClosed, dir, price)
-        .filter(a => (a.kind === 'OB' || a.kind === 'FVG') && (a.displacement || a.kind === 'OB') && !a.mitigated && (a.fresh || a.touches <= 1))
+        .filter(a => (a.kind === 'OB' || a.kind === 'FVG') && !a.mitigated && (a.fresh || a.touches <= 2)) // v357 FVG internal tanpa syarat displacement terpisah + sentuhan maks 2x (belum mitigasi); dulu area 20-50 pip gugur sebelum dicek
         .map(a => { const proximal = dir > 0 ? a.hi : a.lo;
           return { ...a, proximal, dist: dir * (price - proximal) }; })
-        .filter(a => a.dist >= 20 * pip && a.dist <= 2.0 * atrM5) // v336 limit area internal juga minimal 20 pip dari entry
+        .filter(a => a.dist >= 20 * pip && a.dist <= 50 * pip) // v357 area internal jarak entry 20-50 pip tanpa base zona (pemilik 23:10 WIB); limit minimal 20 pip tetap
         .sort((x, y) => x.dist - y.dist) : [];
-      for (const a of areas.slice(0, 3)) {
+      for (const a of areas.slice(0, 12)) { // v357 coba sampai 12 area terdekat: 3 terdekat yang ditolak risiko/HTF dulu menutup area 20-50 pip berikutnya yang valid
         mkInternal(dir, 'BASE', 'area ' + a.kind + ' M5 internal terdekat fresh', a.proximal,
           dir > 0 ? a.lo - buffer : a.hi + buffer, a.lo, a.hi, a.proximal, null);
       }
@@ -14024,7 +14030,7 @@ function evaluateScalpEaLtf({ symbol = 'XAUUSD', candles = {}, price, pip = 0.1 
           const pull = Math.min(Math.max(0.35 * atrM1, 3 * pip), 0.6 * atrM5);
           const entry = conf.close - dir * pull;
           const dist = dir * (price - entry);
-          if (dist >= 20 * pip && dist <= Math.max(1.0 * atrM5, 20 * pip)) { // v336 limit kontinuitas minimal 20 pip dari entry
+          if (dist >= 20 * pip && dist <= 50 * pip) { // v357 limit kontinuitas jarak entry 20-50 pip (dulu maks 1xATR, sering < jendela mkInternal sehingga selalu ditolak)
             mkInternal(dir, 'KONTINUITAS', 'kontinuitas internal ' + conf.label, entry,
               dir > 0 ? conf.extreme - buffer : conf.extreme + buffer,
               Math.min(entry, conf.extreme), Math.max(entry, conf.extreme), entry, null);
@@ -18178,7 +18184,13 @@ function __autoPendingExitedRange(sig, px) {
   const entry = Number(sig.entry), tp = Number(sig.tp1);
   if (!(entry > 0) || !(tp > 0)) return false;
   const range = dir * (tp - entry);
-  return range > 0 && dir * (px - entry) > range;
+  // v357 LIMIT internal 20-50 pip: keluar range rescan hanya bila jarak
+  // entry >53 pip (hysteresis 3 pip dari batas publish 50), bukan
+  // melewati TP hit n run maks 35 pip yang langsung menutupnya.
+  const pip = __autoPipSize(sig.symbol);
+  const effRange = (sig.mode === 'scalping' && String(sig.strategy || '').startsWith('INTERNAL_'))
+    ? Math.max(range, 53 * pip) : range;
+  return range > 0 && dir * (px - entry) > effRange;
 }
 function __autoRescanNotice(sig, px) {
   return [`🔄 RESCAN-KELUAR-RANGE [${sig.style}] ${sig.symbol}`,
@@ -18955,7 +18967,7 @@ async function __autoSendExternalPush(title, body, data, emails) {
 async function __autoPushConfigHandler(req, res) {
   const appId = (process.env.ONESIGNAL_APP_ID || '').trim();
   const restReady = !!(process.env.ONESIGNAL_REST_KEY || '').trim();
-  return res.status(200).json({ ok: true, oneSignalAppId: appId || null, pushReady: !!(appId && restReady), version: 'v356-bot-m5-candle' });
+  return res.status(200).json({ ok: true, oneSignalAppId: appId || null, pushReady: !!(appId && restReady), version: 'v357-bot-signal-frequency' });
 }
 async function __autoSignalTestPushHandler(req, res) {
   if (req.method !== 'POST') return res.status(405).json({ ok: false, msg: 'Method not allowed' });
@@ -19126,7 +19138,7 @@ async function __autoBotScheduled(env) {
   // (screenshot pemilik 13:07 WIB scan terakhir 56 dtk). Pertahankan
   // perPair status sebelumnya sampai pair itu selesai di-scan ulang.
   const __prevSt = await __autoKvGet(__AUTO_STATUS_KEY).catch(() => null);
-  __st = { lastRunAt: nowMs, updatedAt: nowMs, running: true, cfgEnabled: cfg.enabled !== false, kvOk: true, published: [], skipped: [], perPair: { ...((__prevSt && __prevSt.perPair) || {}) }, error: null, version: 'v356-bot-m5-candle', oneServer: true, ea: __eaInfo() };
+  __st = { lastRunAt: nowMs, updatedAt: nowMs, running: true, cfgEnabled: cfg.enabled !== false, kvOk: true, published: [], skipped: [], perPair: { ...((__prevSt && __prevSt.perPair) || {}) }, error: null, version: 'v357-bot-signal-frequency', oneServer: true, ea: __eaInfo() };
   const __saveStatus = async () => { __st.updatedAt = Date.now(); Object.assign(__st, __autoKvStatus()); try { await __autoKvSet(__AUTO_STATUS_KEY, __st, 7 * 86400); } catch {} };
   // v301: heartbeat ditulis di AWAL scan (bukan hanya akhir). Scan 6 pair
   // bisa berjalan lama; status lama membuat heartbeat tampak basi >4 mnt
@@ -19613,9 +19625,14 @@ async function __autoBotScheduled(env) {
           && Math.abs(Number(x.entry) - Number(st.entry)) <= 3 * stPip
           && Math.abs(Number(x.tp1) - Number(st.tp1)) <= 3 * stPip
           && nowMs - (Number(x.closedTs || x.closedAt) || 0) < 30 * 60000);
-        const __tpBufC = Math.min(5 * stPip, Math.max(0, (__rangeC - 20 * stPip) / 2));
-        const __interiorC = __rangeC > 0 && __distC >= (mode === 'scalping' ? 20 * stPip : 0) && __distC <= __rangeC - __tpBufC;
-        if (__rangeC > 0 && __distC > __rangeC) {
+        // v357 LIMIT internal scalping publish jarak 20-50 pip; gerbang
+        // anti-churn memakai range efektif 50 pip + hysteresis interior
+        // maks 47 pip, selaras evaluator dan __autoPendingExitedRange.
+        const __internalC = mode === 'scalping' && String(st.strategy || '').startsWith('INTERNAL_');
+        const __effRangeC = __internalC ? Math.max(__rangeC, 50 * stPip) : __rangeC;
+        const __tpBufC = __internalC ? 3 * stPip : Math.min(5 * stPip, Math.max(0, (__rangeC - 20 * stPip) / 2));
+        const __interiorC = __effRangeC > 0 && __distC >= (mode === 'scalping' ? 20 * stPip : 0) && __distC <= __effRangeC - __tpBufC;
+        if (__effRangeC > 0 && __distC > __effRangeC) {
           __st.skipped.push(pairKey + ':rescan-menunggu-masuk-range');
           __st.perPair[pairKey] = __autoPerPairSnap(analysis, 'rescan-menunggu-masuk-range', 'harga sudah keluar range entry-TP setup ini tanpa menyentuh entry; limit tidak diterbitkan ulang (anti churn), re-scan structure/MSS baru dan setup hidup lagi hanya bila harga masuk range lagi');
           continue;
@@ -19943,7 +19960,7 @@ async function __autoBotSignalsHandler(req, res) {
   // v323: status pair+style terpilih tidak pernah kosong diam-diam. Bila
   // heartbeat lama belum punya perPair untuk pilihan ini, sintesis jujur
   // dari isi feed + alasan scan, sama untuk semua user.
-  status = { ...status, version: 'v356-bot-m5-candle', oneServer: true, ea: __eaInfo(), closeCheck: __autoLastCloseCheck, perPair: { ...(status.perPair || {}) } };
+  status = { ...status, version: 'v357-bot-signal-frequency', oneServer: true, ea: __eaInfo(), closeCheck: __autoLastCloseCheck, perPair: { ...(status.perPair || {}) } };
   if (__AUTO_SYMBOLS.includes(qSym) && (qMode === 'scalping' || qMode === 'intraday')) {
     const pk = qSym + '/' + qMode;
     const actSel = signals.find(s => s && s.symbol === qSym && s.mode === qMode && ['PENDING', 'RUNNING'].includes(s.status)) || null;
