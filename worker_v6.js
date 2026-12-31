@@ -6295,7 +6295,7 @@ const { monitorLTFStructure, calculatePreciseSL, LTF_TF } = __m['lib/ltf-dynamic
 const { renderSignalChart } = __m['lib/chart-render.js'];
 
 const config = { maxDuration: 60 };
-const VERSION = 'v353-android-freeze-bias';
+const VERSION = 'v354-signalz-lose-audit';
 const HYBRID = process.env.HYBRID_VISION !== '0';
 const TL_BASE = 'https://api.tickerlayer.com';
 
@@ -6576,6 +6576,16 @@ async function saveSignal(sig) {
 }
 async function dropSignal(sym, style) { if (kvOn) { try { await kvCmd(['DEL', sigKey(sym, style)]); } catch {} } }
 async function saveOutcome(key, oc) {
+  // v354: streak SL arah sama dicatat (sebelumnya outcome ditimpa, lose
+  // beruntun tidak pernah terlihat mesin; penalti hanya -8 sekali).
+  try {
+    const prevOc = await loadOutcome(key);
+    const isSl = String(oc.out || '').startsWith('SL');
+    oc.streak = isSl
+      ? ((prevOc && prevOc.dir === oc.dir && String(prevOc.out || '').startsWith('SL') && Date.now() - Number(prevOc.t || 0) < 4 * 3600000)
+        ? (Number(prevOc.streak) || 1) + 1 : 1)
+      : 0;
+  } catch { oc.streak = String(oc.out || '').startsWith('SL') ? 1 : 0; }
   outcomes.set(key, oc);
   // v278: outcome disimpan 7 hari (bukan TTL 300 detik) untuk label/cooldown arah yang baru SL.
   if (kvOn) { try { await kvCmd(['SET', 'oc:' + key, JSON.stringify(oc), 'EX', String(7 * 86400)]); } catch {} }
@@ -12884,7 +12894,15 @@ const _sharedKey = `sig_shared_v1:${ctx.symbol}:${style}:${_sharedBucket}${newsS
     if (aiRes.convictionMissing) _pen.push('conviction AI hilang, dipakai 42');
     if (ctx.newsPhase && ctx.newsPhase.calendarKnown === false && !newsSetupOn) { _conv -= 4; _pen.push('kalender news tidak diketahui -4'); aiRes.calendarUnknown = true; }
     const _oc = ctx.recentOutcome;
-    if (_oc && _oc.dir === aiRes.signal && String(_oc.out || '').startsWith('SL') && Date.now() - Number(_oc.t || 0) < 4 * 3600000) { _conv -= 8; _pen.push('arah sama baru SL <4 jam -8'); aiRes.recentSlSameDir = true; }
+    let _slStreak = 0;
+    if (_oc && _oc.dir === aiRes.signal && String(_oc.out || '').startsWith('SL') && Date.now() - Number(_oc.t || 0) < 4 * 3600000) {
+      _slStreak = Math.max(1, Number(_oc.streak) || 1);
+      const _streakPen = _slStreak >= 3 ? 24 : _slStreak === 2 ? 16 : 8;
+      _conv -= _streakPen;
+      if (_slStreak >= 2) _conv = Math.min(_conv, _slStreak >= 3 ? 42 : 48);
+      _pen.push('lose beruntun arah sama ' + _slStreak + 'x SL <4 jam -' + _streakPen);
+      aiRes.recentSlSameDir = true; aiRes.slStreakSameDir = _slStreak;
+    }
     // v290 SATU SUMBER TP: paksa TP RR 1:1 / 1:1.5 / 1:2 dari entry-SL final
     // untuk semua jalur SignalZ (AI/fallback/news/pantulan/CE/penajaman),
     // sebelum kartu, teks, chart, dan history dibuat dari level yang sama.
@@ -12929,6 +12947,29 @@ const _sharedKey = `sig_shared_v1:${ctx.symbol}:${style}:${_sharedBucket}${newsS
       }
     } catch {}
     aiRes.conviction = Math.max(35, Math.min(92, Math.round(_conv)));
+    // v354 ketelitian always-signal: sinyal tetap terbit, tetapi NOW
+    // conviction rendah / fatal tersisa / lose beruntun arah sama tidak
+    // lagi mengejar harga live (akar lose beruntun: NOW 40/100 RISK HIGH
+    // tetap terbit). Diturunkan LIMIT pantulan: entry digeser melawan
+    // arah 0,25R (harga lebih baik), SL/TP ikut geser risiko sama.
+    // News release actual dikecualikan: plan NOW pasca-release keputusan
+    // pemilik tetap. Scalping NOW terkonfirmasi v350 conviction cukup
+    // tidak tersentuh.
+    if (String(aiRes.orderType || '').toUpperCase() === 'MARKET' && aiRes.setup_kind !== 'NEWS_STRATEGY'
+      && (aiRes.conviction < 55 || (Array.isArray(aiRes.fatalIssues) && aiRes.fatalIssues.length) || _slStreak >= 2)) {
+      const _riskDg = Math.abs(Number(aiRes.entry) - Number(aiRes.sl));
+      if (_riskDg > 0 && Number.isFinite(Number(aiRes.entry))) {
+        const _shift = _riskDg * 0.25;
+        aiRes.entry = f(Number(aiRes.entry) - _dirF * _shift);
+        aiRes.sl = f(Number(aiRes.sl) - _dirF * _shift);
+        aiRes.tp1 = f(Number(aiRes.tp1) - _dirF * _shift);
+        aiRes.tp2 = f(Number(aiRes.tp2) - _dirF * _shift);
+        aiRes.tp3 = f(Number(aiRes.tp3) - _dirF * _shift);
+        aiRes.orderType = 'LIMIT';
+        aiRes.nowDowngradedToLimit = true;
+        _pen.push('NOW diturunkan LIMIT pantulan (conviction ' + aiRes.conviction + '/100' + (_slStreak >= 2 ? ', lose beruntun ' + _slStreak + 'x' : '') + ')');
+      }
+    }
     aiRes.convictionPenalties = _pen;
     if (!aiRes.setup_kind) { aiRes.setup_kind = usedAi ? 'ZONA_UTAMA' : 'FALLBACK'; aiRes.setup_label = usedAi ? 'Zona Utama' : 'Fallback'; }
     // v279: satu label utama + penanda terpisah jelas (bukan dobel membingungkan).
@@ -15398,14 +15439,14 @@ __exp.default = async function handler(req, res) {
       if (__hit && __hit.val) {
         const __hs = __hit.val.signal || {};
         const __hAgeMs = Date.now() - (Number(__hs.generatedAt) || Number(__hs.createdAt) || 0);
-        if (__hs.ai_used === true && __hAgeMs >= 0 && __hAgeMs <= 30000) return res.status(200).json({ ...__hit.val, idempotentReplay: true });
+        if ((__hs.signal === 'BUY' || __hs.signal === 'SELL') && __hAgeMs >= 0 && __hAgeMs <= 30000) return res.status(200).json({ ...__hit.val, idempotentReplay: true }); // v354 retry HTTP 0 idempotency sama tidak dobel kuota, termasuk fallback
         __rxIdemMem.delete(__idemKey);
         if (kvOn) { try { await kvCmd(['DEL', __idemKey]); } catch {} }
       }
     }
     const __rawJson = res.json.bind(res);
     res.json = async (payload) => {
-      if (__idemKey && payload && payload.ok && payload.signal && payload.signal.ai_used !== false) { // v281: fallback tidak dikunci idempotency
+      if (__idemKey && payload && payload.ok && payload.signal && (payload.signal.signal === 'BUY' || payload.signal.signal === 'SELL')) { // v354 semua sinyal dikunci 30 dtk per idempotencyKey
         try {
           __rxIdemMem.set(__idemKey, { val: payload, exp: Date.now() + 30000 });
           if (kvOn) await kvCmd(['SET', __idemKey, JSON.stringify(payload), 'EX', '30']);

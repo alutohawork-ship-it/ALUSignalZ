@@ -3917,6 +3917,7 @@ window.addEventListener('online', resumeCatchUpDebounced);
 window.addEventListener('focus', resumeCatchUpDebounced);
 
 function closeTrade(t, result, exitPrice) {
+  standbyNote = null; // v354 penutupan membersihkan catatan STANDBY lama
   const closedAt = Date.now();
   Object.assign(t, { status: 'CLOSED', result, exitPrice, closedAt });
   t.hits = { tp1: null, tp2: null, tp3: null, sl: null, ...(t.hits || {}) };
@@ -4458,7 +4459,7 @@ function refreshCard() {
       cra.className = 'hidden mb-1.5';
     }
   }
-  setTxt('cardReason', standbyNote ? standbyNote : cleanReason(reasonFor(t)));
+  setTxt('cardReason', (standbyNote && t.status !== 'CLOSED') ? standbyNote : cleanReason(reasonFor(t))); // v354 kartu CLOSED tidak ditimpa STANDBY
 
   const LV = ['sl', 'tp1', 'tp2', 'tp3'];
   if (oco) {
@@ -7274,7 +7275,12 @@ function showManualStandby(sig) {
   if (ac && !activeId) ac.classList.add('hidden');
   // v317: hasil generate wajib terlihat walau ada sinyal aktif lama;
   // sebelumnya standby disembunyikan sehingga generate tampak diam.
-  if (activeTrade()) standbyNote = 'STANDBY · sinyal aktif tetap berjalan\n' + text;
+  const __atSb = activeTrade();
+  // v354: trade CLOSED (mis. TRAIL +59 pip) bukan sinyal aktif; label
+  // STANDBY sinyal aktif tetap berjalan di atas kartu CLOSED membingungkan.
+  standbyNote = (__atSb && __atSb.status !== 'CLOSED')
+    ? 'STANDBY · sinyal aktif tetap berjalan\n' + text
+    : (__atSb ? 'CLOSED · sinyal sebelumnya sudah tertutup\n' + text : null);
   if (sv) {
     sv.classList.remove('hidden');
     sv.innerHTML = `<div class="text-left bg-darkbg border border-panelborder rounded-lg p-2.5 max-h-[60vh] overflow-y-auto">
@@ -7504,10 +7510,18 @@ async function generateSignal() {
 
     // v317 watchdog: generate tidak boleh diam >115 dtk; selalu berakhir
     // kartu sinyal/WAITING/DATA_TIDAK_CUKUP/pesan error berdiagnosa.
-    const res = await Promise.race([
+    let res = await Promise.race([
       post('/api/generate', payload),
       new Promise(resolve => setTimeout(() => resolve({ ok: false, status: 408, data: { ok: false, status: 'GENERATE_TIMEOUT', reason: 'Generate melewati 115 detik tanpa hasil dari server (timeout frontend). Kuota tidak dipastikan terpotong; coba generate lagi. Diagnosa: tahap frontend-watchdog, style ' + style + ', simbol ' + market + '.' } }), 115000))
     ]);
+    // v354: HTTP 0 koneksi terputus cepat (<30 dtk, bukan timeout AI)
+    // diulang SEKALI idempotencyKey sama; server replay hasil 30 dtk
+    // sehingga kuota tidak dobel bila request pertama sebenarnya sampai.
+    if (res && res.status === 0 && Date.now() - __szT0 < 30000) {
+      btnText.textContent = 'Koneksi terputus, mencoba lagi...';
+      await new Promise(r => setTimeout(r, 1500));
+      res = await post('/api/generate', payload);
+    }
     const data = res.data;
 
     if (!res.ok || !data || !data.ok) {
