@@ -211,6 +211,52 @@ button,a,[role="button"],select{touch-action:manipulation;}
 @media (min-width:1024px){
   #botPanel .alu-mt5-chart .relative{height:calc(100vh - 240px) !important;min-height:440px;}
 }
+
+/* v361 tata letak desktop MT5 (screenshot pemilik 2027-01-01):
+   Bot = Market Watch/Navigator kiri, chart besar kanan, Toolbox bawah.
+   SignalZ = layar chart dibagi 2 (1 Live Entry + 2 SMC), kontrol kanan,
+   rekap jadi Toolbox bawah. Mobile tidak berubah dari v358/v360. */
+@media (min-width:1024px){
+  main{max-width:1920px !important;}
+  /* ── SignalZ desktop ── */
+  body:not(.bot-desktop-mode) #aluMainGrid{grid-template-rows:minmax(0,1fr) 248px;height:calc(100vh - 90px);}
+  body:not(.bot-desktop-mode) #aluColChart{grid-column:span 8 / span 8;display:grid;grid-template-columns:1fr 1fr;grid-template-rows:minmax(0,1fr) auto;gap:10px;overflow:hidden;height:100%;}
+  body:not(.bot-desktop-mode) #chartPanel:not(.hidden){order:1;min-height:0;display:flex;flex-direction:column;overflow:hidden;}
+  body:not(.bot-desktop-mode) #smcPanel:not(.hidden){order:2;min-height:0;height:100%;}
+  body:not(.bot-desktop-mode) #szLiveAreaBadge{order:3;grid-column:span 2;max-height:168px;overflow-y:auto;}
+  body:not(.bot-desktop-mode) #homeUnifiedTickerWrap,body:not(.bot-desktop-mode) #sessionPanel{display:none !important;}
+  body:not(.bot-desktop-mode) #chartPanel>div.relative{flex:1 1 auto;height:auto !important;min-height:150px;}
+  body:not(.bot-desktop-mode) #xMapBox{flex:1 1 auto;min-height:0;display:flex;flex-direction:column;}
+  body:not(.bot-desktop-mode) #xMapBox .relative{flex:1 1 auto;height:auto !important;min-height:130px;}
+  body:not(.bot-desktop-mode) #aluColControl{grid-column:span 4 / span 4;height:100%;}
+  body:not(.bot-desktop-mode) #aluColRecap{grid-column:span 12 / span 12;flex-direction:row;overflow-x:auto;overflow-y:hidden;height:248px;padding-bottom:4px;}
+  body:not(.bot-desktop-mode) #aluColRecap>*{min-width:330px;max-width:460px;flex:1 1 0;min-height:0 !important;}
+  body:not(.bot-desktop-mode) #aluColRecap>div:first-child{min-width:150px;max-width:170px;align-items:flex-start;flex-direction:column;justify-content:center;}
+  /* ── Bot desktop MT5 ── */
+  body.bot-desktop-mode #aluMainGrid{grid-template-rows:minmax(0,1fr);height:calc(100vh - 90px);}
+  body.bot-desktop-mode #aluColChart{display:none !important;}
+  body.bot-desktop-mode #aluColControl{grid-column:span 12 / span 12;height:100%;overflow:hidden;padding-right:0;}
+  body.bot-desktop-mode #aluColControl>*{display:none !important;}
+  body.bot-desktop-mode #aluColControl>div:has(> #botPanel),body.bot-desktop-mode #botPanel{display:flex !important;}
+  body.bot-desktop-mode #aluColControl>div:has(> #botPanel){flex-direction:column;flex:1;min-height:0;}
+  body.bot-desktop-mode #aluColControl>div:has(> #botPanel)>*:not(#botPanel){display:none !important;}
+  body.bot-desktop-mode #botPanel{flex-direction:column;flex:1;min-height:0;}
+  body.bot-desktop-mode #botPanel>div:nth-of-type(2){flex:1;min-height:0;grid-template-columns:308px minmax(0,1fr) !important;}
+  body.bot-desktop-mode #botPanel .alu-mt5-left{grid-column:auto;overflow-y:auto;max-height:100%;padding-right:2px;}
+  body.bot-desktop-mode #botPanel .alu-mt5-chart{grid-column:auto;display:flex;flex-direction:column;min-height:0;}
+  body.bot-desktop-mode #botPanel .alu-mt5-chart .relative{flex:1 1 auto;height:auto !important;min-height:380px;}
+  body.bot-desktop-mode #botPairXau,body.bot-desktop-mode #botPairBtc{text-align:left;padding-left:10px;font-size:11px;}
+  /* Toolbox bot: tab bar + satu panel terbuka */
+  #botToolbox{margin-top:8px;border:1px solid rgba(148,163,184,.3);border-radius:10px;background:rgba(13,20,32,.85);overflow:hidden;flex-shrink:0;}
+  #botToolboxBar{display:flex;gap:2px;align-items:center;background:#0a0f1a;border-bottom:1px solid rgba(148,163,184,.25);padding:4px 6px;flex-wrap:wrap;}
+  #botToolboxBar .tb-title{font-size:9px;font-weight:800;letter-spacing:.05em;color:#7dd3fc;margin-right:6px;}
+  #botToolboxBar button{font-size:9.5px;font-family:ui-monospace,monospace;font-weight:700;color:#94a3b8;border:1px solid transparent;border-radius:6px;padding:3px 10px;cursor:pointer;background:transparent;}
+  #botToolboxBar button.on{color:#fff;background:rgba(14,116,233,.35);border-color:rgba(56,189,248,.5);}
+  #botToolboxBody{max-height:196px;overflow-y:auto;padding:6px;}
+  #botToolboxBody details.alu-mt5-fold{display:none;border:none;background:transparent;padding:0;}
+  #botToolboxBody details.alu-mt5-fold.tb-on{display:block;}
+  #botToolboxBody details.alu-mt5-fold>summary{display:none;}
+}
 </style>
 <script src="https://cdn.onesignal.com/sdks/web/v16/OneSignalSDK.page.js" defer></script>
 <script>
@@ -580,10 +626,10 @@ function setAdminTab(t) {
   </div>
 
   <main class="w-full max-w-[1700px] mx-auto p-2 lg:p-4 flex-1">
-    <div class="flex flex-col lg:grid lg:grid-cols-12 gap-3 lg:gap-4 lg:h-[calc(100vh-90px)]">
+    <div id="aluMainGrid" class="flex flex-col lg:grid lg:grid-cols-12 gap-3 lg:gap-4 lg:h-[calc(100vh-90px)]">
 
       <!-- ═══════════════ KOLOM 1 (KIRI): LIVE CHART ═══════════════ -->
-      <div class="w-full lg:col-span-5 order-1 flex flex-col gap-3 lg:h-full lg:overflow-y-auto min-w-0">
+      <div id="aluColChart" class="w-full lg:col-span-5 order-1 flex flex-col gap-3 lg:h-full lg:overflow-y-auto min-w-0">
         <div id="smcPanel" class="flex flex-col bg-[#0a0c10] rounded-xl border border-gray-800 relative overflow-hidden min-h-[400px] flex-1">
           <div class="w-full p-2 flex justify-between items-center z-10 bg-gradient-to-b from-[#0a0c10] to-transparent border-b border-gray-800/60">
             <div class="flex items-center gap-2">
@@ -600,7 +646,7 @@ function setAdminTab(t) {
               <button onclick="zoomSMC(1)" class="bg-panelborder text-white rounded w-5 h-5 flex items-center justify-center text-[10px] font-bold hover:bg-gray-600">+</button>
               <button onclick="resetSMC()" class="bg-panelborder text-white rounded px-1.5 h-5 flex items-center justify-center text-[8px] font-bold hover:bg-gray-600" title="Reset Zoom">↺</button>
             </div>
-            <span class="hidden sm:inline text-[9px] text-gray-500 font-mono">LIVE SMC CHART</span>
+            <span class="hidden sm:inline text-[9px] text-gray-500 font-mono">2 · LIVE SMC CHART</span>
           </div>
           <p id="smcInfo" class="text-[8px] font-mono text-gray-500 px-2 pt-1 truncate"></p>
           <div id="smcBox" class="flex-1 w-full relative min-h-[300px]">
@@ -686,7 +732,7 @@ function setAdminTab(t) {
         <div id="chartPanel" class="bg-cardbg rounded-xl border border-panelborder p-2.5 shadow-md space-y-2 shrink-0">
           <div class="flex flex-wrap justify-between items-start gap-1">
             <div class="flex items-center gap-2">
-              <p data-i18n="lblMap" class="text-[9px] font-bold text-gray-400 tracking-wider"></p>
+              <p class="text-[9px] font-bold text-emerald-300 tracking-wider">1 · LIVE ENTRY</p><p data-i18n="lblMap" class="text-[9px] font-bold text-gray-400 tracking-wider"></p>
               <button id="btnTvToggle" onclick="toggleTV()" class="text-[10px] text-gray-500 hover:text-accentblue flex items-center gap-1 bg-darkbg border border-panelborder px-1.5 py-0.5 rounded transition"><i class="fa-solid fa-chart-candlestick"></i> <span id="btnTvText" class="font-mono font-bold text-[8px]">TV</span></button>
             </div>
             <span id="tradeStatus" class="hidden text-[8px] font-mono font-bold px-2 py-0.5 rounded border bg-blue-500/20 text-blue-400 border-blue-500/40 whitespace-nowrap">RUNNING</span>
@@ -752,7 +798,7 @@ function setAdminTab(t) {
       </div>
 
       <!-- ═══════════════ KOLOM 2 (TENGAH): KONTROL & AI ═══════════════ -->
-      <div class="w-full lg:col-span-4 order-2 flex flex-col gap-3 lg:overflow-y-auto pr-1 min-w-0">
+      <div id="aluColControl" class="w-full lg:col-span-4 order-2 flex flex-col gap-3 lg:overflow-y-auto pr-1 min-w-0">
 
         <div id="streamPanel" class="bg-cardbg rounded-xl border border-panelborder p-2.5 shadow-md space-y-1 shrink-0">
           <span class="text-[9px] font-bold text-gray-400 flex items-center gap-1"><i class="fa-solid fa-tower-broadcast text-accentblue"></i> <span data-i18n="lblStream"></span></span>
@@ -811,6 +857,7 @@ function setAdminTab(t) {
                 <span class="text-[10px] font-extrabold text-white flex items-center gap-1.5 tracking-wide"><i class="fa-solid fa-robot text-sky-400"></i> AUTOBOT SMC · <span id="botPairTitle" class="text-amber-300">XAUUSD</span></span>
                 <span id="botModePill" class="text-[8px] font-mono font-bold px-1.5 py-0.5 rounded bg-sky-500/20 text-sky-300 border border-sky-500/40">M15&gt;M5&gt;M1</span>
                 <span id="botTrendPill" class="text-[8px] font-mono font-bold px-1.5 py-0.5 rounded bg-slate-800 text-gray-300 border border-slate-700">LOADING...</span>
+                <span class="hidden lg:inline text-[8.5px] font-mono font-extrabold px-2 py-0.5 rounded border bg-emerald-500/15 text-emerald-300 border-emerald-500/40">▶ Algo Trading</span>
                 <span id="botStateBadge" class="text-[8.5px] font-mono font-extrabold px-2 py-0.5 rounded border bg-slate-800 text-gray-300 border-slate-700">⏹ OFF</span>
               </div>
               <div class="flex items-center gap-1.5">
@@ -823,12 +870,14 @@ function setAdminTab(t) {
             <div class="lg:grid lg:grid-cols-12 lg:gap-3 space-y-2.5 lg:space-y-0 lg:items-start">
               <!-- KIRI: KONTROL DUAL MODE, ANALISA BOT & RIWAYAT -->
               <div class="alu-mt5-left lg:col-span-5 space-y-2.5 min-w-0">
+                <div class="hidden lg:flex items-center justify-between bg-[#0d2b45] border border-sky-900 rounded-lg px-2.5 py-1.5"><span class="text-[10px] font-extrabold text-white tracking-wide">Market Watch</span><span class="text-[8px] font-mono text-sky-300">Symbol · Bid/Ask live di chart</span></div>
                 <!-- Toggle Pair (XAUUSD / BTCUSD) -->
                 <div class="grid grid-cols-2 gap-1.5 bg-cardbg/70 p-1 rounded-xl border border-panelborder">
                   <button id="botPairXau" onclick="setInlineBotPair('XAUUSD')" class="text-[9.5px] font-mono font-extrabold py-1.5 rounded-lg bg-amber-500/25 text-amber-300 border border-amber-500/50">XAUUSD · GOLD</button>
                   <button id="botPairBtc" onclick="setInlineBotPair('BTCUSD')" class="text-[9.5px] font-mono font-extrabold py-1.5 rounded-lg text-gray-300 border border-transparent hover:bg-slate-800">BTCUSD · BITCOIN</button>
                 </div>
 
+                <div class="hidden lg:block text-[9px] font-extrabold text-gray-300 tracking-wide pt-0.5">Navigator · <span class="text-sky-300">Expert Advisors</span> <span class="text-gray-500 font-mono font-normal">EA MQL5 satu server</span></div>
                 <!-- Toggle Dual Mode -->
                 <div class="grid grid-cols-2 gap-1.5 bg-cardbg/70 p-1 rounded-xl border border-panelborder">
                   <button id="botTabScalp" onclick="setInlineBotMode('scalping')" class="text-[9.5px] font-mono font-extrabold py-1.5 rounded-lg bg-sky-600 text-white shadow">SCALPING<br><span class="text-[8px] font-normal opacity-90">M15&gt;M5&gt;M1</span></button>
@@ -986,6 +1035,30 @@ function setAdminTab(t) {
     fold(card('botQuotaPill'),'💰 Saldo Bot');
     fold(card('botHistList'),'📜 Riwayat & Winrate');
     fold(card('botSrvList'),'📡 Feed Signal Server');
+    /* v361 Toolbox MT5 di bawah chart (desktop): History/Feed/Saldo/
+       Notifikasi jadi tab, satu panel terbuka. Mobile: lipatan tetap
+       bertumpuk di toolbox yang sama, tanpa tab bar. */
+    var panel=document.getElementById('botPanel');
+    if(panel&&!document.getElementById('botToolbox')){
+      var tb=document.createElement('div');tb.id='botToolbox';
+      tb.innerHTML='<div id="botToolboxBar" class="hidden lg:flex"><span class="tb-title">🧰 TOOLBOX</span></div><div id="botToolboxBody"></div>';
+      panel.appendChild(tb);
+      var body=tb.querySelector('#botToolboxBody'),bar=tb.querySelector('#botToolboxBar');
+      var tabs=[['History','botHistList'],['Feed Server','botSrvList'],['Saldo','botQuotaPill'],['Notifikasi','botNotifStatus']];
+      tabs.forEach(function(t,i){
+        var c=card(t[1]);var d=c?c.closest('details.alu-mt5-fold'):null;
+        if(!d)return;
+        d.open=true;body.appendChild(d);
+        var b=document.createElement('button');b.type='button';b.textContent=t[0];
+        if(i===0){b.className='on';d.classList.add('tb-on');}
+        b.onclick=function(){
+          bar.querySelectorAll('button').forEach(function(x){x.classList.remove('on');});
+          body.querySelectorAll('details.alu-mt5-fold').forEach(function(x){x.classList.remove('tb-on');});
+          b.classList.add('on');d.classList.add('tb-on');d.open=true;
+        };
+        bar.appendChild(b);
+      });
+    }
   }catch(e){}
 })();
 </script>
@@ -1140,7 +1213,8 @@ function setAdminTab(t) {
       </div>
 
       <!-- ═══════════════ KOLOM 3 (KANAN): REKAP & LIVE TRACKING ═══════════════ -->
-      <div class="w-full lg:col-span-3 order-3 flex flex-col gap-3 lg:h-full min-w-0">
+      <div id="aluColRecap" class="w-full lg:col-span-3 order-3 flex flex-col gap-3 lg:h-full min-w-0">
+        <div class="hidden lg:flex items-center gap-2 text-[9px] font-mono font-extrabold tracking-wider text-sky-300 bg-[#0d1420] border border-panelborder rounded-lg px-2.5 py-1.5 shrink-0"><span>🧰 TOOLBOX</span><span class="text-gray-500 font-normal">Trade · History · Alerts — rekap &amp; sinyal aktif</span></div>
 
         <!-- REKAP HARIAN -->
         <div class="bg-cardbg border border-panelborder rounded-xl p-3 flex flex-col flex-1 min-h-[250px] shadow-lg overflow-hidden space-y-2">
