@@ -14616,7 +14616,8 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
     var ev = st.structEvent;
     var structConfirm = Number(st.structDir) === newDir && ev && Number(ev.dir) === newDir && (ev.type === 'CHoCH' || ev.type === 'BOS');
     var biasAligned = Number(st.biasDir) === newDir;
-    var nowConfirmed = st.execution === 'NOW' && (structConfirm || biasAligned) && (!st.momentum || st.momentum.strong !== false);
+    var mssConfirmed = st.execution === 'NOW' && (['BASE_MSS5','INTERNAL_MSS'].indexOf(st.strategy) >= 0 || (st.nowCheck && st.nowCheck.valid)); // v335 sama server
+    var nowConfirmed = st.execution === 'NOW' && (mssConfirmed || ((structConfirm || biasAligned) && (!st.momentum || st.momentum.strong !== false)));
     var awayAtr = oldDir * (px - Number(oldSig.entry)) / atr;
     var parts = [];
     if (structConfirm) parts.push(ev.type + ' TF struktur searah ' + st.signal + ' (close tembus ' + fmtPx(ev.level) + ')');

@@ -6269,7 +6269,7 @@ const { monitorLTFStructure, calculatePreciseSL, LTF_TF } = __m['lib/ltf-dynamic
 const { renderSignalChart } = __m['lib/chart-render.js'];
 
 const config = { maxDuration: 60 };
-const VERSION = 'v334-bot-scalp-internal';
+const VERSION = 'v335-bot-now-publish';
 const HYBRID = process.env.HYBRID_VISION !== '0';
 const TL_BASE = 'https://api.tickerlayer.com';
 
@@ -13148,7 +13148,13 @@ function botDynamicDecision(oldSig, setup, price) {
   const ev = setup.structEvent;
   const structConfirm = Number(setup.structDir) === newDir && ev && Number(ev.dir) === newDir && (ev.type === 'CHoCH' || ev.type === 'BOS');
   const biasAligned = Number(setup.biasDir) === newDir;
-  const nowConfirmed = setup.execution === 'NOW' && (structConfirm || biasAligned) && (!setup.momentum || setup.momentum.strong !== false);
+  // v335 audit bentrok NOW tidak terbit: MSS5/Internal MSS sudah
+  // terkonfirmasi evaluator (close M1 tembus swing + body), tetapi
+  // gerbang lama menuntut structDir/bias searah + momentum strong,
+  // sehingga SELL/BUY NOW melawan bias/CHoCH internal ditelan pending
+  // lama (kandidat-lama/gap) dan entry/SL/TP tidak pernah terbit.
+  const mssConfirmed = setup.execution === 'NOW' && (['BASE_MSS5','INTERNAL_MSS'].includes(setup.strategy) || (setup.nowCheck && setup.nowCheck.valid));
+  const nowConfirmed = setup.execution === 'NOW' && (mssConfirmed || ((structConfirm || biasAligned) && (!setup.momentum || setup.momentum.strong !== false)));
   const awayAtr = oldDir * (px - Number(oldSig.entry)) / atr;
   const parts = [];
   if (structConfirm) parts.push(ev.type + ' TF struktur searah ' + setup.signal + ' (close tembus ' + ev.level + ')');
@@ -18668,7 +18674,12 @@ async function __autoBotScheduled(env) {
   try {
 
   const cfg = (await __autoKvGet(__AUTO_GLOBAL_CFG_KEY)) || { enabled: true, mode: 'both' };
-  __st = { lastRunAt: nowMs, updatedAt: nowMs, running: true, cfgEnabled: cfg.enabled !== false, kvOk: true, published: [], skipped: [], perPair: {}, error: null, version: 'v334-bot-scalp-internal', oneServer: true };
+  // v335: heartbeat awal scan dulu menimpa perPair {} sehingga feed di
+  // tengah scan menampilkan belum-scan walau scan sebelumnya lengkap
+  // (screenshot pemilik 13:07 WIB scan terakhir 56 dtk). Pertahankan
+  // perPair status sebelumnya sampai pair itu selesai di-scan ulang.
+  const __prevSt = await __autoKvGet(__AUTO_STATUS_KEY).catch(() => null);
+  __st = { lastRunAt: nowMs, updatedAt: nowMs, running: true, cfgEnabled: cfg.enabled !== false, kvOk: true, published: [], skipped: [], perPair: { ...((__prevSt && __prevSt.perPair) || {}) }, error: null, version: 'v335-bot-now-publish', oneServer: true };
   const __saveStatus = async () => { __st.updatedAt = Date.now(); Object.assign(__st, __autoKvStatus()); try { await __autoKvSet(__AUTO_STATUS_KEY, __st, 7 * 86400); } catch {} };
   // v301: heartbeat ditulis di AWAL scan (bukan hanya akhir). Scan 6 pair
   // bisa berjalan lama; status lama membuat heartbeat tampak basi >4 mnt
@@ -18890,8 +18901,10 @@ async function __autoBotScheduled(env) {
           activeSig.rangeEnteredAt = nowMs; changed = true; // penanda pernah masuk range
         }
         const __exitedRange = !!(__pxN > 0 && __rangeR > 0 && __distR > __rangeR);
-        const __mssNew = !!(__stN && __stN.strategy === 'BASE_MSS5' && __stN.baseZone
-          && Number(__stN.baseZone.baseStartT) !== Number(activeSig.baseZone && activeSig.baseZone.baseStartT));
+        // v335: re-scan v332 hanya mengenali BASE_MSS5; Internal MSS
+        // SELL/BUY NOW (v334) tidak mengganti pending base limit dan
+        // hilang diam-diam. Semua NOW terkonfirmasi mengganti pending.
+        const __mssNew = !!(__stN && __stN.execution === 'NOW');
         if (__exitedRange || __mssNew) {
           const __labelR = __exitedRange ? 'RESCAN-KELUAR-RANGE' : 'DIGANTI-AREA-BARU';
           __autoCloseLabelled(activeSig, __labelR, 0, nowMs); changed = true;
@@ -18900,7 +18913,7 @@ async function __autoBotScheduled(env) {
               + __autoFmtPrice(activeSig.entry, sym) + ' lalu keluar range (harga ' + __autoFmtPrice(__pxN, sym)
               + ', jarak ' + Math.round(Math.abs(__distR) / __pipN * 10) / 10 + ' pip melewati TP '
               + __autoFmtPrice(activeSig.tp1, sym) + '); sinyal lama dibatalkan berlabel, bot re-scan area baru + watch MSS5.'
-            : 'Re-scan: setup MSS5 area baru ' + __stN.basePattern + ' terkonfirmasi; pending limit lama base '
+            : 'Re-scan: setup ' + (__stN.strategyLabel || 'MSS5') + ' ' + __stN.signal + ' NOW area baru ' + (__stN.basePattern || '') + ' terkonfirmasi; pending limit lama base '
               + activeSig.basePattern + ' jarak ' + Math.round(__oldDist / __pipN * 10) / 10
               + ' pip diganti berlabel agar user tidak jenuh menunggu limit jauh.';
           __closedForReplace = activeSig;
@@ -18953,6 +18966,13 @@ async function __autoBotScheduled(env) {
           if (st.price > 0) activeSig.distPips = Math.round(Math.abs(st.price - activeSig.entry) / __autoPipSize(sym) * 10) / 10;
           /* simpan ditunda ke akhir scan (v301) */
           __st.skipped.push(pairKey + ':' + dynamic.label.toLowerCase() + ' (' + dynamic.reason + ')');
+        } else if (st.execution === 'NOW' && activeSig.status === 'PENDING') {
+          // v335 jaminan NOW terbit: pending lama (kuat/kandidat) tidak
+          // boleh menelan BUY/SELL NOW terkonfirmasi evaluator walau
+          // keputusan dinamis null (ATR/harga scan tidak lengkap).
+          __autoCloseLabelled(activeSig, 'DIGANTI-AREA-BARU', 0, nowMs); __closedForReplace = activeSig;
+          activeSig.cancelReason = 'Pending lama diganti ' + st.signal + ' NOW terkonfirmasi (' + (st.strategyLabel || st.setupLabel || 'NOW') + ') agar entry/SL/TP NOW terbit lengkap di feed server.';
+          __st.skipped.push(pairKey + ':diganti-area-baru-now');
         } else if (!activeSig.candidate) {
           // Area kuat pending tanpa reversal terkonfirmasi: pertahankan,
           // hanya label jarak diperbarui dari live scan ini.
@@ -18992,7 +19012,7 @@ async function __autoBotScheduled(env) {
         // Gap anti-spam per simbol+mode: hanya di sini, saat pair sudah
         // punya sinyal aktif dan sinyal sebelumnya benar-benar terbit.
         // Feed pair kosong (sinyal pertama) tidak pernah sampai sini.
-        if (!replacedDistance && !dynamic) {
+        if (!replacedDistance && !dynamic && st.execution !== 'NOW') { // v335 NOW tidak ditahan gap anti-spam
           const lastPublish = Number(await __autoKvGet(__AUTO_PUBLISH_GAP_PREFIX + sym + ':' + mode)) || 0;
           if (nowMs - lastPublish < __AUTO_MIN_GAP_MS) { __st.skipped.push(pairKey + ':gap-anti-spam'); __st.perPair[pairKey] = { ...__autoPerPairSnap(analysis, 'gap-anti-spam', 'jeda terbit per pair, kandidat lama dipertahankan'), signalId: activeSig.id }; continue; }
           __autoCloseLabelled(activeSig, 'REPLACED_STRONG', 0, nowMs); __closedForReplace = activeSig;
@@ -19026,7 +19046,11 @@ async function __autoBotScheduled(env) {
         // v332 pengecualian re-scan: limit lama yang dibatalkan karena
         // keluar range / diganti area baru tidak memblokir setup MSS5
         // hasil re-scan pada scan yang sama.
-        && !(s.status === 'CLOSED' && ['RESCAN-KELUAR-RANGE', 'DIGANTI-AREA-BARU', 'DIGANTI-ZONA-DEKAT'].includes(s.reason) && (Number(s.closedTs) || 0) >= nowMs - 60000))) {
+        && !(s.status === 'CLOSED' && ['RESCAN-KELUAR-RANGE', 'DIGANTI-AREA-BARU', 'DIGANTI-ZONA-DEKAT'].includes(s.reason) && (Number(s.closedTs) || 0) >= nowMs - 60000)
+        // v335: NOW MSS zona sama tidak diblokir limit pending lama yang
+        // batal sebelum fill; hanya trade yang benar-benar terisi
+        // (filledTs) yang memakai zona first-return itu.
+        && !(st.execution === 'NOW' && !s.filledTs && s.status === 'CLOSED'))) {
         __st.skipped.push(pairKey + ':base-zona-terpakai');
         __st.perPair[pairKey] = __autoPerPairSnap(analysis, 'base-zona-terpakai', 'zona base ' + st.basePattern + ' sudah pernah menerbitkan sinyal, menunggu zona first-return berikutnya');
         continue;
@@ -19039,7 +19063,8 @@ async function __autoBotScheduled(env) {
       const pairNowActive = list.some(x => x && x.symbol === sym && x.mode === mode && ['PENDING', 'RUNNING'].includes(x.status));
       // v301: feed pair kosong tidak boleh ditahan duplikat 1 jam; kandidat
       // pantulan terdekat langsung terbit pada scan ini, tanpa standby.
-      if (dupe && pairNowActive && !replacedDistance && !dynamic) { __st.skipped.push(pairKey + ':duplikat-1jam'); __st.perPair[pairKey] = __autoPerPairSnap(analysis, 'duplikat-1jam', 'zona sama dalam 1 jam; sinyal aktif kanonis dipertahankan'); continue; }
+      if (dupe && pairNowActive && !replacedDistance && !dynamic && st.execution !== 'NOW') { // v335 NOW tidak ditahan duplikat
+        __st.skipped.push(pairKey + ':duplikat-1jam'); __st.perPair[pairKey] = __autoPerPairSnap(analysis, 'duplikat-1jam', 'zona sama dalam 1 jam; sinyal aktif kanonis dipertahankan'); continue; }
     const sig = {
       id: `BOT_${mode.toUpperCase()}_${st.symbol}_${nowMs}`,
       symbol: st.symbol, mode: st.mode, style: st.style,
@@ -19058,7 +19083,16 @@ async function __autoBotScheduled(env) {
       reason: (dynamic ? dynamic.reason + ' ' : '') + st.reason, tpStage: 0, status: st.execution === 'NOW' ? 'RUNNING' : 'PENDING',
       filledTs: st.execution === 'NOW' ? nowMs : null, ts: nowMs,
     };
+    // v335 jaminan terbit: record NOW/LIMIT wajib lengkap entry/SL/TP
+    // finite dan tersimpan KV SEBELUM charge/push/toast. Dulu simpan
+    // ditunda akhir scan 6 pair; crash/timeout sesudah push membuat
+    // toast SELL NOW tampil tetapi feed 0 tanpa entry/SL/TP.
+    if (![sig.entry, sig.sl, sig.tp1, sig.tp2, sig.tp3].every(v => Number.isFinite(Number(v)) && Number(v) > 0)) {
+      throw new Error('setup ' + sig.signal + ' ' + sig.execution + ' level tidak lengkap entry=' + sig.entry + ' sl=' + sig.sl + ' tp=' + sig.tp1);
+    }
     list.push(sig);
+    list = await __autoSaveActive(list);
+    __autoFeedCachePut(list, __st);
     __st.published.push(pairKey + (dynamic ? ':' + dynamic.label.toLowerCase() : sig.candidate ? ':kandidat' : ':kuat'));
     __st.perPair[pairKey] = { ...__autoPerPairSnap(analysis, dynamic ? 'terbit-' + dynamic.label.toLowerCase() : sig.candidate ? 'terbit-kandidat' : 'terbit-kuat', dynamic ? dynamic.reason : sig.orderLabel), signalId: sig.id };
     /* simpan ditunda ke akhir scan (v301) */
@@ -19321,7 +19355,7 @@ async function __autoBotSignalsHandler(req, res) {
   // v323: status pair+style terpilih tidak pernah kosong diam-diam. Bila
   // heartbeat lama belum punya perPair untuk pilihan ini, sintesis jujur
   // dari isi feed + alasan scan, sama untuk semua user.
-  status = { ...status, version: 'v334-bot-scalp-internal', oneServer: true, perPair: { ...(status.perPair || {}) } };
+  status = { ...status, version: 'v335-bot-now-publish', oneServer: true, perPair: { ...(status.perPair || {}) } };
   if (__AUTO_SYMBOLS.includes(qSym) && (qMode === 'scalping' || qMode === 'intraday')) {
     const pk = qSym + '/' + qMode;
     const actSel = signals.find(s => s && s.symbol === qSym && s.mode === qMode && ['PENDING', 'RUNNING'].includes(s.status)) || null;
