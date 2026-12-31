@@ -6269,7 +6269,7 @@ const { monitorLTFStructure, calculatePreciseSL, LTF_TF } = __m['lib/ltf-dynamic
 const { renderSignalChart } = __m['lib/chart-render.js'];
 
 const config = { maxDuration: 60 };
-const VERSION = 'v326-bot-base-final';
+const VERSION = 'v327-bot-base-mss5';
 const HYBRID = process.env.HYBRID_VISION !== '0';
 const TL_BASE = 'https://api.tickerlayer.com';
 
@@ -13424,7 +13424,7 @@ function botCleanCandles(rows) {
 // body/range >=0,55), base 1-4 candle kecil (body <=0,5xATR, range
 // <=1,1xATR, tinggi zona <=1,4xATR, gerak bersih base <=0,6xATR), leg
 // keluar 1-2 candle close menembus proximal >=0,25xATR, leg masuk 1-3
-// candle. Pola RBD/DBD/DBR saja (RBR dibuang). Zona first-return, LIMIT
+// candle. Pola RBD/DBD/DBR, plus RBR hanya saat bias/momen bullish M15 (keputusan pemilik 2026-12-31 10:21 WIB; caveat backtest RBR lemah di sampel downtrend). Zona first-return, LIMIT
 // saat harga dalam 2,0xATR M5 dari proximal, expire pending 60 menit,
 // umur zona maks 24 jam, satu pending/aktif (dijaga server). Entry
 // proximal, SL balik distal + buffer max(0,15xATR M1, 2 pip), risiko
@@ -13433,6 +13433,20 @@ function botCleanCandles(rows) {
 // valid = tidak ada sinyal scalping (WAIT_STRUCTURE jujur). Klasifikasi
 // enam+rejection skenario v325 dipertahankan sebagai label. Intraday
 // tidak memakai fungsi ini.
+// v327 (keputusan pemilik 2026-12-31 10:19 WIB): DUA strategi scalping
+// saja. (1) Base Final Limit di atas, persis backtest. (2) Reaksi MSS5
+// pullback struktur: base yang sama jadi deteksi awal, sentuhan pertama
+// proximal membuka watch 60 menit, entry MARKET hanya sesudah MSS M1
+// tertutup (close menembus swing 5 candle M1 sebelumnya searah zona,
+// body >=0,5xATR M1, close belum lari >1,0xATR M5 melewati proximal,
+// distal belum tertembus), SL balik distal + buffer sama, risiko
+// 25-60 pip, TP 0,75R. Arbitrase satu sinyal aktif pair+style: sinyal
+// pertama yang valid menang (limit saat harga mendekat; MSS5 bila harga
+// sudah masuk base tanpa sinyal aktif), satu zona satu sinyal (server
+// menolak zona yang sudah pernah menerbitkan sinyal strategi apa pun).
+// Backtest clone: limit 218 trade WR 67,4% net +1.061,1 pip; MSS5 watch
+// 60m 92 trade WR 63,0% net +167,8 pip avg +1,82 (belum 100 trade,
+// dipilih dari 45 varian sampel downtrend, bukan bukti profit).
 function evaluateScalpEaLtf({ symbol = 'XAUUSD', candles = {}, price, pip = 0.1 }) {
   const biasRows = botCleanCandles(candles.m15);
   const structClosed = botClosedRows(botCleanCandles(candles.m5), 300000);
@@ -13468,7 +13482,7 @@ function evaluateScalpEaLtf({ symbol = 'XAUUSD', candles = {}, price, pip = 0.1 
     return { dir, magAtr: Math.abs(net) / atr };
   };
   // Deteksi terbaik berakhir di structClosed[endIdx]; semua pola dideteksi
-  // dulu lalu RBR dibuang (urutan dedupe baseStartT sama backtest).
+  // dulu (urutan dedupe baseStartT sama backtest); RBR disaring bias bullish di liveZones/watchZones.
   const detectAt = endIdx => {
     const atr = atrSeries[endIdx];
     if (!(atr > 0)) return null;
@@ -13511,7 +13525,7 @@ function evaluateScalpEaLtf({ symbol = 'XAUUSD', candles = {}, price, pip = 0.1 
   // harga sudah menyentuh proximal (candle M5 tertutup berikutnya atau
   // candle M1 tertutup sejak zona lahir), atau ada gap >2 jam sesudahnya.
   const liveZones = zones.filter(z => {
-    if (!['RBD', 'DBD', 'DBR'].includes(z.pattern)) return false;
+    if (!['RBD', 'DBD', 'DBR'].includes(z.pattern) && !(z.pattern === 'RBR' && bias > 0)) return false; // v327 RBR hanya bias/momen bullish M15
     if (nowMs - z.bornAt > 24 * 3600000) return false;
     const proximal = z.dir < 0 ? z.zoneLo : z.zoneHi;
     for (let i = z.depEndIdx + 1; i < structClosed.length; i++) {
@@ -13525,19 +13539,55 @@ function evaluateScalpEaLtf({ symbol = 'XAUUSD', candles = {}, price, pip = 0.1 
     }
     return true;
   });
+  // v327 watch reaksi MSS5: zona first-return yang sudah tersentuh
+  // proximal (keluar dari liveZones) tetapi distal belum tertembus.
+  const watchZones = [];
+  for (const z of zones) {
+    if (!['RBD', 'DBD', 'DBR'].includes(z.pattern) && !(z.pattern === 'RBR' && bias > 0)) continue; // v327 RBR hanya bullish
+    if (nowMs - z.bornAt > 24 * 3600000) continue;
+    const proximal = z.dir < 0 ? z.zoneLo : z.zoneHi;
+    const distal = z.dir < 0 ? z.zoneHi : z.zoneLo;
+    let touchIdx = -1, invalid = false;
+    for (let i = 0; i < trigClosed.length; i++) {
+      const c = trigClosed[i];
+      if (tMs(c) && tMs(c) + 60000 <= z.bornAt) continue;
+      if (z.dir < 0 ? c.h >= distal : c.l <= distal) { invalid = true; break; }
+      if (z.dir < 0 ? c.h >= proximal : c.l <= proximal) { touchIdx = i; break; }
+    }
+    if (invalid || touchIdx < 0) continue;
+    const touchAt = (tMs(trigClosed[touchIdx]) || nowMs) + 60000;
+    if (nowMs - touchAt > 60 * 60000) continue; // watch MSS5 maks 60 menit
+    let mss = null;
+    for (let i = touchIdx; i < trigClosed.length; i++) {
+      const c = trigClosed[i];
+      if (z.dir < 0 ? c.h >= distal : c.l <= distal) break; // invalidasi distal
+      if (i < 5) continue;
+      const prior = trigClosed.slice(i - 5, i);
+      const swing = z.dir > 0 ? Math.max(...prior.map(x => x.h)) : Math.min(...prior.map(x => x.l));
+      const body = z.dir * (c.c - c.o);
+      if (z.dir * (c.c - swing) > 0 && body >= 0.5 * atrM1
+        && z.dir * (c.c - proximal) <= 1.0 * atrM5) {
+        mss = { idx: i, close: c.c, swing, at: (tMs(c) || nowMs) + 60000,
+          bodyAtr: Math.round(body / atrM1 * 100) / 100 };
+        break;
+      }
+    }
+    watchZones.push({ z, proximal, distal, touchAt, mss });
+  }
+  watchZones.sort((x, y) => x.touchAt - y.touchAt);
   const momentumFor = dir => botAlgoMomentum(trigClosed, dir);
   const waitStructure = missing => ({
     ok: false, status: 'WAIT_STRUCTURE', style: 'Scalping', area: null,
     momentum: momentumFor(bias || struct || 1),
     biasDir: bias, structDir: struct, structEvent: ev, biasTf: 'M15', structTf: 'M5', triggerTf: 'M1', tfHierarchy: 'M15>M5>M1',
-    basePattern: null, basePatternLabel: null,
+    basePattern: null, basePatternLabel: null, strategy: null, strategyLabel: null,
     ltf: { formed: false, biasDir: bias, structDir: struct, structEvent: ev, displacementM5: false,
-      confirmation: null, atrM1, atrM5, missing, baseZones: liveZones.length },
+      confirmation: null, atrM1, atrM5, missing, baseZones: liveZones.length, baseWatch: watchZones.length },
     nowCheck: { checked: true, order: 'NOW→LIMIT', valid: false, signal: null,
-      label: 'Cek NOW dulu: BUY/SELL NOW tidak dipakai konfigurasi base final (backtest hanya LIMIT first-return) → tidak ada LIMIT sampai zona base RBD/DBD/DBR valid dalam 2,0x ATR M5 dari proximal.',
+      label: 'Dua strategi scalping: Base Final LIMIT first-return, atau Reaksi MSS5 sesudah harga masuk base. Belum ada yang valid → tidak ada sinyal.',
       buy: { valid: false, missing }, sell: { valid: false, missing } },
     reason: 'Menunggu zona base scalping (M15>M5>M1): ' + missing.join('; ')
-      + '. Tidak ada sinyal scalping sampai zona base RBD/DBD/DBR first-return valid terbentuk dan harga dalam 2,0x ATR M5 dari proximal.',
+      + '. Tidak ada sinyal scalping sampai LIMIT base valid dalam 2,0x ATR M5 dari proximal, atau MSS5 terkonfirmasi di watch base 60 menit.',
   });
   const cands = liveZones.map(z => {
     const proximal = z.dir < 0 ? z.zoneLo : z.zoneHi;
@@ -13558,14 +13608,39 @@ function evaluateScalpEaLtf({ symbol = 'XAUUSD', candles = {}, price, pip = 0.1 
     chosen = { ...x, entry, sl, risk, riskPips };
     break;
   }
+  let isMss = false;
+  if (!chosen) {
+    // v327 strategi kedua: reaksi MSS5. Hanya MSS segar (candle M1
+    // tertutup terakhir/2 terakhir) yang boleh terbit market, agar
+    // sinyal basi tidak dikejar harga yang sudah lari.
+    for (const w of watchZones) {
+      if (!w.mss || trigClosed.length - 1 - w.mss.idx > 2) continue;
+      const entry = price;
+      const sl = w.z.dir < 0 ? w.z.zoneHi + buffer : w.z.zoneLo - buffer;
+      const risk = Math.abs(entry - sl), riskPips = risk / pip;
+      if (riskPips < 25 || riskPips > 60) {
+        rejected.push('reaksi MSS5 zona ' + w.z.pattern + ' risiko ' + Math.round(riskPips * 10) / 10 + ' pip di luar 25-60 pip ditolak');
+        continue;
+      }
+      if (w.z.dir * (entry - w.proximal) > 1.0 * atrM5) continue; // sudah extended
+      chosen = { z: w.z, proximal: w.proximal, distal: w.distal, dist: 0,
+        entry, sl, risk, riskPips, touchAt: w.touchAt, mss: w.mss };
+      isMss = true;
+      break;
+    }
+  }
   if (!chosen) {
     const missing = [];
-    if (!liveZones.length) missing.push('tidak ada zona base RBD/DBD/DBR first-return valid (umur maks 24 jam, RBR dibuang)');
+    if (!liveZones.length) missing.push('tidak ada zona base RBD/DBD/DBR/RBR first-return valid (umur maks 24 jam, RBR hanya bias bullish)');
     else if (!cands.length) {
       const near = liveZones.map(z => Math.abs(price - (z.dir < 0 ? z.zoneLo : z.zoneHi)) / atrM5)
         .sort((x, y) => x - y)[0];
       missing.push(liveZones.length + ' zona base valid menunggu, harga belum dalam 2,0x ATR M5 dari proximal (terdekat '
         + Math.round(near * 100) / 100 + 'x ATR)');
+    }
+    for (const w of watchZones) {
+      if (!w.mss) missing.push('zona ' + w.z.pattern + ' tersentuh, watch reaksi MSS5 sisa '
+        + Math.max(0, Math.round((w.touchAt + 60 * 60000 - nowMs) / 60000)) + ' menit, MSS M1 belum terkonfirmasi');
     }
     if (rejected.length) missing.push(rejected.join('; '));
     return waitStructure(missing);
@@ -13573,43 +13648,51 @@ function evaluateScalpEaLtf({ symbol = 'XAUUSD', candles = {}, price, pip = 0.1 
   const z = chosen.z, dir = z.dir, signal = dir > 0 ? 'BUY' : 'SELL';
   const entry = chosen.entry, sl = chosen.sl, risk = chosen.risk;
   const tp = entry + dir * risk * 0.75;
-  const patternNames = { RBD: 'Rally-Base-Drop', DBD: 'Drop-Base-Drop', DBR: 'Drop-Base-Rally' };
+  const patternNames = { RBD: 'Rally-Base-Drop', DBD: 'Drop-Base-Drop', DBR: 'Drop-Base-Rally', RBR: 'Rally-Base-Rally' };
   const basePatternLabel = 'Pola Base: ' + z.pattern + ' (' + patternNames[z.pattern] + ')';
   const scen = botClassifyScalpScenario({ dir, bias, struct, structEvent: ev, structClosed, trigClosed, price, atrM5, atrM1 });
-  const setupLabel = 'Base ' + z.pattern;
+  const strategy = isMss ? 'BASE_MSS5' : 'BASE_LIMIT';
+  const strategyLabel = isMss ? 'Strategi: Reaksi MSS5 Pullback Struktur' : 'Strategi: Base Final Limit';
+  const setupLabel = 'Base ' + z.pattern + (isMss ? ' Reaksi MSS5' : ' Limit');
   const distPips = Math.round(Math.abs(price - entry) / pip * 10) / 10;
   const distAtr = Math.round(chosen.dist / atrM5 * 100) / 100;
-  const reasons = [basePatternLabel, scen.scenarioLabel,
+  const reasons = [strategyLabel, basePatternLabel, scen.scenarioLabel,
     'zona first-return umur ' + Math.max(0, Math.round((nowMs - z.bornAt) / 60000)) + ' menit',
     'leg masuk ' + z.legInAtr + 'x ATR, leg keluar ' + z.legOutAtr + 'x ATR, base ' + z.baseLen + ' candle'];
   const area = { kind: z.pattern + ' BASE', lo: z.zoneLo, hi: z.zoneHi, score: null,
     label: 'Zona Base ' + z.pattern + ' M5 ' + z.zoneLo + '–' + z.zoneHi,
     reasons, candidate: false, setupLabel, distPips, distAtr, maxDistAtr: 2 };
   const momentum = momentumFor(dir);
-  const nowCheck = { checked: true, order: 'NOW→LIMIT', valid: false, signal: null,
-    label: 'Cek NOW dulu: BUY/SELL NOW tidak dipakai konfigurasi base final (backtest hanya LIMIT first-return) → ' + signal + ' LIMIT di proximal zona ' + z.pattern + '.',
-    buy: { valid: false, missing: dir > 0 ? ['base final hanya LIMIT'] : ['arah zona base SELL'] },
-    sell: { valid: false, missing: dir < 0 ? ['base final hanya LIMIT'] : ['arah zona base BUY'] } };
+  const nowCheck = { checked: true, order: 'LIMIT→MSS5', valid: isMss, signal: isMss ? signal : null,
+    label: isMss
+      ? 'Reaksi MSS5 terkonfirmasi: close M1 menembus swing 5 candle searah zona ' + z.pattern + ' (body ' + chosen.mss.bodyAtr + 'x ATR M1) dalam watch 60 menit → ' + signal + ' NOW market, SL balik distal base.'
+      : 'Base Final LIMIT: harga dalam 2,0x ATR M5 dari proximal zona ' + z.pattern + ' first-return → ' + signal + ' LIMIT di proximal. Reaksi MSS5 hanya bila harga masuk base tanpa sinyal aktif lalu MSS M1 terkonfirmasi.',
+    buy: { valid: isMss && dir > 0, missing: dir > 0 ? [] : ['arah zona base SELL'] },
+    sell: { valid: isMss && dir < 0, missing: dir < 0 ? [] : ['arah zona base BUY'] } };
   return {
     ok: true, status: 'SIGNAL', style: 'Scalping', candidate: false, setupLabel, price,
     atrStruct: atrM5, maxDistAtr: 2, biasDir: bias, structDir: struct, structEvent: ev,
     biasTf: 'M15', structTf: 'M5', triggerTf: 'M1', tfHierarchy: 'M15>M5>M1',
     score: null, conviction: null, signal,
     scenario: scen.scenario, scenarioLabel: scen.scenarioLabel, scenarioDistAtr: scen.scenarioDistAtr,
-    basePattern: z.pattern, basePatternLabel, tpExitR: 0.75, tpFullExit: true,
+    basePattern: z.pattern, basePatternLabel, strategy, strategyLabel, tpExitR: 0.75, tpFullExit: true,
     baseZone: { pattern: z.pattern, zoneLo: z.zoneLo, zoneHi: z.zoneHi, proximal: entry,
       distal: chosen.distal, baseStartT: z.baseStartT, bornAt: z.bornAt, baseLen: z.baseLen,
-      legInAtr: z.legInAtr, legOutAtr: z.legOutAtr, zoneHeightAtr: z.zoneHeightAtr },
-    expireMs: 60 * 60000, execution: 'LIMIT', orderType: 'LIMIT', entry, sl,
+      legInAtr: z.legInAtr, legOutAtr: z.legOutAtr, zoneHeightAtr: z.zoneHeightAtr,
+      strategy, touchAt: chosen.touchAt || null, mssAt: chosen.mss ? chosen.mss.at : null },
+    expireMs: isMss ? null : 60 * 60000, execution: isMss ? 'NOW' : 'LIMIT', orderType: isMss ? 'MARKET' : 'LIMIT', entry, sl,
     tp1: tp, tp2: tp, tp3: tp, area, momentum, nowCheck,
     ltf: { formed: true, biasDir: bias, structDir: struct, structEvent: ev, displacementM5: true,
-      confirmation: null, atrM1, atrM5, missing: [], baseZones: liveZones.length,
+      confirmation: isMss ? { kind: 'MSS5', at: chosen.mss.at, swing: chosen.mss.swing, bodyAtr: chosen.mss.bodyAtr } : null, atrM1, atrM5, missing: [], baseZones: liveZones.length, baseWatch: watchZones.length, strategy,
       base: { pattern: z.pattern, label: basePatternLabel, bornAt: z.bornAt, baseStartT: z.baseStartT } },
-    trigger28: { confirmed: true, label: basePatternLabel },
+    trigger28: { confirmed: true, label: strategyLabel + ' · ' + basePatternLabel },
     reason: nowCheck.label + ' ' + reasons.join(', ')
-      + '. Entry proximal ' + Math.round(entry * 100) / 100 + ', SL balik distal + buffer max(0,15x ATR M1, 2 pip), risiko '
+      + (isMss ? '. Entry market sesudah MSS5, watch base ' + Math.max(0, Math.round((chosen.mss.at - chosen.touchAt) / 60000)) + ' menit sejak sentuhan proximal'
+               : '. Entry proximal ' + Math.round(entry * 100) / 100)
+      + ', SL balik distal + buffer max(0,15x ATR M1, 2 pip), risiko '
       + Math.round(chosen.riskPips * 10) / 10 + ' pip (batas 25-60), TP 0,75R exit penuh (TP1=TP2=MAX TP), '
-      + 'pending kedaluwarsa 60 menit, zona first-return umur maks 24 jam.',
+      + (isMss ? 'satu zona satu sinyal, zona first-return umur maks 24 jam.'
+               : 'pending kedaluwarsa 60 menit, zona first-return umur maks 24 jam.'),
   };
 }
 
@@ -17078,7 +17161,7 @@ async function __tgRunScheduled(env) {
       sig.hits = { tp1: { at: hitAt, price: sig.tp1 }, tp2: { at: hitAt, price: sig.tp2 }, tp3: { at: hitAt, price: sig.tp3 }, sl: null };
       const pips = __autoCalcPips(sig, sig.tp1);
       __autoCloseLabelled(sig, 'MAX TP', pips, nowMs);
-      await __autoPushNotice(`🏆 [${sig.style}] MAX TP 0,75R ${__autoFmtPips(pips)}`, `${sig.symbol} ${sig.orderLabel}${sig.basePatternLabel ? '\n' + sig.basePatternLabel : ''}${sig.scenarioLabel ? '\n' + sig.scenarioLabel : ''}\nTP 0,75R exit penuh selesai di ${__autoFmtPrice(sig.tp1, sig.symbol)}.`, { type: 'MAX_TP', signalId: sig.id, symbol: sig.symbol, mode: sig.mode, pips });
+      await __autoPushNotice(`🏆 [${sig.style}] MAX TP 0,75R ${__autoFmtPips(pips)}`, `${sig.symbol} ${sig.orderLabel}${sig.strategyLabel ? '\n' + sig.strategyLabel : ''}${sig.basePatternLabel ? '\n' + sig.basePatternLabel : ''}${sig.scenarioLabel ? '\n' + sig.scenarioLabel : ''}\nTP 0,75R exit penuh selesai di ${__autoFmtPrice(sig.tp1, sig.symbol)}.`, { type: 'MAX_TP', signalId: sig.id, symbol: sig.symbol, mode: sig.mode, pips });
       continue;
     }
     for (const [lvl, price] of [[1, sig.tp1], [2, sig.tp2], [3, sig.tp3]]) {
@@ -18006,6 +18089,7 @@ async function __autoAnalyzeAlgo(symbol, mode) {
     tfHierarchy: isIntra ? 'H4>H1>M15' : 'M15>M5>M1',
     scenario: isIntra ? null : (verdict.scenario || null), scenarioLabel: isIntra ? null : (verdict.scenarioLabel || null), scenarioDistAtr: verdict.scenarioDistAtr != null ? verdict.scenarioDistAtr : null, candidate: !!verdict.candidate, expireMs: verdict.expireMs || null, ltf: verdict.ltf || null,
     basePattern: isIntra ? null : (verdict.basePattern || null), basePatternLabel: isIntra ? null : (verdict.basePatternLabel || null),
+    strategy: isIntra ? null : (verdict.strategy || null), strategyLabel: isIntra ? null : (verdict.strategyLabel || null),
     tpExitR: verdict.tpExitR || null, tpFullExit: !!verdict.tpFullExit, baseZone: verdict.baseZone || null,
     setupLabel: verdict.setupLabel || (verdict.candidate ? 'Kandidat Pantulan Terdekat' : 'Area Kuat'), signal: verdict.signal,
     execution: verdict.execution, orderType: verdict.orderType,
@@ -18176,6 +18260,8 @@ function __autoPerPairSnap(analysis, status, reason) {
     scenarioLabel: st ? (st.scenarioLabel || null) : (a.scenarioLabel || null),
     basePattern: st ? (st.basePattern || null) : (a.basePattern || null),
     basePatternLabel: st ? (st.basePatternLabel || null) : (a.basePatternLabel || null),
+    strategy: st ? (st.strategy || null) : (a.strategy || null),
+    strategyLabel: st ? (st.strategyLabel || null) : (a.strategyLabel || null),
     updatedAt: Date.now(),
   };
 }
@@ -18207,7 +18293,7 @@ async function __autoBotScheduled(env) {
   try {
 
   const cfg = (await __autoKvGet(__AUTO_GLOBAL_CFG_KEY)) || { enabled: true, mode: 'both' };
-  __st = { lastRunAt: nowMs, updatedAt: nowMs, running: true, cfgEnabled: cfg.enabled !== false, kvOk: true, published: [], skipped: [], perPair: {}, error: null, version: 'v326-bot-base-final', oneServer: true };
+  __st = { lastRunAt: nowMs, updatedAt: nowMs, running: true, cfgEnabled: cfg.enabled !== false, kvOk: true, published: [], skipped: [], perPair: {}, error: null, version: 'v327-bot-base-mss5', oneServer: true };
   const __saveStatus = async () => { __st.updatedAt = Date.now(); Object.assign(__st, __autoKvStatus()); try { await __autoKvSet(__AUTO_STATUS_KEY, __st, 7 * 86400); } catch {} };
   // v301: heartbeat ditulis di AWAL scan (bukan hanya akhir). Scan 6 pair
   // bisa berjalan lama; status lama membuat heartbeat tampak basi >4 mnt
@@ -18277,7 +18363,7 @@ async function __autoBotScheduled(env) {
       if (isBuy ? (px <= sig.entry + tol && px > sig.origSl) : (px >= sig.entry - tol && px < sig.origSl)) {
         sig.status = 'RUNNING'; sig.filledTs = nowMs; changed = true;
         const __chgFill = await __autoChargeTrigger(sig);
-        await __autoPushNotice(`✅ Entry Triggered [${sig.style}] ${sig.symbol}`, `${sig.orderLabel} aktif @ ${__autoFmtPrice(sig.entry, sig.symbol)} | SL ${__autoFmtPrice(sig.sl, sig.symbol)}${sig.basePatternLabel ? '\n' + sig.basePatternLabel : ''}${sig.scenarioLabel ? '\n' + sig.scenarioLabel : ''}`, { type: 'ENTRY', signalId: sig.id, symbol: sig.symbol, mode: sig.mode, excludeEmails: __chgFill.exhausted });
+        await __autoPushNotice(`✅ Entry Triggered [${sig.style}] ${sig.symbol}`, `${sig.orderLabel} aktif @ ${__autoFmtPrice(sig.entry, sig.symbol)} | SL ${__autoFmtPrice(sig.sl, sig.symbol)}${sig.strategyLabel ? '\n' + sig.strategyLabel : ''}${sig.basePatternLabel ? '\n' + sig.basePatternLabel : ''}${sig.scenarioLabel ? '\n' + sig.scenarioLabel : ''}`, { type: 'ENTRY', signalId: sig.id, symbol: sig.symbol, mode: sig.mode, excludeEmails: __chgFill.exhausted });
       } else if (sig.mode === 'scalping' && !sig.basePattern && sig.expireMs && (isBuy ? 1 : -1) * (px - sig.entry) > Math.max(0.8 * (Number(sig.atrStruct) || 0), 2 * Math.abs(sig.entry - sig.origSl))) {
         // v322 EA LTF: harga lanjut tanpa mantul melewati batas -> limit
         // batal berlabel, bot membaca struktur baru (tidak mengejar).
@@ -18295,6 +18381,17 @@ async function __autoBotScheduled(env) {
       const pips = __autoCalcPips(sig, sig.sl);
       __autoCloseLabelled(sig, label, pips, nowMs); changed = true;
       await __autoPushNotice(`${pips >= 0 ? '✅' : '🛑'} [${sig.style}] Hit ${label} ${__autoFmtPips(pips)}`, `${sig.symbol} ${sig.orderLabel} selesai di ${__autoFmtPrice(sig.sl, sig.symbol)}.`, { type: label, signalId: sig.id, symbol: sig.symbol, mode: sig.mode, pips });
+      continue;
+    }
+    // v327 TP 0,75R exit penuh kedua strategi base: kena sekali langsung
+    // tutup MAX TP berlabel, tanpa push TP1/TP2 bertahap/geser BE.
+    if ((sig.basePattern || sig.tpFullExit) && (isBuy ? px >= sig.tp1 : px <= sig.tp1)) {
+      sig.tpStage = 3; changed = true;
+      const hitAt = nowMs;
+      sig.hits = { tp1: { at: hitAt, price: sig.tp1 }, tp2: { at: hitAt, price: sig.tp2 }, tp3: { at: hitAt, price: sig.tp3 }, sl: null };
+      const pips = __autoCalcPips(sig, sig.tp1);
+      __autoCloseLabelled(sig, 'MAX TP', pips, nowMs);
+      await __autoPushNotice(`🏆 [${sig.style}] MAX TP 0,75R ${__autoFmtPips(pips)}`, `${sig.symbol} ${sig.orderLabel}${sig.strategyLabel ? '\n' + sig.strategyLabel : ''}${sig.basePatternLabel ? '\n' + sig.basePatternLabel : ''}${sig.scenarioLabel ? '\n' + sig.scenarioLabel : ''}\nTP 0,75R exit penuh selesai di ${__autoFmtPrice(sig.tp1, sig.symbol)}.`, { type: 'MAX_TP', signalId: sig.id, symbol: sig.symbol, mode: sig.mode, pips });
       continue;
     }
     for (const [lvl, price] of [[1, sig.tp1], [2, sig.tp2], [3, sig.tp3]]) {
@@ -18347,10 +18444,10 @@ async function __autoBotScheduled(env) {
       // pending/aktif, anti flip-flop); tidak diganti zona lain.
       if (activeSig && activeSig.status === 'PENDING' && mode === 'scalping' && activeSig.basePattern) {
         __st.skipped.push(pairKey + ':pending-base');
-        __st.perPair[pairKey] = { status: 'pending-base', reason: 'limit base ' + activeSig.basePattern + ' menunggu entry, expire 60 menit', signalId: activeSig.id, scenario: activeSig.scenario || null, scenarioLabel: activeSig.scenarioLabel || null, basePattern: activeSig.basePattern, basePatternLabel: activeSig.basePatternLabel || null, ltf: activeSig.ltf || null, biasDir: activeSig.biasDir || 0, structDir: activeSig.structDir || 0, structEvent: activeSig.structEvent || null, candleCounts: null, price: priceCache[sym] || null, priceAt: nowMs, updatedAt: nowMs };
+        __st.perPair[pairKey] = { status: 'pending-base', reason: 'limit base ' + activeSig.basePattern + ' menunggu entry, expire 60 menit', signalId: activeSig.id, scenario: activeSig.scenario || null, scenarioLabel: activeSig.scenarioLabel || null, basePattern: activeSig.basePattern, basePatternLabel: activeSig.basePatternLabel || null, strategy: activeSig.strategy || null, strategyLabel: activeSig.strategyLabel || null, ltf: activeSig.ltf || null, biasDir: activeSig.biasDir || 0, structDir: activeSig.structDir || 0, structEvent: activeSig.structEvent || null, candleCounts: null, price: priceCache[sym] || null, priceAt: nowMs, updatedAt: nowMs };
         continue;
       }
-      if (activeSig && activeSig.status !== 'PENDING') { __st.skipped.push(pairKey + ':aktif'); __st.perPair[pairKey] = { status: 'aktif', reason: 'sinyal berjalan sudah entry', signalId: activeSig.id, scenario: activeSig.scenario || null, scenarioLabel: activeSig.scenarioLabel || null, ltf: activeSig.ltf || null, biasDir: activeSig.biasDir || 0, structDir: activeSig.structDir || 0, structEvent: activeSig.structEvent || null, momentum: activeSig.momentum || null, nowCheck: activeSig.nowCheck || null, updatedAt: Date.now() }; continue; }
+      if (activeSig && activeSig.status !== 'PENDING') { __st.skipped.push(pairKey + ':aktif'); __st.perPair[pairKey] = { status: 'aktif', reason: 'sinyal berjalan sudah entry', signalId: activeSig.id, scenario: activeSig.scenario || null, scenarioLabel: activeSig.scenarioLabel || null, basePattern: activeSig.basePattern || null, basePatternLabel: activeSig.basePatternLabel || null, strategy: activeSig.strategy || null, strategyLabel: activeSig.strategyLabel || null, ltf: activeSig.ltf || null, biasDir: activeSig.biasDir || 0, structDir: activeSig.structDir || 0, structEvent: activeSig.structEvent || null, momentum: activeSig.momentum || null, nowCheck: activeSig.nowCheck || null, updatedAt: Date.now() }; continue; }
       let analysis = null;
       try { analysis = await __autoAnalyzeAlgo(sym, mode); }
       catch (e) { __st.error = String((e && e.message) || e); __st.skipped.push(pairKey + ':error'); __st.perPair[pairKey] = __autoPerPairSnap(null, 'error', __st.error); continue; }
@@ -18463,7 +18560,7 @@ async function __autoBotScheduled(env) {
       id: `BOT_${mode.toUpperCase()}_${st.symbol}_${nowMs}`,
       symbol: st.symbol, mode: st.mode, style: st.style,
       zoneTf: st.zoneTf, confirmTf: st.confirmTf, biasTf: st.biasTf || null, structTf: st.structTf || null, tfHierarchy: st.tfHierarchy || null, scenario: st.scenario || null, scenarioLabel: st.scenarioLabel || null, scenarioDistAtr: st.scenarioDistAtr != null ? st.scenarioDistAtr : null,
-      basePattern: st.basePattern || null, basePatternLabel: st.basePatternLabel || null, tpExitR: st.tpExitR || null, tpFullExit: !!st.tpFullExit, baseZone: st.baseZone || null,
+      basePattern: st.basePattern || null, basePatternLabel: st.basePatternLabel || null, strategy: st.strategy || null, strategyLabel: st.strategyLabel || null, tpExitR: st.tpExitR || null, tpFullExit: !!st.tpFullExit, baseZone: st.baseZone || null,
       signal: st.signal, execution: st.execution, orderType: st.orderType, orderLabel: st.orderLabel,
       entry: st.entry, sl: st.sl, origSl: st.origSl, tp1: st.tp1, tp2: st.tp2, tp3: st.tp3,
       zoneLow: st.zoneLow, zoneHigh: st.zoneHigh, zoneLabel: st.zoneLabel,
@@ -18488,7 +18585,7 @@ async function __autoBotScheduled(env) {
     const __chgNow = sig.execution === 'NOW' ? await __autoChargeTrigger(sig) : { exhausted: [] };
     await __autoPushNotice(
       `${dynamic ? '🔄 ' + dynamic.label + ' · ' : sig.setupLabel ? sig.setupLabel + ' · ' : sig.candidate ? 'Kandidat Pantulan Terdekat · ' : ''}${sig.execution === 'NOW' ? (sig.signal + ' NOW') : (sig.signal + ' LIMIT')} ${sig.symbol} [${sig.style}]`,
-      `${sig.orderLabel} (${sig.zoneTf} → ${sig.confirmTf})${sig.basePatternLabel ? '\n' + sig.basePatternLabel : ''}${sig.scenarioLabel ? '\n' + sig.scenarioLabel : ''}\nEntry: ${__autoFmtPrice(sig.entry, sig.symbol)}\nSL: ${__autoFmtPrice(sig.sl, sig.symbol)}\n${sig.basePattern ? 'TP 0,75R exit penuh (TP1=TP2=MAX TP): ' + __autoFmtPrice(sig.tp1, sig.symbol) : 'TP1: ' + __autoFmtPrice(sig.tp1, sig.symbol) + ' | TP2: ' + __autoFmtPrice(sig.tp2, sig.symbol) + ' | Max TP: ' + __autoFmtPrice(sig.tp3, sig.symbol)}\n${sig.reason}`,
+      `${sig.orderLabel} (${sig.zoneTf} → ${sig.confirmTf})${sig.strategyLabel ? '\n' + sig.strategyLabel : ''}${sig.basePatternLabel ? '\n' + sig.basePatternLabel : ''}${sig.scenarioLabel ? '\n' + sig.scenarioLabel : ''}\nEntry: ${__autoFmtPrice(sig.entry, sig.symbol)}\nSL: ${__autoFmtPrice(sig.sl, sig.symbol)}\n${sig.basePattern ? 'TP 0,75R exit penuh (TP1=TP2=MAX TP): ' + __autoFmtPrice(sig.tp1, sig.symbol) : 'TP1: ' + __autoFmtPrice(sig.tp1, sig.symbol) + ' | TP2: ' + __autoFmtPrice(sig.tp2, sig.symbol) + ' | Max TP: ' + __autoFmtPrice(sig.tp3, sig.symbol)}\n${sig.reason}`,
       { type: 'NEW_SIGNAL', signalId: sig.id, symbol: sig.symbol, mode: sig.mode, signal: sig, excludeEmails: __chgNow.exhausted }
     );
       } catch (e) {
@@ -18541,7 +18638,7 @@ async function __autoBotScheduled(env) {
     }
     __st.perPair[__pk].signalId = __act ? __act.id : null;
     __st.perPair[__pk].feedActive = !!__act;
-    if (__act) { __st.perPair[__pk].scenario = __act.scenario || null; __st.perPair[__pk].scenarioLabel = __act.scenarioLabel || null; __st.perPair[__pk].activeStatus = __act.status; }
+    if (__act) { __st.perPair[__pk].scenario = __act.scenario || null; __st.perPair[__pk].scenarioLabel = __act.scenarioLabel || null; __st.perPair[__pk].basePattern = __act.basePattern || null; __st.perPair[__pk].basePatternLabel = __act.basePatternLabel || null; __st.perPair[__pk].strategy = __act.strategy || null; __st.perPair[__pk].strategyLabel = __act.strategyLabel || null; __st.perPair[__pk].activeStatus = __act.status; }
   }
   __st.feedActive = list.filter(s => s && ['PENDING', 'RUNNING'].includes(s.status)).length;
   __st.running = false; __st.finishedAt = Date.now();
@@ -18730,7 +18827,7 @@ async function __autoBotSignalsHandler(req, res) {
   // v323: status pair+style terpilih tidak pernah kosong diam-diam. Bila
   // heartbeat lama belum punya perPair untuk pilihan ini, sintesis jujur
   // dari isi feed + alasan scan, sama untuk semua user.
-  status = { ...status, version: 'v326-bot-base-final', oneServer: true, perPair: { ...(status.perPair || {}) } };
+  status = { ...status, version: 'v327-bot-base-mss5', oneServer: true, perPair: { ...(status.perPair || {}) } };
   if (__AUTO_SYMBOLS.includes(qSym) && (qMode === 'scalping' || qMode === 'intraday')) {
     const pk = qSym + '/' + qMode;
     const actSel = signals.find(s => s && s.symbol === qSym && s.mode === qMode && ['PENDING', 'RUNNING'].includes(s.status)) || null;
