@@ -6269,7 +6269,7 @@ const { monitorLTFStructure, calculatePreciseSL, LTF_TF } = __m['lib/ltf-dynamic
 const { renderSignalChart } = __m['lib/chart-render.js'];
 
 const config = { maxDuration: 60 };
-const VERSION = 'v330-bot-trailing-onoff';
+const VERSION = 'v331-bot-nearest-fresh-base';
 const HYBRID = process.env.HYBRID_VISION !== '0';
 const TL_BASE = 'https://api.tickerlayer.com';
 
@@ -13585,7 +13585,7 @@ function evaluateScalpEaLtf({ symbol = 'XAUUSD', candles = {}, price, pip = 0.1 
     }
     watchZones.push({ z, proximal, distal, touchAt, mss });
   }
-  watchZones.sort((x, y) => x.touchAt - y.touchAt);
+  watchZones.sort((x, y) => y.touchAt - x.touchAt); // v331 watch paling fresh dulu
   const momentumFor = dir => botAlgoMomentum(trigClosed, dir);
   const waitStructure = missing => ({
     ok: false, status: 'WAIT_STRUCTURE', style: 'Scalping', area: null,
@@ -13606,6 +13606,14 @@ function evaluateScalpEaLtf({ symbol = 'XAUUSD', candles = {}, price, pip = 0.1 
   // LIMIT hanya kandidat bila harga SUDAH masuk range entry-TP utama
   // (0 < jarak dari proximal <= 1,2R, simetris buy/sell); di luar range
   // zona hanya deteksi awal untuk watch MSS5, limit tidak muncul.
+  // v331 (case pemilik 2026-12-31 11:48 WIB): signal base terlalu fokus
+  // deep base jauh padahal ada zona base pantulan terdekat yang masih
+  // fresh. Pemilihan zona kini skor jarak+kesegaran (makin kecil makin
+  // diprioritaskan): jarak proximal dalam xATR M5 ditambah penalti umur
+  // zona 0,15 per jam (maks 24 jam). Zona terdekat fresh mengalahkan
+  // deep base jauh/tua; label alasan pemilihan ikut di sinyal.
+  const zonePickScore = (dist, bornAt) => Math.abs(dist) / atrM5
+    + Math.min(Math.max(0, nowMs - bornAt) / 3600000, 24) * 0.15;
   const zonePlans = liveZones.map(z => {
     const proximal = z.dir < 0 ? z.zoneLo : z.zoneHi;
     const distal = z.dir < 0 ? z.zoneHi : z.zoneLo;
@@ -13613,12 +13621,15 @@ function evaluateScalpEaLtf({ symbol = 'XAUUSD', candles = {}, price, pip = 0.1 
     const risk = Math.abs(proximal - sl), riskPips = risk / pip;
     const tpMain = proximal + z.dir * risk * TP_R;
     const dist = z.dir * (price - proximal);
-    return { z, proximal, distal, sl, risk, riskPips, tpMain, dist,
+    const ageMin = Math.max(0, Math.round((nowMs - z.bornAt) / 60000));
+    return { z, proximal, distal, sl, risk, riskPips, tpMain, dist, ageMin,
+      pickScore: Math.round(zonePickScore(dist, z.bornAt) * 100) / 100,
+      fresh: ageMin <= 120,
       inRange: dist > 0 && dist <= TP_R * risk && z.dir * (price - sl) > 0,
       riskOk: riskPips >= 25 && riskPips <= 60 };
   });
   const cands = zonePlans.filter(x => x.inRange)
-    .sort((x, y) => x.dist - y.dist || y.z.bornAt - x.z.bornAt);
+    .sort((x, y) => x.pickScore - y.pickScore || x.dist - y.dist); // v331 terdekat fresh dulu
   let chosen = null; const rejected = [];
   for (const x of cands) {
     if (!x.riskOk) {
@@ -13654,7 +13665,7 @@ function evaluateScalpEaLtf({ symbol = 'XAUUSD', candles = {}, price, pip = 0.1 
       return null;
     };
     const preRange = zonePlans.filter(x => x.riskOk && x.dist > TP_R * x.risk && x.dist <= Math.max(2.0 * atrM5, TP_R * x.risk + atrM5))
-      .sort((x, y) => x.dist - y.dist || y.z.bornAt - x.z.bornAt);
+      .sort((x, y) => x.pickScore - y.pickScore || x.dist - y.dist); // v331 terdekat fresh dulu
     for (const x of preRange) {
       const mss = freshMss(x.z.dir);
       if (!mss) continue;
@@ -13718,8 +13729,13 @@ function evaluateScalpEaLtf({ symbol = 'XAUUSD', candles = {}, price, pip = 0.1 
   const setupLabel = 'Base ' + z.pattern + (isMss ? ' Reaksi MSS5' : ' Limit');
   const distPips = Math.round(Math.abs(price - entry) / pip * 10) / 10;
   const distAtr = Math.round(Math.abs(chosen.dist || 0) / atrM5 * 100) / 100;
-  const reasons = [strategyLabel, basePatternLabel, scen.scenarioLabel,
-    'zona first-return umur ' + Math.max(0, Math.round((nowMs - z.bornAt) / 60000)) + ' menit',
+  const pickAgeMin = chosen.ageMin != null ? chosen.ageMin : Math.max(0, Math.round((nowMs - z.bornAt) / 60000));
+  const pickLabel = 'dipilih zona pantulan terdekat' + (pickAgeMin <= 120 ? ' fresh' : '')
+    + ' (jarak zona ' + (chosen.dist != null ? Math.round(Math.abs(chosen.dist) / pip * 10) / 10 : distPips) + ' pip, umur ' + pickAgeMin + ' menit'
+    + (chosen.pickScore != null ? ', skor jarak+kesegaran ' + chosen.pickScore : '') + ')'
+    + (zonePlans.length > 1 ? ', mengalahkan ' + (zonePlans.length - 1) + ' zona base lain yang lebih jauh/tua (deep base)' : '');
+  const reasons = [strategyLabel, basePatternLabel, scen.scenarioLabel, pickLabel,
+    'zona first-return umur ' + pickAgeMin + ' menit',
     'leg masuk ' + z.legInAtr + 'x ATR, leg keluar ' + z.legOutAtr + 'x ATR, base ' + z.baseLen + ' candle'];
   const area = { kind: z.pattern + ' BASE', lo: z.zoneLo, hi: z.zoneHi, score: null,
     label: 'Zona Base ' + z.pattern + ' M5 ' + z.zoneLo + '–' + z.zoneHi,
@@ -13740,6 +13756,8 @@ function evaluateScalpEaLtf({ symbol = 'XAUUSD', candles = {}, price, pip = 0.1 
     score: null, conviction: null, signal,
     scenario: scen.scenario, scenarioLabel: scen.scenarioLabel, scenarioDistAtr: scen.scenarioDistAtr,
     basePattern: z.pattern, basePatternLabel, strategy, strategyLabel, tpExitR: TP_R, tpFullExit: true,
+    zonePick: { label: pickLabel, score: chosen.pickScore != null ? chosen.pickScore : null,
+      distPips, ageMin: pickAgeMin, fresh: pickAgeMin <= 120, alternatives: Math.max(0, zonePlans.length - 1) },
     baseZone: { pattern: z.pattern, zoneLo: z.zoneLo, zoneHi: z.zoneHi, proximal: chosen.proximal,
       mainEntry: chosen.proximal, mainSl: chosen.z.dir < 0 ? z.zoneHi + buffer : z.zoneLo - buffer,
       mainTp: chosen.tpMain != null ? chosen.tpMain : chosen.proximal + z.dir * Math.abs(chosen.proximal - (z.dir < 0 ? z.zoneHi + buffer : z.zoneLo - buffer)) * TP_R,
@@ -18392,7 +18410,7 @@ async function __autoBotScheduled(env) {
   try {
 
   const cfg = (await __autoKvGet(__AUTO_GLOBAL_CFG_KEY)) || { enabled: true, mode: 'both' };
-  __st = { lastRunAt: nowMs, updatedAt: nowMs, running: true, cfgEnabled: cfg.enabled !== false, kvOk: true, published: [], skipped: [], perPair: {}, error: null, version: 'v330-bot-trailing-onoff', oneServer: true };
+  __st = { lastRunAt: nowMs, updatedAt: nowMs, running: true, cfgEnabled: cfg.enabled !== false, kvOk: true, published: [], skipped: [], perPair: {}, error: null, version: 'v331-bot-nearest-fresh-base', oneServer: true };
   const __saveStatus = async () => { __st.updatedAt = Date.now(); Object.assign(__st, __autoKvStatus()); try { await __autoKvSet(__AUTO_STATUS_KEY, __st, 7 * 86400); } catch {} };
   // v301: heartbeat ditulis di AWAL scan (bukan hanya akhir). Scan 6 pair
   // bisa berjalan lama; status lama membuat heartbeat tampak basi >4 mnt
@@ -18569,17 +18587,49 @@ async function __autoBotScheduled(env) {
       }
       // v302: sinyal RUNNING tidak diganggu; limit PENDING dievaluasi ulang
       // tiap scan mengikuti struktur berjalan (area terdekat terbaru).
-      // v326 pending base final dipertahankan apa adanya sampai entry
-      // tersentuh / SL tembus sebelum fill / expire 60 menit (satu
-      // pending/aktif, anti flip-flop); tidak diganti zona lain.
-      if (activeSig && activeSig.status === 'PENDING' && mode === 'scalping' && activeSig.basePattern) {
-        __st.skipped.push(pairKey + ':pending-base');
-        __st.perPair[pairKey] = { status: 'pending-base', reason: 'limit base ' + activeSig.basePattern + ' menunggu entry, expire 60 menit', signalId: activeSig.id, scenario: activeSig.scenario || null, scenarioLabel: activeSig.scenarioLabel || null, basePattern: activeSig.basePattern, basePatternLabel: activeSig.basePatternLabel || null, strategy: activeSig.strategy || null, strategyLabel: activeSig.strategyLabel || null, ltf: activeSig.ltf || null, biasDir: activeSig.biasDir || 0, structDir: activeSig.structDir || 0, structEvent: activeSig.structEvent || null, candleCounts: null, price: priceCache[sym] || null, priceAt: nowMs, updatedAt: nowMs };
-        continue;
+      // v326 pending base final dipertahankan sampai entry tersentuh / SL
+      // tembus sebelum fill / expire 60 menit (satu pending/aktif, anti
+      // flip-flop). v331 pengecualian case pemilik 2026-12-31 11:48 WIB:
+      // pending deep base jauh (harga lari 64,6 pip dari entry) tidak boleh
+      // menahan slot bila ada zona base pantulan terdekat yang masih fresh
+      // (umur <=2 jam, first-return) dan material lebih dekat (>=0,75xATR
+      // M5 dan jaraknya <=60% jarak pending lama). Pending lama ditutup
+      // berlabel DIGANTI-ZONA-DEKAT dan limit zona terdekat terbit scan
+      // yang sama; tanpa zona seperti itu pending dipertahankan apa adanya.
+      let __preAnalysis = null;
+      if (activeSig && activeSig.status === 'PENDING' && mode === 'scalping' && activeSig.basePattern
+        && activeSig.strategy === 'BASE_LIMIT') {
+        try { __preAnalysis = await __autoAnalyzeAlgo(sym, mode); } catch (e) { __preAnalysis = null; }
+        const __stN = __preAnalysis && __preAnalysis.setup;
+        const __pxN = priceCache[sym] || (__stN && __stN.price) || 0;
+        const __pipN = __autoPipSize(sym);
+        const __oldDist = __pxN > 0 ? Math.abs(__pxN - Number(activeSig.entry)) : 0;
+        const __newDist = __stN && __pxN > 0 ? Math.abs(__pxN - Number(__stN.entry)) : Infinity;
+        const __atrN = Number(__stN && __stN.atrStruct) || Number(activeSig.atrStruct) || 0;
+        const __nearerFresh = !!(__stN && __stN.strategy === 'BASE_LIMIT' && __stN.baseZone
+          && Number(__stN.baseZone.baseStartT) !== Number(activeSig.baseZone && activeSig.baseZone.baseStartT)
+          && __stN.zonePick && __stN.zonePick.fresh
+          && __atrN > 0 && __oldDist - __newDist >= 0.75 * __atrN
+          && __newDist <= __oldDist * 0.6);
+        if (!__nearerFresh) {
+          __st.skipped.push(pairKey + ':pending-base');
+          __st.perPair[pairKey] = { status: 'pending-base', reason: 'limit base ' + activeSig.basePattern + ' menunggu entry, expire 60 menit', signalId: activeSig.id, scenario: activeSig.scenario || null, scenarioLabel: activeSig.scenarioLabel || null, basePattern: activeSig.basePattern, basePatternLabel: activeSig.basePatternLabel || null, strategy: activeSig.strategy || null, strategyLabel: activeSig.strategyLabel || null, ltf: activeSig.ltf || null, biasDir: activeSig.biasDir || 0, structDir: activeSig.structDir || 0, structEvent: activeSig.structEvent || null, candleCounts: null, price: priceCache[sym] || null, priceAt: nowMs, updatedAt: nowMs };
+          continue;
+        }
+        __autoCloseLabelled(activeSig, 'DIGANTI-ZONA-DEKAT', 0, nowMs); changed = true;
+        activeSig.cancelReason = 'Pending deep base ' + activeSig.basePattern + ' jarak '
+          + Math.round(__oldDist / __pipN * 10) / 10 + ' pip diganti zona pantulan terdekat fresh '
+          + __stN.basePattern + ' jarak ' + Math.round(__newDist / __pipN * 10) / 10 + ' pip ('
+          + (__stN.zonePick.label || 'skor jarak+kesegaran') + ').';
+        __closedForReplace = activeSig;
+        __st.skipped.push(pairKey + ':diganti-zona-dekat');
+        await __autoPushNotice(`🔄 DIGANTI-ZONA-DEKAT [${activeSig.style}] ${activeSig.symbol}`,
+          activeSig.cancelReason, { type: 'DIGANTI_ZONA_DEKAT', signalId: activeSig.id, symbol: activeSig.symbol, mode: activeSig.mode, pips: 0 });
+        activeSig = null;
       }
       if (activeSig && activeSig.status !== 'PENDING') { __st.skipped.push(pairKey + ':aktif'); __st.perPair[pairKey] = { status: 'aktif', reason: 'sinyal berjalan sudah entry', signalId: activeSig.id, scenario: activeSig.scenario || null, scenarioLabel: activeSig.scenarioLabel || null, basePattern: activeSig.basePattern || null, basePatternLabel: activeSig.basePatternLabel || null, strategy: activeSig.strategy || null, strategyLabel: activeSig.strategyLabel || null, ltf: activeSig.ltf || null, biasDir: activeSig.biasDir || 0, structDir: activeSig.structDir || 0, structEvent: activeSig.structEvent || null, momentum: activeSig.momentum || null, nowCheck: activeSig.nowCheck || null, updatedAt: Date.now() }; continue; }
-      let analysis = null;
-      try { analysis = await __autoAnalyzeAlgo(sym, mode); }
+      let analysis = (typeof __preAnalysis !== 'undefined' && __preAnalysis) || null;
+      try { if (!analysis) analysis = await __autoAnalyzeAlgo(sym, mode); }
       catch (e) { __st.error = String((e && e.message) || e); __st.skipped.push(pairKey + ':error'); __st.perPair[pairKey] = __autoPerPairSnap(null, 'error', __st.error); continue; }
       await __saveStatus(); // heartbeat progres per pair (v301)
       const st = analysis && analysis.setup;
@@ -18693,7 +18743,7 @@ async function __autoBotScheduled(env) {
       id: `BOT_${mode.toUpperCase()}_${st.symbol}_${nowMs}`,
       symbol: st.symbol, mode: st.mode, style: st.style,
       zoneTf: st.zoneTf, confirmTf: st.confirmTf, biasTf: st.biasTf || null, structTf: st.structTf || null, tfHierarchy: st.tfHierarchy || null, scenario: st.scenario || null, scenarioLabel: st.scenarioLabel || null, scenarioDistAtr: st.scenarioDistAtr != null ? st.scenarioDistAtr : null,
-      basePattern: st.basePattern || null, basePatternLabel: st.basePatternLabel || null, strategy: st.strategy || null, strategyLabel: st.strategyLabel || null, tpExitR: st.tpExitR || null, tpFullExit: !!st.tpFullExit, baseZone: st.baseZone || null,
+      basePattern: st.basePattern || null, basePatternLabel: st.basePatternLabel || null, strategy: st.strategy || null, strategyLabel: st.strategyLabel || null, tpExitR: st.tpExitR || null, tpFullExit: !!st.tpFullExit, baseZone: st.baseZone || null, zonePick: st.zonePick || null,
       signal: st.signal, execution: st.execution, orderType: st.orderType, orderLabel: st.orderLabel,
       entry: st.entry, sl: st.sl, origSl: st.origSl, tp1: st.tp1, tp2: st.tp2, tp3: st.tp3,
       zoneLow: st.zoneLow, zoneHigh: st.zoneHigh, zoneLabel: st.zoneLabel,
@@ -18970,7 +19020,7 @@ async function __autoBotSignalsHandler(req, res) {
   // v323: status pair+style terpilih tidak pernah kosong diam-diam. Bila
   // heartbeat lama belum punya perPair untuk pilihan ini, sintesis jujur
   // dari isi feed + alasan scan, sama untuk semua user.
-  status = { ...status, version: 'v330-bot-trailing-onoff', oneServer: true, perPair: { ...(status.perPair || {}) } };
+  status = { ...status, version: 'v331-bot-nearest-fresh-base', oneServer: true, perPair: { ...(status.perPair || {}) } };
   if (__AUTO_SYMBOLS.includes(qSym) && (qMode === 'scalping' || qMode === 'intraday')) {
     const pk = qSym + '/' + qMode;
     const actSel = signals.find(s => s && s.symbol === qSym && s.mode === qMode && ['PENDING', 'RUNNING'].includes(s.status)) || null;
