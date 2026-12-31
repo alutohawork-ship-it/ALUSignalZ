@@ -16564,7 +16564,9 @@ function evaluateScalpEaLtfLocal({ symbol = 'XAUUSD', candles = {}, price, pip =
     paintControls(); ensureSeries(reqPair, ibChartTf);
     scanTick(); journalTick(); renderAll();
     var now = Date.now(), key = reqPair + '|' + reqMode;
-    if (!force && ibSrvKey === key && now - ibSrvAt < 10000) return;   // server maksimal tiap 10 dtk
+    var __act338 = (typeof canonicalActive === 'function') ? canonicalActive() : null;
+    var __pollMs338 = (__act338 && (__act338.status === 'RUNNING' || __act338.status === 'PENDING')) ? 3000 : 10000; // v338 sinyal aktif: poll 3 dtk agar penutupan cepat server (SL/Max TP) langsung tampil, visual hilang + re-scan
+    if (!force && ibSrvKey === key && now - ibSrvAt < __pollMs338) return;
     var seq = ++ibReqSeq;
     ibSrvAt = now; ibSrvKey = key;
     // v323: /api/auto-signal/map per-request tidak lagi dipolling panel;
