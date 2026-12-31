@@ -6295,7 +6295,7 @@ const { monitorLTFStructure, calculatePreciseSL, LTF_TF } = __m['lib/ltf-dynamic
 const { renderSignalChart } = __m['lib/chart-render.js'];
 
 const config = { maxDuration: 60 };
-const VERSION = 'v357-bot-signal-frequency';
+const VERSION = 'v358-bot-mt5-simple-ui';
 const HYBRID = process.env.HYBRID_VISION !== '0';
 const TL_BASE = 'https://api.tickerlayer.com';
 
@@ -17971,6 +17971,18 @@ async function __autoKvReadKey(key) {
     if (pErr) throw pErr;
     return pVal;
   }
+  // v358 hemat subrequest: dulu SETIAP baca KV membaca utama+cadangan
+  // (2 subrequest per kunci). Handler+scan+kuota+push melewati batas
+  // subrequest Worker, tulis heartbeat/status gagal diam-diam dan
+  // lastRunAt tidak pernah maju (live 23:26-23:29 WIB scan terakhir
+  // 825 dtk, label worker lama). Cadangan kini hanya dibaca bila
+  // utama gagal/kosong, atau kunci data bot (status/feed/notifs/
+  // snapshot) di utama sudah basi >180 dtk sehingga perlu cek
+  // kesegaran/migrasi pulang dari cadangan.
+  if (!pErr && pVal != null) {
+    const __freshKey358 = key === __AUTO_STATUS_KEY || key === __AUTO_ACTIVE_KEY || key === __AUTO_NOTIFS_KEY || key === __AUTO_SNAPSHOT_KEY;
+    if (!__freshKey358 || Date.now() - __autoKvFreshness(key, pVal) < 180000) return pVal;
+  }
   let bVal = null, bErr = null;
   // Cadangan dibaca bila utama gagal/kosong, atau untuk cek kesegaran
   // kunci data bot (migrasi pulang setelah utama pulih).
@@ -18420,7 +18432,16 @@ async function __autoFastCloseCheck(list, sym, mode, nowMs) {
   // pertama di daftar. Duplikat RUNNING/PENDING warisan race tidak
   // boleh menutupi sinyal kanonis yang tampil di feed/chart.
   const actives = (Array.isArray(list) ? list : []).filter(x => x && x.symbol === sym && x.mode === mode && ['PENDING', 'RUNNING'].includes(x.status));
-  if (!actives.length) return null;
+  if (!actives.length) {
+    // v358 diagnosa cek tutup tidak beku: dulu return sebelum diag
+    // diperbarui, jadi harga cek tutup terakhir tampil selamanya
+    // saat feed kosong. Perbarui diag jujur maks tiap 4 dtk.
+    if (nowMs - (__autoFastCloseAt[key] || 0) >= 4000) {
+      __autoFastCloseAt[key] = nowMs;
+      __autoLastCloseCheck = { at: nowMs, sym, mode, px: null, pxSource: null, closed: false, hits: [], reason: 'tidak ada sinyal aktif pair ini; scan OnBar mencari setup internal/base' };
+    }
+    return null;
+  }
   __autoFastCloseBusy[key] = true; __autoFastCloseAt[key] = nowMs;
   try {
     let px = await __autoLivePrice(sym);
@@ -18949,6 +18970,7 @@ async function __autoSendExternalPush(title, body, data, emails) {
         url: 'https://alusignalz.web.id/?tab=bot',
         data: { ...(data || {}), url: '/?tab=bot' },
       }),
+      signal: AbortSignal.timeout(4000), // v358 push tanpa timeout dulu bisa menggantung scan + in-flight selamanya
     });
     const text = await r.text();
     let json = null; try { json = JSON.parse(text); } catch {}
@@ -18967,7 +18989,7 @@ async function __autoSendExternalPush(title, body, data, emails) {
 async function __autoPushConfigHandler(req, res) {
   const appId = (process.env.ONESIGNAL_APP_ID || '').trim();
   const restReady = !!(process.env.ONESIGNAL_REST_KEY || '').trim();
-  return res.status(200).json({ ok: true, oneSignalAppId: appId || null, pushReady: !!(appId && restReady), version: 'v357-bot-signal-frequency' });
+  return res.status(200).json({ ok: true, oneSignalAppId: appId || null, pushReady: !!(appId && restReady), version: 'v358-bot-mt5-simple-ui' });
 }
 async function __autoSignalTestPushHandler(req, res) {
   if (req.method !== 'POST') return res.status(405).json({ ok: false, msg: 'Method not allowed' });
@@ -19138,13 +19160,21 @@ async function __autoBotScheduled(env) {
   // (screenshot pemilik 13:07 WIB scan terakhir 56 dtk). Pertahankan
   // perPair status sebelumnya sampai pair itu selesai di-scan ulang.
   const __prevSt = await __autoKvGet(__AUTO_STATUS_KEY).catch(() => null);
-  __st = { lastRunAt: nowMs, updatedAt: nowMs, running: true, cfgEnabled: cfg.enabled !== false, kvOk: true, published: [], skipped: [], perPair: { ...((__prevSt && __prevSt.perPair) || {}) }, error: null, version: 'v357-bot-signal-frequency', oneServer: true, ea: __eaInfo() };
-  const __saveStatus = async () => { __st.updatedAt = Date.now(); Object.assign(__st, __autoKvStatus()); try { await __autoKvSet(__AUTO_STATUS_KEY, __st, 7 * 86400); } catch {} };
+  __st = { lastRunAt: nowMs, updatedAt: nowMs, running: true, cfgEnabled: cfg.enabled !== false, kvOk: true, published: [], skipped: [], perPair: { ...((__prevSt && __prevSt.perPair) || {}) }, error: null, version: 'v358-bot-mt5-simple-ui', oneServer: true, ea: __eaInfo() };
+  let __lastSave358 = 0;
+  const __saveStatus = async (force358) => {
+    const __now358 = Date.now();
+    if (!force358 && __now358 - __lastSave358 < 15000) return true; // v358 heartbeat progres per pair tidak menulis KV tiap pair (hemat subrequest)
+    __lastSave358 = __now358; __st.updatedAt = __now358; Object.assign(__st, __autoKvStatus());
+    const __ok358 = await __autoKvSet(__AUTO_STATUS_KEY, __st, 7 * 86400);
+    if (!__ok358 && !__st.error) __st.error = 'KV tulis heartbeat/status gagal (cek kuota/subrequest Upstash)';
+    return __ok358;
+  };
   // v301: heartbeat ditulis di AWAL scan (bukan hanya akhir). Scan 6 pair
   // bisa berjalan lama; status lama membuat heartbeat tampak basi >4 mnt
   // dan feed kosong sesaat di tengah scan tanpa penjelasan.
-  await __saveStatus();
-  if (cfg.enabled === false) { __st.running = false; __st.skipped.push('cfg-off'); await __saveStatus(); return { ran: true }; }
+  await __saveStatus(true);
+  if (cfg.enabled === false) { __st.running = false; __st.skipped.push('cfg-off'); await __saveStatus(true); return { ran: true }; }
 
   let list;
   try {
@@ -19154,7 +19184,7 @@ async function __autoBotScheduled(env) {
     // dipertahankan, heartbeat mencatat error-nya secara jujur.
     __st.error = 'KV baca feed gagal: ' + String((e && e.message) || e);
     __st.skipped.push('kv-read-error'); __st.running = false;
-    await __saveStatus();
+    await __saveStatus(true);
     return { ran: true };
   }
   if (!Array.isArray(list)) list = [];
@@ -19741,11 +19771,13 @@ async function __autoBotScheduled(env) {
   }
   __st.feedActive = list.filter(s => s && ['PENDING', 'RUNNING'].includes(s.status)).length;
   __st.running = false; __st.finishedAt = Date.now();
-  await __saveStatus();
+  await __saveStatus(true);
   // v305: snapshot berkala data bot (maks tiap 10 menit) ditulis ganda
   // ke utama+cadangan; failover ke cadangan memaksa snapshot segar.
-  const __snap = await __autoMaybeSnapshot({ signals: list, status: __st, cfg }, __autoKvState.source === 'cadangan');
-  if (__snap) { __st.kvSnapshotAt = __snap.exportedAt; await __saveStatus(); }
+  // v358 snapshot berkala (baca banyak kunci pref) hanya pada cron;
+  // scan picuan poll feed tidak boleh kehabisan subrequest untuk itu.
+  const __snap = env ? await __autoMaybeSnapshot({ signals: list, status: __st, cfg }, __autoKvState.source === 'cadangan') : null;
+  if (__snap) { __st.kvSnapshotAt = __snap.exportedAt; await __saveStatus(true); }
   __autoFeedCachePut(list, __st);
   return { ran: true, published: __st.published, feedActive: __st.feedActive, signals: list }; // v328: handler memakai record hasil scan ini juga, status terbit tidak boleh tampil tanpa entry/SL/TP
   } catch (e) {
@@ -19763,7 +19795,8 @@ async function __autoBotScheduled(env) {
   }
 }
 
-let __autoScanInFlight = false;
+let __autoScanInFlight = 0; // v358 timestamp mulai scan picuan handler; scan menggantung >90 dtk tidak memblokir self-healing selamanya (lock KV tetap penjaga konkurensi)
+const __scanBusy358 = () => !!__autoScanInFlight && Date.now() - __autoScanInFlight < 90000;
 // v299: feed hanya pair+style yang dipilih user (?symbol=&mode=) dan
 // satu sinyal aktif per pair+style (RUNNING > PENDING, area kuat >
 // kandidat, lalu terbaru). Tanpa query, perilaku lama dipertahankan
@@ -19790,22 +19823,27 @@ function __autoFilterFeed(signals, req) {
   return list.filter(x => !x || x.status === 'RUNNING' || !['PENDING'].includes(x.status) || best[x.symbol + '|' + x.mode] === x);
 }
 // v306: saldo bot client login + riwayat potongan trigger miliknya saja.
+const __botQuotaCache358 = new Map(); // v358 saldo bot di-cache 30 dtk/email: poll feed 3-4 dtk tidak membaca kuota+riwayat tiap kali
 async function __autoBotQuotaFor(emailRaw) {
   const em = String(emailRaw || '').trim().toLowerCase();
   if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(em)) return null;
+  const __qc358 = __botQuotaCache358.get(em);
+  if (__qc358 && Date.now() - __qc358.at < 30000) return __qc358.val;
   try {
     const client = await __botGetClient(em);
     if (!client) return null;
     const st = await __botQuota.quotaStatus(client, em);
     const charges = await __botQuota.botChargeHistory(em, 10);
     const unlimited = st.limit === null;
-    return {
+    const __out358 = {
       used: st.used != null ? Number(st.used) : null,
       limit: st.limit != null ? Number(st.limit) : null,
       remaining: unlimited ? null : Math.max(0, (Number(st.limit) || 0) - (Number(st.used) || 0)),
       unlimited, exhausted: !unlimited && st.ok === false, unknown: !!st.unknown,
       charges,
     };
+    __botQuotaCache358.set(em, { at: Date.now(), val: __out358 });
+    return __out358;
   } catch { return { unknown: true, charges: [] }; }
 }
 // v323 satu server: trigger hanya dari sinyal kanonis server dan dipotong
@@ -19839,10 +19877,10 @@ async function __autoBotSignalsHandler(req, res) {
     // lock KV sendiri; bila KV memang mati, alasannya spesifik), lalu
     // baca ulang. Snapshot valid terakhir tetap disajikan bila ada.
     let scanRes = null;
-    if (!__autoScanInFlight) {
-      __autoScanInFlight = true;
+    if (!__scanBusy358()) {
+      __autoScanInFlight = Date.now();
       try { scanRes = await __autoBotScheduled(null); } catch (e) { scanRes = { ran: false, reason: 'scan server gagal: ' + String((e && e.message) || e) }; }
-      __autoScanInFlight = false;
+      __autoScanInFlight = 0;
       try {
         status = await __autoKvGetStrict(__AUTO_STATUS_KEY);
         existing = await __autoKvGetStrict(__AUTO_ACTIVE_KEY);
@@ -19894,28 +19932,47 @@ async function __autoBotSignalsHandler(req, res) {
   // hilang saat itu juga); re-scan area baru jalan pada poll berikut
   // (frontend poll ulang 1,5 dtk sesudah server kosong / interval 3 dtk),
   // bukan menahan respons penutupan selama scan 6 pair.
-  if (!__justClosed339 && !scanRunningFresh && (stale || pairEmpty || (pendingSelected && sinceUpdate > 20000)) && !__autoScanInFlight) {
-    __autoScanInFlight = true;
-    try { scanAttempt = await __autoBotScheduled(null); } catch (e) { scanAttempt = { ran: false, reason: 'scan server gagal: ' + String((e && e.message) || e) }; }
-    __autoScanInFlight = false;
-    try {
-      status = (await __autoKvGetStrict(__AUTO_STATUS_KEY)) || status;
-      existing = await __autoKvGetStrict(__AUTO_ACTIVE_KEY);
-    } catch { /* pertahankan snapshot sebelum scan */ }
-    // v328: baca KV sesudah scan bisa tertinggal dari status terbit
-    // (kasus live 10:35 WIB: toast + status terbit-kuat tampil, feed
-    // kosong, chart ENTRY — tanpa garis). Record hasil scan yang baru
-    // saja jalan digabung per id agar sinyal aktif selalu ikut respons.
-    if (scanAttempt && Array.isArray(scanAttempt.signals)) {
-      const byId = new Map();
-      for (const s of [...(Array.isArray(existing) ? existing : []), ...scanAttempt.signals]) if (s && s.id) byId.set(s.id, s);
-      existing = [...byId.values()];
-    }
-    // v304: scan yang tidak jalan (lock segar/KV error/crash) alasannya
-    // dicatat ke status agar feed kosong menampilkan sebab spesifik,
-    // bukan "scan terakhir -".
-    if (scanAttempt && scanAttempt.ran === false && scanAttempt.reason) {
-      status = { ...(status || { perPair: {}, skipped: [] }), scanAttemptAt: Date.now(), reason: scanAttempt.reason };
+  // v358 scan picuan poll TIDAK lagi ditunggu di respons: scan penuh
+  // (KV+candle 5 TF+push) rutin >10 dtk, frontend abort lalu failover
+  // ke worker cadangan versi lama dan UI mempertahankan status basi
+  // (live 23:26-23:29 WIB feed 0, scan terakhir 825 dtk, label v356,
+  // harga cek tutup beku). Scan jalan di latar via ctx.waitUntil,
+  // respons langsung membawa scanAttemptAt+alasan; sinyal/status
+  // segar tampil pada poll berikut (frontend poll kosong 4 dtk).
+  // Picu dibatasi: feed kosong hanya bila scan terakhir >15 dtk lalu
+  // (OnBar M1 tetap gerbang setup), heartbeat basi >60 dtk selalu picu.
+  if (!__justClosed339 && !scanRunningFresh && (stale || (pairEmpty && sinceRun > 15000) || (pendingSelected && sinceUpdate > 20000)) && !__scanBusy358()) {
+    __autoScanInFlight = Date.now();
+    const __scanP358 = (async () => {
+      try { return await __autoBotScheduled(null); }
+      catch (e) { return { ran: false, reason: 'scan server gagal: ' + String((e && e.message) || e) }; }
+      finally { __autoScanInFlight = 0; }
+    })();
+    if (req && req.ctx && typeof req.ctx.waitUntil === 'function') {
+      req.ctx.waitUntil(__scanP358);
+      scanAttempt = { ran: false, background: true, reason: 'scan server dipicu di latar (heartbeat basi/feed kosong); status segar tampil pada poll berikut' };
+      status = { ...(status || { perPair: {}, skipped: [] }), scanAttemptAt: Date.now(), scanBackground: true, reason: scanAttempt.reason };
+    } else {
+      scanAttempt = await __scanP358;
+      try {
+        status = (await __autoKvGetStrict(__AUTO_STATUS_KEY)) || status;
+        existing = await __autoKvGetStrict(__AUTO_ACTIVE_KEY);
+      } catch { /* pertahankan snapshot sebelum scan */ }
+      // v328: baca KV sesudah scan bisa tertinggal dari status terbit
+      // (kasus live 10:35 WIB: toast + status terbit-kuat tampil, feed
+      // kosong, chart ENTRY — tanpa garis). Record hasil scan yang baru
+      // saja jalan digabung per id agar sinyal aktif selalu ikut respons.
+      if (scanAttempt && Array.isArray(scanAttempt.signals)) {
+        const byId = new Map();
+        for (const s of [...(Array.isArray(existing) ? existing : []), ...scanAttempt.signals]) if (s && s.id) byId.set(s.id, s);
+        existing = [...byId.values()];
+      }
+      // v304: scan yang tidak jalan (lock segar/KV error/crash) alasannya
+      // dicatat ke status agar feed kosong menampilkan sebab spesifik,
+      // bukan "scan terakhir -".
+      if (scanAttempt && scanAttempt.ran === false && scanAttempt.reason) {
+        status = { ...(status || { perPair: {}, skipped: [] }), scanAttemptAt: Date.now(), reason: scanAttempt.reason };
+      }
     }
   }
   let signals = Array.isArray(existing) ? existing : [];
@@ -19960,7 +20017,7 @@ async function __autoBotSignalsHandler(req, res) {
   // v323: status pair+style terpilih tidak pernah kosong diam-diam. Bila
   // heartbeat lama belum punya perPair untuk pilihan ini, sintesis jujur
   // dari isi feed + alasan scan, sama untuk semua user.
-  status = { ...status, version: 'v357-bot-signal-frequency', oneServer: true, ea: __eaInfo(), closeCheck: __autoLastCloseCheck, perPair: { ...(status.perPair || {}) } };
+  status = { ...status, version: 'v358-bot-mt5-simple-ui', oneServer: true, ea: __eaInfo(), closeCheck: __autoLastCloseCheck, perPair: { ...(status.perPair || {}) } };
   if (__AUTO_SYMBOLS.includes(qSym) && (qMode === 'scalping' || qMode === 'intraday')) {
     const pk = qSym + '/' + qMode;
     const actSel = signals.find(s => s && s.symbol === qSym && s.mode === qMode && ['PENDING', 'RUNNING'].includes(s.status)) || null;
@@ -20145,7 +20202,7 @@ function makeRes(out) {
   return res;
 }
 __exp.default = {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     if (env && typeof env === 'object') {
       for (const k of ['ONESIGNAL_APP_ID', 'ONESIGNAL_REST_KEY', 'KV_REST_API_URL', 'KV_REST_API_TOKEN', 'UPSTASH_REDIS_REST_URL', 'UPSTASH_REDIS_REST_TOKEN', 'KV_REST_API_URL_BACKUP', 'KV_REST_API_TOKEN_BACKUP', 'UPSTASH_REDIS_REST_URL_BACKUP', 'UPSTASH_REDIS_REST_TOKEN_BACKUP', 'ADMIN_CODE']) {
         if (typeof env[k] === 'string' && env[k]) process.env[k] = env[k];
@@ -20156,7 +20213,7 @@ __exp.default = {
     const handler = ROUTES[url.pathname];
     if (!handler) return new Response(JSON.stringify({ ok: false, error: 'endpoint tidak dikenal: ' + url.pathname }), { status: 404, headers: { ...CORS, 'content-type': 'application/json' } });
     const out = { status: 200, headers: { ...CORS }, payload: '' };
-    try { await handler(await toReq(request, url), makeRes(out)); }
+    try { const __req358 = await toReq(request, url); __req358.ctx = ctx || null; await handler(__req358, makeRes(out)); }
     catch (e) { out.status = 500; out.payload = JSON.stringify({ ok: false, error: String((e && e.message) || e).slice(0, 200) }); out.headers['content-type'] = 'application/json; charset=utf-8'; }
     return new Response(out.payload, { status: out.status, headers: out.headers });
   },
