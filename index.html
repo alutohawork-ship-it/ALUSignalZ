@@ -7193,12 +7193,45 @@ function prevSignalOf(t) {
 // v291: WAITING NEWS jam mundur; plan final otomatis diminta saat T-2
 // tanpa user klik lagi. Scalping/swing dialihkan ke Intraday news.
 let __szNewsWaitTimer = null, __szNewsWaitTick = null, __szNewsPlanRetries = 0;
+document.addEventListener('visibilitychange', () => { if (!document.hidden && !__szNewsWaitTick) { try { __szRestoreNewsWait(); } catch (_) {} } });
+// v347: WAITING NEWS persisten — penanda lokal + sesi server. Keluar-
+// masuk browser kartu hitung mundur tampil lagi tanpa generate ulang.
+const __SZ_NEWS_WAIT_KEY = 'alu_sz_news_wait_v347';
+function __szSaveNewsWait(data) {
+  try {
+    const nw = (data && (data.newsWaiting || (data.signal && data.signal.news))) || {};
+    if (!nw.releaseAtMs) return;
+    localStorage.setItem(__SZ_NEWS_WAIT_KEY, JSON.stringify({ symbol: data.symbol || market, releaseAtMs: nw.releaseAtMs, planAtMs: nw.planAtMs || nw.releaseAtMs - 120000, savedAt: Date.now(), email: localStorage.getItem(K.email) || '' }));
+  } catch {}
+}
+function __szClearSavedNewsWait() { try { localStorage.removeItem(__SZ_NEWS_WAIT_KEY); } catch {} }
+async function __szRestoreNewsWait() {
+  try {
+    const raw = localStorage.getItem(__SZ_NEWS_WAIT_KEY);
+    if (!raw) return;
+    const saved = JSON.parse(raw);
+    if (!saved || !saved.releaseAtMs || Date.now() > saved.releaseAtMs + 3600000) { __szClearSavedNewsWait(); return; }
+    if (saved.email && localStorage.getItem(K.email) && saved.email !== localStorage.getItem(K.email)) return;
+    const sym = saved.symbol || market;
+    const r = await fetch('/api/news-waiting?symbol=' + encodeURIComponent(sym) + '&releaseAtMs=' + encodeURIComponent(saved.releaseAtMs), { cache: 'no-store' });
+    const data = await r.json().catch(() => null);
+    if (!data || data.status === 'NONE') return;
+    if (data.status === 'WAITING_NEWS' || data.status === 'WAITING_NEWS_PLAN') { market = sym; showNewsWaiting(data); return; }
+    if (data.status === 'NEWS_PLAN_LOCKED' && data.signal) {
+      __szClearSavedNewsWait();
+      market = sym;
+      const sel = $('tradingStyleSelect'); if (sel) sel.value = 'Intraday';
+      generateSignal(); // ambil plan terkunci yang sama dari server
+    }
+  } catch {}
+}
 function __szClearNewsWait() {
   if (__szNewsWaitTimer) clearTimeout(__szNewsWaitTimer);
   if (__szNewsWaitTick) clearInterval(__szNewsWaitTick);
   __szNewsWaitTimer = null; __szNewsWaitTick = null;
 }
 function showNewsWaiting(data) {
+  __szSaveNewsWait(data);
   const nw = (data && (data.newsWaiting || (data.signal && data.signal.news))) || {};
   const sig = (data && data.signal) || {};
   const planAt = Number(nw.planAtMs) || (Number(nw.releaseAtMs) ? Number(nw.releaseAtMs) - 120000 : 0);
@@ -7218,9 +7251,9 @@ function showNewsWaiting(data) {
       sv.innerHTML = `<div class="text-left bg-darkbg border border-yellow-500/40 rounded-lg p-3 max-h-[60vh] overflow-y-auto">
         <p class="text-[11px] font-black text-yellow-400 mb-1">⏳ WAITING NEWS · ${esc(nw.currency || 'USD')} ${esc(nw.title || '')}</p>
         <p class="text-[22px] font-black font-mono text-white leading-none my-2">${data.status === 'WAITING_NEWS_PLAN' ? 'MENYIAPKAN PLAN…' : mm + ':' + ss}</p>
-        <p class="text-[10px] font-mono text-gray-300 leading-relaxed">${data.status === 'WAITING_NEWS_PLAN' ? 'Plan news final sedang dibuat dan dikunci server. Level yang sama akan diterima semua user.' : 'Plan entry/SL/TP keluar otomatis maksimal 2 menit sebelum rilis (jam ' + esc(nw.localTime || '--:--') + '). Jenis eksekusi BUY/SELL NOW atau LIMIT ditentukan dari kondisi saat itu.'}</p>
+        <p class="text-[10px] font-mono text-gray-300 leading-relaxed">${data.status === 'WAITING_NEWS_PLAN' ? 'Plan news final sedang dibuat dan dikunci server. Level yang sama akan diterima semua user.' : 'Plan entry/SL/TP keluar otomatis maksimal 2 menit sebelum rilis (jam ' + esc(nw.localTime || '--:--') + '). Eksekusi BUY NOW/SELL NOW sesudah AI menilai geopolitik, katalis, korelasi makro, dan struktur.'}</p>
         <p class="text-[10px] font-mono text-gray-400 whitespace-pre-line leading-relaxed mt-2">${esc(steps.join('\n'))}</p>
-        <p class="text-[9px] font-mono text-gray-500 mt-2">${esc((Array.isArray(nw.events) && nw.events.length ? nw.events.map(e => e.title + ': forecast ' + e.forecast + ' vs previous ' + e.previous + (e.previousRevised ? ' (revisi ' + e.previousRevised + ')' : '') + ' vs actual ' + (e.actualAvailable ? e.actual : 'belum tersedia')).join('; ') : 'Forecast ' + String(nw.forecast ?? '-') + ' vs previous ' + String(nw.previous ?? '-') + ' vs actual ' + (nw.actualAvailable ? nw.actual : 'belum tersedia')))}${nw.spread && nw.spread.spreadPips != null ? ' · Spread terukur ' + esc(String(nw.spread.spreadPips)) + ' pip' : ''} · Kuota tidak dipotong untuk waiting · Tetap buka halaman ini sampai plan keluar.</p>
+        <p class="text-[9px] font-mono text-gray-500 mt-2">${esc((Array.isArray(nw.events) && nw.events.length ? nw.events.map(e => e.title + ': forecast ' + e.forecast + ' vs previous ' + e.previous + (e.previousRevised ? ' (revisi ' + e.previousRevised + ')' : '') + ' vs actual ' + (e.actualAvailable ? e.actual : 'belum tersedia')).join('; ') : 'Forecast ' + String(nw.forecast ?? '-') + ' vs previous ' + String(nw.previous ?? '-') + ' vs actual ' + (nw.actualAvailable ? nw.actual : 'belum tersedia')))}${nw.spread && nw.spread.spreadPips != null ? ' · Spread terukur ' + esc(String(nw.spread.spreadPips)) + ' pip' : ''} · Kuota tidak dipotong untuk waiting · Sesi tersimpan di server: keluar-masuk browser kartu ini tampil lagi tanpa generate ulang, plan BUY/SELL NOW keluar otomatis di T-2.</p>
       </div>`;
     }
   };
@@ -7394,6 +7427,7 @@ async function generateSignal() {
       return;
     }
     __szNewsPlanRetries = 0;
+    __szClearSavedNewsWait();
 
     syncQuotaAfterGenerate(data);
     fetchUserStatus();
@@ -8130,6 +8164,7 @@ window.addEventListener('load', async () => {
   await checkSession();
   calSync();
   if (localStorage.getItem(K.type) === 'terminal') showApp();
+  try { await __szRestoreNewsWait(); } catch (_) {} // v347 WAITING persisten tampil lagi tanpa generate ulang
 });
 </script>
 
