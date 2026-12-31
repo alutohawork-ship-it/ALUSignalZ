@@ -6295,7 +6295,7 @@ const { monitorLTFStructure, calculatePreciseSL, LTF_TF } = __m['lib/ltf-dynamic
 const { renderSignalChart } = __m['lib/chart-render.js'];
 
 const config = { maxDuration: 60 };
-const VERSION = 'v359-bot-scan-live-fix';
+const VERSION = 'v360-bot-old-worker-quote';
 const HYBRID = process.env.HYBRID_VISION !== '0';
 const TL_BASE = 'https://api.tickerlayer.com';
 
@@ -18989,7 +18989,7 @@ async function __autoSendExternalPush(title, body, data, emails) {
 async function __autoPushConfigHandler(req, res) {
   const appId = (process.env.ONESIGNAL_APP_ID || '').trim();
   const restReady = !!(process.env.ONESIGNAL_REST_KEY || '').trim();
-  return res.status(200).json({ ok: true, oneSignalAppId: appId || null, pushReady: !!(appId && restReady), version: 'v359-bot-scan-live-fix' });
+  return res.status(200).json({ ok: true, oneSignalAppId: appId || null, pushReady: !!(appId && restReady), version: 'v360-bot-old-worker-quote' });
 }
 async function __autoSignalTestPushHandler(req, res) {
   if (req.method !== 'POST') return res.status(405).json({ ok: false, msg: 'Method not allowed' });
@@ -19127,7 +19127,17 @@ function __autoPerPairSnap(analysis, status, reason) {
     updatedAt: Date.now(),
   };
 }
-async function __autoBotScheduled(env) {
+// v360 kutipan pola worker lama (worker_v6_37_merged.js handleCandles ->
+// runBot): bot lama lancar karena tiap request frontend langsung
+// mengevaluasi SATU pair+style terpilih secara sinkron (fetch TF paralel,
+// lifecycle, runBotFlex -> planBot POI) dan menjawab saat itu juga —
+// tanpa cron, heartbeat, lock scan 6 pair, atau feed KV sebagai gerbang.
+// Scan penuh 6 kombinasi + push + kuota rutin melewati timeout poll,
+// heartbeat tidak pernah maju (live scan 2371 dtk label v356).
+// Jalur poll kini meniru pola lama: only={symbol,mode} mengevaluasi
+// hanya pilihan user di request yang sama; cron tetap scan penuh.
+async function __autoBotScheduled(env, only) {
+  const __only = only && __AUTO_SYMBOLS.includes(only.symbol) && (only.mode === 'scalping' || only.mode === 'intraday') ? only : null;
   if (env && typeof env === 'object') {
     for (const k of ['KV_REST_API_URL', 'KV_REST_API_TOKEN', 'UPSTASH_REDIS_REST_URL', 'UPSTASH_REDIS_REST_TOKEN', 'KV_REST_API_URL_BACKUP', 'KV_REST_API_TOKEN_BACKUP', 'UPSTASH_REDIS_REST_URL_BACKUP', 'UPSTASH_REDIS_REST_TOKEN_BACKUP', 'ONESIGNAL_APP_ID', 'ONESIGNAL_REST_KEY']) {
       if (env[k] && !process.env[k]) process.env[k] = String(env[k]);
@@ -19143,7 +19153,7 @@ async function __autoBotScheduled(env) {
   if (gotLock === false) {
     const prevSt = await __autoKvGet(__AUTO_STATUS_KEY);
     const prevAt = prevSt ? Number(prevSt.updatedAt || prevSt.lastRunAt) || 0 : 0;
-    if (!prevAt || nowMs - prevAt > 50000) { // v355 heartbeat basi >50 dtk = lock lama dianggap mati
+    if (!prevAt || nowMs - prevAt > (__only ? 15000 : 50000)) { // v360 jalur request terpilih: lock basi >15 dtk dianggap mati (pola lama tanpa lock scan)
       try { await __autoKvRaw(['DEL', __AUTO_LOCK_KEY]); } catch {}
       gotLock = await __autoKvSetNX(__AUTO_LOCK_KEY, lockToken, 45);
     }
@@ -19160,7 +19170,7 @@ async function __autoBotScheduled(env) {
   // (screenshot pemilik 13:07 WIB scan terakhir 56 dtk). Pertahankan
   // perPair status sebelumnya sampai pair itu selesai di-scan ulang.
   const __prevSt = await __autoKvGet(__AUTO_STATUS_KEY).catch(() => null);
-  __st = { lastRunAt: nowMs, updatedAt: nowMs, running: true, cfgEnabled: cfg.enabled !== false, kvOk: true, published: [], skipped: [], perPair: { ...((__prevSt && __prevSt.perPair) || {}) }, error: null, version: 'v359-bot-scan-live-fix', oneServer: true, ea: __eaInfo() };
+  __st = { lastRunAt: nowMs, updatedAt: nowMs, running: true, cfgEnabled: cfg.enabled !== false, kvOk: true, published: [], skipped: [], perPair: { ...((__prevSt && __prevSt.perPair) || {}) }, error: null, version: 'v360-bot-old-worker-quote', oneServer: true, ea: __eaInfo() };
   let __lastSave358 = 0;
   const __saveStatus = async (force358) => {
     const __now358 = Date.now();
@@ -19220,6 +19230,7 @@ async function __autoBotScheduled(env) {
   const priceCache = {};
   for (const sig of list) {
     if (!sig || !['PENDING', 'RUNNING'].includes(sig.status)) continue;
+    if (__only && (sig.symbol !== __only.symbol || sig.mode !== __only.mode)) continue; // v360 lifecycle hanya pair terpilih, seperti worker lama
     if (!(sig.symbol in priceCache)) {
       priceCache[sig.symbol] = await __autoLivePrice(sig.symbol);
       if (!(priceCache[sig.symbol] > 0)) {
@@ -19360,9 +19371,11 @@ async function __autoBotScheduled(env) {
       wanted.get(symU).add(mU);
     }
   }
+  if (__only) { wanted.clear(); wanted.set(__only.symbol, new Set([__only.mode])); } // v360 request user = pilihan eksplisit, tidak menunggu registry sinkron
   __st.selectedStyles = [...wanted.entries()].flatMap(([symS, ms]) => [...ms].map(mS => symS + '/' + mS));
   for (const sig of list) {
     if (!sig || sig.status !== 'PENDING') continue;
+    if (__only && (sig.symbol !== __only.symbol || sig.mode !== __only.mode)) continue;
     if (wanted.has(sig.symbol) && wanted.get(sig.symbol).has(sig.mode)) continue;
     __autoCloseLabelled(sig, 'STYLE-NONAKTIF', 0, nowMs); changed = true;
     sig.cancelReason = 'Style ' + sig.mode + ' ' + sig.symbol + ' tidak dipilih user bot ON mana pun; pending dibatalkan berlabel, style nonaktif tidak scan/terbit/push sampai dipilih lagi.';
@@ -19370,6 +19383,7 @@ async function __autoBotScheduled(env) {
   }
   if (changed) { list = await __autoSaveActive(list); __autoFeedCachePut(list, __st); }
   for (const symS of __AUTO_SYMBOLS) for (const modeS of ['scalping', 'intraday']) {
+    if (__only && (symS !== __only.symbol || modeS !== __only.mode)) continue;
     if (wanted.has(symS) && wanted.get(symS).has(modeS)) continue;
     __st.perPair[symS + '/' + modeS] = { status: 'style-nonaktif', reason: 'style ' + modeS + ' ' + symS + ' tidak dipilih user bot ON mana pun: tidak scan, tidak terbit sinyal, tidak push sampai dipilih lagi', feedActive: false, signalId: null, activeSignal: null, updatedAt: nowMs };
   }
@@ -19391,7 +19405,7 @@ async function __autoBotScheduled(env) {
       // kecuali scan ini baru menutup posisi berlabel -> re-scan langsung.
       const __eaBucket = __eaBarBucket(mode, nowMs);
       const __eaPrev = (__prevSt && __prevSt.perPair && __prevSt.perPair[pairKey]) || null;
-      if (!activeSig && !__trigNotices.length && __eaPrev && Number(__eaPrev.eaBarBucket) === __eaBucket && __eaPrev.status && __eaPrev.status !== 'error') {
+      if (!activeSig && !(__only && __only.force) && !__trigNotices.length && __eaPrev && Number(__eaPrev.eaBarBucket) === __eaBucket && __eaPrev.status && __eaPrev.status !== 'error') {
         __st.skipped.push(pairKey + ':onbar-sama');
         __st.perPair[pairKey] = { ...__eaPrev, eaBarBucket: __eaBucket, feedActive: false, signalId: null, activeSignal: null, updatedAt: nowMs };
         continue;
@@ -19734,7 +19748,7 @@ async function __autoBotScheduled(env) {
   // Hanya sinyal berpenanda botChargePending (trigger v306), sinyal lama
   // sebelum patch tidak dipotong retroaktif.
   for (const sig of list) {
-    if (sig && sig.status === 'RUNNING' && sig.botChargePending) { await __autoChargeTrigger(sig); changed = true; }
+    if (sig && sig.status === 'RUNNING' && sig.botChargePending && (!__only || (sig.symbol === __only.symbol && sig.mode === __only.mode))) { await __autoChargeTrigger(sig); changed = true; }
   }
   // v301: satu kali simpan di akhir; merge per id tetap menjaga sinyal
   // aktif scan lain, dan setiap penutupan tercatat berlabel di daftar.
@@ -19879,7 +19893,7 @@ async function __autoBotSignalsHandler(req, res) {
     let scanRes = null;
     if (!__scanBusy358()) {
       __autoScanInFlight = Date.now();
-      try { scanRes = await __autoBotScheduled(null); } catch (e) { scanRes = { ran: false, reason: 'scan server gagal: ' + String((e && e.message) || e) }; }
+      try { scanRes = await __autoBotScheduled(null, __AUTO_SYMBOLS.includes(String((req.query||{}).symbol||'').toUpperCase()) ? { symbol: String(req.query.symbol).toUpperCase(), mode: String(req.query.mode||'scalping').toLowerCase() === 'intraday' ? 'intraday' : 'scalping', force: true } : null); } catch (e) { scanRes = { ran: false, reason: 'scan server gagal: ' + String((e && e.message) || e) }; }
       __autoScanInFlight = 0;
       try {
         status = await __autoKvGetStrict(__AUTO_STATUS_KEY);
@@ -19944,7 +19958,7 @@ async function __autoBotSignalsHandler(req, res) {
   if (!__justClosed339 && !scanRunningFresh && (stale || (pairEmpty && sinceRun > 15000) || (pendingSelected && sinceUpdate > 20000)) && !__scanBusy358()) {
     __autoScanInFlight = Date.now();
     const __scanP358 = (async () => {
-      try { return await __autoBotScheduled(null); }
+      try { return await __autoBotScheduled(null, __AUTO_SYMBOLS.includes(qSym) && (qMode === 'scalping' || qMode === 'intraday') ? { symbol: qSym, mode: qMode, force: stale } : null); }
       catch (e) { return { ran: false, reason: 'scan server gagal: ' + String((e && e.message) || e) }; }
       finally { __autoScanInFlight = 0; }
     })();
@@ -19971,7 +19985,7 @@ async function __autoBotSignalsHandler(req, res) {
       req.ctx.waitUntil(__scanP358);
       scanAttempt = { ran: false, background: true, reason: 'scan server berjalan >6 dtk, dilanjutkan di latar; status segar tampil pada poll berikut' };
       status = { ...(status || { perPair: {}, skipped: [] }), scanAttemptAt: Date.now(), scanBackground: true, reason: scanAttempt.reason };
-      try { await __autoKvSet(__AUTO_STATUS_KEY, { ...status, version: 'v359-bot-scan-live-fix' }, 7 * 86400); } catch {}
+      try { await __autoKvSet(__AUTO_STATUS_KEY, { ...status, version: 'v360-bot-old-worker-quote' }, 7 * 86400); } catch {}
     } else {
       scanAttempt = await __scanP358;
       try {
@@ -20037,7 +20051,7 @@ async function __autoBotSignalsHandler(req, res) {
   // v323: status pair+style terpilih tidak pernah kosong diam-diam. Bila
   // heartbeat lama belum punya perPair untuk pilihan ini, sintesis jujur
   // dari isi feed + alasan scan, sama untuk semua user.
-  status = { ...status, version: 'v359-bot-scan-live-fix', oneServer: true, ea: __eaInfo(), closeCheck: __autoLastCloseCheck, perPair: { ...(status.perPair || {}) } };
+  status = { ...status, version: 'v360-bot-old-worker-quote', oneServer: true, ea: __eaInfo(), closeCheck: __autoLastCloseCheck, perPair: { ...(status.perPair || {}) } };
   if (__AUTO_SYMBOLS.includes(qSym) && (qMode === 'scalping' || qMode === 'intraday')) {
     const pk = qSym + '/' + qMode;
     const actSel = signals.find(s => s && s.symbol === qSym && s.mode === qMode && ['PENDING', 'RUNNING'].includes(s.status)) || null;
