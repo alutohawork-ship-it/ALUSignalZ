@@ -6269,7 +6269,7 @@ const { monitorLTFStructure, calculatePreciseSL, LTF_TF } = __m['lib/ltf-dynamic
 const { renderSignalChart } = __m['lib/chart-render.js'];
 
 const config = { maxDuration: 60 };
-const VERSION = 'v341-bot-stack-fix';
+const VERSION = 'v342-bot-mql5-simple';
 const HYBRID = process.env.HYBRID_VISION !== '0';
 const TL_BASE = 'https://api.tickerlayer.com';
 
@@ -17947,8 +17947,25 @@ async function __autoBotKvSnapshotHandler(req, res) {
 // dengan salah satu label ini, tercatat closedTs+closedAt+closeLabel di
 // riwayat. Label lain (DUPLICATE/CANCEL/dll) tidak pernah menutup RUNNING.
 const __AUTO_RUNNING_CLOSE_LABELS = ['SL', 'MAX TP', 'BE SL+', 'BE', 'EXPIRED', 'CANCEL-MSS5', 'TRAILING SL+']; // v329 CANCEL-MSS5 sah; v330 TRAILING SL+ sah: RUNNING tutup di SL terkunci profit
+// v342 BOT SEDERHANA MODEL MQL5 (keputusan pemilik 2026-12-31 16:36 WIB):
+// satu mesin EA di server, frontend hanya menampilkan record server.
+//   OnTick  : cek penutupan/fill/trailing DULU tiap poll pair terpilih
+//             (__eaOnTick = fast-close), sebelum cari setup apa pun.
+//   OnBar   : cari setup hanya pada bar baru (M1 scalping, M5 intraday);
+//             poll/scan berulang di bar yang sama tidak menganalisa ulang
+//             (anti flip-flop + hemat subrequest), kecuali baru saja ada
+//             penutupan berlabel -> re-scan area baru jalan saat itu juga.
+//   Posisi  : tepat satu PENDING/RUNNING per pair+style untuk semua user.
+//   State   : PENDING -> RUNNING -> CLOSED berlabel, tidak ada state lain.
+// Strategi di dalam OnBar tidak berubah: internal structure dinamis,
+// limit base minimal 20 pip, MSS hanya jauh dari base, filter dinding
+// HTF, SL invalidasi zona + TP hit n run, ON/OFF per user.
+const __EA_ENGINE = 'mql5-simple';
+function __eaStateOf(sig) { return sig && sig.status === 'RUNNING' ? 'RUNNING' : sig && sig.status === 'PENDING' ? 'PENDING' : 'CLOSED'; }
+function __eaBarBucket(mode, nowMs) { const barMs = mode === 'intraday' ? 5 * 60000 : 60000; return Math.floor(nowMs / barMs); }
+function __eaInfo() { return { engine: __EA_ENGINE, onTick: 'cek-tutup-dulu', onBar: 'M1-scalping/M5-intraday', onePosition: true, states: ['PENDING', 'RUNNING', 'CLOSED'] }; }
 function __autoCloseLabelled(sig, label, pips, nowMs) {
-  sig.status = 'CLOSED'; sig.reason = label; sig.closeLabel = label;
+  sig.status = 'CLOSED'; sig.eaState = 'CLOSED'; sig.reason = label; sig.closeLabel = label;
   sig.pips = pips; sig.closedTs = nowMs; sig.closedAt = nowMs;
   return sig;
 }
@@ -18204,7 +18221,7 @@ async function __autoFastCloseCheck(list, sym, mode, nowMs) {
         } else {
           const tol = __autoPipSize(sig.symbol) * 0.5;
           if (isBuy ? (px <= entry + tol && px > origSl) : (px >= entry - tol && px < origSl)) {
-            sig.status = 'RUNNING'; sig.filledTs = nowMs; changed = true; diag.hits.push(sig.id + ':FILL');
+            sig.status = 'RUNNING'; sig.eaState = 'RUNNING'; sig.filledTs = nowMs; changed = true; diag.hits.push(sig.id + ':FILL');
             const chg = await __autoChargeTrigger(sig);
             notices.push([`✅ Entry Triggered [${sig.style}] ${sig.symbol}`, `${sig.orderLabel} aktif @ ${__autoFmtPrice(entry, sig.symbol)} | SL ${__autoFmtPrice(sl, sig.symbol)}`, { type: 'ENTRY', signalId: sig.id, symbol: sig.symbol, mode: sig.mode, excludeEmails: chg.exhausted }]);
           }
@@ -18267,6 +18284,8 @@ async function __autoFastCloseCheck(list, sym, mode, nowMs) {
     return null;
   } finally { __autoFastCloseBusy[key] = false; }
 }
+// OnTick EA: satu-satunya jalur cek penutupan cepat dari poll user.
+async function __eaOnTick(list, sym, mode, nowMs) { return __autoFastCloseCheck(list, sym, mode, nowMs); }
 function __autoSwings(candles, left = 2, right = 2) {
   const hs = [], ls = [];
   for (let i = left; i < candles.length - right; i++) {
@@ -18818,7 +18837,7 @@ async function __autoBotScheduled(env) {
   // (screenshot pemilik 13:07 WIB scan terakhir 56 dtk). Pertahankan
   // perPair status sebelumnya sampai pair itu selesai di-scan ulang.
   const __prevSt = await __autoKvGet(__AUTO_STATUS_KEY).catch(() => null);
-  __st = { lastRunAt: nowMs, updatedAt: nowMs, running: true, cfgEnabled: cfg.enabled !== false, kvOk: true, published: [], skipped: [], perPair: { ...((__prevSt && __prevSt.perPair) || {}) }, error: null, version: 'v341-bot-stack-fix', oneServer: true };
+  __st = { lastRunAt: nowMs, updatedAt: nowMs, running: true, cfgEnabled: cfg.enabled !== false, kvOk: true, published: [], skipped: [], perPair: { ...((__prevSt && __prevSt.perPair) || {}) }, error: null, version: 'v342-bot-mql5-simple', oneServer: true, ea: __eaInfo() };
   const __saveStatus = async () => { __st.updatedAt = Date.now(); Object.assign(__st, __autoKvStatus()); try { await __autoKvSet(__AUTO_STATUS_KEY, __st, 7 * 86400); } catch {} };
   // v301: heartbeat ditulis di AWAL scan (bukan hanya akhir). Scan 6 pair
   // bisa berjalan lama; status lama membuat heartbeat tampak basi >4 mnt
@@ -18896,7 +18915,7 @@ async function __autoBotScheduled(env) {
       // entry (eps 0.5 pip untuk pembulatan tick).
       const tol = __autoPipSize(sig.symbol) * 0.5;
       if (isBuy ? (px <= sig.entry + tol && px > sig.origSl) : (px >= sig.entry - tol && px < sig.origSl)) {
-        sig.status = 'RUNNING'; sig.filledTs = nowMs; changed = true;
+        sig.status = 'RUNNING'; sig.eaState = 'RUNNING'; sig.filledTs = nowMs; changed = true;
         const __chgFill = await __autoChargeTrigger(sig);
         __trigNotices.push([`✅ Entry Triggered [${sig.style}] ${sig.symbol}`, `${sig.orderLabel} aktif @ ${__autoFmtPrice(sig.entry, sig.symbol)} | SL ${__autoFmtPrice(sig.sl, sig.symbol)}${sig.strategyLabel ? '\n' + sig.strategyLabel : ''}${sig.basePatternLabel ? '\n' + sig.basePatternLabel : ''}${sig.scenarioLabel ? '\n' + sig.scenarioLabel : ''}`, { type: 'ENTRY', signalId: sig.id, symbol: sig.symbol, mode: sig.mode, excludeEmails: __chgFill.exhausted }]);
       } else if (sig.mode === 'scalping' && !sig.basePattern && sig.expireMs && (isBuy ? 1 : -1) * (px - sig.entry) > Math.max(0.8 * (Number(sig.atrStruct) || 0), 2 * Math.abs(sig.entry - sig.origSl))) {
@@ -18997,6 +19016,17 @@ async function __autoBotScheduled(env) {
       // tidak mengganti kandidat lama tiap menit.
       const pairKey = sym + '/' + mode;
       let activeSig = list.find(s => s && s.symbol === sym && s.mode === mode && ['PENDING', 'RUNNING'].includes(s.status));
+      // v342 OnBar: tanpa posisi aktif, setup dicari hanya pada bar baru
+      // (M1 scalping/M5 intraday). Scan berulang di bar yang sama memakai
+      // hasil OnBar terakhir (status menunggu dipertahankan apa adanya),
+      // kecuali scan ini baru menutup posisi berlabel -> re-scan langsung.
+      const __eaBucket = __eaBarBucket(mode, nowMs);
+      const __eaPrev = (__prevSt && __prevSt.perPair && __prevSt.perPair[pairKey]) || null;
+      if (!activeSig && !__trigNotices.length && __eaPrev && Number(__eaPrev.eaBarBucket) === __eaBucket && __eaPrev.status && __eaPrev.status !== 'error') {
+        __st.skipped.push(pairKey + ':onbar-sama');
+        __st.perPair[pairKey] = { ...__eaPrev, eaBarBucket: __eaBucket, feedActive: false, signalId: null, activeSignal: null, updatedAt: nowMs };
+        continue;
+      }
       // v329 urutan MSS5 -> LIMIT utama: MSS5 aktif (buy/sell simetris)
       // yang harga-nya terlanjur masuk range entry-TP utama dibatalkan
       // berlabel CANCEL-MSS5 (pips apa adanya bila sudah entry) dan
@@ -19247,7 +19277,7 @@ async function __autoBotScheduled(env) {
       biasDir: st.biasDir || 0, structDir: st.structDir || 0, structEvent: st.structEvent || null,
       dynamicFrom: dynamic ? { id: activeSig.id, signal: activeSig.signal, entry: activeSig.entry, label: dynamic.label, reason: dynamic.reason } : null,
       reversalFrom: reversal ? { id: activeSig.id, signal: activeSig.signal, entry: activeSig.entry, reason: reversal.reason } : null,
-      ai: false, source: 'bot-algorithm',
+      ai: false, source: 'bot-algorithm', engine: __EA_ENGINE, eaState: st.execution === 'NOW' ? 'RUNNING' : 'PENDING',
       reason: (dynamic ? dynamic.reason + ' ' : '') + st.reason, tpStage: 0, status: st.execution === 'NOW' ? 'RUNNING' : 'PENDING',
       filledTs: st.execution === 'NOW' ? nowMs : null, ts: nowMs,
     };
@@ -19322,6 +19352,7 @@ async function __autoBotScheduled(env) {
           : (baseModes.includes(__mode) ? 'scan server belum menghasilkan sinyal pair+style ini; scan berikutnya berjalan otomatis'
                                          : 'style ini nonaktif di konfigurasi bot server global'));
     }
+    __st.perPair[__pk].eaBarBucket = __eaBarBucket(__mode, nowMs); __st.perPair[__pk].eaState = __act ? __eaStateOf(__act) : 'CLOSED';
     __st.perPair[__pk].signalId = __act ? __act.id : null;
     __st.perPair[__pk].feedActive = !!__act;
     __st.perPair[__pk].activeSignal = __act || null; // v329 record aktif penuh ikut status: garis entry/SL/TP tampil sama semua user walau daftar signals tertinggal
@@ -19459,7 +19490,7 @@ async function __autoBotSignalsHandler(req, res) {
   // visual hilang; pair kosong sesudahnya memicu re-scan di bawah.
   let __justClosed339 = false;
   if (__AUTO_SYMBOLS.includes(qSym) && (qMode === 'scalping' || qMode === 'intraday') && Array.isArray(existing)) {
-    const __fast = await __autoFastCloseCheck(existing, qSym, qMode, Date.now());
+    const __fast = await __eaOnTick(existing, qSym, qMode, Date.now()); // v342 OnTick: tutup dulu, baru OnBar/scan
     if (__fast) existing = __fast;
     __justClosed339 = !!(__autoLastCloseCheck && __autoLastCloseCheck.closed && __autoLastCloseCheck.sym === qSym && __autoLastCloseCheck.mode === qMode && Date.now() - __autoLastCloseCheck.at < 15000);
   }
@@ -19545,7 +19576,7 @@ async function __autoBotSignalsHandler(req, res) {
   // v323: status pair+style terpilih tidak pernah kosong diam-diam. Bila
   // heartbeat lama belum punya perPair untuk pilihan ini, sintesis jujur
   // dari isi feed + alasan scan, sama untuk semua user.
-  status = { ...status, version: 'v341-bot-stack-fix', oneServer: true, closeCheck: __autoLastCloseCheck, perPair: { ...(status.perPair || {}) } };
+  status = { ...status, version: 'v342-bot-mql5-simple', oneServer: true, ea: __eaInfo(), closeCheck: __autoLastCloseCheck, perPair: { ...(status.perPair || {}) } };
   if (__AUTO_SYMBOLS.includes(qSym) && (qMode === 'scalping' || qMode === 'intraday')) {
     const pk = qSym + '/' + qMode;
     const actSel = signals.find(s => s && s.symbol === qSym && s.mode === qMode && ['PENDING', 'RUNNING'].includes(s.status)) || null;
