@@ -189,19 +189,44 @@ button,a,[role="button"],select{touch-action:manipulation;}
 </style>
 <script src="https://cdn.onesignal.com/sdks/web/v16/OneSignalSDK.page.js" defer></script>
 <script>
-  // Isi dengan ONESIGNAL_APP_ID dari Dashboard OneSignal -> Settings -> Keys & IDs
+  // v343: App ID OneSignal diambil dari server (/api/push-config, env
+  // worker yang sama dengan pengirim push). Sebelumnya konstanta ini
+  // selalu '' sehingga SDK tidak pernah init dan tidak ada perangkat
+  // terlangganan — pop-up di luar browser tidak pernah sampai.
   window.ONESIGNAL_APP_ID = window.ONESIGNAL_APP_ID || '';
+  window.__osConfigReady = (async function () {
+    if (window.ONESIGNAL_APP_ID) return window.ONESIGNAL_APP_ID;
+    try {
+      var r = await fetch('/api/push-config', { headers: { accept: 'application/json' } });
+      var d = r && r.ok ? await r.json() : null;
+      if (d && d.oneSignalAppId) window.ONESIGNAL_APP_ID = String(d.oneSignalAppId);
+      window.__osPushReady = !!(d && d.pushReady);
+    } catch (_) {}
+    return window.ONESIGNAL_APP_ID || '';
+  })();
+  window.__ensureOneSignalAppId = function () { return window.__osConfigReady; };
   window.OneSignalDeferred = window.OneSignalDeferred || [];
   window.OneSignalDeferred.push(async function(OneSignal) {
-    if (!window.ONESIGNAL_APP_ID) return;
+    var appId = await window.__osConfigReady;
+    if (!appId) { window.__osNoAppId = true; return; }
     await OneSignal.init({
-      appId: window.ONESIGNAL_APP_ID,
+      appId: appId,
       serviceWorkerPath: 'sw.js',
       serviceWorkerParam: { scope: '/' },
       allowLocalhostAsSecureOrigin: false,
     });
     window.__osReady = true;
     try { var __em = localStorage.getItem('alu_user_email'); if (__em && OneSignal.login) await OneSignal.login(__em); } catch (_) {}
+    // Izin sudah granted + AUTO SERVER & bot ON: pastikan langganan
+    // perangkat ini aktif lagi tanpa menunggu user menekan toggle.
+    try {
+      if (localStorage.getItem('aluAutoSigNotif_v2') === '1'
+        && localStorage.getItem('aluBotScannerRun_v1') === '1'
+        && 'Notification' in window && Notification.permission === 'granted') {
+        await OneSignal.User.PushSubscription.optIn();
+      }
+    } catch (_) {}
+    if (typeof window.__paintBotNotifStatus === 'function') window.__paintBotNotifStatus();
   });
 </script>
 </head>
@@ -2773,6 +2798,7 @@ async function enablePush(quiet) {
   // Satu sistem push aktif: OneSignal. Jalur VAPID lama dimatikan karena
   // endpoint worker-nya disabled; tidak ada lagi kegagalan diam-diam.
   if (!('Notification' in window)) { if (!quiet) alert('Browser ini tidak mendukung notifikasi.'); return; }
+  if (window.__ensureOneSignalAppId) { try { await window.__ensureOneSignalAppId(); } catch (_) {} }
   if (window.OneSignalDeferred && window.ONESIGNAL_APP_ID) {
     window.OneSignalDeferred.push(async function (OneSignal) {
       try {
@@ -2785,7 +2811,9 @@ async function enablePush(quiet) {
       } catch (e) { if (!quiet) alert('Gagal mengaktifkan notifikasi: ' + e.message); }
     });
   } else if (!quiet) {
-    alert('OneSignal belum termuat. Muat ulang halaman lalu coba lagi.');
+    alert(window.__osNoAppId || !window.ONESIGNAL_APP_ID
+      ? 'App ID OneSignal di server belum diisi (env ONESIGNAL_APP_ID worker utama+cadangan), pop-up luar browser belum bisa aktif.'
+      : 'OneSignal belum termuat. Muat ulang halaman lalu coba lagi.');
   }
 }
 
@@ -13963,6 +13991,7 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
     var email = '';
     try { email = (localStorage.getItem('alu_user_email') || '') || ''; } catch (_) {}
     try { if (typeof post === 'function') await post('/api/auto-signal/toggle', { email: email, enabled: localStorage.getItem('aluBotScannerRun_v1') === '1', botOn: localStorage.getItem('aluBotScannerRun_v1') === '1', autoPush: next, pair: localStorage.getItem('aluBotPair_v2') || 'XAUUSD', mode: localStorage.getItem('aluBotMode_v2') || 'scalping', tf: localStorage.getItem('aluBotTf_v2') || '1m' }); } catch (_) {}
+    if (window.__ensureOneSignalAppId) { try { await window.__ensureOneSignalAppId(); } catch (_) {} }
     if (window.OneSignalDeferred && window.ONESIGNAL_APP_ID) {
       window.OneSignalDeferred.push(async function (OneSignal) {
         try {
@@ -14595,8 +14624,15 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
           if (t) t.textContent = opted ? '✅ terlangganan di perangkat ini' : 'belum terlangganan (nyalakan AUTO SERVER)';
         } catch (_) { var t2 = document.getElementById('botOsSub'); if (t2) t2.textContent = 'tidak terbaca'; }
       });
+    } else if (window.__ensureOneSignalAppId) {
+      var t3 = document.getElementById('botOsSub'); if (t3) t3.textContent = 'memuat konfigurasi server…';
+      window.__ensureOneSignalAppId().then(function (appId) {
+        var t4 = document.getElementById('botOsSub'); if (!t4) return;
+        if (!appId) { t4.textContent = 'App ID server belum diisi — pop-up luar browser belum aktif'; return; }
+        paintNotifStatus();
+      }).catch(function () {});
     } else {
-      var t3 = document.getElementById('botOsSub'); if (t3) t3.textContent = 'SDK belum termuat';
+      var t5 = document.getElementById('botOsSub'); if (t5) t5.textContent = 'SDK belum termuat';
     }
   }
   window.__paintBotNotifStatus = paintNotifStatus;
@@ -16616,6 +16652,7 @@ function evaluateScalpEaLtfLocal({ symbol = 'XAUUSD', candles = {}, price, pip =
   };
   async function enableNotifications() {
     if ('Notification' in window && Notification.permission === 'default') { try { await Notification.requestPermission(); } catch (_) {} }
+    if (window.__ensureOneSignalAppId) { try { await window.__ensureOneSignalAppId(); } catch (_) {} }
     if (window.OneSignalDeferred && window.ONESIGNAL_APP_ID) {
       window.OneSignalDeferred.push(async function (OneSignal) {
         try {
