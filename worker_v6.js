@@ -6295,7 +6295,7 @@ const { monitorLTFStructure, calculatePreciseSL, LTF_TF } = __m['lib/ltf-dynamic
 const { renderSignalChart } = __m['lib/chart-render.js'];
 
 const config = { maxDuration: 60 };
-const VERSION = 'v355-bot-no-signal';
+const VERSION = 'v356-bot-m5-candle';
 const HYBRID = process.env.HYBRID_VISION !== '0';
 const TL_BASE = 'https://api.tickerlayer.com';
 
@@ -18833,6 +18833,24 @@ async function __autoAnalyzeDualMode(symbol, mode) {
 // skor >=70 sinyal utama; selain itu Kandidat Pantulan Terdekat berlabel
 // jujur ikut disiarkan agar client tidak berjam-jam kosong). Menggantikan
 // __autoAnalyzeDualMode lama untuk pembuatan sinyal server/push.
+
+// v356: candle TF kosong sesaat dari Biquote (live 2026-12-31 22:52 WIB
+// m5=0 padahal m1=301 m15=100, feed bot 0) tidak boleh mematikan scan.
+// TF yang kurang dirakit dari TF lebih kecil yang sudah ter-fetch pada
+// request yang sama (tanpa subrequest tambahan): M5 dari M1, M15 dari
+// M5/M1, H1 dari M15, H4 dari H1. Bucket sejajar epoch seperti candle
+// sumber; candle forming terakhir ikut terakit apa adanya.
+function __autoAggregateCandles(rows, bucketMs) {
+  const agg = new Map();
+  for (const b of (rows || [])) {
+    if (!b || !(b.t > 0) || !(b.c > 0)) continue;
+    const bt = Math.floor(b.t / bucketMs) * bucketMs;
+    const prev = agg.get(bt);
+    if (!prev) agg.set(bt, { t: bt, o: b.o, h: b.h, l: b.l, c: b.c });
+    else { prev.h = Math.max(prev.h, b.h); prev.l = Math.min(prev.l, b.l); prev.c = b.c; }
+  }
+  return Array.from(agg.values()).sort((a, b) => a.t - b.t);
+}
 async function __autoAnalyzeAlgo(symbol, mode) {
   const isIntra = String(mode || 'scalping').toLowerCase() === 'intraday';
   const style = isIntra ? 'Intraday' : 'Scalping';
@@ -18843,10 +18861,16 @@ async function __autoAnalyzeAlgo(symbol, mode) {
     __autoFetchCandlesDiag(symbol, '15m', 100), __autoFetchCandlesDiag(symbol, '1h', 100),
     __autoFetchCandlesDiag(symbol, '4h', 100),
   ]);
-  const m1 = d1m.rows, m5 = d5m.rows, m15 = d15m.rows, h1 = d1h.rows, h4 = d4h.rows;
+  const m1 = d1m.rows;
+  let m5 = d5m.rows, m15 = d15m.rows, h1 = d1h.rows, h4 = d4h.rows;
+  const aggNote = [];
+  if (m5.length < 30 && m1.length >= 30) { const a = __autoAggregateCandles(m1, 5 * 60000); if (a.length > m5.length) { m5 = a; aggNote.push('m5<-m1'); } }
+  if (m15.length < 30) { const a = __autoAggregateCandles(m5.length >= 30 ? m5 : m1, 15 * 60000); if (a.length > m15.length) { m15 = a; aggNote.push('m15<-ltf'); } }
+  if (h1.length < 30 && m15.length >= 30) { const a = __autoAggregateCandles(m15, 60 * 60000); if (a.length > h1.length) { h1 = a; aggNote.push('h1<-m15'); } }
+  if (h4.length < 30 && h1.length >= 30) { const a = __autoAggregateCandles(h1, 240 * 60000); if (a.length > h4.length) { h4 = a; aggNote.push('h4<-h1'); } }
   const candleCounts = { m1: m1.length, m5: m5.length, m15: m15.length, h1: h1.length, h4: h4.length };
   const candleDiag = 'candle m1=' + m1.length + ' m5=' + m5.length + ' m15=' + m15.length + ' h1=' + h1.length + ' h4=' + h4.length
-    + ' (perlu >=30 bias/zona/struktur) sumber ' + [d1m.source, d5m.source, d15m.source, d1h.source, d4h.source].filter((v, i, a) => a.indexOf(v) === i).join('/');
+    + (aggNote.length ? ' rakit ' + aggNote.join(',') : '') + ' (perlu >=30 bias/zona/struktur) sumber ' + [d1m.source, d5m.source, d15m.source, d1h.source, d4h.source].filter((v, i, a) => a.indexOf(v) === i).join('/');
   const trig = isIntra ? m15 : m1;
   const last = trig[trig.length - 1] || m5[m5.length - 1] || m15[m15.length - 1];
   const price = last ? Number(last.c) : 0;
@@ -18931,7 +18955,7 @@ async function __autoSendExternalPush(title, body, data, emails) {
 async function __autoPushConfigHandler(req, res) {
   const appId = (process.env.ONESIGNAL_APP_ID || '').trim();
   const restReady = !!(process.env.ONESIGNAL_REST_KEY || '').trim();
-  return res.status(200).json({ ok: true, oneSignalAppId: appId || null, pushReady: !!(appId && restReady), version: 'v355-bot-no-signal' });
+  return res.status(200).json({ ok: true, oneSignalAppId: appId || null, pushReady: !!(appId && restReady), version: 'v356-bot-m5-candle' });
 }
 async function __autoSignalTestPushHandler(req, res) {
   if (req.method !== 'POST') return res.status(405).json({ ok: false, msg: 'Method not allowed' });
@@ -19102,7 +19126,7 @@ async function __autoBotScheduled(env) {
   // (screenshot pemilik 13:07 WIB scan terakhir 56 dtk). Pertahankan
   // perPair status sebelumnya sampai pair itu selesai di-scan ulang.
   const __prevSt = await __autoKvGet(__AUTO_STATUS_KEY).catch(() => null);
-  __st = { lastRunAt: nowMs, updatedAt: nowMs, running: true, cfgEnabled: cfg.enabled !== false, kvOk: true, published: [], skipped: [], perPair: { ...((__prevSt && __prevSt.perPair) || {}) }, error: null, version: 'v355-bot-no-signal', oneServer: true, ea: __eaInfo() };
+  __st = { lastRunAt: nowMs, updatedAt: nowMs, running: true, cfgEnabled: cfg.enabled !== false, kvOk: true, published: [], skipped: [], perPair: { ...((__prevSt && __prevSt.perPair) || {}) }, error: null, version: 'v356-bot-m5-candle', oneServer: true, ea: __eaInfo() };
   const __saveStatus = async () => { __st.updatedAt = Date.now(); Object.assign(__st, __autoKvStatus()); try { await __autoKvSet(__AUTO_STATUS_KEY, __st, 7 * 86400); } catch {} };
   // v301: heartbeat ditulis di AWAL scan (bukan hanya akhir). Scan 6 pair
   // bisa berjalan lama; status lama membuat heartbeat tampak basi >4 mnt
@@ -19919,7 +19943,7 @@ async function __autoBotSignalsHandler(req, res) {
   // v323: status pair+style terpilih tidak pernah kosong diam-diam. Bila
   // heartbeat lama belum punya perPair untuk pilihan ini, sintesis jujur
   // dari isi feed + alasan scan, sama untuk semua user.
-  status = { ...status, version: 'v355-bot-no-signal', oneServer: true, ea: __eaInfo(), closeCheck: __autoLastCloseCheck, perPair: { ...(status.perPair || {}) } };
+  status = { ...status, version: 'v356-bot-m5-candle', oneServer: true, ea: __eaInfo(), closeCheck: __autoLastCloseCheck, perPair: { ...(status.perPair || {}) } };
   if (__AUTO_SYMBOLS.includes(qSym) && (qMode === 'scalping' || qMode === 'intraday')) {
     const pk = qSym + '/' + qMode;
     const actSel = signals.find(s => s && s.symbol === qSym && s.mode === qMode && ['PENDING', 'RUNNING'].includes(s.status)) || null;
