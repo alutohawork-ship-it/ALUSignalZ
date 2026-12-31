@@ -190,6 +190,27 @@ button,a,[role="button"],select{touch-action:manipulation;}
 @media (max-width: 420px){
   #navTraderRoomBtn{padding-left:4px !important;padding-right:4px !important;}
 }
+/* v358 MT5 EA simple UI: chart dulu (HP tidak scroll ke dasar),
+   panel EA ringkas di bawah/kanan, detail dilipat <details>. */
+#botPanel{padding:8px !important;}
+#botPanel .alu-mt5-chart{order:-1;}
+#botPanel details.alu-mt5-fold{border:1px solid rgba(148,163,184,.25);border-radius:10px;padding:6px 8px;background:rgba(15,23,42,.55);}
+#botPanel details.alu-mt5-fold>summary{cursor:pointer;font-size:10px;font-weight:800;letter-spacing:.04em;color:#7dd3fc;list-style:none;padding:2px 0;}
+#botPanel details.alu-mt5-fold>summary::-webkit-details-marker{display:none;}
+#botPanel details.alu-mt5-fold>summary::after{content:' ▸';color:#94a3b8;}
+#botPanel details.alu-mt5-fold[open]>summary::after{content:' ▾';}
+#botPanel #botInlineSetupBox{max-height:110px;overflow-y:auto;}
+#botPanel #botChecklist{max-height:130px;overflow-y:auto;}
+#botPanel #botHistList{max-height:180px !important;}
+#botPanel #botSrvList{max-height:140px !important;}
+@media (max-width:1023px){
+  #botPanel>div:nth-of-type(2){display:flex !important;flex-direction:column;gap:8px;}
+  #botPanel .alu-mt5-chart .relative{height:52vh !important;min-height:300px;}
+  #botPanel .alu-mt5-left{order:0;}
+}
+@media (min-width:1024px){
+  #botPanel .alu-mt5-chart .relative{height:calc(100vh - 240px) !important;min-height:440px;}
+}
 </style>
 <script src="https://cdn.onesignal.com/sdks/web/v16/OneSignalSDK.page.js" defer></script>
 <script>
@@ -801,7 +822,7 @@ function setAdminTab(t) {
 
             <div class="lg:grid lg:grid-cols-12 lg:gap-3 space-y-2.5 lg:space-y-0 lg:items-start">
               <!-- KIRI: KONTROL DUAL MODE, ANALISA BOT & RIWAYAT -->
-              <div class="lg:col-span-5 space-y-2.5 min-w-0">
+              <div class="alu-mt5-left lg:col-span-5 space-y-2.5 min-w-0">
                 <!-- Toggle Pair (XAUUSD / BTCUSD) -->
                 <div class="grid grid-cols-2 gap-1.5 bg-cardbg/70 p-1 rounded-xl border border-panelborder">
                   <button id="botPairXau" onclick="setInlineBotPair('XAUUSD')" class="text-[9.5px] font-mono font-extrabold py-1.5 rounded-lg bg-amber-500/25 text-amber-300 border border-amber-500/50">XAUUSD · GOLD</button>
@@ -815,7 +836,7 @@ function setAdminTab(t) {
                 </div>
 
                 <!-- Skenario Aktif -->
-                <div class="flex flex-wrap gap-1 text-[8px] font-mono">
+                <div class="hidden flex-wrap gap-1 text-[8px] font-mono">
                   <span class="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">Reversal</span>
                   <span class="px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-300 border border-sky-500/30">Continuation</span>
                   <span class="px-1.5 py-0.5 rounded bg-violet-500/15 text-violet-300 border border-violet-500/30">Retracement</span>
@@ -917,7 +938,7 @@ function setAdminTab(t) {
               </div>
 
               <!-- KANAN: LIVE MAP CHART SMC/ICT DINAMIS (PAN & ZOOM) -->
-              <div class="lg:col-span-7 bg-cardbg/40 border border-panelborder rounded-xl p-2.5 space-y-1.5 min-w-0">
+              <div class="alu-mt5-chart lg:col-span-7 bg-cardbg/40 border border-panelborder rounded-xl p-2.5 space-y-1.5 min-w-0">
                 <div class="flex flex-wrap justify-between items-center gap-1.5">
                   <div class="flex items-center gap-1.5 flex-wrap"><span id="botMapTitle" class="text-[9px] font-extrabold text-sky-300 flex items-center gap-1.5"><i class="fa-solid fa-chart-line"></i> LIVE CHART · M1 (ZONA M15)</span><span id="botCountdown" class="text-[8.5px] font-mono font-bold px-1.5 py-0.5 rounded bg-slate-800 text-amber-300 border border-amber-500/30">--:--</span><span id="botLivePxPill" class="text-[8.5px] font-mono font-bold px-1.5 py-0.5 rounded bg-slate-900 text-white border border-slate-700">--</span></div>
                   <div class="flex items-center gap-1 flex-wrap">
@@ -945,6 +966,29 @@ function setAdminTab(t) {
             </div>
           </div>
 
+<script>
+/* v358 MT5 EA simple UI: lipat detail (notif/saldo/riwayat/feed) jadi
+   <details> tertutup, Signal Berjalan naik tepat sesudah tombol START.
+   Semua id/handler tetap, hanya dipindah node-nya. */
+(function(){
+  function card(id){var e=document.getElementById(id);return e?e.closest('div.bg-cardbg,div[class*="bg-cardbg"]'):null;}
+  function fold(el,title){
+    if(!el||el.dataset.aluFold)return;
+    el.dataset.aluFold='1';
+    var d=document.createElement('details');d.className='alu-mt5-fold';
+    var sm=document.createElement('summary');sm.textContent=title;d.appendChild(sm);
+    el.parentNode.insertBefore(d,el);d.appendChild(el);
+  }
+  try{
+    var run=card('botRunList'),btn=document.getElementById('botBtn');
+    if(run&&btn&&btn.parentNode===run.parentNode)btn.parentNode.insertBefore(run,btn.nextSibling);
+    fold(card('botNotifStatus'),'🔔 Notifikasi & AUTO SERVER');
+    fold(card('botQuotaPill'),'💰 Saldo Bot');
+    fold(card('botHistList'),'📜 Riwayat & Winrate');
+    fold(card('botSrvList'),'📡 Feed Signal Server');
+  }catch(e){}
+})();
+</script>
           <div id="styleContainer">
             <div class="flex justify-between items-center mb-1.5">
               <label data-i18n="lblStyle" class="block text-[9px] font-extrabold text-gray-400">PILIH STYLE</label>
@@ -16970,7 +17014,7 @@ function evaluateScalpEaLtfLocal({ symbol = 'XAUUSD', candles = {}, price, pip =
     if (__bp340 && !__bp340.classList.contains('hidden')) { scanTick(); journalTick(); renderAll(); }
     var now = Date.now(), key = reqPair + '|' + reqMode;
     var __act338 = (typeof canonicalActive === 'function') ? canonicalActive() : null;
-    var __pollMs338 = (__act338 && (__act338.status === 'RUNNING' || __act338.status === 'PENDING')) ? 3000 : 10000; // v338 sinyal aktif: poll 3 dtk agar penutupan cepat server (SL/Max TP) langsung tampil, visual hilang + re-scan
+    var __pollMs338 = (__act338 && (__act338.status === 'RUNNING' || __act338.status === 'PENDING')) ? 3000 : 4000; // v338 sinyal aktif poll 3 dtk; v358 feed kosong poll 4 dtk (scan server kini latar, hasil segar diambil poll berikut, bukan menunggu respons scan)
     if (!force && ibSrvKey === key && now - ibSrvAt < __pollMs338) return;
     // v339: satu poll feed dalam penerbangan + timeout 10 dtk. Poll
     // yang menggantung (scan server lama/1027) tidak menumpuk request
@@ -16990,12 +17034,26 @@ function evaluateScalpEaLtfLocal({ symbol = 'XAUUSD', candles = {}, price, pip =
         var qEmail = encodeURIComponent(getEmail() || '');
         var __apiTimeout339 = async function (url) {
           var ctl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
-          var tm = ctl ? setTimeout(function () { try { ctl.abort(); } catch (e) {} }, 10000) : null;
+          var tm = ctl ? setTimeout(function () { try { ctl.abort(); } catch (e) {} }, 8000) : null; // v358 respons feed tidak lagi menunggu scan penuh; 8 dtk cukup
           try { return await api(url, ctl ? { signal: ctl.signal } : {}); }
           finally { if (tm) clearTimeout(tm); }
         };
         sr = await __apiTimeout339('https://alusignalz.alutoha-work.workers.dev/api/bot-signals?symbol=' + reqPair + '&mode=' + reqMode + '&email=' + qEmail);
-        if (!sr || !sr.ok || !sr.data || !Array.isArray(sr.data.signals)) sr = await __apiTimeout339('/api/bot-signals?symbol=' + reqPair + '&mode=' + reqMode + '&email=' + qEmail);
+        var __primaryOk358 = !!(sr && sr.ok && sr.data && Array.isArray(sr.data.signals));
+        if (!__primaryOk358) sr = await __apiTimeout339('/api/bot-signals?symbol=' + reqPair + '&mode=' + reqMode + '&email=' + qEmail);
+        // v358 respons ok tetapi status scan basi >90 dtk (worker lama/
+        // cadangan tertinggal versi, live label v356 + scan 825 dtk):
+        // coba jalur relatif (bridge failover) sekali dan pakai status
+        // dengan lastRunAt paling segar, bukan mempertahankan yang basi.
+        if (__primaryOk358) {
+          var __st358 = (sr.data && sr.data.status) || {};
+          var __age358 = __st358.lastRunAt ? Date.now() - Number(__st358.lastRunAt) : Infinity;
+          if (__age358 > 90000) {
+            var __sr358 = await __apiTimeout339('/api/bot-signals?symbol=' + reqPair + '&mode=' + reqMode + '&email=' + qEmail);
+            if (__sr358 && __sr358.ok && __sr358.data && Array.isArray(__sr358.data.signals)
+              && (Number((__sr358.data.status || {}).lastRunAt) || 0) > (Number(__st358.lastRunAt) || 0)) sr = __sr358;
+          }
+        }
       }
       // v329: respons konteks pair+mode yang sama tetap diterima walau
       // poll paksa berikutnya sudah mulai (dulu dibuang dan sebagian
