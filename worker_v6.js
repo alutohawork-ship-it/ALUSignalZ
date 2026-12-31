@@ -6269,7 +6269,7 @@ const { monitorLTFStructure, calculatePreciseSL, LTF_TF } = __m['lib/ltf-dynamic
 const { renderSignalChart } = __m['lib/chart-render.js'];
 
 const config = { maxDuration: 60 };
-const VERSION = 'v345-bot-trailing-be';
+const VERSION = 'v346-chart-tick-consistency';
 const HYBRID = process.env.HYBRID_VISION !== '0';
 const TL_BASE = 'https://api.tickerlayer.com';
 
@@ -18751,7 +18751,7 @@ async function __autoSendExternalPush(title, body, data, emails) {
 async function __autoPushConfigHandler(req, res) {
   const appId = (process.env.ONESIGNAL_APP_ID || '').trim();
   const restReady = !!(process.env.ONESIGNAL_REST_KEY || '').trim();
-  return res.status(200).json({ ok: true, oneSignalAppId: appId || null, pushReady: !!(appId && restReady), version: 'v345-bot-trailing-be' });
+  return res.status(200).json({ ok: true, oneSignalAppId: appId || null, pushReady: !!(appId && restReady), version: 'v346-chart-tick-consistency' });
 }
 async function __autoSignalTestPushHandler(req, res) {
   if (req.method !== 'POST') return res.status(405).json({ ok: false, msg: 'Method not allowed' });
@@ -18922,7 +18922,7 @@ async function __autoBotScheduled(env) {
   // (screenshot pemilik 13:07 WIB scan terakhir 56 dtk). Pertahankan
   // perPair status sebelumnya sampai pair itu selesai di-scan ulang.
   const __prevSt = await __autoKvGet(__AUTO_STATUS_KEY).catch(() => null);
-  __st = { lastRunAt: nowMs, updatedAt: nowMs, running: true, cfgEnabled: cfg.enabled !== false, kvOk: true, published: [], skipped: [], perPair: { ...((__prevSt && __prevSt.perPair) || {}) }, error: null, version: 'v345-bot-trailing-be', oneServer: true, ea: __eaInfo() };
+  __st = { lastRunAt: nowMs, updatedAt: nowMs, running: true, cfgEnabled: cfg.enabled !== false, kvOk: true, published: [], skipped: [], perPair: { ...((__prevSt && __prevSt.perPair) || {}) }, error: null, version: 'v346-chart-tick-consistency', oneServer: true, ea: __eaInfo() };
   const __saveStatus = async () => { __st.updatedAt = Date.now(); Object.assign(__st, __autoKvStatus()); try { await __autoKvSet(__AUTO_STATUS_KEY, __st, 7 * 86400); } catch {} };
   // v301: heartbeat ditulis di AWAL scan (bukan hanya akhir). Scan 6 pair
   // bisa berjalan lama; status lama membuat heartbeat tampak basi >4 mnt
@@ -19739,7 +19739,7 @@ async function __autoBotSignalsHandler(req, res) {
   // v323: status pair+style terpilih tidak pernah kosong diam-diam. Bila
   // heartbeat lama belum punya perPair untuk pilihan ini, sintesis jujur
   // dari isi feed + alasan scan, sama untuk semua user.
-  status = { ...status, version: 'v345-bot-trailing-be', oneServer: true, ea: __eaInfo(), closeCheck: __autoLastCloseCheck, perPair: { ...(status.perPair || {}) } };
+  status = { ...status, version: 'v346-chart-tick-consistency', oneServer: true, ea: __eaInfo(), closeCheck: __autoLastCloseCheck, perPair: { ...(status.perPair || {}) } };
   if (__AUTO_SYMBOLS.includes(qSym) && (qMode === 'scalping' || qMode === 'intraday')) {
     const pk = qSym + '/' + qMode;
     const actSel = signals.find(s => s && s.symbol === qSym && s.mode === qMode && ['PENDING', 'RUNNING'].includes(s.status)) || null;

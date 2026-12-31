@@ -3295,13 +3295,19 @@ function openSocket(token) {
   };
 }
 
-let __quoteUiTimer = null;
+// v346 pola MT5/TradingView: tick masuk state seketika, render digabung
+// satu frame (rAF) dan DOM ticker tidak dibangun ulang tiap tick.
+let __quoteUiTimer = null, __tickerDomAt = 0;
 function scheduleLiveUiRefresh() {
   if (__quoteUiTimer) return;
-  __quoteUiTimer = setTimeout(() => {
+  __quoteUiTimer = requestAnimationFrame(() => {
     __quoteUiTimer = null;
     if (document.hidden) return;
-    try { if (typeof renderTickers === 'function') renderTickers(); } catch (_) {}
+    if (Date.now() - __tickerDomAt >= 500) {
+      __tickerDomAt = Date.now();
+      const tl = document.getElementById('tickerList');
+      if (tl && tl.offsetParent !== null) { try { if (typeof renderTickers === 'function') renderTickers(); } catch (_) {} }
+    }
     try {
       const sigPxEl = document.getElementById('sigLivePrice');
       if (sigPxEl && typeof market !== 'undefined' && prices[market] && typeof fmt === 'function') {
@@ -3314,7 +3320,9 @@ function scheduleLiveUiRefresh() {
       try { if (typeof drawChart === 'function') drawChart(); } catch (_) {}
       try { if (typeof drawSMC === 'function') drawSMC(); } catch (_) {}
     }
-  }, 100);
+    const xc = document.getElementById('xCandleCanvas');
+    if (xc && xc.offsetParent !== null && typeof drawXMap === 'function') { try { drawXMap(); } catch (_) {} }
+  });
 }
 
 // v340: satu pintu masuk tick untuk SEMUA jalur harga (WS XBTFX, SignalR
@@ -3330,12 +3338,27 @@ function ingestTick(k, p, bidV, askV) {
   if (p < cfg.min || p > cfg.max) return false;
   const last = prices[k] ? prices[k].price : null;
   if (last && Math.abs(p - last) / last > 0.15) return false;
+  // v346: tick identik dari jalur ganda (WS + poll) dalam 100ms cukup
+  // memperbarui umur tick, tidak mengulang candle/checkTrades/render.
+  if (last === p && prices[k] && Date.now() - prices[k].recv < 100) { prices[k].recv = Date.now(); window.__aluLastTickAt = Date.now(); return true; }
   const bid = Number(bidV) > 0 ? Number(bidV) : (prices[k] && prices[k].bid > 0 ? prices[k].bid : null);
   const ask = Number(askV) > 0 ? Number(askV) : (prices[k] && prices[k].ask > 0 ? prices[k].ask : null);
   prices[k] = { price: p, bid, ask, dir: last == null ? 0 : p > last ? 1 : p < last ? -1 : prices[k].dir, recv: Date.now() };
   window.__aluLastTickAt = Date.now();
   addTick(k, p); // candle lokal + checkTrades: SL/TP SignalZ tertutup berlabel saat itu juga
-  Object.keys(dispCache).forEach(ck => { if (ck.startsWith(k + '|')) delete dispCache[ck]; });
+  // v346: candle forming diperbarui in-place di cache tampilan (seperti
+  // MT5 OnTick mengubah bar berjalan), cache tidak dibuang tiap tick
+  // sehingga seriesRows tidak dibangun ulang penuh tiap frame.
+  Object.keys(dispCache).forEach(ck => {
+    if (!ck.startsWith(k + '|')) return;
+    const rows = dispCache[ck] && dispCache[ck].rows;
+    if (!rows || !rows.length) return;
+    const tfMin = TF_MIN[ck.split('|')[1]] || 1;
+    const bucket = Math.floor(Date.now() / (tfMin * 60000)) * tfMin * 60000;
+    const lastBar = rows[rows.length - 1];
+    if (lastBar.t === bucket) { lastBar.h = Math.max(lastBar.h, p); lastBar.l = Math.min(lastBar.l, p); lastBar.c = p; }
+    else if (bucket > lastBar.t) { rows.push({ t: bucket, o: lastBar.c, h: Math.max(lastBar.c, p), l: Math.min(lastBar.c, p), c: p }); if (rows.length > 400) rows.shift(); }
+  });
   scheduleLiveUiRefresh();
   return true;
 }
@@ -5626,9 +5649,18 @@ function sessionBoxes(rows, now) {
   return out;
 }
 
+const __fitRectCache = new WeakMap();
 function fitCv(el, c) {
   if (!el || !c) return null;
-  const r = el.getBoundingClientRect();
+  // v346: getBoundingClientRect tiap frame memaksa layout; ukuran canvas
+  // hanya berubah saat resize/tab, jadi cache 250ms per canvas.
+  let cached = __fitRectCache.get(el);
+  if (!cached || Date.now() - cached.at >= 250) {
+    const rr0 = el.getBoundingClientRect();
+    cached = { at: Date.now(), width: rr0.width, height: rr0.height };
+    __fitRectCache.set(el, cached);
+  }
+  const r = cached;
   if (!r.width || !r.height) return null;
   const dpr = window.devicePixelRatio || 1;
   const W = Math.round(r.width * dpr), H = Math.round(r.height * dpr);
@@ -12132,7 +12164,13 @@ if ('serviceWorker' in navigator) {
       if (!ROWS_CACHE[activeCk] || ROWS_CACHE[activeCk].rows !== S.rows) {
         updateRowsWithTick(S.rows, tfMs(), px, nowTs);
       }
-      computeDerived();
+      // v346: indikator turunan tidak dihitung ulang penuh tiap tick
+      // (akar freeze Chart-Z). Hanya bila indikator/HA aktif, dan
+      // dibatasi 4x/detik; candle forming tetap update in-place di atas.
+      if ((S.ind.sma || S.ind.ema || S.ind.bb || S.type === 'ha') && nowTs - (S.__derivedAt || 0) >= 250) {
+        S.__derivedAt = nowTs;
+        computeDerived();
+      }
     }
     if (typeof _czNotify === 'function') _czNotify();
     markDirty();
@@ -12608,11 +12646,14 @@ if ('serviceWorker' in navigator) {
   /* ---------- loop ---------- */
   function loop(now) {
     requestAnimationFrame(loop);
+    // v346: chart tersembunyi tidak digambar (pola TradingView/MT5:
+    // hanya chart terlihat yang render). Tick tetap masuk state.
+    if (document.hidden || !cv || cv.offsetParent === null) return;
     if (S.quote != null && S.shown != null) {
       var d = S.quote - S.shown;
       if (Math.abs(d) > 1e-9) { S.shown += d * 0.25; markDirty(); }
     }
-    if (now - lastCdRedraw > 250) { lastCdRedraw = now; markDirty(); }
+    if (now - lastCdRedraw > 1000) { lastCdRedraw = now; markDirty(); }
     if (S.dirty) draw();
   }
 
@@ -12705,6 +12746,10 @@ if ('serviceWorker' in navigator) {
   // Stream harga langsung dari Biquote (SignalR /hubs/tick). Tanpa polling, tanpa rate limit.
   // Tick dikirim ke chart lewat alu:tick; polling /api/candles mode=live tetap jadi cadangan.
   function startBqTickStream() {
+    // v346: koneksi SignalR Biquote tunggal ada di biquote-stable.js dan
+    // tick-nya diteruskan lewat alu:tick. Chart-Z tidak lagi membuka
+    // koneksi kedua ke hub yang sama (tick ganda = render ganda/freeze).
+    return null;
     if (typeof signalR === 'undefined') return null;
     try {
       var conn = new signalR.HubConnectionBuilder()
@@ -13891,7 +13936,9 @@ var _smcLastSec = -1;
 function _smcDynamicLoop() {
   if (!document.hidden && !(window.__aluIsVisionActive && window.__aluIsVisionActive())) {
     var sec = Math.floor(Date.now() / 1000);
-    if (sec !== _smcLastSec) {
+    // v346: jalur tick sudah menggambar frame ini; loop detik hanya
+    // untuk umur tick/countdown saat tick berhenti, bukan redraw ganda.
+    if (sec !== _smcLastSec && Date.now() - (window.__aluLastTickAt || 0) >= 2000) {
       _smcLastSec = sec;
       var sc = document.getElementById('smcCanvas');
       if (sc && sc.offsetParent !== null && typeof drawSMC === 'function') {
@@ -13914,8 +13961,15 @@ function _czSyncDraw() {
     try { drawSMC(); } catch (e) {}
   }
 }
-var __czRaf = 0;
-function _czSyncDrawSoon() { if (__czRaf) return; __czRaf = requestAnimationFrame(function () { __czRaf = 0; _czSyncDraw(); }); }
+var __czRaf = 0, __czLastDraw = 0;
+function _czSyncDrawSoon() {
+  if (__czRaf) return;
+  // v346: gabung burst tick jadi maks ~10 frame/detik untuk canvas
+  // SignalZ/SMC; state tick tetap seketika, hanya gambar yang di-throttle.
+  var wait = Math.max(0, 100 - (Date.now() - __czLastDraw));
+  var run = function () { __czRaf = requestAnimationFrame(function () { __czRaf = 0; __czLastDraw = Date.now(); _czSyncDraw(); }); };
+  if (wait > 0) { __czRaf = setTimeout(function () { __czRaf = 0; run(); }, wait); } else run();
+}
 window.addEventListener('alu:tick', _czSyncDrawSoon);
 if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'function') {
   window.__aluChartZBridge.subscribe(_czSyncDrawSoon);
@@ -17004,7 +17058,7 @@ function evaluateScalpEaLtfLocal({ symbol = 'XAUUSD', candles = {}, price, pip =
     }
 
     cx.save(); cx.beginPath(); cx.rect(plotL, plotT - 2, plotR - plotL, plotH + 4); cx.clip();
-    var det = detectOverlay(all.slice(-240), ibPair);
+    var det = ibIndOn ? detectOverlay(all.slice(-240), ibPair) : { zones: [], lines: [], sweeps: [], cisd: [] }; // v346: overlay tidak dihitung saat indikator OFF (default)
     function zoneBox(z, srv) {
       var x0 = clampX(xOfT(z.t != null ? z.t : (z.time != null ? z.time : 0)));
       if (srv && (z.time == null && z.t == null)) x0 = plotL;
