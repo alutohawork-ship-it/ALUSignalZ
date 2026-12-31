@@ -3338,6 +3338,9 @@ function ingestTick(k, p, bidV, askV) {
   if (p < cfg.min || p > cfg.max) return false;
   const last = prices[k] ? prices[k].price : null;
   if (last && Math.abs(p - last) / last > 0.15) return false;
+  // v346: tick identik dari jalur ganda (WS + poll) dalam 100ms cukup
+  // memperbarui umur tick, tidak mengulang candle/checkTrades/render.
+  if (last === p && prices[k] && Date.now() - prices[k].recv < 100) { prices[k].recv = Date.now(); window.__aluLastTickAt = Date.now(); return true; }
   const bid = Number(bidV) > 0 ? Number(bidV) : (prices[k] && prices[k].bid > 0 ? prices[k].bid : null);
   const ask = Number(askV) > 0 ? Number(askV) : (prices[k] && prices[k].ask > 0 ? prices[k].ask : null);
   prices[k] = { price: p, bid, ask, dir: last == null ? 0 : p > last ? 1 : p < last ? -1 : prices[k].dir, recv: Date.now() };
@@ -12743,6 +12746,10 @@ if ('serviceWorker' in navigator) {
   // Stream harga langsung dari Biquote (SignalR /hubs/tick). Tanpa polling, tanpa rate limit.
   // Tick dikirim ke chart lewat alu:tick; polling /api/candles mode=live tetap jadi cadangan.
   function startBqTickStream() {
+    // v346: koneksi SignalR Biquote tunggal ada di biquote-stable.js dan
+    // tick-nya diteruskan lewat alu:tick. Chart-Z tidak lagi membuka
+    // koneksi kedua ke hub yang sama (tick ganda = render ganda/freeze).
+    return null;
     if (typeof signalR === 'undefined') return null;
     try {
       var conn = new signalR.HubConnectionBuilder()

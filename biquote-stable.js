@@ -1,9 +1,13 @@
-/* Urutan sumber harga: WS SignalR biquote -> poll Worker (api-bridge) -> REST biquote langsung */
+/* v346 SATU feed Biquote: satu koneksi SignalR untuk semua simbol,
+   tick diteruskan ke onQuote (Bot/SignalZ) dan alu:tick (Chart-Z).
+   Sebelumnya Chart-Z membuka koneksi SignalR kedua ke hub yang sama
+   sehingga tick yang sama masuk dua kali dan render/checkTrades ganda.
+   Urutan cadangan: poll Worker -> REST biquote langsung. */
 (function () {
   if (window.__BQ_STABLE__ || typeof window.onQuote !== 'function') return;
   window.__BQ_STABLE__ = true;
   var base = window.onQuote, wsAt = {}, anyAt = {}, hub = null, wsMsg = 0, busy = false;
-  var syms = function () { return window.SIG_PAIRS || ['XAUUSD', 'BTCUSD']; };
+  var syms = function () { return window.SIG_PAIRS || ['XAUUSD', 'XAGUSD', 'BTCUSD', 'ETHUSD', 'EURUSD', 'GBPUSD', 'USDJPY', 'GBPJPY', 'USTEC', 'US30', 'US500', 'DE30', 'JP225']; };
 
   function feed(q, fromWs) {
     var s = String((q && q.symbol) || '').toUpperCase(), now = Date.now();
@@ -17,6 +21,7 @@
     if (gap) delete candles[k];
     anyAt[s] = now;
     base({ channel: 'quote', symbol: s, bid: q.bid, ask: q.ask, price: q.bid });
+    try { window.dispatchEvent(new CustomEvent('alu:tick', { detail: { symbol: s, price: q.bid, bid: q.bid, ask: q.ask } })); } catch (_) {}
     if (gap && k === market) fetchSeries(k, getLiveMapTf(activeTrade()), true);
   }
   window.onQuote = function (m) { feed(m, false); };
