@@ -14225,7 +14225,7 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
       var resTxt = s.pips != null && s.status === 'CLOSED' ? (' · ' + (s.pips >= 0 ? '+' : '') + s.pips + 'p') : '';
       var dSnap = entryDistSnap(s.entry, s.symbol);
       var dP = dSnap ? dSnap.pips : liveDistPips(s);
-      return '<div class="bg-darkbg border border-panelborder rounded-lg p-1.5 flex flex-col gap-0.5"><div class="flex justify-between items-center"><span class="font-bold ' + col + '">' + (s.symbol || '') + ' ' + (s.orderLabel || s.signal) + ' · ' + (s.style || '') + '</span><span class="px-1.5 py-0.5 rounded text-[7.5px] ' + stCol + '">' + (s.reason && s.status === 'CLOSED' ? s.reason : s.status) + resTxt + '</span></div>' + ((basePatternLabelOf(s) || scenarioLabelOf(s)) ? '<div class="text-[8px] text-sky-300 font-bold">' + [basePatternLabelOf(s), scenarioLabelOf(s)].filter(Boolean).join(' · ') + '</div>' : '') + (heldRunningNote(s) ? '<div class="text-[8px] text-amber-300">' + heldRunningNote(s) + '</div>' : '') + '<div class="text-[8px] text-gray-400">E ' + s.entry + ' | SL ' + s.sl + ' | TP1 ' + s.tp1 + ' | Max ' + s.tp3 + (dP != null ? ' · jarak ' + dP + ' pip' + (dSnap ? ' @' + fmtSnapAt(dSnap.at) : '') : '') + '</div><div class="flex justify-between items-center text-[8px]">' + rrChip(s) + '<button type="button" onclick="copyBotSignal()" class="px-2 py-0.5 rounded bg-sky-500/15 text-sky-300 border border-sky-500/40 font-bold">📋 COPY</button></div></div>';
+      return '<div class="bg-darkbg border border-panelborder rounded-lg p-1.5 flex flex-col gap-0.5"><div class="flex justify-between items-center"><span class="font-bold ' + col + '">' + (s.symbol || '') + ' ' + (s.orderLabel || s.signal) + ' · ' + (s.style || '') + '</span><span class="px-1.5 py-0.5 rounded text-[7.5px] ' + stCol + '">' + (s.reason && s.status === 'CLOSED' ? s.reason : s.status) + resTxt + '</span></div>' + (botLabelsOf(s) ? '<div class="text-[8px] text-sky-300 font-bold">' + botLabelsOf(s) + '</div>' : '') + (heldRunningNote(s) ? '<div class="text-[8px] text-amber-300">' + heldRunningNote(s) + '</div>' : '') + '<div class="text-[8px] text-gray-400">E ' + s.entry + ' | SL ' + s.sl + ' | TP1 ' + s.tp1 + ' | Max ' + s.tp3 + (dP != null ? ' · jarak ' + dP + ' pip' + (dSnap ? ' @' + fmtSnapAt(dSnap.at) : '') : '') + '</div><div class="flex justify-between items-center text-[8px]">' + rrChip(s) + '<button type="button" onclick="copyBotSignal()" class="px-2 py-0.5 rounded bg-sky-500/15 text-sky-300 border border-sky-500/40 font-bold">📋 COPY</button></div></div>';
     }).join('') : 'Belum ada sinyal server aktif untuk ' + reqPair + ' ' + selModeLabel(reqMode) + '.' + (function () {
       var st = status;
       if (!st) return ' Status server: scan dipicu saat feed dibuka, menunggu hasil scan server.';
@@ -14757,8 +14757,19 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
   function basePatternLabelOf(r) {
     if (!r) return '';
     if (r.basePatternLabel) return r.basePatternLabel;
-    var m = { RBD: 'Rally-Base-Drop', DBD: 'Drop-Base-Drop', DBR: 'Drop-Base-Rally' };
+    var m = { RBD: 'Rally-Base-Drop', DBD: 'Drop-Base-Drop', DBR: 'Drop-Base-Rally', RBR: 'Rally-Base-Rally' };
     return m[r.basePattern] ? 'Pola Base: ' + r.basePattern + ' (' + m[r.basePattern] + ')' : '';
+  }
+  // v327 label strategi scalping (dua saja): Base Final Limit / Reaksi MSS5.
+  function strategyLabelOf(r) {
+    if (!r) return '';
+    if (r.strategyLabel) return r.strategyLabel;
+    if (r.strategy === 'BASE_MSS5') return 'Strategi: Reaksi MSS5 Pullback Struktur';
+    if (r.strategy === 'BASE_LIMIT') return 'Strategi: Base Final Limit';
+    return '';
+  }
+  function botLabelsOf(r) {
+    return [strategyLabelOf(r), basePatternLabelOf(r), scenarioLabelOf(r)].filter(Boolean).join(' · ');
   }
   function botAtrWilderLocal(rows) {
     var r = (rows || []).filter(function (c) { return c && [c.o, c.h, c.l, c.c].every(function (v) { return Number.isFinite(Number(v)); }); });
@@ -14801,7 +14812,7 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
 // body/range >=0,55), base 1-4 candle kecil (body <=0,5xATR, range
 // <=1,1xATR, tinggi zona <=1,4xATR, gerak bersih base <=0,6xATR), leg
 // keluar 1-2 candle close menembus proximal >=0,25xATR, leg masuk 1-3
-// candle. Pola RBD/DBD/DBR saja (RBR dibuang). Zona first-return, LIMIT
+// candle. Pola RBD/DBD/DBR, plus RBR hanya saat bias/momen bullish M15 (keputusan pemilik 2026-12-31 10:21 WIB; caveat backtest RBR lemah di sampel downtrend). Zona first-return, LIMIT
 // saat harga dalam 2,0xATR M5 dari proximal, expire pending 60 menit,
 // umur zona maks 24 jam, satu pending/aktif (dijaga server). Entry
 // proximal, SL balik distal + buffer max(0,15xATR M1, 2 pip), risiko
@@ -14810,6 +14821,20 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
 // valid = tidak ada sinyal scalping (WAIT_STRUCTURE jujur). Klasifikasi
 // enam+rejection skenario v325 dipertahankan sebagai label. Intraday
 // tidak memakai fungsi ini.
+// v327 (keputusan pemilik 2026-12-31 10:19 WIB): DUA strategi scalping
+// saja. (1) Base Final Limit di atas, persis backtest. (2) Reaksi MSS5
+// pullback struktur: base yang sama jadi deteksi awal, sentuhan pertama
+// proximal membuka watch 60 menit, entry MARKET hanya sesudah MSS M1
+// tertutup (close menembus swing 5 candle M1 sebelumnya searah zona,
+// body >=0,5xATR M1, close belum lari >1,0xATR M5 melewati proximal,
+// distal belum tertembus), SL balik distal + buffer sama, risiko
+// 25-60 pip, TP 0,75R. Arbitrase satu sinyal aktif pair+style: sinyal
+// pertama yang valid menang (limit saat harga mendekat; MSS5 bila harga
+// sudah masuk base tanpa sinyal aktif), satu zona satu sinyal (server
+// menolak zona yang sudah pernah menerbitkan sinyal strategi apa pun).
+// Backtest clone: limit 218 trade WR 67,4% net +1.061,1 pip; MSS5 watch
+// 60m 92 trade WR 63,0% net +167,8 pip avg +1,82 (belum 100 trade,
+// dipilih dari 45 varian sampel downtrend, bukan bukti profit).
 function evaluateScalpEaLtfLocal({ symbol = 'XAUUSD', candles = {}, price, pip = 0.1 }) {
   const biasRows = botCleanCandlesLocal(candles.m15);
   const structClosed = botClosedRowsLocal(botCleanCandlesLocal(candles.m5), 300000);
@@ -14845,7 +14870,7 @@ function evaluateScalpEaLtfLocal({ symbol = 'XAUUSD', candles = {}, price, pip =
     return { dir, magAtr: Math.abs(net) / atr };
   };
   // Deteksi terbaik berakhir di structClosed[endIdx]; semua pola dideteksi
-  // dulu lalu RBR dibuang (urutan dedupe baseStartT sama backtest).
+  // dulu (urutan dedupe baseStartT sama backtest); RBR disaring bias bullish di liveZones/watchZones.
   const detectAt = endIdx => {
     const atr = atrSeries[endIdx];
     if (!(atr > 0)) return null;
@@ -14888,7 +14913,7 @@ function evaluateScalpEaLtfLocal({ symbol = 'XAUUSD', candles = {}, price, pip =
   // harga sudah menyentuh proximal (candle M5 tertutup berikutnya atau
   // candle M1 tertutup sejak zona lahir), atau ada gap >2 jam sesudahnya.
   const liveZones = zones.filter(z => {
-    if (!['RBD', 'DBD', 'DBR'].includes(z.pattern)) return false;
+    if (!['RBD', 'DBD', 'DBR'].includes(z.pattern) && !(z.pattern === 'RBR' && bias > 0)) return false; // v327 RBR hanya bias/momen bullish M15
     if (nowMs - z.bornAt > 24 * 3600000) return false;
     const proximal = z.dir < 0 ? z.zoneLo : z.zoneHi;
     for (let i = z.depEndIdx + 1; i < structClosed.length; i++) {
@@ -14902,19 +14927,55 @@ function evaluateScalpEaLtfLocal({ symbol = 'XAUUSD', candles = {}, price, pip =
     }
     return true;
   });
+  // v327 watch reaksi MSS5: zona first-return yang sudah tersentuh
+  // proximal (keluar dari liveZones) tetapi distal belum tertembus.
+  const watchZones = [];
+  for (const z of zones) {
+    if (!['RBD', 'DBD', 'DBR'].includes(z.pattern) && !(z.pattern === 'RBR' && bias > 0)) continue; // v327 RBR hanya bullish
+    if (nowMs - z.bornAt > 24 * 3600000) continue;
+    const proximal = z.dir < 0 ? z.zoneLo : z.zoneHi;
+    const distal = z.dir < 0 ? z.zoneHi : z.zoneLo;
+    let touchIdx = -1, invalid = false;
+    for (let i = 0; i < trigClosed.length; i++) {
+      const c = trigClosed[i];
+      if (tMs(c) && tMs(c) + 60000 <= z.bornAt) continue;
+      if (z.dir < 0 ? c.h >= distal : c.l <= distal) { invalid = true; break; }
+      if (z.dir < 0 ? c.h >= proximal : c.l <= proximal) { touchIdx = i; break; }
+    }
+    if (invalid || touchIdx < 0) continue;
+    const touchAt = (tMs(trigClosed[touchIdx]) || nowMs) + 60000;
+    if (nowMs - touchAt > 60 * 60000) continue; // watch MSS5 maks 60 menit
+    let mss = null;
+    for (let i = touchIdx; i < trigClosed.length; i++) {
+      const c = trigClosed[i];
+      if (z.dir < 0 ? c.h >= distal : c.l <= distal) break; // invalidasi distal
+      if (i < 5) continue;
+      const prior = trigClosed.slice(i - 5, i);
+      const swing = z.dir > 0 ? Math.max(...prior.map(x => x.h)) : Math.min(...prior.map(x => x.l));
+      const body = z.dir * (c.c - c.o);
+      if (z.dir * (c.c - swing) > 0 && body >= 0.5 * atrM1
+        && z.dir * (c.c - proximal) <= 1.0 * atrM5) {
+        mss = { idx: i, close: c.c, swing, at: (tMs(c) || nowMs) + 60000,
+          bodyAtr: Math.round(body / atrM1 * 100) / 100 };
+        break;
+      }
+    }
+    watchZones.push({ z, proximal, distal, touchAt, mss });
+  }
+  watchZones.sort((x, y) => x.touchAt - y.touchAt);
   const momentumFor = dir => botMomentumLocal(trigClosed, dir);
   const waitStructure = missing => ({
     ok: false, status: 'WAIT_STRUCTURE', style: 'Scalping', area: null,
     momentum: momentumFor(bias || struct || 1),
     biasDir: bias, structDir: struct, structEvent: ev, biasTf: 'M15', structTf: 'M5', triggerTf: 'M1', tfHierarchy: 'M15>M5>M1',
-    basePattern: null, basePatternLabel: null,
+    basePattern: null, basePatternLabel: null, strategy: null, strategyLabel: null,
     ltf: { formed: false, biasDir: bias, structDir: struct, structEvent: ev, displacementM5: false,
-      confirmation: null, atrM1, atrM5, missing, baseZones: liveZones.length },
+      confirmation: null, atrM1, atrM5, missing, baseZones: liveZones.length, baseWatch: watchZones.length },
     nowCheck: { checked: true, order: 'NOW→LIMIT', valid: false, signal: null,
-      label: 'Cek NOW dulu: BUY/SELL NOW tidak dipakai konfigurasi base final (backtest hanya LIMIT first-return) → tidak ada LIMIT sampai zona base RBD/DBD/DBR valid dalam 2,0x ATR M5 dari proximal.',
+      label: 'Dua strategi scalping: Base Final LIMIT first-return, atau Reaksi MSS5 sesudah harga masuk base. Belum ada yang valid → tidak ada sinyal.',
       buy: { valid: false, missing }, sell: { valid: false, missing } },
     reason: 'Menunggu zona base scalping (M15>M5>M1): ' + missing.join('; ')
-      + '. Tidak ada sinyal scalping sampai zona base RBD/DBD/DBR first-return valid terbentuk dan harga dalam 2,0x ATR M5 dari proximal.',
+      + '. Tidak ada sinyal scalping sampai LIMIT base valid dalam 2,0x ATR M5 dari proximal, atau MSS5 terkonfirmasi di watch base 60 menit.',
   });
   const cands = liveZones.map(z => {
     const proximal = z.dir < 0 ? z.zoneLo : z.zoneHi;
@@ -14935,14 +14996,39 @@ function evaluateScalpEaLtfLocal({ symbol = 'XAUUSD', candles = {}, price, pip =
     chosen = { ...x, entry, sl, risk, riskPips };
     break;
   }
+  let isMss = false;
+  if (!chosen) {
+    // v327 strategi kedua: reaksi MSS5. Hanya MSS segar (candle M1
+    // tertutup terakhir/2 terakhir) yang boleh terbit market, agar
+    // sinyal basi tidak dikejar harga yang sudah lari.
+    for (const w of watchZones) {
+      if (!w.mss || trigClosed.length - 1 - w.mss.idx > 2) continue;
+      const entry = price;
+      const sl = w.z.dir < 0 ? w.z.zoneHi + buffer : w.z.zoneLo - buffer;
+      const risk = Math.abs(entry - sl), riskPips = risk / pip;
+      if (riskPips < 25 || riskPips > 60) {
+        rejected.push('reaksi MSS5 zona ' + w.z.pattern + ' risiko ' + Math.round(riskPips * 10) / 10 + ' pip di luar 25-60 pip ditolak');
+        continue;
+      }
+      if (w.z.dir * (entry - w.proximal) > 1.0 * atrM5) continue; // sudah extended
+      chosen = { z: w.z, proximal: w.proximal, distal: w.distal, dist: 0,
+        entry, sl, risk, riskPips, touchAt: w.touchAt, mss: w.mss };
+      isMss = true;
+      break;
+    }
+  }
   if (!chosen) {
     const missing = [];
-    if (!liveZones.length) missing.push('tidak ada zona base RBD/DBD/DBR first-return valid (umur maks 24 jam, RBR dibuang)');
+    if (!liveZones.length) missing.push('tidak ada zona base RBD/DBD/DBR/RBR first-return valid (umur maks 24 jam, RBR hanya bias bullish)');
     else if (!cands.length) {
       const near = liveZones.map(z => Math.abs(price - (z.dir < 0 ? z.zoneLo : z.zoneHi)) / atrM5)
         .sort((x, y) => x - y)[0];
       missing.push(liveZones.length + ' zona base valid menunggu, harga belum dalam 2,0x ATR M5 dari proximal (terdekat '
         + Math.round(near * 100) / 100 + 'x ATR)');
+    }
+    for (const w of watchZones) {
+      if (!w.mss) missing.push('zona ' + w.z.pattern + ' tersentuh, watch reaksi MSS5 sisa '
+        + Math.max(0, Math.round((w.touchAt + 60 * 60000 - nowMs) / 60000)) + ' menit, MSS M1 belum terkonfirmasi');
     }
     if (rejected.length) missing.push(rejected.join('; '));
     return waitStructure(missing);
@@ -14950,43 +15036,51 @@ function evaluateScalpEaLtfLocal({ symbol = 'XAUUSD', candles = {}, price, pip =
   const z = chosen.z, dir = z.dir, signal = dir > 0 ? 'BUY' : 'SELL';
   const entry = chosen.entry, sl = chosen.sl, risk = chosen.risk;
   const tp = entry + dir * risk * 0.75;
-  const patternNames = { RBD: 'Rally-Base-Drop', DBD: 'Drop-Base-Drop', DBR: 'Drop-Base-Rally' };
+  const patternNames = { RBD: 'Rally-Base-Drop', DBD: 'Drop-Base-Drop', DBR: 'Drop-Base-Rally', RBR: 'Rally-Base-Rally' };
   const basePatternLabel = 'Pola Base: ' + z.pattern + ' (' + patternNames[z.pattern] + ')';
   const scen = botClassifyScalpScenarioObj({ dir, bias, struct, structEvent: ev, structClosed, trigClosed, price, atrM5, atrM1 });
-  const setupLabel = 'Base ' + z.pattern;
+  const strategy = isMss ? 'BASE_MSS5' : 'BASE_LIMIT';
+  const strategyLabel = isMss ? 'Strategi: Reaksi MSS5 Pullback Struktur' : 'Strategi: Base Final Limit';
+  const setupLabel = 'Base ' + z.pattern + (isMss ? ' Reaksi MSS5' : ' Limit');
   const distPips = Math.round(Math.abs(price - entry) / pip * 10) / 10;
   const distAtr = Math.round(chosen.dist / atrM5 * 100) / 100;
-  const reasons = [basePatternLabel, scen.scenarioLabel,
+  const reasons = [strategyLabel, basePatternLabel, scen.scenarioLabel,
     'zona first-return umur ' + Math.max(0, Math.round((nowMs - z.bornAt) / 60000)) + ' menit',
     'leg masuk ' + z.legInAtr + 'x ATR, leg keluar ' + z.legOutAtr + 'x ATR, base ' + z.baseLen + ' candle'];
   const area = { kind: z.pattern + ' BASE', lo: z.zoneLo, hi: z.zoneHi, score: null,
     label: 'Zona Base ' + z.pattern + ' M5 ' + z.zoneLo + '–' + z.zoneHi,
     reasons, candidate: false, setupLabel, distPips, distAtr, maxDistAtr: 2 };
   const momentum = momentumFor(dir);
-  const nowCheck = { checked: true, order: 'NOW→LIMIT', valid: false, signal: null,
-    label: 'Cek NOW dulu: BUY/SELL NOW tidak dipakai konfigurasi base final (backtest hanya LIMIT first-return) → ' + signal + ' LIMIT di proximal zona ' + z.pattern + '.',
-    buy: { valid: false, missing: dir > 0 ? ['base final hanya LIMIT'] : ['arah zona base SELL'] },
-    sell: { valid: false, missing: dir < 0 ? ['base final hanya LIMIT'] : ['arah zona base BUY'] } };
+  const nowCheck = { checked: true, order: 'LIMIT→MSS5', valid: isMss, signal: isMss ? signal : null,
+    label: isMss
+      ? 'Reaksi MSS5 terkonfirmasi: close M1 menembus swing 5 candle searah zona ' + z.pattern + ' (body ' + chosen.mss.bodyAtr + 'x ATR M1) dalam watch 60 menit → ' + signal + ' NOW market, SL balik distal base.'
+      : 'Base Final LIMIT: harga dalam 2,0x ATR M5 dari proximal zona ' + z.pattern + ' first-return → ' + signal + ' LIMIT di proximal. Reaksi MSS5 hanya bila harga masuk base tanpa sinyal aktif lalu MSS M1 terkonfirmasi.',
+    buy: { valid: isMss && dir > 0, missing: dir > 0 ? [] : ['arah zona base SELL'] },
+    sell: { valid: isMss && dir < 0, missing: dir < 0 ? [] : ['arah zona base BUY'] } };
   return {
     ok: true, status: 'SIGNAL', style: 'Scalping', candidate: false, setupLabel, price,
     atrStruct: atrM5, maxDistAtr: 2, biasDir: bias, structDir: struct, structEvent: ev,
     biasTf: 'M15', structTf: 'M5', triggerTf: 'M1', tfHierarchy: 'M15>M5>M1',
     score: null, conviction: null, signal,
     scenario: scen.scenario, scenarioLabel: scen.scenarioLabel, scenarioDistAtr: scen.scenarioDistAtr,
-    basePattern: z.pattern, basePatternLabel, tpExitR: 0.75, tpFullExit: true,
+    basePattern: z.pattern, basePatternLabel, strategy, strategyLabel, tpExitR: 0.75, tpFullExit: true,
     baseZone: { pattern: z.pattern, zoneLo: z.zoneLo, zoneHi: z.zoneHi, proximal: entry,
       distal: chosen.distal, baseStartT: z.baseStartT, bornAt: z.bornAt, baseLen: z.baseLen,
-      legInAtr: z.legInAtr, legOutAtr: z.legOutAtr, zoneHeightAtr: z.zoneHeightAtr },
-    expireMs: 60 * 60000, execution: 'LIMIT', orderType: 'LIMIT', entry, sl,
+      legInAtr: z.legInAtr, legOutAtr: z.legOutAtr, zoneHeightAtr: z.zoneHeightAtr,
+      strategy, touchAt: chosen.touchAt || null, mssAt: chosen.mss ? chosen.mss.at : null },
+    expireMs: isMss ? null : 60 * 60000, execution: isMss ? 'NOW' : 'LIMIT', orderType: isMss ? 'MARKET' : 'LIMIT', entry, sl,
     tp1: tp, tp2: tp, tp3: tp, area, momentum, nowCheck,
     ltf: { formed: true, biasDir: bias, structDir: struct, structEvent: ev, displacementM5: true,
-      confirmation: null, atrM1, atrM5, missing: [], baseZones: liveZones.length,
+      confirmation: isMss ? { kind: 'MSS5', at: chosen.mss.at, swing: chosen.mss.swing, bodyAtr: chosen.mss.bodyAtr } : null, atrM1, atrM5, missing: [], baseZones: liveZones.length, baseWatch: watchZones.length, strategy,
       base: { pattern: z.pattern, label: basePatternLabel, bornAt: z.bornAt, baseStartT: z.baseStartT } },
-    trigger28: { confirmed: true, label: basePatternLabel },
+    trigger28: { confirmed: true, label: strategyLabel + ' · ' + basePatternLabel },
     reason: nowCheck.label + ' ' + reasons.join(', ')
-      + '. Entry proximal ' + Math.round(entry * 100) / 100 + ', SL balik distal + buffer max(0,15x ATR M1, 2 pip), risiko '
+      + (isMss ? '. Entry market sesudah MSS5, watch base ' + Math.max(0, Math.round((chosen.mss.at - chosen.touchAt) / 60000)) + ' menit sejak sentuhan proximal'
+               : '. Entry proximal ' + Math.round(entry * 100) / 100)
+      + ', SL balik distal + buffer max(0,15x ATR M1, 2 pip), risiko '
       + Math.round(chosen.riskPips * 10) / 10 + ' pip (batas 25-60), TP 0,75R exit penuh (TP1=TP2=MAX TP), '
-      + 'pending kedaluwarsa 60 menit, zona first-return umur maks 24 jam.',
+      + (isMss ? 'satu zona satu sinyal, zona first-return umur maks 24 jam.'
+               : 'pending kedaluwarsa 60 menit, zona first-return umur maks 24 jam.'),
   };
 }
 
@@ -15008,9 +15102,9 @@ function evaluateScalpEaLtfLocal({ symbol = 'XAUUSD', candles = {}, price, pip =
     if (!v || v.status === 'LOADING') return null;
     var setup = null;
     if (v.ok) {
-      setup = Object.assign({}, v, { symbol: pair, mode: 'scalping', inZone: false, pending: true,
+      setup = Object.assign({}, v, { symbol: pair, mode: 'scalping', inZone: v.execution === 'NOW', pending: v.execution !== 'NOW',
         zoneLow: v.area ? v.area.lo : v.entry, zoneHigh: v.area ? v.area.hi : v.entry,
-        orderLabel: v.setupLabel + ' · ' + v.signal + ' LIMIT' });
+        orderLabel: v.setupLabel + ' · ' + v.signal + (v.execution === 'NOW' ? ' NOW' : ' LIMIT') });
     }
     var biasDir = v.biasDir || 0, ev = v.structEvent || null;
     var passed = (biasDir ? 1 : 0) + (setup ? 3 : 0);
@@ -15020,6 +15114,7 @@ function evaluateScalpEaLtfLocal({ symbol = 'XAUUSD', candles = {}, price, pip =
       htfTrend: biasDir === 1 ? 'BULLISH' : biasDir === -1 ? 'BEARISH' : 'SIDEWAYS', pdPos: null,
       scenario: setup ? setup.scenario : 'WAIT_STRUCTURE', scenarioLabel: setup ? (setup.scenarioLabel || null) : null,
       basePattern: setup ? setup.basePattern : null, basePatternLabel: setup ? setup.basePatternLabel : null,
+      strategy: setup ? setup.strategy : null, strategyLabel: setup ? setup.strategyLabel : null,
       stats: { swings: 0, obs: 0, fvgs: 0, sweeps: 0, bos: !!(ev && ev.type === 'BOS'), choch: !!(ev && ev.type === 'CHoCH'),
         lastEvent: ev ? ev.type : 'NONE', lastBreakPrice: ev ? ev.level : null,
         atr: v.ltf ? v.ltf.atrM1 : null, rr: 0.75 },
@@ -15030,7 +15125,7 @@ function evaluateScalpEaLtfLocal({ symbol = 'XAUUSD', candles = {}, price, pip =
       waitArea: setup ? setup.area : null, waitReason: v.reason || '',
       momentum: v.momentum || null, nowCheck: v.nowCheck || null,
       biasTf: 'M15', biasDir: biasDir, structTf: 'M5', structDir: v.structDir || 0, ltf: v.ltf || null,
-      scenarios: [{ name: setup ? (setup.basePatternLabel + ' · ' + setup.scenarioLabel) : 'Base RBD/DBD/DBR',
+      scenarios: [{ name: setup ? [setup.strategyLabel, setup.basePatternLabel, setup.scenarioLabel].filter(Boolean).join(' · ') : 'Base Final Limit / Reaksi MSS5',
         scenario: setup ? setup.scenario : 'WAIT_STRUCTURE',
         dir: setup ? setup.signal : (biasDir > 0 ? 'BUY' : biasDir < 0 ? 'SELL' : 'ALL'),
         state: setup ? 'READY' : 'FORMING', passed: passed, total: 4,
@@ -15569,7 +15664,7 @@ function evaluateScalpEaLtfLocal({ symbol = 'XAUUSD', candles = {}, price, pip =
     if (__srvAct && __srvAct.id !== r.id) return; // v318: toast hanya sinyal kanonis yang diikuti
     var rr = rrOf(r);
     notifyEvent('NEW', r.id, ((r.dynamicFrom && r.dynamicFrom.label) ? '🔄 ' + r.dynamicFrom.label + ' · ' : r.reversalFrom ? '↩️ CANCEL-REVERSAL pindah arah · ' : r.setupLabel ? '🔔 ' + r.setupLabel.toUpperCase() + ' · ' : r.candidate ? '🔔 KANDIDAT PANTULAN TERDEKAT · ' : '🔔 SIGNAL TERSEDIA · ') + r.symbol + ' ' + r.signal + ' ' + (r.execution === 'NOW' ? 'NOW' : 'LIMIT') + ' [' + r.style + ']',
-      (basePatternLabelOf(r) ? basePatternLabelOf(r) + '\n' : '') + (scenarioLabelOf(r) ? scenarioLabelOf(r) + '\n' : '') + 'Entry ' + fmtPx(r.entry) + '\nSL ' + fmtPx(r.sl) + (r.basePattern ? ' · TP 0,75R exit penuh ' + fmtPx(r.tp1) + '\nRisiko ' + rr.riskPips.toFixed(1) + ' pip' : ' · TP1 ' + fmtPx(r.tp1) + ' · TP2 ' + fmtPx(r.tp2) + ' · MAX ' + fmtPx(r.tp3) + '\nRR 1:' + rr.r3.toFixed(1) + ' · Risiko ' + rr.riskPips.toFixed(1) + ' pip'),
+      (strategyLabelOf(r) ? strategyLabelOf(r) + '\n' : '') + (basePatternLabelOf(r) ? basePatternLabelOf(r) + '\n' : '') + (scenarioLabelOf(r) ? scenarioLabelOf(r) + '\n' : '') + 'Entry ' + fmtPx(r.entry) + '\nSL ' + fmtPx(r.sl) + (r.basePattern ? ' · TP 0,75R exit penuh ' + fmtPx(r.tp1) + '\nRisiko ' + rr.riskPips.toFixed(1) + ' pip' : ' · TP1 ' + fmtPx(r.tp1) + ' · TP2 ' + fmtPx(r.tp2) + ' · MAX ' + fmtPx(r.tp3) + '\nRR 1:' + rr.r3.toFixed(1) + ' · Risiko ' + rr.riskPips.toFixed(1) + ' pip'),
       r.signal === 'BUY' ? 'New buy signal available' : 'New sell signal available');
   }
   function announceEntry(r) {
@@ -15668,7 +15763,7 @@ function evaluateScalpEaLtfLocal({ symbol = 'XAUUSD', candles = {}, price, pip =
       if (r.status === 'RUNNING' && px) { var pp = pipsFor(r, px); live = '<span class="' + (pp >= 0 ? 'text-emerald-300' : 'text-rose-300') + ' font-bold">' + (pp >= 0 ? '+' : '') + pp + ' pip</span>'; }
       var stt = r.status === 'RUNNING' ? '<span class="px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 font-bold">🟢 RUNNING' + (r.tpStage ? ' · TP' + r.tpStage : '') + '</span>' : '<span class="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/40 font-bold">⏳ LIMIT</span>';
       return '<div class="bg-darkbg border border-emerald-500/30 rounded-lg p-1.5 space-y-0.5"><div class="flex justify-between items-center"><span class="font-bold ' + (r.signal === 'BUY' ? 'text-emerald-300' : 'text-rose-300') + '">' + r.symbol + ' ' + r.signal + ' ' + modeTag(r.mode) + '</span>' + stt + '</div>' +
-        ((basePatternLabelOf(r) || scenarioLabelOf(r)) ? '<div class="text-[8px] text-sky-300 font-bold">' + [basePatternLabelOf(r), scenarioLabelOf(r)].filter(Boolean).join(' · ') + '</div>' : '') + (heldRunningNote(r) ? '<div class="text-[8px] text-amber-300">' + heldRunningNote(r) + '</div>' : '') + '<div class="text-[8px] text-gray-400">E ' + fmtPx(r.entry) + ' | SL ' + fmtPx(r.sl) + ' | TP1 ' + fmtPx(r.tp1) + ' | MAX ' + fmtPx(r.tp3) + hitCheckTxt(r) + '</div>' +
+        (botLabelsOf(r) ? '<div class="text-[8px] text-sky-300 font-bold">' + botLabelsOf(r) + '</div>' : '') + (heldRunningNote(r) ? '<div class="text-[8px] text-amber-300">' + heldRunningNote(r) + '</div>' : '') + '<div class="text-[8px] text-gray-400">E ' + fmtPx(r.entry) + ' | SL ' + fmtPx(r.sl) + ' | TP1 ' + fmtPx(r.tp1) + ' | MAX ' + fmtPx(r.tp3) + hitCheckTxt(r) + '</div>' +
         '<div class="flex justify-between items-center text-[8px]">' + rrChip(r) + live + '<button type="button" onclick="copyBotSignal()" class="px-2 py-0.5 rounded bg-sky-500/15 text-sky-300 border border-sky-500/40 font-bold">📋 COPY SIGNAL</button></div></div>';
     }).join('') : 'Belum ada signal berjalan untuk ' + ibPair + ' ' + selModeLabel() + '.';
   }
@@ -15688,7 +15783,7 @@ function evaluateScalpEaLtfLocal({ symbol = 'XAUUSD', candles = {}, price, pip =
       var x = resultOf(r), col = x === 'WIN' ? 'text-emerald-300' : x === 'LOSS' ? 'text-rose-300' : 'text-gray-400';
       var lab = x === 'VOID' ? (r.closeLabel || r.reason || 'VOID') : x + ' · ' + (r.closeLabel || r.reason || '');
       return '<div class="bg-darkbg border border-panelborder rounded-lg p-1.5 space-y-0.5"><div class="flex justify-between items-center"><span class="font-bold ' + (r.signal === 'BUY' ? 'text-emerald-300' : 'text-rose-300') + '">' + r.symbol + ' ' + r.signal + ' ' + modeTag(r.mode) + '</span><span class="font-bold ' + col + '">' + lab + (x === 'VOID' ? '' : ' ' + (Number(r.pips) >= 0 ? '+' : '') + (Number(r.pips) || 0) + 'p') + '</span></div>' +
-        ((basePatternLabelOf(r) || scenarioLabelOf(r)) ? '<div class="text-[8px] text-sky-300 font-bold">' + [basePatternLabelOf(r), scenarioLabelOf(r)].filter(Boolean).join(' · ') + '</div>' : '') + '<div class="text-[8px] text-gray-400">E ' + fmtPx(r.entry) + ' | SL ' + fmtPx(r.origSl) + ' | MAX ' + fmtPx(r.tp3) + ' · ' + fmtTs(r.ts) + ((r.closedAt || r.closedTs) ? ' → tutup ' + fmtTs(r.closedAt || r.closedTs) : '') + (r.src === 'SERVER' ? ' · server' : ' · lokal lama') + hitCheckTxt(r) + '</div>' + (r.cancelReason ? '<div class="text-[8px] text-amber-300">' + r.cancelReason + '</div>' : '') + '<div class="text-[8px]">' + rrChip(r) + '</div></div>';
+        (botLabelsOf(r) ? '<div class="text-[8px] text-sky-300 font-bold">' + botLabelsOf(r) + '</div>' : '') + '<div class="text-[8px] text-gray-400">E ' + fmtPx(r.entry) + ' | SL ' + fmtPx(r.origSl) + ' | MAX ' + fmtPx(r.tp3) + ' · ' + fmtTs(r.ts) + ((r.closedAt || r.closedTs) ? ' → tutup ' + fmtTs(r.closedAt || r.closedTs) : '') + (r.src === 'SERVER' ? ' · server' : ' · lokal lama') + hitCheckTxt(r) + '</div>' + (r.cancelReason ? '<div class="text-[8px] text-amber-300">' + r.cancelReason + '</div>' : '') + '<div class="text-[8px]">' + rrChip(r) + '</div></div>';
     }).join('') : 'Belum ada riwayat signal ' + ibPair + ' ' + selModeLabel() + '. Signal yang selesai (TP/SL) tercatat di sini otomatis.';
   }
   // ── v306: saldo bot (potong 1 hanya saat trigger entry) ──
@@ -15733,7 +15828,7 @@ function evaluateScalpEaLtfLocal({ symbol = 'XAUUSD', candles = {}, price, pip =
         var tag = x.symbol + ' ' + x.signal + ' [' + (x.style || '') + ']';
         var rr = rrOf({ symbol: x.symbol, entry: +x.entry, sl: +x.sl, origSl: +(x.origSl != null ? x.origSl : x.sl), tp1: +x.tp1, tp2: +x.tp2, tp3: +x.tp3 });
         if (prev === undefined && ibRunning && (x.status === 'PENDING' || x.status === 'RUNNING') && Date.now() - (Number(x.ts) || 0) < 15 * 60000) // v319 toast NEW hanya scanner ON; penutupan berlabel tetap diumumkan
-          notifyEvent('NEW', x.id, ((x.dynamicFrom && x.dynamicFrom.label) ? '🔄 ' + x.dynamicFrom.label + ' · ' : x.reversalFrom ? '↩️ CANCEL-REVERSAL pindah arah · ' : x.candidate ? '🔔 KANDIDAT PANTULAN TERDEKAT · ' : '🔔 SIGNAL TERSEDIA · ') + tag, (basePatternLabelOf(x) ? basePatternLabelOf(x) + '\n' : '') + (scenarioLabelOf(x) ? scenarioLabelOf(x) + '\n' : '') + 'Entry ' + fmtPx(x.entry) + '\nSL ' + fmtPx(x.sl) + ' · TP1 ' + fmtPx(x.tp1) + ' · MAX ' + fmtPx(x.tp3) + '\nRR 1:' + rr.r3.toFixed(1) + ' · Risiko ' + rr.riskPips.toFixed(1) + ' pip', x.signal === 'BUY' ? 'New buy signal available' : 'New sell signal available');
+          notifyEvent('NEW', x.id, ((x.dynamicFrom && x.dynamicFrom.label) ? '🔄 ' + x.dynamicFrom.label + ' · ' : x.reversalFrom ? '↩️ CANCEL-REVERSAL pindah arah · ' : x.candidate ? '🔔 KANDIDAT PANTULAN TERDEKAT · ' : '🔔 SIGNAL TERSEDIA · ') + tag, (strategyLabelOf(x) ? strategyLabelOf(x) + '\n' : '') + (basePatternLabelOf(x) ? basePatternLabelOf(x) + '\n' : '') + (scenarioLabelOf(x) ? scenarioLabelOf(x) + '\n' : '') + 'Entry ' + fmtPx(x.entry) + '\nSL ' + fmtPx(x.sl) + ' · TP1 ' + fmtPx(x.tp1) + ' · MAX ' + fmtPx(x.tp3) + '\nRR 1:' + rr.r3.toFixed(1) + ' · Risiko ' + rr.riskPips.toFixed(1) + ' pip', x.signal === 'BUY' ? 'New buy signal available' : 'New sell signal available');
         else if (x.status === 'RUNNING' && (!prev || prev.indexOf('PENDING') === 0)) { if (!(ibBotQuota && ibBotQuota.exhausted)) notifyEvent('ENTRY', x.id, '✅ ENTRY AKTIF · ' + tag, 'Entry ' + fmtPx(x.entry), 'Signal running'); }
         else if (x.status === 'RUNNING' && (x.tpStage || 0) > 0) notifyEvent('TP', x.id + '_tp' + x.tpStage, '🎯 ' + tag + ' TP' + x.tpStage + ' tercapai', '', 'Take profit ' + x.tpStage);
         else if (x.status === 'CLOSED' && prev && prev.indexOf('CLOSED') !== 0) {
@@ -15864,7 +15959,7 @@ function evaluateScalpEaLtfLocal({ symbol = 'XAUUSD', candles = {}, price, pip =
       basePattern: can ? (can.basePattern || null) : (pp && pp.basePattern) || null,
       basePatternLabel: can ? (can.basePatternLabel || null) : (pp && pp.basePatternLabel) || null,
       heldRunning: !!(can && heldRunningNote(can)),
-      scenarios: [{ name: can && (basePatternLabelOf(can) || scenarioLabelOf(can)) ? [basePatternLabelOf(can), scenarioLabelOf(can)].filter(Boolean).join(' · ') + ' (server)' : isScalp ? 'Base RBD/DBD/DBR (server)' : 'Bot Server Intraday H4>H1>M15',
+      scenarios: [{ name: can && botLabelsOf(can) ? botLabelsOf(can) + ' (server)' : isScalp ? 'Base RBD/DBD/DBR (server)' : 'Bot Server Intraday H4>H1>M15',
         scenario: can ? (can.scenario || null) : isScalp ? 'EA_LTF' : null,
         dir: can ? can.signal : (biasDir > 0 ? 'BUY' : biasDir < 0 ? 'SELL' : 'ALL'),
         state: can ? 'READY' : 'FORMING', passed: passed, total: 4,
@@ -15876,7 +15971,7 @@ function evaluateScalpEaLtfLocal({ symbol = 'XAUUSD', candles = {}, price, pip =
   function statusInfo(plan, px) {
     var dSnap = entryDistSnap(plan.entry, ibPair);
     var dTxt = dSnap ? ' · jarak ' + dSnap.pips.toFixed(1) + ' pip @' + fmtSnapAt(dSnap.at) : '';
-    if (plan.status === 'RUNNING') return { txt: '🟢 POSISI BERJALAN' + (plan.execution === 'NOW' ? ' · ' + plan.signal + ' NOW' : '') + (plan.tpStage ? ' · TP' + plan.tpStage + ' tercapai' : '') + ([basePatternLabelOf(plan), scenarioLabelOf(plan)].filter(Boolean).length ? ' · ' + [basePatternLabelOf(plan), scenarioLabelOf(plan)].filter(Boolean).join(' · ') : '') + (heldRunningNote(plan) ? ' · ' + heldRunningNote(plan) : ''), cls: 'text-emerald-300 bg-emerald-500/15 border-emerald-500/40' };
+    if (plan.status === 'RUNNING') return { txt: '🟢 POSISI BERJALAN' + (plan.execution === 'NOW' ? ' · ' + plan.signal + ' NOW' : '') + (plan.tpStage ? ' · TP' + plan.tpStage + ' tercapai' : '') + (botLabelsOf(plan).length ? ' · ' + botLabelsOf(plan) : '') + (heldRunningNote(plan) ? ' · ' + heldRunningNote(plan) : ''), cls: 'text-emerald-300 bg-emerald-500/15 border-emerald-500/40' };
     if (plan.status === 'PENDING') return { txt: (plan.setupLabel ? '📍 ' + plan.setupLabel.toUpperCase() + ' — LIMIT menunggu harga ke ' : plan.candidate ? '📍 KANDIDAT PANTULAN TERDEKAT — LIMIT menunggu harga ke ' : '⏳ LIMIT AKTIF — menunggu harga ke ') + fmtPx(plan.entry) + dTxt, cls: 'text-amber-300 bg-amber-500/15 border-amber-500/40' };
     if (plan.status === 'READY') return { txt: '✅ SIGNAL READY — entry sekarang di ' + fmtPx(plan.entry), cls: 'text-emerald-300 bg-emerald-500/15 border-emerald-500/40' };
     return { txt: '📍 RENCANA ' + plan.signal + ' LIMIT — tunggu retest ke zona' + dTxt, cls: 'text-sky-300 bg-sky-500/15 border-sky-500/40' };
@@ -15896,7 +15991,7 @@ function evaluateScalpEaLtfLocal({ symbol = 'XAUUSD', candles = {}, price, pip =
     var sg = plan.signal === 'BUY', pxNow = getLivePrice(ibPair), q = rrOf(plan);
     var meta = $('bzMeta');
     if (meta) meta.innerHTML = '<span class="px-1.5 py-0.5 rounded bg-slate-800 text-white font-bold">' + ibPair + '</span>' + modeTag(ibMode) + '<span class="px-1.5 py-0.5 rounded ' + (sg ? 'bg-emerald-500/25 text-emerald-300' : 'bg-rose-500/25 text-rose-300') + ' font-extrabold">' + plan.signal + '</span>' +
-      '<span class="px-1.5 py-0.5 rounded bg-slate-800 text-gray-300">Sumber: SERVER (sama semua user)</span>' + ([basePatternLabelOf(plan), scenarioLabelOf(plan)].filter(Boolean).length ? '<span class="px-1.5 py-0.5 rounded bg-sky-500/20 text-sky-300 font-bold">' + [basePatternLabelOf(plan), scenarioLabelOf(plan)].filter(Boolean).join(' · ') + '</span>' : '') + (plan.ts ? '<span class="text-gray-500">dibuat ' + fmtTs(plan.ts) + '</span>' : '') + '<button type="button" onclick="copyBotSignal()" class="px-2 py-0.5 rounded bg-sky-500/15 text-sky-300 border border-sky-500/40 font-bold">📋 COPY</button>';
+      '<span class="px-1.5 py-0.5 rounded bg-slate-800 text-gray-300">Sumber: SERVER (sama semua user)</span>' + (botLabelsOf(plan).length ? '<span class="px-1.5 py-0.5 rounded bg-sky-500/20 text-sky-300 font-bold">' + botLabelsOf(plan) + '</span>' : '') + (plan.ts ? '<span class="text-gray-500">dibuat ' + fmtTs(plan.ts) + '</span>' : '') + '<button type="button" onclick="copyBotSignal()" class="px-2 py-0.5 rounded bg-sky-500/15 text-sky-300 border border-sky-500/40 font-bold">📋 COPY</button>';
     var act = $('bzAction');
     if (act) {
       var dSnap2 = entryDistSnap(plan.entry, ibPair);
@@ -15915,7 +16010,7 @@ function evaluateScalpEaLtfLocal({ symbol = 'XAUUSD', candles = {}, price, pip =
         '<div class="bg-yellow-500/10 border border-yellow-500/30 rounded py-0.5">MAX TP<br><b class="text-yellow-200">1:' + q.r3.toFixed(1) + '</b><br><span class="text-[8px] text-gray-400">+' + (q.r3 * q.riskPips).toFixed(1) + 'p</span></div></div>' +
         '<div class="text-[8px] text-gray-500 mt-0.5">' + (plan.basePattern ? 'TP 0,75R exit penuh: TP1=TP2=MAX TP di level yang sama, tidak ada runner/BE bertahap.' : 'Setelah TP1 → SL geser ke BE+3 pip · setelah TP2 → SL ke TP1.') + '</div>';
     }
-    $('bzOrderTag').textContent = ([basePatternLabelOf(plan), scenarioLabelOf(plan)].filter(Boolean).length ? [basePatternLabelOf(plan), scenarioLabelOf(plan)].filter(Boolean).join(' · ') + ' · ' : '') + plan.orderLabel;
+    $('bzOrderTag').textContent = (botLabelsOf(plan).length ? botLabelsOf(plan) + ' · ' : '') + plan.orderLabel;
     $('bzEntryVal').textContent = 'ENTRY ' + fmtPx(plan.entry);
     $('bzSlVal').textContent = fmtPx(plan.sl);
     $('bzTp1Val').textContent = fmtPx(plan.tp1);
@@ -15948,7 +16043,7 @@ function evaluateScalpEaLtfLocal({ symbol = 'XAUUSD', candles = {}, price, pip =
     el.innerHTML = '<p class="text-[8.5px] font-extrabold text-sky-300 uppercase tracking-wider mb-1">Checklist Syarat Entry</p>' +
       (isBase
         ? chkRow(!!biasDirC, 'Bias M15 (server)', biasDirC === 1 ? 'BULLISH' : biasDirC === -1 ? 'BEARISH' : 'belum jelas')
-          + chkRow(!!(plan && plan.basePattern), 'Pola base M5 tertutup RBD/DBD/DBR (server)', plan && plan.basePattern ? basePatternLabelOf(plan) : 'belum ada zona base valid (RBR dibuang)')
+          + chkRow(!!(plan && plan.basePattern), 'Strategi Base Final Limit / Reaksi MSS5 · pola M5 RBD/DBD/DBR/RBR-bullish (server)', plan && plan.basePattern ? botLabelsOf(plan) : 'belum ada zona base valid (RBR hanya bullish)')
           + chkRow(!!plan, 'First-return + harga ≤2,0x ATR M5 dari proximal', plan ? 'entry proximal ' + fmtPx(plan.entry) : 'menunggu harga kembali ke zona')
           + chkRow(!!plan, 'LIMIT proximal · SL distal+buffer · risiko 25-60 pip · TP 0,75R exit penuh', plan ? plan.signal + ' LIMIT @ ' + fmtPx(plan.entry) + ' · TP ' + fmtPx(plan.tp1) : 'belum, tidak ada sinyal')
         : chkRow(!!biasDirC, 'Bias H4 (server)', biasDirC === 1 ? 'BULLISH' : biasDirC === -1 ? 'BEARISH' : 'belum jelas') +
@@ -15964,7 +16059,7 @@ function evaluateScalpEaLtfLocal({ symbol = 'XAUUSD', candles = {}, price, pip =
     var st = d.status || 'SCANNING', stats = d.stats || {};
     var candSt = !!(d.candidate || (d.candidateSetup && d.candidateSetup.candidate) || (d.setup && d.setup.candidate));
     var stCls = st === 'SETUP' && !candSt ? 'text-emerald-300' : 'text-amber-300';
-    var stTxt = st === 'SETUP' ? ((d.candidateSetup && d.candidateSetup.setupLabel) ? d.candidateSetup.setupLabel.toUpperCase() : candSt ? 'KANDIDAT PANTULAN TERDEKAT' : 'SETUP AREA KUAT') : st === 'WAIT_STRUCTURE' ? 'MENUNGGU ZONA BASE M5 RBD/DBD/DBR (SERVER)' : d.serverStatus ? ('MENUNGGU SINYAL SERVER · ' + String(d.serverStatus).toUpperCase()) : 'MEMUAT STATUS SERVER';
+    var stTxt = st === 'SETUP' ? ((d.candidateSetup && d.candidateSetup.setupLabel) ? d.candidateSetup.setupLabel.toUpperCase() : candSt ? 'KANDIDAT PANTULAN TERDEKAT' : 'SETUP AREA KUAT') : st === 'WAIT_STRUCTURE' ? 'MENUNGGU BASE LIMIT / REAKSI MSS5 (SERVER)' : d.serverStatus ? ('MENUNGGU SINYAL SERVER · ' + String(d.serverStatus).toUpperCase()) : 'MEMUAT STATUS SERVER';
     var src = '<span class="text-[8px] px-1 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">SERVER · SAMA SEMUA USER</span>';
     if (tp) tp.textContent = d.htfTrend || 'LIVE';
     if (pd) pd.textContent = 'PD: ' + (d.pdPos != null ? d.pdPos + '%' : '--%');
@@ -15974,7 +16069,7 @@ function evaluateScalpEaLtfLocal({ symbol = 'XAUUSD', candles = {}, price, pip =
       var cst = d.candidateSetup || d.setup || null;
       var candLevels = cst ? '<div class="text-[9px] text-gray-200 mb-1"><b>' + (cst.setupLabel || (cst.candidate ? 'Kandidat Pantulan Terdekat' : 'Area Kuat')) + ' · ' + cst.signal + ' ' + (cst.execution || 'LIMIT') + '</b> · Entry <b>' + fmtPx(cst.entry) + '</b> · SL <b>' + fmtPx(cst.sl) + '</b> · TP1 <b>' + fmtPx(cst.tp1) + '</b> · TP2 <b>' + fmtPx(cst.tp2) + '</b> · TP3 <b>' + fmtPx(cst.tp3) + '</b> · RR 1:1/1:1.5/1:2</div>' : '';
       var waitTxt = st === 'WAIT_STRUCTURE'
-        ? '<div class="text-[9px] text-amber-300 mb-1">' + (d.waitReason || 'Menunggu zona base scalping. Tidak ada sinyal sampai zona RBD/DBD/DBR first-return valid dan harga dalam 2,0x ATR M5 dari proximal.') + '</div>'
+        ? '<div class="text-[9px] text-amber-300 mb-1">' + (d.waitReason || 'Menunggu dua strategi scalping: LIMIT base first-return dalam 2,0x ATR M5 dari proximal, atau reaksi MSS5 sesudah harga masuk base.') + '</div>'
           + (biasTxt ? '<div class="text-[9px] text-gray-300 mb-1">' + biasTxt + '</div>' : '')
           + ((d.nowCheck && d.nowCheck.label) ? '<div class="text-[9px] text-sky-200 mb-1">' + d.nowCheck.label + '</div>' : '')
         : st === 'SETUP'
@@ -16022,10 +16117,10 @@ function evaluateScalpEaLtfLocal({ symbol = 'XAUUSD', candles = {}, price, pip =
     else if (hits.tp3 || stage >= 3) { txt = '🏆 MAX TP · ' + plan.signal + ' @ ' + fmtPx(plan.entry); cls = 'bg-yellow-500/20 text-yellow-200 border-yellow-500/50'; }
     else if (plan.status === 'RUNNING' || plan.status === 'READY') {
       var fl = px > 0 ? (plan.signal === 'BUY' ? px - plan.entry : plan.entry - px) / pip : null;
-      txt = '🟢 RUNNING · ' + plan.signal + (plan.execution === 'NOW' ? ' NOW' : '') + ' @ ' + fmtPx(plan.entry) + (stage ? ' · TP' + stage + ' ✓' : '') + (fl != null ? ' · ' + (fl >= 0 ? '+' : '') + fl.toFixed(1) + 'p' : '') + ([basePatternLabelOf(plan), scenarioLabelOf(plan)].filter(Boolean).length ? ' · ' + [basePatternLabelOf(plan), scenarioLabelOf(plan)].filter(Boolean).join(' · ') : '') + (heldRunningNote(plan) ? ' · menunggu konfirmasi server' : '');
+      txt = '🟢 RUNNING · ' + plan.signal + (plan.execution === 'NOW' ? ' NOW' : '') + ' @ ' + fmtPx(plan.entry) + (stage ? ' · TP' + stage + ' ✓' : '') + (fl != null ? ' · ' + (fl >= 0 ? '+' : '') + fl.toFixed(1) + 'p' : '') + (botLabelsOf(plan).length ? ' · ' + botLabelsOf(plan) : '') + (heldRunningNote(plan) ? ' · menunggu konfirmasi server' : '');
       cls = 'bg-emerald-500/20 text-emerald-300 border-emerald-500/50';
     } else {
-      txt = '⏳ PENDING · ' + plan.signal + ' LIMIT @ ' + fmtPx(plan.entry) + (dist != null ? ' · jarak ' + dist.toFixed(1) + ' pip @' + fmtSnapAt(dSnap3.at) : '') + ([basePatternLabelOf(plan), scenarioLabelOf(plan)].filter(Boolean).length ? ' · ' + [basePatternLabelOf(plan), scenarioLabelOf(plan)].filter(Boolean).join(' · ') : '');
+      txt = '⏳ PENDING · ' + plan.signal + ' LIMIT @ ' + fmtPx(plan.entry) + (dist != null ? ' · jarak ' + dist.toFixed(1) + ' pip @' + fmtSnapAt(dSnap3.at) : '') + (botLabelsOf(plan).length ? ' · ' + botLabelsOf(plan) : '');
       cls = 'bg-amber-500/20 text-amber-300 border-amber-500/50';
     }
     el.textContent = txt; el.className = base + cls;
@@ -16039,7 +16134,7 @@ function evaluateScalpEaLtfLocal({ symbol = 'XAUUSD', candles = {}, price, pip =
     var base = 'text-[8.5px] font-mono font-extrabold px-2 py-0.5 rounded border ', txt, cls;
     var running = dedupeActive(allSignals().filter(function (r) { return r.src === 'SERVER' && isSelectedSig(r); })).filter(function (r) { return r.status === 'RUNNING'; }).length;
     if (!ibRunning) { txt = running ? '🟢 ' + running + ' RUNNING (scanner OFF)' : '⏹ SCANNER OFF'; cls = running ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/50' : 'bg-slate-800 text-gray-300 border-slate-700'; }
-    else if (plan && plan.status === 'RUNNING') { var pp = plan.symbol === ibPair ? getLivePrice(ibPair) : null; txt = '🟢 RUNNING' + (plan.tpStage ? ' · TP' + plan.tpStage : '') + (pp ? ' ' + (pipsFor(plan, pp) >= 0 ? '+' : '') + pipsFor(plan, pp) + 'p' : '') + ([basePatternLabelOf(plan), scenarioLabelOf(plan)].filter(Boolean).length ? ' · ' + [basePatternLabelOf(plan), scenarioLabelOf(plan)].filter(Boolean).join(' · ') : ''); cls = 'bg-emerald-500/25 text-emerald-200 border-emerald-400/60 animate-pulse'; }
+    else if (plan && plan.status === 'RUNNING') { var pp = plan.symbol === ibPair ? getLivePrice(ibPair) : null; txt = '🟢 RUNNING' + (plan.tpStage ? ' · TP' + plan.tpStage : '') + (pp ? ' ' + (pipsFor(plan, pp) >= 0 ? '+' : '') + pipsFor(plan, pp) + 'p' : '') + (botLabelsOf(plan).length ? ' · ' + botLabelsOf(plan) : ''); cls = 'bg-emerald-500/25 text-emerald-200 border-emerald-400/60 animate-pulse'; }
     else if (plan && plan.status === 'READY') { txt = '✅ SIGNAL READY'; cls = 'bg-emerald-500/25 text-emerald-200 border-emerald-400/60 animate-pulse'; }
     else if (plan && plan.status === 'PENDING') { txt = '⏳ LIMIT AKTIF'; cls = 'bg-amber-500/20 text-amber-300 border-amber-500/50'; }
     else if (plan) { txt = '📍 RENCANA LIMIT'; cls = 'bg-sky-500/20 text-sky-300 border-sky-500/50'; }
@@ -16311,7 +16406,7 @@ function evaluateScalpEaLtfLocal({ symbol = 'XAUUSD', candles = {}, price, pip =
     var __ta2 = tickAgeSec();
     cx.fillStyle = (__ta2 != null && __ta2 >= 8) ? 'rgba(251,191,36,.95)' : 'rgba(148,163,184,.95)';
     var __planHdr = chartPlan();
-    cx.fillText(ibPair + ' · ' + tfLabel(tf) + ' · WIB' + (__ta2 != null ? ' · tick ' + __ta2 + 'd' + (__ta2 >= 8 ? ' BASI' : '') : '') + (__planHdr && (basePatternLabelOf(__planHdr) || scenarioLabelOf(__planHdr)) ? ' · ' + [basePatternLabelOf(__planHdr), scenarioLabelOf(__planHdr)].filter(Boolean).join(' · ') : '') + (__planHdr && heldRunningNote(__planHdr) ? ' · RUNNING menunggu konfirmasi server' : ''), 8, 4);
+    cx.fillText(ibPair + ' · ' + tfLabel(tf) + ' · WIB' + (__ta2 != null ? ' · tick ' + __ta2 + 'd' + (__ta2 >= 8 ? ' BASI' : '') : '') + (__planHdr && botLabelsOf(__planHdr) ? ' · ' + botLabelsOf(__planHdr) : '') + (__planHdr && heldRunningNote(__planHdr) ? ' · RUNNING menunggu konfirmasi server' : ''), 8, 4);
     if (!all.length) {
       ensureSeries(ibPair, tf);
       cx.fillStyle = '#94a3b8'; cx.textAlign = 'center'; cx.textBaseline = 'middle'; cx.font = 'bold 11px ui-monospace, monospace';
@@ -16451,7 +16546,7 @@ function evaluateScalpEaLtfLocal({ symbol = 'XAUUSD', candles = {}, price, pip =
       lv.forEach(function (l) {
         var y = yOf(l[1]); cx.strokeStyle = l[2]; cx.lineWidth = ibIndOn ? l[4] : Math.max(1.4, l[4]); cx.setLineDash(l[3]); cx.beginPath(); cx.moveTo(lx0, y); cx.lineTo(plotR, y); cx.stroke(); cx.setLineDash([]);
         var dSnap4 = l[0] === 'ENTRY' && plan.status === 'PENDING' ? entryDistSnap(plan.entry, ibPair) : null;
-        cx.fillStyle = l[2]; cx.fillText((l[5] ? '✓ ' : '') + (l[0] === 'ENTRY' ? (plan.signal + ' ' + (plan.status === 'RUNNING' ? 'ENTRY' : 'LIMIT') + ([basePatternLabelOf(plan), scenarioLabelOf(plan)].filter(Boolean).length ? ' · ' + [basePatternLabelOf(plan), scenarioLabelOf(plan)].filter(Boolean).join(' · ') : '') + (dSnap4 ? ' · jarak ' + dSnap4.pips.toFixed(1) + 'p @' + fmtSnapAt(dSnap4.at) : '')) : l[0]), lx0 + 3, y - 1);
+        cx.fillStyle = l[2]; cx.fillText((l[5] ? '✓ ' : '') + (l[0] === 'ENTRY' ? (plan.signal + ' ' + (plan.status === 'RUNNING' ? 'ENTRY' : 'LIMIT') + (botLabelsOf(plan).length ? ' · ' + botLabelsOf(plan) : '') + (dSnap4 ? ' · jarak ' + dSnap4.pips.toFixed(1) + 'p @' + fmtSnapAt(dSnap4.at) : '')) : l[0]), lx0 + 3, y - 1);
         tags.push({ text: (l[5] ? '✓ ' : '') + l[0] + ' ' + fmtPx(l[1]), c: l[2], y: y });
       });
     }
