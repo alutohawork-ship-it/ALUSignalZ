@@ -6269,7 +6269,7 @@ const { monitorLTFStructure, calculatePreciseSL, LTF_TF } = __m['lib/ltf-dynamic
 const { renderSignalChart } = __m['lib/chart-render.js'];
 
 const config = { maxDuration: 60 };
-const VERSION = 'v342-bot-mql5-simple';
+const VERSION = 'v343-bot-rescan-push';
 const HYBRID = process.env.HYBRID_VISION !== '0';
 const TL_BASE = 'https://api.tickerlayer.com';
 
@@ -17964,6 +17964,30 @@ const __EA_ENGINE = 'mql5-simple';
 function __eaStateOf(sig) { return sig && sig.status === 'RUNNING' ? 'RUNNING' : sig && sig.status === 'PENDING' ? 'PENDING' : 'CLOSED'; }
 function __eaBarBucket(mode, nowMs) { const barMs = mode === 'intraday' ? 5 * 60000 : 60000; return Math.floor(nowMs / barMs); }
 function __eaInfo() { return { engine: __EA_ENGINE, onTick: 'cek-tutup-dulu', onBar: 'M1-scalping/M5-intraday', onePosition: true, states: ['PENDING', 'RUNNING', 'CLOSED'] }; }
+// v343 (keputusan pemilik 2026-12-31 18:02 WIB, screenshot SELL LIMIT
+// 3556.31 TP 3553.80 harga 3550.37 jarak 59,4 pip): pending yang tidak
+// menyentuh entry lalu harga keluar range entry-TP (melewati TP) langsung
+// batal berlabel RESCAN-KELUAR-RANGE dan bot re-scan structure/MSS baru
+// pada scan yang sama. Berlaku SEMUA pending (base final, internal
+// base/area, kontinuitas, kandidat, intraday) — sebelumnya hanya
+// BASE_LIMIT di loop pair, jadi pending internal seperti screenshot
+// menggantung sampai expire 30 menit dan slot scanning/MSS tertahan.
+// Bila harga masuk range lagi, evaluator menerbitkan sinyalnya lagi
+// (zona base yang batal RESCAN tidak memblokir, lihat pengecualian
+// zona-terpakai) kecuali structure/MSS baru sudah mengambil slotnya.
+function __autoPendingExitedRange(sig, px) {
+  if (!sig || sig.status !== 'PENDING' || !(px > 0)) return false;
+  const dir = String(sig.signal || '').toUpperCase().startsWith('BUY') ? 1 : -1;
+  const entry = Number(sig.entry), tp = Number(sig.tp1);
+  if (!(entry > 0) || !(tp > 0)) return false;
+  const range = dir * (tp - entry);
+  return range > 0 && dir * (px - entry) > range;
+}
+function __autoRescanNotice(sig, px) {
+  return [`🔄 RESCAN-KELUAR-RANGE [${sig.style}] ${sig.symbol}`,
+    `Harga ${__autoFmtPrice(px, sig.symbol)} keluar range entry-TP tanpa menyentuh limit ${__autoFmtPrice(sig.entry, sig.symbol)} (TP ${__autoFmtPrice(sig.tp1, sig.symbol)}); sinyal lama hilang, bot re-scan structure/MSS baru. Bila harga masuk range lagi sinyal diterbitkan lagi.`,
+    { type: 'RESCAN_KELUAR_RANGE', signalId: sig.id, symbol: sig.symbol, mode: sig.mode, pips: 0 }];
+}
 function __autoCloseLabelled(sig, label, pips, nowMs) {
   sig.status = 'CLOSED'; sig.eaState = 'CLOSED'; sig.reason = label; sig.closeLabel = label;
   sig.pips = pips; sig.closedTs = nowMs; sig.closedAt = nowMs;
@@ -18215,7 +18239,14 @@ async function __autoFastCloseCheck(list, sym, mode, nowMs) {
         }
       }
       if (sig.status === 'PENDING') {
-        if (isBuy ? px <= origSl : px >= origSl) {
+        if (__autoPendingExitedRange(sig, px)) {
+          // v343 OnTick: keluar range entry-TP tanpa sentuh entry ->
+          // hilang saat itu juga, handler langsung re-scan (tidak
+          // ditunda seperti penutupan SL/Max TP).
+          __autoCloseLabelled(sig, 'RESCAN-KELUAR-RANGE', 0, nowMs); changed = true; diag.closed = true; diag.rescan = true; diag.hits.push(sig.id + ':RESCAN-KELUAR-RANGE');
+          sig.cancelReason = 'Harga keluar range entry-TP tanpa menyentuh limit entry; re-scan structure/MSS baru.';
+          notices.push(__autoRescanNotice(sig, px));
+        } else if (isBuy ? px <= origSl : px >= origSl) {
           __autoCloseLabelled(sig, 'CANCEL', 0, nowMs); changed = true; diag.closed = true; diag.hits.push(sig.id + ':CANCEL-tembus-SL');
           notices.push([`⌛ Cancel [${sig.style}] ${sig.symbol}`, `Harga tembus SL sebelum limit tersentuh (${__autoFmtPrice(px, sig.symbol)}).`, { type: 'CANCEL', signalId: sig.id, symbol: sig.symbol, mode: sig.mode }]);
         } else {
@@ -18659,7 +18690,13 @@ async function __autoSendExternalPush(title, body, data, emails) {
         ...(Array.isArray(emails) ? { include_aliases: { external_id: emails } } : { included_segments: ['Subscribed Users'] }),
         headings: { en: title, id: title },
         contents: { en: body, id: body },
-        data: data || {},
+        // v343 pop-up di luar browser: prioritas tinggi + tautan tab Bot
+        // + TTL 1 jam agar sinyal tidak hilang saat HP offline sesaat.
+        priority: 10,
+        ttl: 3600,
+        web_url: 'https://alusignalz.web.id/?tab=bot',
+        url: 'https://alusignalz.web.id/?tab=bot',
+        data: { ...(data || {}), url: '/?tab=bot' },
       }),
     });
     const text = await r.text();
@@ -18668,6 +18705,19 @@ async function __autoSendExternalPush(title, body, data, emails) {
   } catch (e) { return { ok: false, error: String((e && e.message) || e) }; }
 }
 
+// v343 akar keluhan notifikasi keluar browser tidak masuk: frontend
+// window.ONESIGNAL_APP_ID selalu '' (tidak pernah diisi), jadi SDK
+// OneSignal tidak pernah init, HP tidak pernah terlangganan, dan push
+// server ke external_id email tidak punya perangkat tujuan. App ID
+// OneSignal bersifat publik (tampil di SDK web); yang rahasia hanya
+// REST key dan tidak pernah dikirim ke frontend. Endpoint ini
+// menyajikan App ID dari env worker yang sama dengan pengirim push,
+// jadi frontend dan server tidak bisa beda aplikasi lagi.
+async function __autoPushConfigHandler(req, res) {
+  const appId = (process.env.ONESIGNAL_APP_ID || '').trim();
+  const restReady = !!(process.env.ONESIGNAL_REST_KEY || '').trim();
+  return res.status(200).json({ ok: true, oneSignalAppId: appId || null, pushReady: !!(appId && restReady), version: 'v343-bot-rescan-push' });
+}
 async function __autoSignalTestPushHandler(req, res) {
   if (req.method !== 'POST') return res.status(405).json({ ok: false, msg: 'Method not allowed' });
   const b = typeof req.body === 'string' ? JSON.parse(req.body || '{}') : (req.body || {});
@@ -18837,7 +18887,7 @@ async function __autoBotScheduled(env) {
   // (screenshot pemilik 13:07 WIB scan terakhir 56 dtk). Pertahankan
   // perPair status sebelumnya sampai pair itu selesai di-scan ulang.
   const __prevSt = await __autoKvGet(__AUTO_STATUS_KEY).catch(() => null);
-  __st = { lastRunAt: nowMs, updatedAt: nowMs, running: true, cfgEnabled: cfg.enabled !== false, kvOk: true, published: [], skipped: [], perPair: { ...((__prevSt && __prevSt.perPair) || {}) }, error: null, version: 'v342-bot-mql5-simple', oneServer: true, ea: __eaInfo() };
+  __st = { lastRunAt: nowMs, updatedAt: nowMs, running: true, cfgEnabled: cfg.enabled !== false, kvOk: true, published: [], skipped: [], perPair: { ...((__prevSt && __prevSt.perPair) || {}) }, error: null, version: 'v343-bot-rescan-push', oneServer: true, ea: __eaInfo() };
   const __saveStatus = async () => { __st.updatedAt = Date.now(); Object.assign(__st, __autoKvStatus()); try { await __autoKvSet(__AUTO_STATUS_KEY, __st, 7 * 86400); } catch {} };
   // v301: heartbeat ditulis di AWAL scan (bukan hanya akhir). Scan 6 pair
   // bisa berjalan lama; status lama membuat heartbeat tampak basi >4 mnt
@@ -18905,6 +18955,16 @@ async function __autoBotScheduled(env) {
     if (!px) continue;
     const isBuy = sig.signal === 'BUY';
     if (sig.status === 'PENDING') {
+      if (__autoPendingExitedRange(sig, px)) {
+        // v343 cron (browser tertutup pun jalan): pending keluar range
+        // entry-TP tanpa sentuh entry batal berlabel; __trigNotices
+        // terisi sehingga OnBar gate tidak menahan re-scan structure/
+        // MSS baru pada scan yang sama, dan push sinyal baru terkirim.
+        __autoCloseLabelled(sig, 'RESCAN-KELUAR-RANGE', 0, nowMs); changed = true;
+        sig.cancelReason = 'Harga keluar range entry-TP tanpa menyentuh limit entry; re-scan structure/MSS baru.';
+        __trigNotices.push(__autoRescanNotice(sig, px));
+        continue;
+      }
       if (isBuy ? px <= sig.origSl : px >= sig.origSl) {
         __autoCloseLabelled(sig, 'CANCEL', 0, nowMs); changed = true;
         __trigNotices.push([`⌛ Cancel [${sig.style}] ${sig.symbol}`, `Harga tembus SL sebelum limit tersentuh (${__autoFmtPrice(px, sig.symbol)}).`, { type: 'CANCEL', signalId: sig.id, symbol: sig.symbol, mode: sig.mode }]);
@@ -19244,7 +19304,12 @@ async function __autoBotScheduled(env) {
         // v332 pengecualian re-scan: limit lama yang dibatalkan karena
         // keluar range / diganti area baru tidak memblokir setup MSS5
         // hasil re-scan pada scan yang sama.
-        && !(s.status === 'CLOSED' && ['RESCAN-KELUAR-RANGE', 'DIGANTI-AREA-BARU', 'DIGANTI-ZONA-DEKAT'].includes(s.reason) && (Number(s.closedTs) || 0) >= nowMs - 60000)
+        && !(s.status === 'CLOSED' && ['DIGANTI-AREA-BARU', 'DIGANTI-ZONA-DEKAT'].includes(s.reason) && (Number(s.closedTs) || 0) >= nowMs - 60000)
+        // v343 masuk range lagi hidup lagi: zona yang batal karena keluar
+        // range tidak memblokir penerbitan ulang limit zona sama; setup
+        // BASE_LIMIT hanya terpilih evaluator bila harga benar-benar
+        // kembali dalam range entry-TP + jarak entry >=20 pip.
+        && !(s.status === 'CLOSED' && s.reason === 'RESCAN-KELUAR-RANGE' && !s.filledTs)
         // v335: NOW MSS zona sama tidak diblokir limit pending lama yang
         // batal sebelum fill; hanya trade yang benar-benar terisi
         // (filledTs) yang memakai zona first-return itu.
@@ -19492,7 +19557,10 @@ async function __autoBotSignalsHandler(req, res) {
   if (__AUTO_SYMBOLS.includes(qSym) && (qMode === 'scalping' || qMode === 'intraday') && Array.isArray(existing)) {
     const __fast = await __eaOnTick(existing, qSym, qMode, Date.now()); // v342 OnTick: tutup dulu, baru OnBar/scan
     if (__fast) existing = __fast;
-    __justClosed339 = !!(__autoLastCloseCheck && __autoLastCloseCheck.closed && __autoLastCloseCheck.sym === qSym && __autoLastCloseCheck.mode === qMode && Date.now() - __autoLastCloseCheck.at < 15000);
+    // v343 pengecualian re-scan: pending batal keluar range langsung
+    // re-scan structure/MSS pada request yang sama (sinyal baru bisa
+    // terbit + push saat itu juga), tidak menunggu poll berikut.
+    __justClosed339 = !!(__autoLastCloseCheck && __autoLastCloseCheck.closed && !__autoLastCloseCheck.rescan && __autoLastCloseCheck.sym === qSym && __autoLastCloseCheck.mode === qMode && Date.now() - __autoLastCloseCheck.at < 15000);
   }
   botQuota = await __autoBotQuotaFor(req.query && req.query.email);
   const pairEmpty = __AUTO_SYMBOLS.includes(qSym) && (qMode === 'scalping' || qMode === 'intraday')
@@ -19576,7 +19644,7 @@ async function __autoBotSignalsHandler(req, res) {
   // v323: status pair+style terpilih tidak pernah kosong diam-diam. Bila
   // heartbeat lama belum punya perPair untuk pilihan ini, sintesis jujur
   // dari isi feed + alasan scan, sama untuk semua user.
-  status = { ...status, version: 'v342-bot-mql5-simple', oneServer: true, ea: __eaInfo(), closeCheck: __autoLastCloseCheck, perPair: { ...(status.perPair || {}) } };
+  status = { ...status, version: 'v343-bot-rescan-push', oneServer: true, ea: __eaInfo(), closeCheck: __autoLastCloseCheck, perPair: { ...(status.perPair || {}) } };
   if (__AUTO_SYMBOLS.includes(qSym) && (qMode === 'scalping' || qMode === 'intraday')) {
     const pk = qSym + '/' + qMode;
     const actSel = signals.find(s => s && s.symbol === qSym && s.mode === qMode && ['PENDING', 'RUNNING'].includes(s.status)) || null;
@@ -19689,6 +19757,7 @@ const ROUTES = {
   '/api/auto-signal/map': __autoSignalMapHandler,
   '/api/auto-signal/toggle': __autoSignalToggleHandler,
   '/api/auto-signal/test-push': __autoSignalTestPushHandler,
+  '/api/push-config': __autoPushConfigHandler,
   '/api/activity': __xUserActivityHandler,
   '/api/activity/hit': __xUserActivityHandler,
   '/api/presence': __xPresenceHandler,
