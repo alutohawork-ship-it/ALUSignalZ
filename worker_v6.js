@@ -6269,7 +6269,7 @@ const { monitorLTFStructure, calculatePreciseSL, LTF_TF } = __m['lib/ltf-dynamic
 const { renderSignalChart } = __m['lib/chart-render.js'];
 
 const config = { maxDuration: 60 };
-const VERSION = 'v327-bot-base-mss5';
+const VERSION = 'v328-bot-chart-levels-live';
 const HYBRID = process.env.HYBRID_VISION !== '0';
 const TL_BASE = 'https://api.tickerlayer.com';
 
@@ -18293,7 +18293,7 @@ async function __autoBotScheduled(env) {
   try {
 
   const cfg = (await __autoKvGet(__AUTO_GLOBAL_CFG_KEY)) || { enabled: true, mode: 'both' };
-  __st = { lastRunAt: nowMs, updatedAt: nowMs, running: true, cfgEnabled: cfg.enabled !== false, kvOk: true, published: [], skipped: [], perPair: {}, error: null, version: 'v327-bot-base-mss5', oneServer: true };
+  __st = { lastRunAt: nowMs, updatedAt: nowMs, running: true, cfgEnabled: cfg.enabled !== false, kvOk: true, published: [], skipped: [], perPair: {}, error: null, version: 'v328-bot-chart-levels-live', oneServer: true };
   const __saveStatus = async () => { __st.updatedAt = Date.now(); Object.assign(__st, __autoKvStatus()); try { await __autoKvSet(__AUTO_STATUS_KEY, __st, 7 * 86400); } catch {} };
   // v301: heartbeat ditulis di AWAL scan (bukan hanya akhir). Scan 6 pair
   // bisa berjalan lama; status lama membuat heartbeat tampak basi >4 mnt
@@ -18648,7 +18648,7 @@ async function __autoBotScheduled(env) {
   const __snap = await __autoMaybeSnapshot({ signals: list, status: __st, cfg }, __autoKvState.source === 'cadangan');
   if (__snap) { __st.kvSnapshotAt = __snap.exportedAt; await __saveStatus(); }
   __autoFeedCachePut(list, __st);
-  return { ran: true, published: __st.published, feedActive: __st.feedActive };
+  return { ran: true, published: __st.published, feedActive: __st.feedActive, signals: list }; // v328: handler memakai record hasil scan ini juga, status terbit tidak boleh tampil tanpa entry/SL/TP
   } catch (e) {
     // v304: crash scan tetap menulis heartbeat jujur (running=false +
     // alasan spesifik), bukan status menggantung "running" selamanya.
@@ -18783,6 +18783,15 @@ async function __autoBotSignalsHandler(req, res) {
       status = (await __autoKvGetStrict(__AUTO_STATUS_KEY)) || status;
       existing = await __autoKvGetStrict(__AUTO_ACTIVE_KEY);
     } catch { /* pertahankan snapshot sebelum scan */ }
+    // v328: baca KV sesudah scan bisa tertinggal dari status terbit
+    // (kasus live 10:35 WIB: toast + status terbit-kuat tampil, feed
+    // kosong, chart ENTRY — tanpa garis). Record hasil scan yang baru
+    // saja jalan digabung per id agar sinyal aktif selalu ikut respons.
+    if (scanAttempt && Array.isArray(scanAttempt.signals)) {
+      const byId = new Map();
+      for (const s of [...(Array.isArray(existing) ? existing : []), ...scanAttempt.signals]) if (s && s.id) byId.set(s.id, s);
+      existing = [...byId.values()];
+    }
     // v304: scan yang tidak jalan (lock segar/KV error/crash) alasannya
     // dicatat ke status agar feed kosong menampilkan sebab spesifik,
     // bukan "scan terakhir -".
@@ -18827,7 +18836,7 @@ async function __autoBotSignalsHandler(req, res) {
   // v323: status pair+style terpilih tidak pernah kosong diam-diam. Bila
   // heartbeat lama belum punya perPair untuk pilihan ini, sintesis jujur
   // dari isi feed + alasan scan, sama untuk semua user.
-  status = { ...status, version: 'v327-bot-base-mss5', oneServer: true, perPair: { ...(status.perPair || {}) } };
+  status = { ...status, version: 'v328-bot-chart-levels-live', oneServer: true, perPair: { ...(status.perPair || {}) } };
   if (__AUTO_SYMBOLS.includes(qSym) && (qMode === 'scalping' || qMode === 'intraday')) {
     const pk = qSym + '/' + qMode;
     const actSel = signals.find(s => s && s.symbol === qSym && s.mode === qMode && ['PENDING', 'RUNNING'].includes(s.status)) || null;

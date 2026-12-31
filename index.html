@@ -14146,6 +14146,7 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
   }
   function fmtSnapAt(at) { var d = new Date(at); return ('0' + d.getHours()).slice(-2) + ':' + ('0' + d.getMinutes()).slice(-2) + ':' + ('0' + d.getSeconds()).slice(-2); }
   var ibSrvLastGood = null;   // v297: snapshot feed valid terakhir (anti fluktuasi 2 -> 0)
+  var ibSrvMismatchAt = 0;    // v328: status server bilang aktif tetapi record belum ikut -> poll ulang paksa
   // v298: snapshot feed persisten agar masuk/refresh langsung tampil
   // tanpa jeda kosong 0; diperbarui di belakang oleh poll berikutnya.
   try {
@@ -14212,7 +14213,7 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
     if (!listEl) return;
     reqPair = reqPair || ibPair; reqMode = reqMode || ibMode;
     paintFilterLabels();
-    var sel = (signals || []).filter(function (s) { return isSelectedSig(s, reqPair, reqMode) && (s.status === 'RUNNING' || !isClearedToday(Number(s.ts) || 0)); }); // v324 hapus riwayat tidak menyembunyikan RUNNING
+    var sel = (signals || []).filter(function (s) { return isSelectedSig(s, reqPair, reqMode) && (s.status === 'RUNNING' || s.status === 'PENDING' || !isClearedToday(Number(s.ts) || 0)); }); // v328 hapus riwayat tidak menyembunyikan sinyal AKTIF (PENDING/RUNNING) dari feed/chart
     // v318 evaluasi client: feed hanya SATU sinyal aktif pair+style.
     // Sinyal tertutup (DIGANTI-*/CANCEL/EXPIRED) tidak lagi ditumpuk di
     // feed seolah sinyal aktif lain; penutupan berlabel ada di Riwayat.
@@ -15720,7 +15721,7 @@ function evaluateScalpEaLtfLocal({ symbol = 'XAUUSD', candles = {}, price, pip =
     });
     ibSrvSignals.forEach(function (x) {
       if (!x || !x.id || ids[x.id]) return;
-      if (x.status !== 'RUNNING' && isClearedToday(Number(x.ts) || 0)) return;
+      if (x.status !== 'RUNNING' && x.status !== 'PENDING' && isClearedToday(Number(x.ts) || 0)) return; // v328 aktif selalu tampil di chart/status
       out.push({ id: x.id, src: 'SERVER', symbol: x.symbol, mode: x.mode, style: x.style, scenario: x.scenario, scenarioLabel: x.scenarioLabel || null, basePattern: x.basePattern || null, basePatternLabel: x.basePatternLabel || null, tpExitR: x.tpExitR || null, tpFullExit: !!x.tpFullExit, baseZone: x.baseZone || null, signal: x.signal, orderLabel: x.orderLabel,
         entry: +x.entry, sl: +x.sl, origSl: +(x.origSl != null ? x.origSl : x.sl), tp1: +x.tp1, tp2: +x.tp2, tp3: +x.tp3, tpStage: x.tpStage || 0,
         status: x.status, reason: x.reason, closeLabel: x.closeLabel || x.reason || null, pips: x.pips, ts: Number(x.ts) || 0, filledTs: x.filledTs, closedTs: x.closedTs, closedAt: x.closedAt || x.closedTs || null,
@@ -16163,7 +16164,7 @@ function evaluateScalpEaLtfLocal({ symbol = 'XAUUSD', candles = {}, price, pip =
     renderBotScenarios(d, plan);
     renderSignalZCards(plan);
     renderChecklist(d, plan);
-    renderBadge(plan); renderScanBox(plan, d); renderRunning(); renderHistory();
+    renderBadge(plan); renderScanBox(plan, d); renderRunning(); renderHistory(); renderEntryStatus(); // v328 status ENTRY satu sumber record server, selalu ikut render
     scheduleDraw();
   }
 
@@ -16215,16 +16216,21 @@ function evaluateScalpEaLtfLocal({ symbol = 'XAUUSD', candles = {}, price, pip =
   window.__drawInlineSmcBotChart = function () { scheduleDraw(); };   // kompatibel dengan pemanggil lama drawBotChart()
 
   window.refreshInlineBotMap = async function (force) {
-    var seq = ++ibReqSeq, reqPair = ibPair, reqMode = ibMode;
+    // v328: seq hanya naik saat fetch benar-benar jalan. Sebelumnya poll
+    // 3 dtk yang kena throttle 10 dtk ikut menaikkan seq sehingga respons
+    // feed yang sedang terbang dibuang (toast/status terbit tampil tetapi
+    // ibSrvSignals kosong -> chart ENTRY — tanpa garis entry/SL/TP).
+    var reqPair = ibPair, reqMode = ibMode;
     // v298: tampilkan snapshot feed valid terakhir seketika, tanpa jeda 0.
     if (ibSrvLastGood && ibSrvLastGood.signals && ibSrvLastGood.signals.length) renderSrvFeed(ibSrvLastGood.signals, ibSrvLastGood.status, reqPair, reqMode);
     // v323 satu server: scanner lokal hanya polling + menampilkan.
     // Tidak ada analisa lokal yang menerbitkan sinyal, tidak ada jurnal
     // L_* baru; panel menunggu sinyal/status dari feed server di bawah.
     paintControls(); ensureSeries(reqPair, ibChartTf);
-    if (seq === ibReqSeq) { scanTick(); journalTick(); renderAll(); }
+    scanTick(); journalTick(); renderAll();
     var now = Date.now(), key = reqPair + '|' + reqMode;
     if (!force && ibSrvKey === key && now - ibSrvAt < 10000) return;   // server maksimal tiap 10 dtk
+    var seq = ++ibReqSeq;
     ibSrvAt = now; ibSrvKey = key;
     // v323: /api/auto-signal/map per-request tidak lagi dipolling panel;
     // satu-satunya sumber panel/feed/chart/status = /api/bot-signals.
@@ -16241,7 +16247,7 @@ function evaluateScalpEaLtfLocal({ symbol = 'XAUUSD', candles = {}, price, pip =
       if (seq !== ibReqSeq) return;
       var listEl = $('botSrvList'), cntEl = $('botSrvCount');
       if (sr && sr.ok && sr.data && Array.isArray(sr.data.signals)) {
-        var freshSignals = sr.data.signals.filter(function (x) { return x && (x.status === 'RUNNING' || !isClearedToday(Number(x.ts) || 0)); });
+        var freshSignals = sr.data.signals.filter(function (x) { return x && (x.status === 'RUNNING' || x.status === 'PENDING' || !isClearedToday(Number(x.ts) || 0)); }); // v328 PENDING aktif tidak disembunyikan penanda hapus riwayat
         // v319 sinyal aktif tidak hilang diam-diam: per pair+style terpilih,
         // feed kosong sesaat tidak menghapus sinyal aktif tampilan. Sinyal
         // lama hanya dilepas bila (a) ada pengganti aktif, (b) penutupannya
@@ -16304,7 +16310,13 @@ function evaluateScalpEaLtfLocal({ symbol = 'XAUUSD', candles = {}, price, pip =
       if (sr && sr.ok && sr.data && sr.data.botQuota) renderBotQuota(sr.data.botQuota);
       if (sr && sr.ok && sr.data && Array.isArray(sr.data.signals)) {
         renderSrvFeed(sr.data.signals, sr.data.status, reqPair, reqMode);
+        renderAll(); // v328 chart/status ENTRY digambar ulang dari record yang sama sesudah feed diterima
         saveFeedSnap(sr.data.signals, sr.data.status); // v323 status WAIT server ikut tersimpan walau feed kosong
+        var __pp328 = sr.data.status && sr.data.status.perPair && sr.data.status.perPair[reqPair + '/' + reqMode];
+        if (__pp328 && (__pp328.feedActive || __pp328.signalId) && !canonicalActive() && Date.now() - ibSrvMismatchAt > 5000) {
+          ibSrvMismatchAt = Date.now();
+          setTimeout(function () { if (ibPair === reqPair && ibMode === reqMode) window.refreshInlineBotMap(true); }, 1200);
+        }
       }
     } catch (_) {}
   };
