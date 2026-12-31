@@ -14192,7 +14192,12 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
     var best = null;
     (list || []).forEach(function (r) {
       if (!r || (r.status !== 'PENDING' && r.status !== 'RUNNING')) return;
-      if (!best || activeRank(r) > activeRank(best) || (activeRank(r) === activeRank(best) && (Number(r.ts) || 0) > (Number(best.ts) || 0))) best = r;
+      // v324: RUNNING tertua adalah kanonis dan tidak pernah digantikan
+      // duplikat RUNNING/PENDING yang lebih baru di tampilan (akar OP
+      // RUNNING tampak hilang/berganti tanpa penutupan berlabel).
+      var bothRunning = best && r.status === 'RUNNING' && best.status === 'RUNNING';
+      if (!best || activeRank(r) > activeRank(best)
+        || (activeRank(r) === activeRank(best) && (bothRunning ? (Number(r.ts) || 0) < (Number(best.ts) || 0) : (Number(r.ts) || 0) > (Number(best.ts) || 0)))) best = r;
     });
     return best ? [best] : [];
   }
@@ -14207,7 +14212,7 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
     if (!listEl) return;
     reqPair = reqPair || ibPair; reqMode = reqMode || ibMode;
     paintFilterLabels();
-    var sel = (signals || []).filter(function (s) { return isSelectedSig(s, reqPair, reqMode) && !isClearedToday(Number(s.ts) || 0); });
+    var sel = (signals || []).filter(function (s) { return isSelectedSig(s, reqPair, reqMode) && (s.status === 'RUNNING' || !isClearedToday(Number(s.ts) || 0)); }); // v324 hapus riwayat tidak menyembunyikan RUNNING
     // v318 evaluasi client: feed hanya SATU sinyal aktif pair+style.
     // Sinyal tertutup (DIGANTI-*/CANCEL/EXPIRED) tidak lagi ditumpuk di
     // feed seolah sinyal aktif lain; penutupan berlabel ada di Riwayat.
@@ -14220,7 +14225,7 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
       var resTxt = s.pips != null && s.status === 'CLOSED' ? (' · ' + (s.pips >= 0 ? '+' : '') + s.pips + 'p') : '';
       var dSnap = entryDistSnap(s.entry, s.symbol);
       var dP = dSnap ? dSnap.pips : liveDistPips(s);
-      return '<div class="bg-darkbg border border-panelborder rounded-lg p-1.5 flex flex-col gap-0.5"><div class="flex justify-between items-center"><span class="font-bold ' + col + '">' + (s.symbol || '') + ' ' + (s.orderLabel || s.signal) + ' · ' + (s.style || '') + '</span><span class="px-1.5 py-0.5 rounded text-[7.5px] ' + stCol + '">' + (s.reason && s.status === 'CLOSED' ? s.reason : s.status) + resTxt + '</span></div><div class="text-[8px] text-gray-400">E ' + s.entry + ' | SL ' + s.sl + ' | TP1 ' + s.tp1 + ' | Max ' + s.tp3 + (dP != null ? ' · jarak ' + dP + ' pip' + (dSnap ? ' @' + fmtSnapAt(dSnap.at) : '') : '') + '</div><div class="flex justify-between items-center text-[8px]">' + rrChip(s) + '<button type="button" onclick="copyBotSignal()" class="px-2 py-0.5 rounded bg-sky-500/15 text-sky-300 border border-sky-500/40 font-bold">📋 COPY</button></div></div>';
+      return '<div class="bg-darkbg border border-panelborder rounded-lg p-1.5 flex flex-col gap-0.5"><div class="flex justify-between items-center"><span class="font-bold ' + col + '">' + (s.symbol || '') + ' ' + (s.orderLabel || s.signal) + ' · ' + (s.style || '') + '</span><span class="px-1.5 py-0.5 rounded text-[7.5px] ' + stCol + '">' + (s.reason && s.status === 'CLOSED' ? s.reason : s.status) + resTxt + '</span></div>' + (scenarioLabelOf(s) ? '<div class="text-[8px] text-sky-300 font-bold">' + scenarioLabelOf(s) + '</div>' : '') + (heldRunningNote(s) ? '<div class="text-[8px] text-amber-300">' + heldRunningNote(s) + '</div>' : '') + '<div class="text-[8px] text-gray-400">E ' + s.entry + ' | SL ' + s.sl + ' | TP1 ' + s.tp1 + ' | Max ' + s.tp3 + (dP != null ? ' · jarak ' + dP + ' pip' + (dSnap ? ' @' + fmtSnapAt(dSnap.at) : '') : '') + '</div><div class="flex justify-between items-center text-[8px]">' + rrChip(s) + '<button type="button" onclick="copyBotSignal()" class="px-2 py-0.5 rounded bg-sky-500/15 text-sky-300 border border-sky-500/40 font-bold">📋 COPY</button></div></div>';
     }).join('') : 'Belum ada sinyal server aktif untuk ' + reqPair + ' ' + selModeLabel(reqMode) + '.' + (function () {
       var st = status;
       if (!st) return ' Status server: scan dipicu saat feed dibuka, menunggu hasil scan server.';
@@ -14707,6 +14712,41 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
       : Math.max(last.h, prev.h, out.sweepLevel != null ? out.sweepLevel : -Infinity);
     return out;
   }
+
+  // v324 klasifikasi skenario scalping lokal: definisi & prioritas sama
+  // persis server/bot-core: DROP/RALLY > REVERSAL > RANGING/SIDEWAYS >
+  // KOREKSI > RETRACEMENT > KONTINUITAS (dir sinyal, M5, bias M15).
+  function botClassifyScalpScenarioLocal(dir, bias, struct, ev, structClosed, price, atrM5) {
+    var rows = structClosed || [], atr = Number(atrM5) || 0;
+    var labels = { DROP: 'Drop', RALLY: 'Rally', REVERSAL: 'Reversal', RANGING: 'Ranging/Sideways', KOREKSI: 'Koreksi', RETRACEMENT: 'Retracement', KONTINUITAS: 'Kontinuitas' };
+    var last6 = rows.slice(-6), leg = rows.slice(-30), range24 = rows.slice(-24);
+    var extreme = leg.length ? (dir > 0 ? Math.max.apply(null, leg.map(function (c) { return c.h; })) : Math.min.apply(null, leg.map(function (c) { return c.l; }))) : price;
+    var distAtr = atr > 0 ? (dir > 0 ? extreme - price : price - extreme) / atr : 0;
+    var rangeAtr = atr > 0 && range24.length ? (Math.max.apply(null, range24.map(function (c) { return c.h; })) - Math.min.apply(null, range24.map(function (c) { return c.l; }))) / atr : 99;
+    var scenario;
+    var impulse = atr > 0 && last6.length === 6 && (last6.some(function (c) { return dir * (c.c - c.o) >= 1.2 * atr; })
+      || dir * (last6[last6.length - 1].c - last6[0].o) >= 2 * atr);
+    if (impulse) scenario = dir < 0 ? 'DROP' : 'RALLY';
+    else if (ev && ev.type === 'CHoCH' && Number(ev.dir) === dir && Number(ev.barsAgo) <= 12) scenario = 'REVERSAL';
+    else if (rangeAtr < 3 && !last6.some(function (c) { return Math.abs(c.c - c.o) >= 0.8 * atr; }) && (!bias || !struct)) scenario = 'RANGING';
+    else if (distAtr >= 1.5 || (bias && bias !== dir)) scenario = 'KOREKSI';
+    else if (bias === dir && distAtr >= 0.5 && distAtr < 1.5) scenario = 'RETRACEMENT';
+    else scenario = 'KONTINUITAS';
+    return { scenario: scenario, scenarioLabel: 'Skenario: ' + labels[scenario],
+      scenarioDistAtr: Math.round(distAtr * 100) / 100, scenarioRangeAtr: Math.round(rangeAtr * 100) / 100 };
+  }
+  // v324 label skenario tampil + catatan RUNNING ditahan.
+  var ibHeldRunning = null; // {id, since} RUNNING ditahan menunggu konfirmasi server
+  function scenarioLabelOf(r) {
+    if (!r) return '';
+    if (r.scenarioLabel) return r.scenarioLabel;
+    var m = { DROP: 'Drop', RALLY: 'Rally', REVERSAL: 'Reversal', RANGING: 'Ranging/Sideways', KOREKSI: 'Koreksi', RETRACEMENT: 'Retracement', KONTINUITAS: 'Kontinuitas' };
+    return m[r.scenario] ? 'Skenario: ' + m[r.scenario] : '';
+  }
+  function heldRunningNote(r) {
+    return (r && r.status === 'RUNNING' && ibHeldRunning && ibHeldRunning.id === r.id)
+      ? '⏳ RUNNING dipertahankan — menunggu konfirmasi penutupan berlabel (SL/MAX TP/BE/EXPIRED) dari server.' : '';
+  }
   function analyzeScalpEaLocal(pair) {
     var biasRows = readChartZCandles(pair, '15m');
     var structClosed = botClosedRowsLocal(readChartZCandles(pair, '5m'), 300000);
@@ -14761,12 +14801,12 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
       return {
         ok: true, source: 'LOCAL', symbol: pair, mode: 'scalping', zoneTf: 'M5', confirmTf: 'M1', tfHierarchy: 'M15>M5>M1', price: price,
         htfTrend: biasDir === 1 ? 'BULLISH' : biasDir === -1 ? 'BEARISH' : 'SIDEWAYS', pdPos: pdPos,
-        scenario: setup ? 'EA_LTF' : 'WAIT_STRUCTURE',
+        scenario: setup ? setup.scenario : 'WAIT_STRUCTURE', scenarioLabel: setup ? (setup.scenarioLabel || null) : null,
         stats: { swings: 0, obs: 0, fvgs: 0, sweeps: confirmation.kind === 'SWEEP_RECLAIM' ? 1 : 0, bos: !!(ev && ev.type === 'BOS'), choch: !!(ev && ev.type === 'CHoCH'), lastEvent: ev ? ev.type : 'NONE', lastBreakPrice: ev ? ev.level : null, atr: atrM1, rr: 2.0 },
         events: events, zones: setup ? [{ tf: 'M5/M1', kind: setup.area.kind, dir: setup.signal, low: setup.zoneLow, high: setup.zoneHigh, time: 0 }] : [],
         setup: setup, status: status, candidate: !!(setup && setup.candidate), waitArea: waitArea || null, waitReason: waitReason,
         momentum: momentum, nowCheck: nowCheck, biasTf: 'M15', biasDir: biasDir, structTf: 'M5', structDir: structDir, ltf: ltf,
-        scenarios: [{ name: 'EA Struktur LTF', scenario: 'EA_LTF', dir: dir > 0 ? 'BUY' : dir < 0 ? 'SELL' : 'ALL',
+        scenarios: [{ name: setup && setup.scenarioLabel ? setup.scenarioLabel : 'EA Struktur LTF', scenario: setup ? setup.scenario : 'EA_LTF', dir: dir > 0 ? 'BUY' : dir < 0 ? 'SELL' : 'ALL',
           state: setup ? 'READY' : 'FORMING', passed: passed, total: 4,
           missing: setup ? [] : ltf.missing }]
       };
@@ -14804,6 +14844,8 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
     score += 25; reasons.push(confirmation.label);
     if ((dir > 0 && pos < 0.4) || (dir < 0 && pos > 0.6)) { score += 10; reasons.push(dir > 0 ? 'di area discount M5' : 'di area premium M5'); }
     score = Math.min(92, score);
+    var scen = botClassifyScalpScenarioLocal(dir, biasDir, structDir, ev, structClosed, price, atrM5);
+    reasons.push(scen.scenarioLabel);
     var candidate = score < 70;
     var setupLabel = 'EA Struktur LTF Terkonfirmasi';
     var areaKind = dir > 0 ? 'MICRO-DEMAND' : 'MICRO-SUPPLY';
@@ -14826,7 +14868,7 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
         sell: { valid: dir < 0, missing: dir < 0 ? [] : ['arah struktur BUY'] } };
       var areaN = mkArea(price);
       var setupN = {
-        symbol: pair, mode: 'scalping', signal: signal, scenario: 'EA_LTF', inZone: false, pending: false,
+        symbol: pair, mode: 'scalping', signal: signal, scenario: scen.scenario, scenarioLabel: scen.scenarioLabel, scenarioDistAtr: scen.scenarioDistAtr, scenarioRangeAtr: scen.scenarioRangeAtr, inZone: false, pending: false,
         execution: 'NOW', momentum: momentum, nowCheck: nowCheckN, candidate: candidate, setupLabel: setupLabel,
         trigger28: { confirmed: true, label: confirmation.label }, ltf: ltf, expireMs: 15 * 60000,
         orderLabel: 'EA Struktur LTF · ' + signal + ' NOW ' + areaKind + ' (M5/M1)',
@@ -14860,7 +14902,7 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
       sell: { valid: false, missing: dir < 0 ? nowMissing : ['arah struktur BUY'] } };
     var area = mkArea(limitEntry);
     var setup = {
-      symbol: pair, mode: 'scalping', signal: signal, scenario: 'EA_LTF', inZone: false, pending: true,
+      symbol: pair, mode: 'scalping', signal: signal, scenario: scen.scenario, scenarioLabel: scen.scenarioLabel, scenarioDistAtr: scen.scenarioDistAtr, scenarioRangeAtr: scen.scenarioRangeAtr, inZone: false, pending: true,
       execution: 'LIMIT', momentum: momentum, nowCheck: nowCheck, candidate: candidate, setupLabel: setupLabel,
       trigger28: { confirmed: true, label: confirmation.label }, ltf: ltf, expireMs: 15 * 60000,
       orderLabel: 'EA Struktur LTF · ' + signal + ' LIMIT ' + areaKind + ' (M5/M1)',
@@ -15313,7 +15355,10 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
     // v301: pemotongan jurnal tidak membuang sinyal aktif/penutupan hari
     // ini diam-diam; semua aktif + tertutup terbaru dipertahankan.
     var act = a.filter(function (r) { return r && (r.status === 'PENDING' || r.status === 'RUNNING'); });
-    var closed = a.filter(function (r) { return r && r.status !== 'PENDING' && r.status !== 'RUNNING'; }).slice(-160);
+    var closedAll = a.filter(function (r) { return r && r.status !== 'PENDING' && r.status !== 'RUNNING'; });
+    // v324: penutupan berlabel RUNNING tidak terpotong slice jurnal.
+    var closedRun = closedAll.filter(function (r) { return r.filledTs && ['SL', 'MAX TP', 'BE SL+', 'BE', 'EXPIRED'].indexOf(r.reason) > -1; });
+    var closed = closedAll.filter(function (r) { return closedRun.indexOf(r) === -1; }).slice(-160).concat(closedRun);
     lsSet(JOURNAL_KEY, JSON.stringify(closed.concat(act)));
   }
   // ── Hapus riwayat bot hari ini (Asia/Jakarta), sinkron tab History ──
@@ -15352,7 +15397,7 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
     // sinyal baru setelah penghapusan tetap tercatat normal.
     lsSet(HIST_CLEAR_KEY, JSON.stringify({ day: jakartaDay(now), at: now }));
     jSave(journal.filter(function (r) { return !isTodayJakarta(Number(r.ts) || Number(r.closedTs) || 0); }));
-    ibSrvSignals = ibSrvSignals.filter(function (x) { return !(x && isTodayJakarta(Number(x.ts) || 0)); });
+    ibSrvSignals = ibSrvSignals.filter(function (x) { return x && (x.status === 'RUNNING' || !isTodayJakarta(Number(x.ts) || 0)); }); // v324 RUNNING tidak ikut terhapus riwayat
     ibSrvPrev = {}; ibSrvPrimed = false; ibSrvLastGood = null; try { localStorage.removeItem('aluBotFeedSnap_v1'); } catch (_) {}
     if (ibData && ibData.activeSignal && isTodayJakarta(Number(ibData.activeSignal.ts) || now)) ibData = null;
     try {
@@ -15415,7 +15460,7 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
     notifyEvent('ENTRY', r.id, '✅ ENTRY AKTIF · ' + r.symbol + ' ' + r.signal + (r.execution === 'NOW' ? ' NOW' : ''), 'Posisi berjalan @ ' + fmtPx(r.entry) + ' · SL ' + fmtPx(r.sl), 'Signal running');
   }
   function closeRec(r, label, px, now) {
-    r.status = 'CLOSED'; r.reason = label; r.closedTs = now;
+    r.status = 'CLOSED'; r.reason = label; r.closeLabel = label; r.closedTs = now; r.closedAt = now;
     r.hits = { tp1: null, tp2: null, tp3: null, sl: null, ...(r.hits || {}) };
     if (label === 'SL' && !r.hits.sl) r.hits.sl = { at: now, price: px };
     r.pips = (label === 'CANCEL' || label === 'EXPIRED' || label === 'CANCEL-REVERSAL' || label === 'DIGANTI-JARAK' || label === 'DIGANTI-STRUKTUR' || label === 'BATAL-STRUKTUR' || label === 'LOKAL-LAMA') ? 0 : pipsFor(r, px);
@@ -15428,7 +15473,9 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
     // dan tidak bersaing dengan sinyal kanonis server.
     var j = jLoad(), ch = false, now = Date.now();
     j.forEach(function (r) {
-      if (!r || (r.status !== 'PENDING' && r.status !== 'RUNNING')) return;
+      // v324: RUNNING (termasuk lokal lama) tidak ditutup jalur ini;
+      // hanya PENDING lokal lama yang dinonaktifkan berlabel.
+      if (!r || r.status !== 'PENDING') return;
       if (String(r.id || '').indexOf('L_') !== 0 && r.src !== 'LOKAL') return;
       r.cancelReason = 'Sinyal lokal lama dinonaktifkan: bot satu server, ikuti sinyal server yang sama untuk semua user.';
       closeRec(r, 'LOKAL-LAMA', Number(r.entry) || 0, now);
@@ -15446,17 +15493,24 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
     var out = [], ids = {};
     // v323: jurnal lokal hanya riwayat tertutup berlabel lokal lama;
     // record lokal aktif tidak pernah tampil sebagai sinyal aktif.
+    var srvIds = {};
+    ibSrvSignals.forEach(function (x) { if (x && x.id) srvIds[x.id] = 1; });
     jLoad().forEach(function (r) {
       if (!r || !r.id) return;
-      if ((r.status === 'PENDING' || r.status === 'RUNNING') && (String(r.id).indexOf('L_') === 0 || r.src === 'LOKAL')) return;
+      // v324: record server id sama menang atas jurnal (jurnal CANCEL
+      // lama tidak menyembunyikan RUNNING server); PENDING lokal lama
+      // tidak tampil aktif, RUNNING lokal lama tetap tampil sampai
+      // penutupan berlabel sah.
+      if (srvIds[r.id]) return;
+      if (r.status === 'PENDING' && (String(r.id).indexOf('L_') === 0 || r.src === 'LOKAL')) return;
       out.push(r); ids[r.id] = 1;
     });
     ibSrvSignals.forEach(function (x) {
       if (!x || !x.id || ids[x.id]) return;
-      if (isClearedToday(Number(x.ts) || 0)) return;
-      out.push({ id: x.id, src: 'SERVER', symbol: x.symbol, mode: x.mode, style: x.style, scenario: x.scenario, signal: x.signal, orderLabel: x.orderLabel,
+      if (x.status !== 'RUNNING' && isClearedToday(Number(x.ts) || 0)) return;
+      out.push({ id: x.id, src: 'SERVER', symbol: x.symbol, mode: x.mode, style: x.style, scenario: x.scenario, scenarioLabel: x.scenarioLabel || null, signal: x.signal, orderLabel: x.orderLabel,
         entry: +x.entry, sl: +x.sl, origSl: +(x.origSl != null ? x.origSl : x.sl), tp1: +x.tp1, tp2: +x.tp2, tp3: +x.tp3, tpStage: x.tpStage || 0,
-        status: x.status, reason: x.reason, pips: x.pips, ts: Number(x.ts) || 0, filledTs: x.filledTs, closedTs: x.closedTs,
+        status: x.status, reason: x.reason, closeLabel: x.closeLabel || x.reason || null, pips: x.pips, ts: Number(x.ts) || 0, filledTs: x.filledTs, closedTs: x.closedTs, closedAt: x.closedAt || x.closedTs || null,
         hits: x.hits || null, area: x.area || null, candidate: !!x.candidate, setupLabel: x.setupLabel || null, cancelReason: x.cancelReason || null, reversalFrom: x.reversalFrom || null, dynamicFrom: x.dynamicFrom || null, execution: x.execution || (x.orderType === 'MARKET' ? 'NOW' : 'LIMIT'), momentum: x.momentum || null, nowCheck: x.nowCheck || null, expireMs: x.expireMs || null, ltf: x.ltf || null, biasDir: x.biasDir || 0, structDir: x.structDir || 0, structEvent: x.structEvent || null, distPips: x.distPips != null ? x.distPips : null, score: x.score != null ? x.score : (x.area ? x.area.score : null) });
     });
     return out.sort(function (a, b) { return b.ts - a.ts; });
@@ -15496,7 +15550,7 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
       if (r.status === 'RUNNING' && px) { var pp = pipsFor(r, px); live = '<span class="' + (pp >= 0 ? 'text-emerald-300' : 'text-rose-300') + ' font-bold">' + (pp >= 0 ? '+' : '') + pp + ' pip</span>'; }
       var stt = r.status === 'RUNNING' ? '<span class="px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 font-bold">🟢 RUNNING' + (r.tpStage ? ' · TP' + r.tpStage : '') + '</span>' : '<span class="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/40 font-bold">⏳ LIMIT</span>';
       return '<div class="bg-darkbg border border-emerald-500/30 rounded-lg p-1.5 space-y-0.5"><div class="flex justify-between items-center"><span class="font-bold ' + (r.signal === 'BUY' ? 'text-emerald-300' : 'text-rose-300') + '">' + r.symbol + ' ' + r.signal + ' ' + modeTag(r.mode) + '</span>' + stt + '</div>' +
-        '<div class="text-[8px] text-gray-400">E ' + fmtPx(r.entry) + ' | SL ' + fmtPx(r.sl) + ' | TP1 ' + fmtPx(r.tp1) + ' | MAX ' + fmtPx(r.tp3) + hitCheckTxt(r) + '</div>' +
+        (scenarioLabelOf(r) ? '<div class="text-[8px] text-sky-300 font-bold">' + scenarioLabelOf(r) + '</div>' : '') + (heldRunningNote(r) ? '<div class="text-[8px] text-amber-300">' + heldRunningNote(r) + '</div>' : '') + '<div class="text-[8px] text-gray-400">E ' + fmtPx(r.entry) + ' | SL ' + fmtPx(r.sl) + ' | TP1 ' + fmtPx(r.tp1) + ' | MAX ' + fmtPx(r.tp3) + hitCheckTxt(r) + '</div>' +
         '<div class="flex justify-between items-center text-[8px]">' + rrChip(r) + live + '<button type="button" onclick="copyBotSignal()" class="px-2 py-0.5 rounded bg-sky-500/15 text-sky-300 border border-sky-500/40 font-bold">📋 COPY SIGNAL</button></div></div>';
     }).join('') : 'Belum ada signal berjalan untuk ' + ibPair + ' ' + selModeLabel() + '.';
   }
@@ -15505,7 +15559,7 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
     paintFilterLabels();
     // Statistik & riwayat panel bot = hari berjalan (Asia/Jakarta) agar mulai dari 0 tiap hari
     // dan setelah tombol hapus riwayat hari ini; record lama tetap ada di tab History (filter semua).
-    var all = allSignals().filter(function (r) { return isSelectedSig(r) && (isTodayJakarta(Number(r.ts) || 0) || isTodayJakarta(Number(r.closedTs) || 0)); }); // v319 penutupan hari ini tampil walau sinyal terbit kemarin
+    var all = allSignals().filter(function (r) { return isSelectedSig(r) && (r.status === 'RUNNING' || isTodayJakarta(Number(r.ts) || 0) || isTodayJakarta(Number(r.closedAt || r.closedTs) || 0)); }); // v319 penutupan hari ini tampil walau sinyal terbit kemarin
     var st = calcStats(all);
     var cell = function (lab, v, cls) { return '<div class="bg-darkbg border border-panelborder rounded-lg py-1"><div class="text-[7.5px] text-gray-500">' + lab + '</div><div class="font-extrabold text-[11px] ' + cls + '">' + v + '</div></div>'; };
     sb.innerHTML = cell('WINRATE', st.wr == null ? '--' : st.wr + '%', st.wr == null ? 'text-gray-400' : st.wr >= 50 ? 'text-emerald-300' : 'text-rose-300') +
@@ -15514,9 +15568,9 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
     var rows = all.filter(function (r) { return r.status === 'CLOSED'; }).slice(0, 30);
     hb.innerHTML = rows.length ? rows.map(function (r) {
       var x = resultOf(r), col = x === 'WIN' ? 'text-emerald-300' : x === 'LOSS' ? 'text-rose-300' : 'text-gray-400';
-      var lab = x === 'VOID' ? (r.reason || 'VOID') : x + ' · ' + (r.reason || '');
+      var lab = x === 'VOID' ? (r.closeLabel || r.reason || 'VOID') : x + ' · ' + (r.closeLabel || r.reason || '');
       return '<div class="bg-darkbg border border-panelborder rounded-lg p-1.5 space-y-0.5"><div class="flex justify-between items-center"><span class="font-bold ' + (r.signal === 'BUY' ? 'text-emerald-300' : 'text-rose-300') + '">' + r.symbol + ' ' + r.signal + ' ' + modeTag(r.mode) + '</span><span class="font-bold ' + col + '">' + lab + (x === 'VOID' ? '' : ' ' + (Number(r.pips) >= 0 ? '+' : '') + (Number(r.pips) || 0) + 'p') + '</span></div>' +
-        '<div class="text-[8px] text-gray-400">E ' + fmtPx(r.entry) + ' | SL ' + fmtPx(r.origSl) + ' | MAX ' + fmtPx(r.tp3) + ' · ' + fmtTs(r.ts) + (r.src === 'SERVER' ? ' · server' : ' · lokal lama') + hitCheckTxt(r) + '</div>' + (r.cancelReason ? '<div class="text-[8px] text-amber-300">' + r.cancelReason + '</div>' : '') + '<div class="text-[8px]">' + rrChip(r) + '</div></div>';
+        (scenarioLabelOf(r) ? '<div class="text-[8px] text-sky-300 font-bold">' + scenarioLabelOf(r) + '</div>' : '') + '<div class="text-[8px] text-gray-400">E ' + fmtPx(r.entry) + ' | SL ' + fmtPx(r.origSl) + ' | MAX ' + fmtPx(r.tp3) + ' · ' + fmtTs(r.ts) + ((r.closedAt || r.closedTs) ? ' → tutup ' + fmtTs(r.closedAt || r.closedTs) : '') + (r.src === 'SERVER' ? ' · server' : ' · lokal lama') + hitCheckTxt(r) + '</div>' + (r.cancelReason ? '<div class="text-[8px] text-amber-300">' + r.cancelReason + '</div>' : '') + '<div class="text-[8px]">' + rrChip(r) + '</div></div>';
     }).join('') : 'Belum ada riwayat signal ' + ibPair + ' ' + selModeLabel() + '. Signal yang selesai (TP/SL) tercatat di sini otomatis.';
   }
   // ── v306: saldo bot (potong 1 hanya saat trigger entry) ──
@@ -15561,7 +15615,7 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
         var tag = x.symbol + ' ' + x.signal + ' [' + (x.style || '') + ']';
         var rr = rrOf({ symbol: x.symbol, entry: +x.entry, sl: +x.sl, origSl: +(x.origSl != null ? x.origSl : x.sl), tp1: +x.tp1, tp2: +x.tp2, tp3: +x.tp3 });
         if (prev === undefined && ibRunning && (x.status === 'PENDING' || x.status === 'RUNNING') && Date.now() - (Number(x.ts) || 0) < 15 * 60000) // v319 toast NEW hanya scanner ON; penutupan berlabel tetap diumumkan
-          notifyEvent('NEW', x.id, ((x.dynamicFrom && x.dynamicFrom.label) ? '🔄 ' + x.dynamicFrom.label + ' · ' : x.reversalFrom ? '↩️ CANCEL-REVERSAL pindah arah · ' : x.candidate ? '🔔 KANDIDAT PANTULAN TERDEKAT · ' : '🔔 SIGNAL TERSEDIA · ') + tag, 'Entry ' + fmtPx(x.entry) + '\nSL ' + fmtPx(x.sl) + ' · TP1 ' + fmtPx(x.tp1) + ' · MAX ' + fmtPx(x.tp3) + '\nRR 1:' + rr.r3.toFixed(1) + ' · Risiko ' + rr.riskPips.toFixed(1) + ' pip', x.signal === 'BUY' ? 'New buy signal available' : 'New sell signal available');
+          notifyEvent('NEW', x.id, ((x.dynamicFrom && x.dynamicFrom.label) ? '🔄 ' + x.dynamicFrom.label + ' · ' : x.reversalFrom ? '↩️ CANCEL-REVERSAL pindah arah · ' : x.candidate ? '🔔 KANDIDAT PANTULAN TERDEKAT · ' : '🔔 SIGNAL TERSEDIA · ') + tag, (scenarioLabelOf(x) ? scenarioLabelOf(x) + '\n' : '') + 'Entry ' + fmtPx(x.entry) + '\nSL ' + fmtPx(x.sl) + ' · TP1 ' + fmtPx(x.tp1) + ' · MAX ' + fmtPx(x.tp3) + '\nRR 1:' + rr.r3.toFixed(1) + ' · Risiko ' + rr.riskPips.toFixed(1) + ' pip', x.signal === 'BUY' ? 'New buy signal available' : 'New sell signal available');
         else if (x.status === 'RUNNING' && (!prev || prev.indexOf('PENDING') === 0)) { if (!(ibBotQuota && ibBotQuota.exhausted)) notifyEvent('ENTRY', x.id, '✅ ENTRY AKTIF · ' + tag, 'Entry ' + fmtPx(x.entry), 'Signal running'); }
         else if (x.status === 'RUNNING' && (x.tpStage || 0) > 0) notifyEvent('TP', x.id + '_tp' + x.tpStage, '🎯 ' + tag + ' TP' + x.tpStage + ' tercapai', '', 'Take profit ' + x.tpStage);
         else if (x.status === 'CLOSED' && prev && prev.indexOf('CLOSED') !== 0) {
@@ -15584,7 +15638,7 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
     // user identik; RUNNING + potongan kuota terjadi saat server
     // mengonfirmasi entry tersentuh).
     var st = s.status === 'RUNNING' ? 'RUNNING' : s.status === 'PENDING' ? 'PENDING' : (s.pending ? 'PLAN' : 'READY');
-    return { id: s.id || (s.symbol + '_' + s.entry), symbol: s.symbol || ibPair, mode: s.mode || ibMode, style: s.style, signal: s.signal, scenario: s.scenario, orderLabel: s.orderLabel || s.signal,
+    return { id: s.id || (s.symbol + '_' + s.entry), symbol: s.symbol || ibPair, mode: s.mode || ibMode, style: s.style, signal: s.signal, scenario: s.scenario, scenarioLabel: s.scenarioLabel || null, orderLabel: s.orderLabel || s.signal,
       entry: +s.entry, sl: +s.sl, origSl: +(s.origSl != null ? s.origSl : s.sl), tp1: +s.tp1, tp2: +s.tp2, tp3: +s.tp3,
       zoneLow: s.zoneLow, zoneHigh: s.zoneHigh, status: st, src: 'SERVER', reason: s.reason, tpStage: s.tpStage || 0, ts: Number(s.ts) || 0,
       hits: s.hits || null, area: s.area || null, candidate: !!s.candidate, setupLabel: s.setupLabel || null, execution: s.execution || (s.orderType === 'MARKET' ? 'NOW' : 'LIMIT'), momentum: s.momentum || null, nowCheck: s.nowCheck || null, ltf: s.ltf || null, biasDir: s.biasDir || 0, structDir: s.structDir || 0, structEvent: s.structEvent || null, score: s.score != null ? s.score : (s.area ? s.area.score : null) };
@@ -15618,7 +15672,7 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
     var r = canonicalActive();
     if (!r) { alert('Belum ada sinyal bot aktif untuk ' + ibPair + ' ' + selModeLabel() + '.'); return; }
     var q = rrOf(r);
-    var text = r.symbol + '\n' + selModeLabel(r.mode) + ' · Bot ' + (r.setupLabel || (r.candidate ? 'Kandidat Pantulan Terdekat' : 'Area Kuat')) + '\n'
+    var text = r.symbol + '\n' + selModeLabel(r.mode) + ' · Bot ' + (r.setupLabel || (r.candidate ? 'Kandidat Pantulan Terdekat' : 'Area Kuat')) + (scenarioLabelOf(r) ? '\n' + scenarioLabelOf(r) : '') + (heldRunningNote(r) ? '\n' + heldRunningNote(r) : '') + '\n'
       + r.signal + ' ' + (r.execution === 'NOW' ? 'NOW' : 'LIMIT') + ' · ' + r.status + '\n'
       + 'Entry: ' + fmtPx(r.entry) + '\nSL: ' + fmtPx(r.origSl != null ? r.origSl : r.sl)
       + '\nTP1: ' + fmtPx(r.tp1) + '\nTP2: ' + fmtPx(r.tp2) + '\nTP3: ' + fmtPx(r.tp3)
@@ -15685,8 +15739,11 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
       events: structEvent ? [{ type: structEvent.type, dir: structEvent.dir > 0 ? 'BUY' : 'SELL', t: structEvent.at || null, p: structEvent.level,
         label: structEvent.type + (structEvent.dir > 0 ? ' ↑ ' : ' ↓ ') + fmtPx(structEvent.level) }] : [],
       zones: [],
-      scenarios: [{ name: isScalp ? 'EA Struktur LTF (server)' : 'Bot Server Intraday H4>H1>M15',
-        scenario: isScalp ? 'EA_LTF' : 'BOT_ALGO',
+      scenario: can ? (can.scenario || null) : (pp && pp.scenario) || null,
+      scenarioLabel: can ? (can.scenarioLabel || null) : (pp && pp.scenarioLabel) || null,
+      heldRunning: !!(can && heldRunningNote(can)),
+      scenarios: [{ name: can && scenarioLabelOf(can) ? scenarioLabelOf(can) + ' (server)' : isScalp ? 'EA Struktur LTF (server)' : 'Bot Server Intraday H4>H1>M15',
+        scenario: can ? (can.scenario || null) : isScalp ? 'EA_LTF' : null,
         dir: can ? can.signal : (biasDir > 0 ? 'BUY' : biasDir < 0 ? 'SELL' : 'ALL'),
         state: can ? 'READY' : 'FORMING', passed: passed, total: 4,
         missing: can ? [] : ((ltf && ltf.missing) || [(pp && pp.reason) || 'menunggu scan server']) }],
@@ -15697,7 +15754,7 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
   function statusInfo(plan, px) {
     var dSnap = entryDistSnap(plan.entry, ibPair);
     var dTxt = dSnap ? ' · jarak ' + dSnap.pips.toFixed(1) + ' pip @' + fmtSnapAt(dSnap.at) : '';
-    if (plan.status === 'RUNNING') return { txt: '🟢 POSISI BERJALAN' + (plan.execution === 'NOW' ? ' · ' + plan.signal + ' NOW' : '') + (plan.tpStage ? ' · TP' + plan.tpStage + ' tercapai' : ''), cls: 'text-emerald-300 bg-emerald-500/15 border-emerald-500/40' };
+    if (plan.status === 'RUNNING') return { txt: '🟢 POSISI BERJALAN' + (plan.execution === 'NOW' ? ' · ' + plan.signal + ' NOW' : '') + (plan.tpStage ? ' · TP' + plan.tpStage + ' tercapai' : '') + (scenarioLabelOf(plan) ? ' · ' + scenarioLabelOf(plan) : '') + (heldRunningNote(plan) ? ' · ' + heldRunningNote(plan) : ''), cls: 'text-emerald-300 bg-emerald-500/15 border-emerald-500/40' };
     if (plan.status === 'PENDING') return { txt: (plan.setupLabel ? '📍 ' + plan.setupLabel.toUpperCase() + ' — LIMIT menunggu harga ke ' : plan.candidate ? '📍 KANDIDAT PANTULAN TERDEKAT — LIMIT menunggu harga ke ' : '⏳ LIMIT AKTIF — menunggu harga ke ') + fmtPx(plan.entry) + dTxt, cls: 'text-amber-300 bg-amber-500/15 border-amber-500/40' };
     if (plan.status === 'READY') return { txt: '✅ SIGNAL READY — entry sekarang di ' + fmtPx(plan.entry), cls: 'text-emerald-300 bg-emerald-500/15 border-emerald-500/40' };
     return { txt: '📍 RENCANA ' + plan.signal + ' LIMIT — tunggu retest ke zona' + dTxt, cls: 'text-sky-300 bg-sky-500/15 border-sky-500/40' };
@@ -15717,12 +15774,12 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
     var sg = plan.signal === 'BUY', pxNow = getLivePrice(ibPair), q = rrOf(plan);
     var meta = $('bzMeta');
     if (meta) meta.innerHTML = '<span class="px-1.5 py-0.5 rounded bg-slate-800 text-white font-bold">' + ibPair + '</span>' + modeTag(ibMode) + '<span class="px-1.5 py-0.5 rounded ' + (sg ? 'bg-emerald-500/25 text-emerald-300' : 'bg-rose-500/25 text-rose-300') + ' font-extrabold">' + plan.signal + '</span>' +
-      '<span class="px-1.5 py-0.5 rounded bg-slate-800 text-gray-300">Sumber: SERVER (sama semua user)</span>' + (plan.ts ? '<span class="text-gray-500">dibuat ' + fmtTs(plan.ts) + '</span>' : '') + '<button type="button" onclick="copyBotSignal()" class="px-2 py-0.5 rounded bg-sky-500/15 text-sky-300 border border-sky-500/40 font-bold">📋 COPY</button>';
+      '<span class="px-1.5 py-0.5 rounded bg-slate-800 text-gray-300">Sumber: SERVER (sama semua user)</span>' + (scenarioLabelOf(plan) ? '<span class="px-1.5 py-0.5 rounded bg-sky-500/20 text-sky-300 font-bold">' + scenarioLabelOf(plan) + '</span>' : '') + (plan.ts ? '<span class="text-gray-500">dibuat ' + fmtTs(plan.ts) + '</span>' : '') + '<button type="button" onclick="copyBotSignal()" class="px-2 py-0.5 rounded bg-sky-500/15 text-sky-300 border border-sky-500/40 font-bold">📋 COPY</button>';
     var act = $('bzAction');
     if (act) {
       var dSnap2 = entryDistSnap(plan.entry, ibPair);
       var dist = dSnap2 ? dSnap2.pips : null;
-      act.innerHTML = plan.status === 'RUNNING' ? '<b>POSISI SUDAH BERJALAN' + (plan.execution === 'NOW' ? ' (' + plan.signal + ' NOW, entry harga saat sinyal terbit)' : '') + '.</b> Pantau SL ' + fmtPx(plan.sl) + (plan.tpStage ? ' (sudah digeser, TP' + plan.tpStage + ' tercapai)' : '') + ' dan TP berikutnya.'
+      act.innerHTML = plan.status === 'RUNNING' ? (heldRunningNote(plan) ? '<span class="text-amber-300">' + heldRunningNote(plan) + '</span><br>' : '') + '<b>POSISI SUDAH BERJALAN' + (plan.execution === 'NOW' ? ' (' + plan.signal + ' NOW, entry harga saat sinyal terbit)' : '') + '.</b> Pantau SL ' + fmtPx(plan.sl) + (plan.tpStage ? ' (sudah digeser, TP' + plan.tpStage + ' tercapai)' : '') + ' dan TP berikutnya.'
         : plan.status === 'READY' ? '<b>AKSI:</b> ' + plan.signal + ' sekarang (market) di ' + fmtPx(plan.entry) + ', pasang SL ' + fmtPx(plan.sl) + ' dan TP1 ' + fmtPx(plan.tp1) + '.'
         : '<b>AKSI:</b> pasang <b>' + plan.signal + ' LIMIT</b> di ' + fmtPx(plan.entry) + ' · SL ' + fmtPx(plan.sl) + ' · TP1 ' + fmtPx(plan.tp1) + '. Menunggu harga ' + (sg ? 'turun' : 'naik') + ' ke entry' + (dist != null ? ' (jarak ' + dist.toFixed(1) + ' pip @' + fmtSnapAt(dSnap2.at) + ')' : '') + '. Batal jika harga tembus ' + fmtPx(plan.origSl) + '.';
     }
@@ -15736,7 +15793,7 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
         '<div class="bg-yellow-500/10 border border-yellow-500/30 rounded py-0.5">MAX TP<br><b class="text-yellow-200">1:' + q.r3.toFixed(1) + '</b><br><span class="text-[8px] text-gray-400">+' + (q.r3 * q.riskPips).toFixed(1) + 'p</span></div></div>' +
         '<div class="text-[8px] text-gray-500 mt-0.5">Setelah TP1 → SL geser ke BE+3 pip · setelah TP2 → SL ke TP1.</div>';
     }
-    $('bzOrderTag').textContent = (plan.scenario ? plan.scenario + ' · ' : '') + plan.orderLabel;
+    $('bzOrderTag').textContent = (scenarioLabelOf(plan) ? scenarioLabelOf(plan) + ' · ' : '') + plan.orderLabel;
     $('bzEntryVal').textContent = 'ENTRY ' + fmtPx(plan.entry);
     $('bzSlVal').textContent = fmtPx(plan.sl);
     $('bzTp1Val').textContent = fmtPx(plan.tp1);
@@ -15843,10 +15900,10 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
     else if (hits.tp3 || stage >= 3) { txt = '🏆 MAX TP · ' + plan.signal + ' @ ' + fmtPx(plan.entry); cls = 'bg-yellow-500/20 text-yellow-200 border-yellow-500/50'; }
     else if (plan.status === 'RUNNING' || plan.status === 'READY') {
       var fl = px > 0 ? (plan.signal === 'BUY' ? px - plan.entry : plan.entry - px) / pip : null;
-      txt = '🟢 RUNNING · ' + plan.signal + (plan.execution === 'NOW' ? ' NOW' : '') + ' @ ' + fmtPx(plan.entry) + (stage ? ' · TP' + stage + ' ✓' : '') + (fl != null ? ' · ' + (fl >= 0 ? '+' : '') + fl.toFixed(1) + 'p' : '');
+      txt = '🟢 RUNNING · ' + plan.signal + (plan.execution === 'NOW' ? ' NOW' : '') + ' @ ' + fmtPx(plan.entry) + (stage ? ' · TP' + stage + ' ✓' : '') + (fl != null ? ' · ' + (fl >= 0 ? '+' : '') + fl.toFixed(1) + 'p' : '') + (scenarioLabelOf(plan) ? ' · ' + scenarioLabelOf(plan) : '') + (heldRunningNote(plan) ? ' · menunggu konfirmasi server' : '');
       cls = 'bg-emerald-500/20 text-emerald-300 border-emerald-500/50';
     } else {
-      txt = '⏳ PENDING · ' + plan.signal + ' LIMIT @ ' + fmtPx(plan.entry) + (dist != null ? ' · jarak ' + dist.toFixed(1) + ' pip @' + fmtSnapAt(dSnap3.at) : '');
+      txt = '⏳ PENDING · ' + plan.signal + ' LIMIT @ ' + fmtPx(plan.entry) + (dist != null ? ' · jarak ' + dist.toFixed(1) + ' pip @' + fmtSnapAt(dSnap3.at) : '') + (scenarioLabelOf(plan) ? ' · ' + scenarioLabelOf(plan) : '');
       cls = 'bg-amber-500/20 text-amber-300 border-amber-500/50';
     }
     el.textContent = txt; el.className = base + cls;
@@ -15860,7 +15917,7 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
     var base = 'text-[8.5px] font-mono font-extrabold px-2 py-0.5 rounded border ', txt, cls;
     var running = dedupeActive(allSignals().filter(function (r) { return r.src === 'SERVER' && isSelectedSig(r); })).filter(function (r) { return r.status === 'RUNNING'; }).length;
     if (!ibRunning) { txt = running ? '🟢 ' + running + ' RUNNING (scanner OFF)' : '⏹ SCANNER OFF'; cls = running ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/50' : 'bg-slate-800 text-gray-300 border-slate-700'; }
-    else if (plan && plan.status === 'RUNNING') { var pp = plan.symbol === ibPair ? getLivePrice(ibPair) : null; txt = '🟢 RUNNING' + (plan.tpStage ? ' · TP' + plan.tpStage : '') + (pp ? ' ' + (pipsFor(plan, pp) >= 0 ? '+' : '') + pipsFor(plan, pp) + 'p' : ''); cls = 'bg-emerald-500/25 text-emerald-200 border-emerald-400/60 animate-pulse'; }
+    else if (plan && plan.status === 'RUNNING') { var pp = plan.symbol === ibPair ? getLivePrice(ibPair) : null; txt = '🟢 RUNNING' + (plan.tpStage ? ' · TP' + plan.tpStage : '') + (pp ? ' ' + (pipsFor(plan, pp) >= 0 ? '+' : '') + pipsFor(plan, pp) + 'p' : '') + (scenarioLabelOf(plan) ? ' · ' + scenarioLabelOf(plan) : ''); cls = 'bg-emerald-500/25 text-emerald-200 border-emerald-400/60 animate-pulse'; }
     else if (plan && plan.status === 'READY') { txt = '✅ SIGNAL READY'; cls = 'bg-emerald-500/25 text-emerald-200 border-emerald-400/60 animate-pulse'; }
     else if (plan && plan.status === 'PENDING') { txt = '⏳ LIMIT AKTIF'; cls = 'bg-amber-500/20 text-amber-300 border-amber-500/50'; }
     else if (plan) { txt = '📍 RENCANA LIMIT'; cls = 'bg-sky-500/20 text-sky-300 border-sky-500/50'; }
@@ -15967,41 +16024,61 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
       if (seq !== ibReqSeq) return;
       var listEl = $('botSrvList'), cntEl = $('botSrvCount');
       if (sr && sr.ok && sr.data && Array.isArray(sr.data.signals)) {
-        var freshSignals = sr.data.signals.filter(function (x) { return !isClearedToday(Number(x && x.ts) || 0); });
+        var freshSignals = sr.data.signals.filter(function (x) { return x && (x.status === 'RUNNING' || !isClearedToday(Number(x.ts) || 0)); });
         // v319 sinyal aktif tidak hilang diam-diam: per pair+style terpilih,
         // feed kosong sesaat tidak menghapus sinyal aktif tampilan. Sinyal
         // lama hanya dilepas bila (a) ada pengganti aktif, (b) penutupannya
         // berlabel tercatat di feed (masuk Riwayat + toast INFO), atau
         // (c) 10 menit feed tetap kosong tanpa penutupan -> penutupan jujur
         // dicatat lokal di Riwayat, bukan hilang begitu saja.
-        var selActive = function (list) { return (list || []).filter(function (x) { return x && isSelectedSig(x, reqPair, reqMode) && (x.status === 'PENDING' || x.status === 'RUNNING'); })[0] || null; };
+        var selActive = function (list) { var a = dedupeActive((list || []).filter(function (x) { return x && isSelectedSig(x, reqPair, reqMode); })); return a.length ? a[0] : null; };
         var freshSel = selActive(freshSignals);
         var prevSel = selActive(ibSrvSignals) || (ibSrvLastGood ? selActive(ibSrvLastGood.signals) : null);
-        var closureSel = prevSel ? freshSignals.filter(function (x) { return x && x.id === prevSel.id && x.status === 'CLOSED' && x.reason; })[0] : null;
-        if (freshSel) {
+        // v324: RUNNING hanya dilepas oleh penutupan berlabel sah
+        // (SL/MAX TP/BE/EXPIRED) atau sinyal pengganti server; label
+        // lain (DUPLICATE/CANCEL) tidak melepas RUNNING.
+        var RUN_CLOSE = ['SL', 'MAX TP', 'BE SL+', 'BE', 'EXPIRED'];
+        var closureSel = prevSel ? freshSignals.filter(function (x) { return x && x.id === prevSel.id && x.status === 'CLOSED' && x.reason && (prevSel.status !== 'RUNNING' || RUN_CLOSE.indexOf(x.reason) > -1); })[0] : null;
+        var replacementSel = (prevSel && freshSel && freshSel.id !== prevSel.id) ? freshSel : null;
+        var downgradeSel = !!(prevSel && prevSel.status === 'RUNNING' && freshSel && freshSel.id === prevSel.id && freshSel.status !== 'RUNNING');
+        if (freshSel && !downgradeSel && (!prevSel || prevSel.status !== 'RUNNING' || freshSel.id === prevSel.id || closureSel || replacementSel)) {
+          if (closureSel || replacementSel) ibHeldRunning = null;
           ibSrvSignals = freshSignals;
           ibSrvLastGood = { signals: freshSignals, status: sr.data.status || (ibSrvLastGood && ibSrvLastGood.status) || null, at: Date.now() };
-        } else if (prevSel && !closureSel && Date.now() - ((ibSrvLastGood && ibSrvLastGood.at) || 0) < 600000) {
+        } else if (prevSel && !closureSel && (prevSel.status === 'RUNNING' || Date.now() - ((ibSrvLastGood && ibSrvLastGood.at) || 0) < 600000)) {
+          // v324: RUNNING ditahan TANPA batas 10 menit + catatan menunggu
+          // konfirmasi server; PENDING perilaku lama (maks 10 menit).
+          if (prevSel.status === 'RUNNING' && (!ibHeldRunning || ibHeldRunning.id !== prevSel.id)) ibHeldRunning = { id: prevSel.id, since: Date.now() };
           // Tahan sinyal aktif terakhir; gabung penutupan lain dari feed segar.
           var held = freshSignals.filter(function (x) { return x && x.id !== prevSel.id; });
           held.push(prevSel);
           sr.data.signals = held;
           ibSrvSignals = held;
           if (!sr.data.status && ibSrvLastGood) sr.data.status = ibSrvLastGood.status;
-          if (sr.data.status) sr.data.status = Object.assign({}, sr.data.status, { reason: 'feed sesaat kosong tanpa penutupan berlabel; sinyal aktif terakhir dipertahankan menunggu konfirmasi server' });
+          if (sr.data.status) sr.data.status = Object.assign({}, sr.data.status, { heldRunning: prevSel.status === 'RUNNING', reason: prevSel.status === 'RUNNING' ? 'RUNNING dipertahankan — menunggu konfirmasi penutupan berlabel (SL/MAX TP/BE/EXPIRED) dari server' : 'feed sesaat kosong tanpa penutupan berlabel; sinyal aktif terakhir dipertahankan menunggu konfirmasi server' });
         } else {
-          if (prevSel && !closureSel) {
-            // 10 menit kosong tanpa penutupan server: catat jujur di jurnal.
+          if (closureSel) ibHeldRunning = null;
+          if (prevSel && prevSel.status === 'RUNNING' && !closureSel && !replacementSel) {
+            // v324 pengaman terakhir: RUNNING tidak pernah ditutup lokal.
+            var held2 = freshSignals.filter(function (x) { return x && x.id !== prevSel.id; });
+            held2.push(prevSel); sr.data.signals = held2; ibSrvSignals = held2;
+            if (!ibHeldRunning || ibHeldRunning.id !== prevSel.id) ibHeldRunning = { id: prevSel.id, since: Date.now() };
+            ibSrvLastGood = { signals: held2, status: sr.data.status || (ibSrvLastGood && ibSrvLastGood.status) || null, at: (ibSrvLastGood && ibSrvLastGood.at) || Date.now() };
+          } else if (prevSel && !closureSel) {
+            ibHeldRunning = null;
+            // PENDING 10 menit kosong tanpa penutupan server: catat jujur di jurnal.
             try {
               var jj = jLoad();
               if (!jj.some(function (r) { return r && r.id === prevSel.id; })) {
-                jj.push({ id: prevSel.id, src: 'SERVER', symbol: prevSel.symbol, mode: prevSel.mode, style: prevSel.style, scenario: prevSel.scenario, signal: prevSel.signal, orderLabel: prevSel.orderLabel, zoneLabel: prevSel.zoneLabel, zoneLow: prevSel.zoneLow, zoneHigh: prevSel.zoneHigh, entry: +prevSel.entry, sl: +prevSel.sl, origSl: +(prevSel.origSl != null ? prevSel.origSl : prevSel.sl), tp1: +prevSel.tp1, tp2: +prevSel.tp2, tp3: +prevSel.tp3, tpStage: prevSel.tpStage || 0, candidate: !!prevSel.candidate, execution: prevSel.execution || 'LIMIT', status: 'CLOSED', reason: 'CANCEL', cancelReason: 'Feed server kosong 10 menit tanpa penutupan berlabel; sinyal ditutup di riwayat, menunggu kandidat berikutnya.', pips: 0, ts: Number(prevSel.ts) || Date.now(), filledTs: prevSel.filledTs || 0, closedTs: Date.now() });
+                jj.push({ id: prevSel.id, src: 'SERVER', symbol: prevSel.symbol, mode: prevSel.mode, style: prevSel.style, scenario: prevSel.scenario, signal: prevSel.signal, orderLabel: prevSel.orderLabel, zoneLabel: prevSel.zoneLabel, zoneLow: prevSel.zoneLow, zoneHigh: prevSel.zoneHigh, entry: +prevSel.entry, sl: +prevSel.sl, origSl: +(prevSel.origSl != null ? prevSel.origSl : prevSel.sl), tp1: +prevSel.tp1, tp2: +prevSel.tp2, tp3: +prevSel.tp3, tpStage: prevSel.tpStage || 0, candidate: !!prevSel.candidate, execution: prevSel.execution || 'LIMIT', status: 'CLOSED', reason: 'CANCEL', closeLabel: 'CANCEL', scenarioLabel: prevSel.scenarioLabel || null, cancelReason: 'Feed server kosong 10 menit tanpa penutupan berlabel; PENDING ditutup di riwayat, menunggu kandidat berikutnya.', pips: 0, ts: Number(prevSel.ts) || Date.now(), filledTs: prevSel.filledTs || 0, closedTs: Date.now(), closedAt: Date.now() });
                 jSave(jj);
               }
             } catch (_) {}
           }
-          ibSrvSignals = freshSignals;
-          ibSrvLastGood = { signals: freshSignals, status: sr.data.status || (ibSrvLastGood && ibSrvLastGood.status) || null, at: Date.now() };
+          if (!(prevSel && prevSel.status === 'RUNNING' && !closureSel && !replacementSel)) {
+            ibSrvSignals = freshSignals;
+            ibSrvLastGood = { signals: freshSignals, status: sr.data.status || (ibSrvLastGood && ibSrvLastGood.status) || null, at: Date.now() };
+          }
         }
         if (!sr.data.status && ibSrvLastGood && ibSrvLastGood.status) sr.data.status = ibSrvLastGood.status;
         if (sr.data.status) ibSrvStatus = sr.data.status;
@@ -16111,7 +16188,8 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
     cx.font = 'bold 9px ui-monospace, monospace'; cx.textAlign = 'left'; cx.textBaseline = 'top';
     var __ta2 = tickAgeSec();
     cx.fillStyle = (__ta2 != null && __ta2 >= 8) ? 'rgba(251,191,36,.95)' : 'rgba(148,163,184,.95)';
-    cx.fillText(ibPair + ' · ' + tfLabel(tf) + ' · WIB' + (__ta2 != null ? ' · tick ' + __ta2 + 'd' + (__ta2 >= 8 ? ' BASI' : '') : ''), 8, 4);
+    var __planHdr = chartPlan();
+    cx.fillText(ibPair + ' · ' + tfLabel(tf) + ' · WIB' + (__ta2 != null ? ' · tick ' + __ta2 + 'd' + (__ta2 >= 8 ? ' BASI' : '') : '') + (__planHdr && scenarioLabelOf(__planHdr) ? ' · ' + scenarioLabelOf(__planHdr) : '') + (__planHdr && heldRunningNote(__planHdr) ? ' · RUNNING menunggu konfirmasi server' : ''), 8, 4);
     if (!all.length) {
       ensureSeries(ibPair, tf);
       cx.fillStyle = '#94a3b8'; cx.textAlign = 'center'; cx.textBaseline = 'middle'; cx.font = 'bold 11px ui-monospace, monospace';
@@ -16247,7 +16325,7 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
       lv.forEach(function (l) {
         var y = yOf(l[1]); cx.strokeStyle = l[2]; cx.lineWidth = ibIndOn ? l[4] : Math.max(1.4, l[4]); cx.setLineDash(l[3]); cx.beginPath(); cx.moveTo(lx0, y); cx.lineTo(plotR, y); cx.stroke(); cx.setLineDash([]);
         var dSnap4 = l[0] === 'ENTRY' && plan.status === 'PENDING' ? entryDistSnap(plan.entry, ibPair) : null;
-        cx.fillStyle = l[2]; cx.fillText((l[5] ? '✓ ' : '') + (l[0] === 'ENTRY' ? (plan.signal + ' ' + (plan.status === 'RUNNING' ? 'ENTRY' : 'LIMIT') + (dSnap4 ? ' · jarak ' + dSnap4.pips.toFixed(1) + 'p @' + fmtSnapAt(dSnap4.at) : '')) : l[0]), lx0 + 3, y - 1);
+        cx.fillStyle = l[2]; cx.fillText((l[5] ? '✓ ' : '') + (l[0] === 'ENTRY' ? (plan.signal + ' ' + (plan.status === 'RUNNING' ? 'ENTRY' : 'LIMIT') + (scenarioLabelOf(plan) ? ' · ' + scenarioLabelOf(plan) : '') + (dSnap4 ? ' · jarak ' + dSnap4.pips.toFixed(1) + 'p @' + fmtSnapAt(dSnap4.at) : '')) : l[0]), lx0 + 3, y - 1);
         tags.push({ text: (l[5] ? '✓ ' : '') + l[0] + ' ' + fmtPx(l[1]), c: l[2], y: y });
       });
     }
