@@ -6269,7 +6269,7 @@ const { monitorLTFStructure, calculatePreciseSL, LTF_TF } = __m['lib/ltf-dynamic
 const { renderSignalChart } = __m['lib/chart-render.js'];
 
 const config = { maxDuration: 60 };
-const VERSION = 'v335-bot-now-publish';
+const VERSION = 'v337-bot-scalp-hit-run';
 const HYBRID = process.env.HYBRID_VISION !== '0';
 const TL_BASE = 'https://api.tickerlayer.com';
 
@@ -13677,10 +13677,11 @@ function evaluateScalpEaLtf({ symbol = 'XAUUSD', candles = {}, price, pip = 0.1 
       label: 'Urutan v329: watch MSS5 struktur berjalan di luar range entry-TP utama; LIMIT utama hanya terbit saat harga masuk range entry-TP. Belum ada yang valid → tidak ada sinyal.',
       buy: { valid: false, missing }, sell: { valid: false, missing } },
     reason: 'Menunggu internal structure scalping dinamis (M15 struktur besar > M5/M1 berjalan): ' + missing.join('; ')
-      + '. LIMIT utama tidak terbit di awal: hanya saat harga masuk range entry-TP utama (TP 1,2R); sebelum itu MSS5 struktur berjalan searah zona (buy/sell simetris) yang terkonfirmasi duluan jadi entry.',
+      + '. LIMIT utama tidak terbit di awal: hanya saat harga masuk range entry-TP utama (TP hit n run maks 35 pip); sebelum itu MSS5 struktur berjalan searah zona (buy/sell simetris) yang terkonfirmasi duluan jadi entry.',
   });
   const buffer = Math.max(0.15 * atrM1, 2 * pip);
-  const TP_R = 1.2; // v329 TP scalping 1:1,2 keputusan pemilik
+  const TP_R = 1.0; // v337 hit n run: TP 1,0R maks 35 pip, SL invalidasi zona 12-40 pip (pemilik 2026-12-31 13:45 WIB: scalping tidak harus SL TP jauh, range sesuai invalidasi zona saja)
+  const tpDistFor = risk => Math.min(Math.max(tpDistFor(risk), 12 * pip), 35 * pip);
   // v329: tiap zona base first-return dihitung level utamanya dulu.
   // LIMIT hanya kandidat bila harga SUDAH masuk range entry-TP utama
   // (0 < jarak dari proximal <= 1,2R, simetris buy/sell); di luar range
@@ -13698,7 +13699,7 @@ function evaluateScalpEaLtf({ symbol = 'XAUUSD', candles = {}, price, pip = 0.1 
     const distal = z.dir < 0 ? z.zoneHi : z.zoneLo;
     const sl = z.dir < 0 ? z.zoneHi + buffer : z.zoneLo - buffer;
     const risk = Math.abs(proximal - sl), riskPips = risk / pip;
-    const tpMain = proximal + z.dir * risk * TP_R;
+    const tpMain = proximal + z.dir * tpDistFor(risk);
     const dist = z.dir * (price - proximal);
     const ageMin = Math.max(0, Math.round((nowMs - z.bornAt) / 60000));
     return { z, proximal, distal, sl, risk, riskPips, tpMain, dist, ageMin,
@@ -13710,18 +13711,18 @@ function evaluateScalpEaLtf({ symbol = 'XAUUSD', candles = {}, price, pip = 0.1 
       // dekat dari 20 pip belum terbit limit, watch MSS5 saja.
       distPips: Math.round(Math.abs(dist) / pip * 10) / 10,
       closeInRange: dist > 0 && dist < 20 * pip,
-      inRange: dist >= 20 * pip && dist <= TP_R * risk && z.dir * (price - sl) > 0,
-      riskOk: riskPips >= 25 && riskPips <= 60 };
+      inRange: dist >= 20 * pip && dist <= tpDistFor(risk) && z.dir * (price - sl) > 0,
+      riskOk: riskPips >= 12 && riskPips <= 40 };
   });
   const cands = zonePlans.filter(x => x.inRange)
     .sort((x, y) => x.pickScore - y.pickScore || x.dist - y.dist); // v331 terdekat fresh dulu
   let chosen = null; const rejected = [];
   for (const x of cands) {
     if (!x.riskOk) {
-      rejected.push('zona ' + x.z.pattern + ' risiko ' + Math.round(x.riskPips * 10) / 10 + ' pip di luar 25-60 pip ditolak');
+      rejected.push('zona ' + x.z.pattern + ' risiko ' + Math.round(x.riskPips * 10) / 10 + ' pip di luar 12-40 pip ditolak');
       continue;
     }
-    const wc = botHtfWallCheck(wallFor(x.z.dir), x.z.dir, x.proximal, x.risk, TP_R * x.risk, pip);
+    const wc = botHtfWallCheck(wallFor(x.z.dir), x.z.dir, x.proximal, x.risk, tpDistFor(x.risk), pip);
     if (wc.blocked) { rejected.push('zona ' + x.z.pattern + ' ditolak filter HTF: ' + wc.label); continue; }
     chosen = { ...x, entry: x.proximal, htfWall: wc };
     break;
@@ -13733,7 +13734,7 @@ function evaluateScalpEaLtf({ symbol = 'XAUUSD', candles = {}, price, pip = 0.1 
     // entry-TP utama. Bila struktur berjalan membentuk MSS5 M1 segar
     // searah zona (close menembus swing 5 candle, body >=0,5x ATR M1),
     // entry MSS5 market sekarang; LIMIT utama belum terbit. SL di balik
-    // swing struktur berjalan, risiko tetap 25-60 pip, TP 1,2R. Harga
+    // swing struktur berjalan, risiko tetap 12-40 pip, TP hit n run. Harga
     // yang sudah masuk range tidak sampai sini (LIMIT menang di atas,
     // watch MSS5 batal).
     const freshMss = dir => {
@@ -13751,7 +13752,7 @@ function evaluateScalpEaLtf({ symbol = 'XAUUSD', candles = {}, price, pip = 0.1 
       }
       return null;
     };
-    const preRange = zonePlans.filter(x => x.riskOk && ((x.dist > 0 && x.dist < 20 * pip) || (x.dist > TP_R * x.risk && x.dist <= Math.max(2.0 * atrM5, TP_R * x.risk + atrM5)))) // v332 di luar range / jarak entry <20 pip: watch MSS5, limit belum terbit
+    const preRange = zonePlans.filter(x => x.riskOk && x.dist > tpDistFor(x.risk) && x.dist <= Math.max(2.0 * atrM5, tpDistFor(x.risk) + atrM5)) // v336 MSS5 HANYA jauh dari zona base (di luar range entry-TP); di dalam/dekat range (<20 pip dari entry) utamakan LIMIT base, MSS dilarang keluar
       .sort((x, y) => x.pickScore - y.pickScore || x.dist - y.dist); // v331 terdekat fresh dulu
     for (const x of preRange) {
       const mss = freshMss(x.z.dir);
@@ -13759,11 +13760,11 @@ function evaluateScalpEaLtf({ symbol = 'XAUUSD', candles = {}, price, pip = 0.1 
       const entry = price;
       const sl = x.z.dir > 0 ? mss.opp - buffer : mss.opp + buffer;
       const risk = Math.abs(entry - sl), riskPips = risk / pip;
-      if (riskPips < 25 || riskPips > 60) {
-        rejected.push('MSS5 struktur berjalan zona ' + x.z.pattern + ' risiko ' + Math.round(riskPips * 10) / 10 + ' pip di luar 25-60 pip ditolak');
+      if (riskPips < 12 || riskPips > 40) {
+        rejected.push('MSS5 struktur berjalan zona ' + x.z.pattern + ' risiko ' + Math.round(riskPips * 10) / 10 + ' pip di luar 12-40 pip ditolak');
         continue;
       }
-      const wc = botHtfWallCheck(wallFor(x.z.dir), x.z.dir, entry, risk, TP_R * risk, pip);
+      const wc = botHtfWallCheck(wallFor(x.z.dir), x.z.dir, entry, risk, tpDistFor(risk), pip);
       if (wc.blocked) { rejected.push('MSS5 zona ' + x.z.pattern + ' ditolak filter HTF: ' + wc.label); continue; }
       chosen = { ...x, entry, sl, risk, riskPips, touchAt: null, mss, preRange: true, htfWall: wc };
       isMss = true;
@@ -13779,12 +13780,12 @@ function evaluateScalpEaLtf({ symbol = 'XAUUSD', candles = {}, price, pip = 0.1 
       const entry = price;
       const sl = w.z.dir < 0 ? w.z.zoneHi + buffer : w.z.zoneLo - buffer;
       const risk = Math.abs(entry - sl), riskPips = risk / pip;
-      if (riskPips < 25 || riskPips > 60) {
-        rejected.push('reaksi MSS5 zona ' + w.z.pattern + ' risiko ' + Math.round(riskPips * 10) / 10 + ' pip di luar 25-60 pip ditolak');
+      if (riskPips < 12 || riskPips > 40) {
+        rejected.push('reaksi MSS5 zona ' + w.z.pattern + ' risiko ' + Math.round(riskPips * 10) / 10 + ' pip di luar 12-40 pip ditolak');
         continue;
       }
       if (w.z.dir * (entry - w.proximal) > 1.0 * atrM5) continue; // sudah extended
-      const wc = botHtfWallCheck(wallFor(w.z.dir), w.z.dir, entry, risk, TP_R * risk, pip);
+      const wc = botHtfWallCheck(wallFor(w.z.dir), w.z.dir, entry, risk, tpDistFor(risk), pip);
       if (wc.blocked) { rejected.push('reaksi MSS5 zona ' + w.z.pattern + ' ditolak filter HTF: ' + wc.label); continue; }
       chosen = { z: w.z, proximal: w.proximal, distal: w.distal, dist: 0,
         entry, sl, risk, riskPips, touchAt: w.touchAt, mss: w.mss, htfWall: wc };
@@ -13821,27 +13822,29 @@ function evaluateScalpEaLtf({ symbol = 'XAUUSD', candles = {}, price, pip = 0.1 
     const mkInternal = (dir, kind, label, entry, slRaw, zoneLo, zoneHi, proximal, mss) => {
       let sl = slRaw;
       let risk = Math.abs(entry - sl);
-      if (risk < 25 * pip) { sl = entry - dir * 25 * pip; risk = 25 * pip; }
+      if (risk < 12 * pip) { sl = entry - dir * 12 * pip; risk = 12 * pip; } // v337 SL invalidasi terdekat, tidak dilebarkan paksa
       const riskPips = risk / pip;
-      if (riskPips < 25 || riskPips > 60) { rejected.push(label + ' risiko ' + Math.round(riskPips * 10) / 10 + ' pip di luar 25-60 pip ditolak'); return; }
+      if (riskPips < 12 || riskPips > 40) { rejected.push(label + ' risiko ' + Math.round(riskPips * 10) / 10 + ' pip di luar 12-40 pip ditolak'); return; }
       if (dir * (price - sl) <= 0) return;
-      const wc = botHtfWallCheck(wallFor(dir), dir, entry, risk, TP_R * risk, pip);
+      const wc = botHtfWallCheck(wallFor(dir), dir, entry, risk, tpDistFor(risk), pip);
       if (wc.blocked) { rejected.push(label + ' ditolak filter HTF: ' + wc.label); return; }
       const dist = dir * (price - proximal);
       internalCands.push({ z: { pattern: 'INT', dir, zoneLo, zoneHi, baseStartT: nowMs, bornAt: nowMs,
           baseLen: 0, legInAtr: 0, legOutAtr: 0, zoneHeightAtr: Math.round((zoneHi - zoneLo) / atrM5 * 100) / 100 },
         proximal, distal: dir > 0 ? zoneLo : zoneHi, sl, risk, riskPips,
-        tpMain: proximal + dir * risk * TP_R, dist, ageMin: 0,
+        tpMain: proximal + dir * tpDistFor(risk), dist, ageMin: 0,
         pickScore: Math.round(Math.abs(dist) / atrM5 * 100) / 100, fresh: true,
         entry, touchAt: null, mss: mss || null, htfWall: wc,
         internal: { kind, label } });
     };
+    const nearBaseDir = d => zonePlans.some(x => x.z.dir === d && x.dist <= tpDistFor(x.risk)) || watchZones.some(w => w.z.dir === d); // v336 harga di dalam/dekat range base utama arah ini
     for (const dir of internalDirs) {
       if (htfTouch && dir !== htfTouch.reactionDir) continue;
+      const baseNear = nearBaseDir(dir); // v336 MSS internal hanya bila jauh dari zona base; dekat base utamakan limit base
       const chochFresh = ev && ev.type === 'CHoCH' && ev.dir === dir && ev.barsAgo <= 18;
       if (bias && dir !== bias && !chochFresh && !(htfTouch && htfTouch.reactionDir === dir)) continue;
-      // 1) MSS internal M1 segar (3 candle tertutup terakhir).
-      for (let i = trigClosed.length - 1; i >= Math.max(5, trigClosed.length - 3); i--) {
+      // 1) MSS internal M1 segar (3 candle tertutup terakhir), hanya jauh dari base.
+      for (let i = baseNear ? -1 : trigClosed.length - 1; i >= Math.max(5, trigClosed.length - 3); i--) {
         const c = trigClosed[i], prior = trigClosed.slice(i - 5, i);
         const swing = dir > 0 ? Math.max(...prior.map(x => x.h)) : Math.min(...prior.map(x => x.l));
         const body = dir * (c.c - c.o);
@@ -13862,7 +13865,7 @@ function evaluateScalpEaLtf({ symbol = 'XAUUSD', candles = {}, price, pip = 0.1 
         .filter(a => (a.kind === 'OB' || a.kind === 'FVG') && (a.displacement || a.kind === 'OB') && !a.mitigated && (a.fresh || a.touches <= 1))
         .map(a => { const proximal = dir > 0 ? a.hi : a.lo;
           return { ...a, proximal, dist: dir * (price - proximal) }; })
-        .filter(a => a.dist >= 10 * pip && a.dist <= 2.0 * atrM5)
+        .filter(a => a.dist >= 20 * pip && a.dist <= 2.0 * atrM5) // v336 limit area internal juga minimal 20 pip dari entry
         .sort((x, y) => x.dist - y.dist) : [];
       for (const a of areas.slice(0, 3)) {
         mkInternal(dir, 'BASE', 'area ' + a.kind + ' M5 internal terdekat fresh', a.proximal,
@@ -13870,13 +13873,13 @@ function evaluateScalpEaLtf({ symbol = 'XAUUSD', candles = {}, price, pip = 0.1 
       }
       // 3) Kontinuitas: struktur M5 searah + konfirmasi M1 tertutup,
       // limit pantulan dekat harga mengikuti pergerakan internal.
-      if (struct === dir || (ev && ev.dir === dir && ev.barsAgo <= 18)) {
+      if (!baseNear && (struct === dir || (ev && ev.dir === dir && ev.barsAgo <= 18))) { // v336 kontinuitas dekat base dilarang
         const conf = botScalpConfirm(dir, trigClosed, atrM1, pip);
         if (conf.confirmed) {
           const pull = Math.min(Math.max(0.35 * atrM1, 3 * pip), 0.6 * atrM5);
           const entry = conf.close - dir * pull;
           const dist = dir * (price - entry);
-          if (dist >= 0 && dist <= 1.0 * atrM5) {
+          if (dist >= 20 * pip && dist <= Math.max(1.0 * atrM5, 20 * pip)) { // v336 limit kontinuitas minimal 20 pip dari entry
             mkInternal(dir, 'KONTINUITAS', 'kontinuitas internal ' + conf.label, entry,
               dir > 0 ? conf.extreme - buffer : conf.extreme + buffer,
               Math.min(entry, conf.extreme), Math.max(entry, conf.extreme), entry, null);
@@ -13913,7 +13916,7 @@ function evaluateScalpEaLtf({ symbol = 'XAUUSD', candles = {}, price, pip = 0.1 
   }
   const z = chosen.z, dir = z.dir, signal = dir > 0 ? 'BUY' : 'SELL';
   const entry = chosen.entry, sl = chosen.sl, risk = chosen.risk;
-  const tp = entry + dir * risk * TP_R; // v329 TP 1,2R
+  const tp = entry + dir * tpDistFor(risk); // v337 TP hit n run
   const patternNames = { RBD: 'Rally-Base-Drop', DBD: 'Drop-Base-Drop', DBR: 'Drop-Base-Rally', RBR: 'Rally-Base-Rally', INT: 'Internal Structure' };
   const basePatternLabel = chosen.internal ? 'Area Internal: ' + chosen.internal.label + ' (M5/M1 dinamis)' : 'Pola Base: ' + z.pattern + ' (' + patternNames[z.pattern] + ')';
   const scen = botClassifyScalpScenario({ dir, bias, struct, structEvent: ev, structClosed, trigClosed, price, atrM5, atrM1 });
@@ -13952,12 +13955,12 @@ function evaluateScalpEaLtf({ symbol = 'XAUUSD', candles = {}, price, pip = 0.1 
     biasTf: 'M15', structTf: 'M5', triggerTf: 'M1', tfHierarchy: 'M15>M5>M1',
     score: null, conviction: null, signal,
     scenario: scen.scenario, scenarioLabel: scen.scenarioLabel, scenarioDistAtr: scen.scenarioDistAtr,
-    basePattern: z.pattern, basePatternLabel, strategy, strategyLabel, tpExitR: TP_R, tpFullExit: true, htfWall: chosen.htfWall || null,
+    basePattern: z.pattern, basePatternLabel, strategy, strategyLabel, tpExitR: Math.round(tpDistFor(risk) / risk * 100) / 100, hitRun: true, slPips: Math.round(risk / pip * 10) / 10, tpPips: Math.round(tpDistFor(risk) / pip * 10) / 10, tpFullExit: true, htfWall: chosen.htfWall || null,
     zonePick: { label: pickLabelFinal, score: chosen.pickScore != null ? chosen.pickScore : null,
       distPips, ageMin: pickAgeMin, fresh: pickAgeMin <= 120, alternatives: Math.max(0, zonePlans.length - 1) },
     baseZone: { pattern: z.pattern, zoneLo: z.zoneLo, zoneHi: z.zoneHi, proximal: chosen.proximal,
       mainEntry: chosen.proximal, mainSl: chosen.z.dir < 0 ? z.zoneHi + buffer : z.zoneLo - buffer,
-      mainTp: chosen.tpMain != null ? chosen.tpMain : chosen.proximal + z.dir * Math.abs(chosen.proximal - (z.dir < 0 ? z.zoneHi + buffer : z.zoneLo - buffer)) * TP_R,
+      mainTp: chosen.tpMain != null ? chosen.tpMain : chosen.proximal + z.dir * tpDistFor(Math.abs(chosen.proximal - (z.dir < 0 ? z.zoneHi + buffer : z.zoneLo - buffer))),
       preRange: !!chosen.preRange,
       distal: chosen.distal, baseStartT: z.baseStartT, bornAt: z.bornAt, baseLen: z.baseLen,
       legInAtr: z.legInAtr, legOutAtr: z.legOutAtr, zoneHeightAtr: z.zoneHeightAtr,
@@ -13972,7 +13975,7 @@ function evaluateScalpEaLtf({ symbol = 'XAUUSD', candles = {}, price, pip = 0.1 
       + (isMss ? '. Entry market sesudah MSS5, watch base ' + Math.max(0, Math.round((chosen.mss.at - (chosen.touchAt || chosen.mss.at)) / 60000)) + ' menit sejak sentuhan proximal'
                : '. Entry proximal ' + Math.round(entry * 100) / 100)
       + ', SL ' + (chosen.internal || chosen.preRange ? 'balik swing/area internal struktur berjalan' : 'balik distal + buffer max(0,15x ATR M1, 2 pip)') + ', risiko '
-      + Math.round(chosen.riskPips * 10) / 10 + ' pip (batas 25-60), TP 1,2R exit penuh (TP1=TP2=MAX TP), '
+      + Math.round(chosen.riskPips * 10) / 10 + ' pip (batas 12-40), TP hit n run ' + Math.round(tpDistFor(risk) / pip * 10) / 10 + ' pip exit penuh (TP1=TP2=MAX TP), '
       + (chosen.internal ? 'area internal dinamis re-scan tiap scan server, pending internal kedaluwarsa 30 menit.' : isMss ? 'satu zona satu sinyal, zona first-return umur maks 24 jam.' : 'pending kedaluwarsa 60 menit, zona first-return umur maks 24 jam.'),
   };
 }
@@ -18028,7 +18031,11 @@ function __autoFeedCachePut(signals, status) {
   // v324: snapshot berisi RUNNING ditahan TANPA batas 10 menit sampai
   // penutupan berlabel sah / pengganti server tercatat; batas 10 mnt
   // hanya untuk PENDING (perilaku lama).
-  if (hasActive || !cacheHasActive || (!cacheHasRunning && Date.now() - __autoFeedCache.at > 600000)) {
+  const closureIn = Array.isArray(signals) && Array.isArray(__autoFeedCache.signals) && __autoFeedCache.signals.some(c => c && c.status === 'RUNNING' && signals.some(x => x && x.id === c.id && x.status === 'CLOSED' && __AUTO_RUNNING_CLOSE_LABELS.includes(x.reason)));
+  // v336 penutupan berlabel SL/Max TP/BE/TRAILING wajib mengganti cache
+  // RUNNING agar visual entry/SL/TP hilang; dulu cache RUNNING ditahan
+  // tanpa batas dan garis lama tampil terus walau sudah hit SL/Max TP.
+  if (hasActive || closureIn || !cacheHasActive || (!cacheHasRunning && Date.now() - __autoFeedCache.at > 600000)) {
     __autoFeedCache = { signals: Array.isArray(signals) ? signals : __autoFeedCache.signals, status: status || __autoFeedCache.status, at: Date.now() };
   } else if (status) {
     __autoFeedCache.status = status;
@@ -18679,7 +18686,7 @@ async function __autoBotScheduled(env) {
   // (screenshot pemilik 13:07 WIB scan terakhir 56 dtk). Pertahankan
   // perPair status sebelumnya sampai pair itu selesai di-scan ulang.
   const __prevSt = await __autoKvGet(__AUTO_STATUS_KEY).catch(() => null);
-  __st = { lastRunAt: nowMs, updatedAt: nowMs, running: true, cfgEnabled: cfg.enabled !== false, kvOk: true, published: [], skipped: [], perPair: { ...((__prevSt && __prevSt.perPair) || {}) }, error: null, version: 'v335-bot-now-publish', oneServer: true };
+  __st = { lastRunAt: nowMs, updatedAt: nowMs, running: true, cfgEnabled: cfg.enabled !== false, kvOk: true, published: [], skipped: [], perPair: { ...((__prevSt && __prevSt.perPair) || {}) }, error: null, version: 'v337-bot-scalp-hit-run', oneServer: true };
   const __saveStatus = async () => { __st.updatedAt = Date.now(); Object.assign(__st, __autoKvStatus()); try { await __autoKvSet(__AUTO_STATUS_KEY, __st, 7 * 86400); } catch {} };
   // v301: heartbeat ditulis di AWAL scan (bukan hanya akhir). Scan 6 pair
   // bisa berjalan lama; status lama membuat heartbeat tampak basi >4 mnt
@@ -18844,7 +18851,7 @@ async function __autoBotScheduled(env) {
         const __dirM = activeSig.signal === 'BUY' ? 1 : -1;
         const __dMain = __dirM * (__pxM - Number(activeSig.baseZone.mainEntry));
         const __rangeMain = __dirM * (Number(activeSig.baseZone.mainTp) - Number(activeSig.baseZone.mainEntry));
-        if (__pxM > 0 && __rangeMain > 0 && __dMain <= __rangeMain) {
+        if (__pxM > 0 && __rangeMain > 0 && __dMain >= 20 * __autoPipSize(sym) && __dMain <= __rangeMain) { // v336 MSS5 hanya batal bila LIMIT utama benar bisa terbit (dalam range + jarak entry >=20 pip); <20 pip MSS5 dipertahankan, bukan hilang tanpa pengganti
           const __pipsM = activeSig.status === 'RUNNING' ? __autoCalcPips(activeSig, __pxM) : 0;
           __autoCloseLabelled(activeSig, 'CANCEL-MSS5', __pipsM, nowMs); changed = true;
           activeSig.cancelReason = 'Harga masuk range entry-TP utama base ' + (activeSig.basePattern || '') + '; MSS5 batal berlabel, diganti LIMIT utama.';
@@ -18904,7 +18911,7 @@ async function __autoBotScheduled(env) {
         // v335: re-scan v332 hanya mengenali BASE_MSS5; Internal MSS
         // SELL/BUY NOW (v334) tidak mengganti pending base limit dan
         // hilang diam-diam. Semua NOW terkonfirmasi mengganti pending.
-        const __mssNew = !!(__stN && __stN.execution === 'NOW');
+        const __mssNew = !!(__stN && __stN.execution === 'NOW' && (__exitedRange || __distR > __rangeR)); // v336 NOW/MSS tidak mengganti pending base di dalam/dekat range (jarak entry <20 pip utamakan limit base); MSS hanya jauh dari zona base
         if (__exitedRange || __mssNew) {
           const __labelR = __exitedRange ? 'RESCAN-KELUAR-RANGE' : 'DIGANTI-AREA-BARU';
           __autoCloseLabelled(activeSig, __labelR, 0, nowMs); changed = true;
@@ -18966,7 +18973,7 @@ async function __autoBotScheduled(env) {
           if (st.price > 0) activeSig.distPips = Math.round(Math.abs(st.price - activeSig.entry) / __autoPipSize(sym) * 10) / 10;
           /* simpan ditunda ke akhir scan (v301) */
           __st.skipped.push(pairKey + ':' + dynamic.label.toLowerCase() + ' (' + dynamic.reason + ')');
-        } else if (st.execution === 'NOW' && activeSig.status === 'PENDING') {
+        } else if (st.execution === 'NOW' && activeSig.status === 'PENDING' && !(mode === 'scalping' && activeSig.strategy === 'BASE_LIMIT' && st.price > 0 && (activeSig.signal === 'BUY' ? 1 : -1) * (st.price - Number(activeSig.entry)) <= (activeSig.signal === 'BUY' ? 1 : -1) * (Number(activeSig.tp1) - Number(activeSig.entry)))) { // v336 pending base dalam/dekat range tidak diganti MSS/NOW
           // v335 jaminan NOW terbit: pending lama (kuat/kandidat) tidak
           // boleh menelan BUY/SELL NOW terkonfirmasi evaluator walau
           // keputusan dinamis null (ATR/harga scan tidak lengkap).
@@ -19030,7 +19037,10 @@ async function __autoBotScheduled(env) {
           const cdMs = lastClosed.reason === 'SL' ? 10*60000 : 5*60000;
           const left = (Number(lastClosed.closedTs)||0) + cdMs - nowMs;
           if (left > 0 && ['SL','MAX TP','BE SL+','TRAILING SL+'].includes(lastClosed.reason)) {
-            __st.skipped.push(pairKey + ':cooldown-28des'); __st.perPair[pairKey] = __autoPerPairSnap(analysis, 'cooldown-28des', 'cooldown kandidat sesudah ' + lastClosed.reason + ' sisa ' + Math.ceil(left/1000) + ' dtk (disiplin 28Des); area kuat/NOW tetap bisa terbit'); continue;
+            // v336 (case pemilik 2026-12-31 13:42 WIB): sesudah hit
+            // SL/Max TP bot langsung re-scan area baru pada scan yang
+            // sama, tidak ditahan cooldown kandidat 5/10 menit.
+            __st.skipped.push(pairKey + ':rescan-sesudah-' + lastClosed.reason.toLowerCase().replace(/[^a-z]+/g, '-'));
           }
         }
       }
@@ -19331,7 +19341,12 @@ async function __autoBotSignalsHandler(req, res) {
   const cacheRunningSel = Array.isArray(__autoFeedCache.signals) ? __autoFeedCache.signals.filter(c => __sel(c) && c.status === 'RUNNING') : [];
   const closureRecorded = Array.isArray(__autoFeedCache.signals) && __autoFeedCache.signals.some(c => __sel(c) && ['PENDING', 'RUNNING'].includes(c.status) && signals.some(x => x && x.id === c.id && x.status === 'CLOSED' && x.reason && (c.status !== 'RUNNING' || __AUTO_RUNNING_CLOSE_LABELS.includes(x.reason))));
   // v324: RUNNING cache ditahan tanpa batas 10 menit; PENDING perilaku lama.
-  if (!hasActive && cacheHasActive && !closureRecorded && (cacheRunningSel.length > 0 || Date.now() - __autoFeedCache.at < 600000)) {
+  const __ppSel = status && status.perPair && status.perPair[qSym + '/' + qMode];
+  const __serverEmpty = !!(__ppSel && __ppSel.feedActive === false && !__ppSel.signalId && !__ppSel.activeSignal && status.lastRunAt && Date.now() - Number(status.lastRunAt) < 180000);
+  // v336 status scan segar yang mengonfirmasi pair kosong (sesudah
+  // SL/Max TP + re-scan belum ada area baru) dipercaya: visual hilang,
+  // tidak ditahan cache RUNNING lama.
+  if (!hasActive && cacheHasActive && !closureRecorded && !__serverEmpty && (cacheRunningSel.length > 0 || Date.now() - __autoFeedCache.at < 600000)) {
     signals = __autoFeedCache.signals;
     status = status || __autoFeedCache.status;
     if (cacheRunningSel.length) status = { ...(status || { perPair: {}, skipped: [] }), heldRunning: true, reason: 'RUNNING terakhir dipertahankan — menunggu konfirmasi penutupan berlabel (SL/MAX TP/BE/EXPIRED) dari server' };
@@ -19355,7 +19370,7 @@ async function __autoBotSignalsHandler(req, res) {
   // v323: status pair+style terpilih tidak pernah kosong diam-diam. Bila
   // heartbeat lama belum punya perPair untuk pilihan ini, sintesis jujur
   // dari isi feed + alasan scan, sama untuk semua user.
-  status = { ...status, version: 'v335-bot-now-publish', oneServer: true, perPair: { ...(status.perPair || {}) } };
+  status = { ...status, version: 'v337-bot-scalp-hit-run', oneServer: true, perPair: { ...(status.perPair || {}) } };
   if (__AUTO_SYMBOLS.includes(qSym) && (qMode === 'scalping' || qMode === 'intraday')) {
     const pk = qSym + '/' + qMode;
     const actSel = signals.find(s => s && s.symbol === qSym && s.mode === qMode && ['PENDING', 'RUNNING'].includes(s.status)) || null;
