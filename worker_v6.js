@@ -6269,7 +6269,7 @@ const { monitorLTFStructure, calculatePreciseSL, LTF_TF } = __m['lib/ltf-dynamic
 const { renderSignalChart } = __m['lib/chart-render.js'];
 
 const config = { maxDuration: 60 };
-const VERSION = 'v325-bot-rejection';
+const VERSION = 'v326-bot-base-final';
 const HYBRID = process.env.HYBRID_VISION !== '0';
 const TL_BASE = 'https://api.tickerlayer.com';
 
@@ -13053,7 +13053,7 @@ const BOT_ALGO_CFG = {
   // v297: batas jarak entry kandidat dari harga live (x ATR struktur).
   // Zona lebih jauh dari ini dilewati ke kandidat terdekat berikutnya /
   // pantulan LTF; kandidat intraday 650 pip tidak boleh terbit lagi.
-  scalping: { biasTf: 'm15', zoneTf: 'm5', structTf: 'm5', triggerTf: 'm1', maxSlPips: 35, minSlPips: 20, maxDistAtr: 3 },
+  scalping: { biasTf: 'm15', zoneTf: 'm5', structTf: 'm5', triggerTf: 'm1', maxSlPips: 60, minSlPips: 25, maxDistAtr: 2 },
   // v318 evaluasi client: intraday tidak boleh rasa scalping. Range
   // SL/TP intraday XAU 80-240 pip (scalping 20-60); TP mengikuti RR dari
   // risiko yang lebih lebar ini. v321 ATR struktur intraday kini H1
@@ -13409,11 +13409,34 @@ function botClassifyScalpScenario({ dir, bias, struct, structEvent, structClosed
     scenarioDistAtr: Math.round(distAtr * 100) / 100 };
 }
 
+function botCleanCandles(rows) {
+  return (Array.isArray(rows) ? rows : [])
+    .map(c => Array.isArray(c)
+      ? { t: Number(c[0]), o: Number(c[1]), h: Number(c[2]), l: Number(c[3]), c: Number(c[4]) }
+      : c && typeof c === 'object'
+        ? { t: Number(c.t ?? c.time), o: Number(c.o ?? c.open), h: Number(c.h ?? c.high), l: Number(c.l ?? c.low), c: Number(c.c ?? c.close) }
+        : null)
+    .filter(c => c && [c.o, c.h, c.l, c.c].every(Number.isFinite));
+}
+// v326 konfigurasi base final (keputusan pemilik 2026-12-31 09:48 WIB),
+// persis backtest base-iterate: deteksi candle M5 tertutup, leg masuk/keluar
+// gerak bersih >=0,8xATR M5 + minimal satu candle kuat (body >=0,8xATR,
+// body/range >=0,55), base 1-4 candle kecil (body <=0,5xATR, range
+// <=1,1xATR, tinggi zona <=1,4xATR, gerak bersih base <=0,6xATR), leg
+// keluar 1-2 candle close menembus proximal >=0,25xATR, leg masuk 1-3
+// candle. Pola RBD/DBD/DBR saja (RBR dibuang). Zona first-return, LIMIT
+// saat harga dalam 2,0xATR M5 dari proximal, expire pending 60 menit,
+// umur zona maks 24 jam, satu pending/aktif (dijaga server). Entry
+// proximal, SL balik distal + buffer max(0,15xATR M1, 2 pip), risiko
+// <25 atau >60 pip ditolak, TP 0,75R exit penuh: TP1=TP2=MAX TP=0,75R
+// (bukan runner 1,5R/2R yang tidak di-backtest). Tidak ada zona base
+// valid = tidak ada sinyal scalping (WAIT_STRUCTURE jujur). Klasifikasi
+// enam+rejection skenario v325 dipertahankan sebagai label. Intraday
+// tidak memakai fungsi ini.
 function evaluateScalpEaLtf({ symbol = 'XAUUSD', candles = {}, price, pip = 0.1 }) {
-  const cfg = { ...BOT_ALGO_CFG.scalping, ...((BOT_ALGO_SL_LIMITS[symbol] || {}).scalping || {}) };
-  const biasRows = clean(candles.m15);
-  const structClosed = botClosedRows(clean(candles.m5), 300000);
-  const trigClosed = botClosedRows(clean(candles.m1), 60000);
+  const biasRows = botCleanCandles(candles.m15);
+  const structClosed = botClosedRows(botCleanCandles(candles.m5), 300000);
+  const trigClosed = botClosedRows(botCleanCandles(candles.m1), 60000);
   if (!(price > 0) || biasRows.length < 30 || structClosed.length < 30 || trigClosed.length < 30) {
     return { ok: false, status: 'LOADING', style: 'Scalping', reason: 'Data candle M15/M5/M1 belum cukup, scanner memuat data.', area: null, momentum: null };
   }
@@ -13422,134 +13445,172 @@ function evaluateScalpEaLtf({ symbol = 'XAUUSD', candles = {}, price, pip = 0.1 
   const ev = botScalpStructEvent(structClosed);
   const atrM5 = botAlgoAtr(structClosed) || pip * 15;
   const atrM1 = botAlgoAtr(trigClosed) || atrM5 / 3 || pip * 5;
-  const chochDir = ev && ev.type === 'CHoCH' && ev.barsAgo <= 12 ? ev.dir : 0;
-  const dir = chochDir || bias || struct || 0;
-  const dispM5 = dir ? structClosed.slice(-6).some(c => {
-    const b = (c.c - c.o) * dir, rg = c.h - c.l;
-    return rg > 0 && b >= 0.8 * atrM5 && Math.abs(c.c - c.o) / rg >= 0.55;
-  }) : false;
-  const evFresh = !!(dir && ev && ev.dir === dir && ev.barsAgo <= 12);
-  const structFormed = !!(dir && (evFresh || (struct === dir && dispM5)));
-  const confirmation = botScalpConfirm(dir, trigClosed, atrM1, pip);
-  // v323 backtest: hanya sweep+reclaim mengonfirmasi (formula-v323.md).
-  if (confirmation.kind !== 'SWEEP_RECLAIM') confirmation.confirmed = false;
-  const momentum = dir ? botAlgoMomentum(trigClosed, dir) : { strong: false, displacement: false, bos: false, bodyAtr: 0, bodyRatio: 0, missing: ['arah struktur belum jelas'] };
-  const ltfBase = { formed: false, biasDir: bias, structDir: struct, structEvent: ev, displacementM5: dispM5, confirmation, atrM1, atrM5 };
-  const waitStructure = (missing) => ({
-    ok: false, status: 'WAIT_STRUCTURE', style: 'Scalping', area: null, momentum,
-    biasDir: bias, structDir: struct, structEvent: ev, biasTf: 'M15', structTf: 'M5', triggerTf: 'M1', tfHierarchy: 'M15>M5>M1',
-    ltf: { ...ltfBase, missing },
-    nowCheck: { checked: true, order: 'NOW→LIMIT', valid: false, signal: null,
-      label: 'Cek NOW dulu: BUY/SELL NOW tidak valid (struktur LTF belum terbentuk) → tidak ada LIMIT, menunggu pembentukan struktur.',
-      buy: { valid: false, missing }, sell: { valid: false, missing } },
-    reason: 'Menunggu pembentukan struktur LTF scalping (M15>M5>M1): ' + missing.join('; ')
-      + '. Tidak ada sinyal scalping sampai struktur M5 + konfirmasi candle M1 tertutup terbentuk.',
-  });
-  const missing = [];
-  if (!dir) missing.push('bias M15 dan struktur M5 belum jelas arahnya');
-  else if (!structFormed) missing.push('struktur M5 belum terbentuk searah ' + (dir > 0 ? 'BUY' : 'SELL') + ' (BOS/CHoCH segar atau displacement M5 belum ada' + (struct && struct !== dir ? ', struktur M5 masih melawan' : '') + ')');
-  if (dir && structFormed && !confirmation.confirmed) missing.push('konfirmasi candle M1 tertutup belum terbentuk (sweep+reclaim searah ' + (dir > 0 ? 'BUY' : 'SELL') + ')');
-  if (missing.length) return waitStructure(missing);
-
-  const signal = dir > 0 ? 'BUY' : 'SELL';
-  const confClose = confirmation.close;
-  // Limit pantulan dekat harga: sedikit berlawanan arah dari close
-  // konfirmasi (sell close 4016.58, ATR M1 ~1.2 -> limit ~4017.00).
-  // v323 backtest formula final (Dukascopy XAUUSD M1 Sep-Des 2026, expectancy realistis masih negatif tipis, belum klaim profit): bounce 0.6x ATR M1,
-  // min 3 pip, maks 0.6x ATR M5), buffer SL 0.15x ATR M1, min
-  // 2 pip), batas min/max SL cfg.minSlPips/maxSlPips, geseran limit sesudah mantul 0.15x ATR M1, event M5 segar <=12, konfirmasi hanya sweep+reclaim, SL XAU scalping 20-35 pip.
-  const bounce = Math.min(Math.max(0.6 * atrM1, 3 * pip), 0.6 * atrM5);
-  let limitEntry = confClose - dir * bounce;
-  const buffer = Math.max(0.15 * atrM1, 2 * pip);
-  const extreme = confirmation.extreme;
-  const pastAtr = atrM5 > 0 ? dir * (price - limitEntry) / atrM5 : 0;
-  if (pastAtr > BOT_ALGO_CFG.now.maxExtendedAtr) {
-    return waitStructure(['harga sudah lanjut ' + pastAtr.toFixed(2) + 'x ATR M5 melewati limit pantulan tanpa mantul (extended, tidak dikejar); menunggu struktur LTF baru']);
+  const nowMs = Date.now();
+  const tMs = c => { const t = Number(c && c.t) || 0; return t > 0 ? (t < 1e12 ? t * 1000 : t) : 0; };
+  // ATR M5 pada saat zona lahir (Wilder 14, sama definisi backtest).
+  const atrSeries = new Array(structClosed.length).fill(0);
+  if (structClosed.length > 14) {
+    const trAt = i => Math.max(structClosed[i].h - structClosed[i].l,
+      Math.abs(structClosed[i].h - structClosed[i - 1].c), Math.abs(structClosed[i].l - structClosed[i - 1].c));
+    let a = 0;
+    for (let i = 1; i <= 14; i++) a += trAt(i);
+    a /= 14; atrSeries[14] = a;
+    for (let i = 15; i < structClosed.length; i++) { a = (a * 13 + trAt(i)) / 14; atrSeries[i] = a; }
   }
-  const rangeRef = structClosed.slice(-60);
-  const rangeHi = Math.max(...rangeRef.map(c => c.h)), rangeLo = Math.min(...rangeRef.map(c => c.l));
-  const pos = rangeHi > rangeLo ? (price - rangeLo) / (rangeHi - rangeLo) : 0.5;
-  let score = 0; const reasons = [];
-  if (bias === dir) { score += 20; reasons.push('bias M15 searah'); }
-  else if (chochDir === dir) { score += 10; reasons.push('CHoCH M5 melawan bias M15 (reversal struktur)'); }
-  if (evFresh) { score += 25; reasons.push(ev.type + ' M5 segar (' + ev.barsAgo + ' candle lalu)'); }
-  if (dispM5) { score += 15; reasons.push('displacement M5'); }
-  score += 25; reasons.push(confirmation.label);
-  if ((dir > 0 && pos < 0.4) || (dir < 0 && pos > 0.6)) { score += 10; reasons.push(dir > 0 ? 'di area discount M5' : 'di area premium M5'); }
-  score = Math.min(92, score);
-  const candidate = score < BOT_ALGO_CFG.minZoneScore;
-  const scen = botClassifyScalpScenario({ dir, bias, struct, structEvent: ev, structClosed, trigClosed, price, atrM5, atrM1 });
-  reasons.push(scen.scenarioLabel);
-  const setupLabel = 'EA Struktur LTF Terkonfirmasi';
-  const areaKind = dir > 0 ? 'MICRO-DEMAND' : 'MICRO-SUPPLY';
-  const mkArea = (entry) => ({
-    kind: areaKind, lo: Math.min(entry, extreme), hi: Math.max(entry, extreme), score,
-    label: areaKind + ' M5/M1 Scalping EA skor ' + score, reasons, candidate, setupLabel,
-    distPips: Math.round(Math.abs(price - entry) / pip * 10) / 10,
-    distAtr: Math.round(Math.abs(price - entry) / atrM5 * 100) / 100, maxDistAtr: 1,
-  });
-  const common = {
-    ok: true, status: 'SIGNAL', style: 'Scalping', candidate, setupLabel, price,
-    atrStruct: atrM5, maxDistAtr: 1, biasDir: bias, structDir: struct, structEvent: ev,
-    biasTf: 'M15', structTf: 'M5', triggerTf: 'M1', tfHierarchy: 'M15>M5>M1', score,
-    signal, scenario: scen.scenario, scenarioLabel: scen.scenarioLabel, scenarioDistAtr: scen.scenarioDistAtr, expireMs: 15 * 60000,
-    ltf: { ...ltfBase, formed: true, missing: [] },
-    trigger28: { confirmed: true, label: confirmation.label },
-    conviction: candidate ? Math.min(69, score) : Math.min(92, score),
+  const strongCandle = (c, dir, atr) => {
+    const rg = c.h - c.l;
+    return rg > 0 && dir * (c.c - c.o) >= 0.8 * atr && Math.abs(c.c - c.o) / rg >= 0.55;
   };
-  // NOW hanya displacement kuat: momentum M1 displacement+BOS, displacement
-  // M5, dan harga sudah melewati limit pantulan >0.75x ATR M5 sehingga
-  // limit tidak realistis lagi (tetapi belum extended >2.5x, dicek di atas).
-  if (pastAtr > BOT_ALGO_CFG.now.limitDistAtr && momentum.strong && dispM5) {
-    let sl = extreme - dir * buffer;
-    let risk = Math.abs(price - sl);
-    if (risk < cfg.minSlPips * pip) { sl = price - dir * cfg.minSlPips * pip; risk = cfg.minSlPips * pip; }
-    const liqRoom = dir * ((dir > 0 ? rangeHi : rangeLo) - price);
-    if (risk > cfg.maxSlPips * pip) return waitStructure(['displacement kuat tetapi SL ' + signal + ' NOW ' + Math.round(risk / pip) + ' pip melewati batas scalping ' + cfg.maxSlPips + ' pip; menunggu struktur baru']);
-    if (liqRoom > 0 && liqRoom < risk) return waitStructure(['displacement kuat tetapi ruang ke likuiditas lawan < 1R; menunggu struktur baru']);
-    const nowCheck = { checked: true, order: 'NOW→LIMIT', valid: true, signal,
-      label: 'Cek NOW dulu: ' + signal + ' NOW valid (displacement kuat M5+M1, harga sudah ' + pastAtr.toFixed(2) + 'x ATR M5 melewati limit pantulan) → eksekusi NOW.',
-      buy: { valid: dir > 0, missing: dir > 0 ? [] : ['arah struktur SELL'] },
-      sell: { valid: dir < 0, missing: dir < 0 ? [] : ['arah struktur BUY'] } };
-    return { ...common, execution: 'NOW', orderType: 'MARKET', entry: price, sl,
-      tp1: price + dir * risk, tp2: price + dir * risk * 1.5, tp3: price + dir * risk * 2,
-      area: mkArea(price), momentum, nowCheck,
-      reason: nowCheck.label + ' Struktur LTF terbentuk: ' + reasons.join(', ') + '. SL di balik swing/sweep + buffer ATR M1, TP RR 1:1/1:1.5/1:2.' };
+  const legInfo = (seg, atr) => {
+    const net = seg[seg.length - 1].c - seg[0].o, dir = Math.sign(net);
+    if (!dir || Math.abs(net) < 0.8 * atr) return null;
+    if (!seg.some(c => strongCandle(c, dir, atr))) return null;
+    return { dir, magAtr: Math.abs(net) / atr };
+  };
+  // Deteksi terbaik berakhir di structClosed[endIdx]; semua pola dideteksi
+  // dulu lalu RBR dibuang (urutan dedupe baseStartT sama backtest).
+  const detectAt = endIdx => {
+    const atr = atrSeries[endIdx];
+    if (!(atr > 0)) return null;
+    const rows = structClosed.slice(Math.max(0, endIdx - 11), endIdx + 1), n = rows.length, found = [];
+    for (let depLen = 1; depLen <= 2; depLen++)
+    for (let baseLen = 1; baseLen <= 4; baseLen++)
+    for (let legLen = 1; legLen <= 3; legLen++) {
+      const depStart = n - depLen, baseStart = depStart - baseLen, legStart = baseStart - legLen;
+      if (legStart < 0) continue;
+      const leg = rows.slice(legStart, baseStart), base = rows.slice(baseStart, depStart), dep = rows.slice(depStart);
+      const li = legInfo(leg, atr), lo = legInfo(dep, atr);
+      if (!li || !lo) continue;
+      if (!base.every(c => Math.abs(c.c - c.o) <= 0.5 * atr && c.h - c.l <= 1.1 * atr)) continue;
+      const zoneHi = Math.max(...base.map(c => c.h)), zoneLo = Math.min(...base.map(c => c.l));
+      if (zoneHi - zoneLo > 1.4 * atr) continue;
+      if (Math.abs(base[base.length - 1].c - base[0].o) > 0.6 * atr) continue;
+      const depClose = dep[dep.length - 1].c;
+      if (lo.dir < 0 && depClose > zoneLo - 0.25 * atr) continue;
+      if (lo.dir > 0 && depClose < zoneHi + 0.25 * atr) continue;
+      const pattern = li.dir > 0 ? (lo.dir < 0 ? 'RBD' : 'RBR') : (lo.dir < 0 ? 'DBD' : 'DBR');
+      found.push({ pattern, dir: lo.dir, zoneHi, zoneLo,
+        baseStartT: tMs(base[0]) || (endIdx - depLen - baseLen),
+        bornAt: (tMs(dep[dep.length - 1]) || nowMs) + 300000,
+        depEndIdx: endIdx, baseLen, legLen, depLen,
+        legInAtr: Math.round(li.magAtr * 100) / 100, legOutAtr: Math.round(lo.magAtr * 100) / 100,
+        zoneHeightAtr: Math.round((zoneHi - zoneLo) / atr * 100) / 100,
+        zoneHeightPips: Math.round((zoneHi - zoneLo) / pip * 10) / 10,
+        score: lo.magAtr + li.magAtr - (zoneHi - zoneLo) / atr });
+    }
+    if (!found.length) return null;
+    found.sort((x, y) => y.score - x.score);
+    return found[0];
+  };
+  const seenBase = new Set(), zones = [];
+  for (let e = 20; e < structClosed.length; e++) {
+    const z = detectAt(e);
+    if (z && !seenBase.has(z.baseStartT)) { seenBase.add(z.baseStartT); zones.push(z); }
   }
-  // LIMIT pantulan: entry harus di sisi pantulan harga live. Bila harga
-  // sudah mantul melewati limit awal tetapi belum menembus extreme/SL,
-  // limit digeser sedikit di depan harga live (tetap dekat, bukan area jauh).
-  // v323 gerbang extreme diperbaiki arahnya: harga BARU mantul melewati
-  // limit awal bila dir*(price-limitEntry) <= 0 (BUY turun ke/bawah limit,
-  // SELL naik ke/atas limit). Syarat lama >= 0 benar justru SEBELUM harga
-  // mantul (masih di sisi arah), sehingga cabang ini hampir selalu masuk
-  // dan menuduh extreme tembus. Extreme benar-benar tembus bila
-  // dir*(price-extreme) <= 0. v323 backtest formula final (Dukascopy XAUUSD M1 Sep-Des 2026, expectancy realistis masih negatif tipis, belum klaim profit): geseran limit di bawah
-  // (0.15x ATR M1, min 1 pip) ikut parameter bounce/SL final.
-  if (dir * (price - limitEntry) <= 0) {
-    if (dir * (price - extreme) <= 0) return waitStructure(['harga sudah menembus extreme struktur ' + signal + '; struktur batal, menunggu pembentukan struktur LTF baru']);
-    limitEntry = price - dir * Math.max(pip, 0.15 * atrM1);
+  // First-return + umur maks 24 jam: zona gugur bila sesudah leg keluar
+  // harga sudah menyentuh proximal (candle M5 tertutup berikutnya atau
+  // candle M1 tertutup sejak zona lahir), atau ada gap >2 jam sesudahnya.
+  const liveZones = zones.filter(z => {
+    if (!['RBD', 'DBD', 'DBR'].includes(z.pattern)) return false;
+    if (nowMs - z.bornAt > 24 * 3600000) return false;
+    const proximal = z.dir < 0 ? z.zoneLo : z.zoneHi;
+    for (let i = z.depEndIdx + 1; i < structClosed.length; i++) {
+      const c = structClosed[i], p = structClosed[i - 1];
+      if (tMs(c) && tMs(p) && tMs(c) - tMs(p) > 2 * 3600000) return false;
+      if (z.dir < 0 ? c.h >= proximal : c.l <= proximal) return false;
+    }
+    for (const c of trigClosed) {
+      if (tMs(c) && tMs(c) + 60000 <= z.bornAt) continue;
+      if (z.dir < 0 ? c.h >= proximal : c.l <= proximal) return false;
+    }
+    return true;
+  });
+  const momentumFor = dir => botAlgoMomentum(trigClosed, dir);
+  const waitStructure = missing => ({
+    ok: false, status: 'WAIT_STRUCTURE', style: 'Scalping', area: null,
+    momentum: momentumFor(bias || struct || 1),
+    biasDir: bias, structDir: struct, structEvent: ev, biasTf: 'M15', structTf: 'M5', triggerTf: 'M1', tfHierarchy: 'M15>M5>M1',
+    basePattern: null, basePatternLabel: null,
+    ltf: { formed: false, biasDir: bias, structDir: struct, structEvent: ev, displacementM5: false,
+      confirmation: null, atrM1, atrM5, missing, baseZones: liveZones.length },
+    nowCheck: { checked: true, order: 'NOW→LIMIT', valid: false, signal: null,
+      label: 'Cek NOW dulu: BUY/SELL NOW tidak dipakai konfigurasi base final (backtest hanya LIMIT first-return) → tidak ada LIMIT sampai zona base RBD/DBD/DBR valid dalam 2,0x ATR M5 dari proximal.',
+      buy: { valid: false, missing }, sell: { valid: false, missing } },
+    reason: 'Menunggu zona base scalping (M15>M5>M1): ' + missing.join('; ')
+      + '. Tidak ada sinyal scalping sampai zona base RBD/DBD/DBR first-return valid terbentuk dan harga dalam 2,0x ATR M5 dari proximal.',
+  });
+  const cands = liveZones.map(z => {
+    const proximal = z.dir < 0 ? z.zoneLo : z.zoneHi;
+    const distal = z.dir < 0 ? z.zoneHi : z.zoneLo;
+    return { z, proximal, distal, dist: z.dir * (price - proximal) };
+  }).filter(x => x.dist > 0 && x.dist <= 2.0 * atrM5)
+    .sort((x, y) => x.dist - y.dist || y.z.bornAt - x.z.bornAt);
+  const buffer = Math.max(0.15 * atrM1, 2 * pip);
+  let chosen = null; const rejected = [];
+  for (const x of cands) {
+    const entry = x.proximal;
+    const sl = x.z.dir < 0 ? x.z.zoneHi + buffer : x.z.zoneLo - buffer;
+    const risk = Math.abs(entry - sl), riskPips = risk / pip;
+    if (riskPips < 25 || riskPips > 60) {
+      rejected.push('zona ' + x.z.pattern + ' risiko ' + Math.round(riskPips * 10) / 10 + ' pip di luar 25-60 pip ditolak');
+      continue;
+    }
+    chosen = { ...x, entry, sl, risk, riskPips };
+    break;
   }
-  let sl = extreme - dir * buffer;
-  let risk = Math.abs(limitEntry - sl);
-  if (risk < cfg.minSlPips * pip) { sl = limitEntry - dir * cfg.minSlPips * pip; risk = cfg.minSlPips * pip; }
-  if (risk > cfg.maxSlPips * pip) {
-    return waitStructure(['swing/sweep struktur terlalu lebar, risiko LIMIT ' + Math.round(risk / pip) + ' pip melewati batas scalping ' + cfg.maxSlPips + ' pip; menunggu struktur LTF yang lebih rapat']);
+  if (!chosen) {
+    const missing = [];
+    if (!liveZones.length) missing.push('tidak ada zona base RBD/DBD/DBR first-return valid (umur maks 24 jam, RBR dibuang)');
+    else if (!cands.length) {
+      const near = liveZones.map(z => Math.abs(price - (z.dir < 0 ? z.zoneLo : z.zoneHi)) / atrM5)
+        .sort((x, y) => x - y)[0];
+      missing.push(liveZones.length + ' zona base valid menunggu, harga belum dalam 2,0x ATR M5 dari proximal (terdekat '
+        + Math.round(near * 100) / 100 + 'x ATR)');
+    }
+    if (rejected.length) missing.push(rejected.join('; '));
+    return waitStructure(missing);
   }
-  const nowMissing = momentum.strong
-    ? ['displacement ada tetapi harga belum melewati limit pantulan, LIMIT pantulan lebih realistis']
-    : (momentum.missing && momentum.missing.length ? momentum.missing : ['displacement belum kuat']);
+  const z = chosen.z, dir = z.dir, signal = dir > 0 ? 'BUY' : 'SELL';
+  const entry = chosen.entry, sl = chosen.sl, risk = chosen.risk;
+  const tp = entry + dir * risk * 0.75;
+  const patternNames = { RBD: 'Rally-Base-Drop', DBD: 'Drop-Base-Drop', DBR: 'Drop-Base-Rally' };
+  const basePatternLabel = 'Pola Base: ' + z.pattern + ' (' + patternNames[z.pattern] + ')';
+  const scen = botClassifyScalpScenario({ dir, bias, struct, structEvent: ev, structClosed, trigClosed, price, atrM5, atrM1 });
+  const setupLabel = 'Base ' + z.pattern;
+  const distPips = Math.round(Math.abs(price - entry) / pip * 10) / 10;
+  const distAtr = Math.round(chosen.dist / atrM5 * 100) / 100;
+  const reasons = [basePatternLabel, scen.scenarioLabel,
+    'zona first-return umur ' + Math.max(0, Math.round((nowMs - z.bornAt) / 60000)) + ' menit',
+    'leg masuk ' + z.legInAtr + 'x ATR, leg keluar ' + z.legOutAtr + 'x ATR, base ' + z.baseLen + ' candle'];
+  const area = { kind: z.pattern + ' BASE', lo: z.zoneLo, hi: z.zoneHi, score: null,
+    label: 'Zona Base ' + z.pattern + ' M5 ' + z.zoneLo + '–' + z.zoneHi,
+    reasons, candidate: false, setupLabel, distPips, distAtr, maxDistAtr: 2 };
+  const momentum = momentumFor(dir);
   const nowCheck = { checked: true, order: 'NOW→LIMIT', valid: false, signal: null,
-    label: 'Cek NOW dulu: ' + signal + ' NOW tidak valid (' + nowMissing.join('; ') + ') → LIMIT pantulan dekat harga di tepi ' + areaKind.toLowerCase() + '.',
-    buy: { valid: false, missing: dir > 0 ? nowMissing : ['arah struktur SELL'] },
-    sell: { valid: false, missing: dir < 0 ? nowMissing : ['arah struktur BUY'] } };
-  return { ...common, execution: 'LIMIT', orderType: 'LIMIT', entry: limitEntry, sl,
-    tp1: limitEntry + dir * risk, tp2: limitEntry + dir * risk * 1.5, tp3: limitEntry + dir * risk * 2,
-    area: mkArea(limitEntry), momentum, nowCheck,
-    reason: nowCheck.label + ' Struktur LTF terbentuk: ' + reasons.join(', ')
-      + '. Konfirmasi close ' + confClose + ' -> limit pantulan ' + Math.round(limitEntry * 100) / 100
-      + ' (sedikit mantul, bukan ' + signal + ' NOW), SL di balik swing/sweep + buffer ATR M1, TP RR 1:1/1:1.5/1:2. '
-      + 'Batal bila harga lanjut tanpa mantul melewati batas atau limit tidak tersentuh 15 menit.' };
+    label: 'Cek NOW dulu: BUY/SELL NOW tidak dipakai konfigurasi base final (backtest hanya LIMIT first-return) → ' + signal + ' LIMIT di proximal zona ' + z.pattern + '.',
+    buy: { valid: false, missing: dir > 0 ? ['base final hanya LIMIT'] : ['arah zona base SELL'] },
+    sell: { valid: false, missing: dir < 0 ? ['base final hanya LIMIT'] : ['arah zona base BUY'] } };
+  return {
+    ok: true, status: 'SIGNAL', style: 'Scalping', candidate: false, setupLabel, price,
+    atrStruct: atrM5, maxDistAtr: 2, biasDir: bias, structDir: struct, structEvent: ev,
+    biasTf: 'M15', structTf: 'M5', triggerTf: 'M1', tfHierarchy: 'M15>M5>M1',
+    score: null, conviction: null, signal,
+    scenario: scen.scenario, scenarioLabel: scen.scenarioLabel, scenarioDistAtr: scen.scenarioDistAtr,
+    basePattern: z.pattern, basePatternLabel, tpExitR: 0.75, tpFullExit: true,
+    baseZone: { pattern: z.pattern, zoneLo: z.zoneLo, zoneHi: z.zoneHi, proximal: entry,
+      distal: chosen.distal, baseStartT: z.baseStartT, bornAt: z.bornAt, baseLen: z.baseLen,
+      legInAtr: z.legInAtr, legOutAtr: z.legOutAtr, zoneHeightAtr: z.zoneHeightAtr },
+    expireMs: 60 * 60000, execution: 'LIMIT', orderType: 'LIMIT', entry, sl,
+    tp1: tp, tp2: tp, tp3: tp, area, momentum, nowCheck,
+    ltf: { formed: true, biasDir: bias, structDir: struct, structEvent: ev, displacementM5: true,
+      confirmation: null, atrM1, atrM5, missing: [], baseZones: liveZones.length,
+      base: { pattern: z.pattern, label: basePatternLabel, bornAt: z.bornAt, baseStartT: z.baseStartT } },
+    trigger28: { confirmed: true, label: basePatternLabel },
+    reason: nowCheck.label + ' ' + reasons.join(', ')
+      + '. Entry proximal ' + Math.round(entry * 100) / 100 + ', SL balik distal + buffer max(0,15x ATR M1, 2 pip), risiko '
+      + Math.round(chosen.riskPips * 10) / 10 + ' pip (batas 25-60), TP 0,75R exit penuh (TP1=TP2=MAX TP), '
+      + 'pending kedaluwarsa 60 menit, zona first-return umur maks 24 jam.',
+  };
 }
 
 function evaluateBotAlgo({ style = 'Scalping', symbol = 'XAUUSD', candles = {}, price, pip = 0.1 }) {
@@ -17009,6 +17070,17 @@ async function __tgRunScheduled(env) {
       continue;
     }
 
+    // v326 TP base final 0,75R exit penuh (TP1=TP2=MAX): kena sekali
+    // langsung tutup MAX TP berlabel, tanpa geser BE/runner/push bertahap.
+    if ((sig.basePattern || sig.tpFullExit) && (isBuy ? px >= sig.tp1 : px <= sig.tp1)) {
+      sig.tpStage = 3; changed = true;
+      const hitAt = nowMs;
+      sig.hits = { tp1: { at: hitAt, price: sig.tp1 }, tp2: { at: hitAt, price: sig.tp2 }, tp3: { at: hitAt, price: sig.tp3 }, sl: null };
+      const pips = __autoCalcPips(sig, sig.tp1);
+      __autoCloseLabelled(sig, 'MAX TP', pips, nowMs);
+      await __autoPushNotice(`🏆 [${sig.style}] MAX TP 0,75R ${__autoFmtPips(pips)}`, `${sig.symbol} ${sig.orderLabel}${sig.basePatternLabel ? '\n' + sig.basePatternLabel : ''}${sig.scenarioLabel ? '\n' + sig.scenarioLabel : ''}\nTP 0,75R exit penuh selesai di ${__autoFmtPrice(sig.tp1, sig.symbol)}.`, { type: 'MAX_TP', signalId: sig.id, symbol: sig.symbol, mode: sig.mode, pips });
+      continue;
+    }
     for (const [lvl, price] of [[1, sig.tp1], [2, sig.tp2], [3, sig.tp3]]) {
       const reached = isBuy ? px >= price : px <= price;
       if (!reached || sig.tpStage >= lvl) continue;
@@ -17905,7 +17977,9 @@ async function __autoAnalyzeAlgo(symbol, mode) {
   const isIntra = String(mode || 'scalping').toLowerCase() === 'intraday';
   const style = isIntra ? 'Intraday' : 'Scalping';
   const [d1m, d5m, d15m, d1h, d4h] = await Promise.all([
-    __autoFetchCandlesDiag(symbol, '1m', 100), __autoFetchCandlesDiag(symbol, '5m', 100),
+    // v326 scalping base final perlu 400 candle M1/M5 tertutup (zona umur
+    // maks 24 jam + ATR saat zona lahir, jendela sama backtest); intraday 100.
+    __autoFetchCandlesDiag(symbol, '1m', isIntra ? 100 : 400), __autoFetchCandlesDiag(symbol, '5m', isIntra ? 100 : 400),
     __autoFetchCandlesDiag(symbol, '15m', 100), __autoFetchCandlesDiag(symbol, '1h', 100),
     __autoFetchCandlesDiag(symbol, '4h', 100),
   ]);
@@ -17931,6 +18005,8 @@ async function __autoAnalyzeAlgo(symbol, mode) {
     biasTf: isIntra ? 'H4' : 'M15', structTf: isIntra ? 'H1' : 'M5',
     tfHierarchy: isIntra ? 'H4>H1>M15' : 'M15>M5>M1',
     scenario: isIntra ? null : (verdict.scenario || null), scenarioLabel: isIntra ? null : (verdict.scenarioLabel || null), scenarioDistAtr: verdict.scenarioDistAtr != null ? verdict.scenarioDistAtr : null, candidate: !!verdict.candidate, expireMs: verdict.expireMs || null, ltf: verdict.ltf || null,
+    basePattern: isIntra ? null : (verdict.basePattern || null), basePatternLabel: isIntra ? null : (verdict.basePatternLabel || null),
+    tpExitR: verdict.tpExitR || null, tpFullExit: !!verdict.tpFullExit, baseZone: verdict.baseZone || null,
     setupLabel: verdict.setupLabel || (verdict.candidate ? 'Kandidat Pantulan Terdekat' : 'Area Kuat'), signal: verdict.signal,
     execution: verdict.execution, orderType: verdict.orderType,
     orderLabel: (verdict.setupLabel ? verdict.setupLabel + ' · ' : verdict.candidate ? 'Kandidat Pantulan Terdekat · ' : '') + (verdict.execution === 'NOW' ? verdict.signal + ' NOW' : verdict.signal + ' LIMIT'),
@@ -18098,6 +18174,8 @@ function __autoPerPairSnap(analysis, status, reason) {
     area: a.area || (st && st.area) || null,
     scenario: st ? (st.scenario || null) : (a.scenario || null),
     scenarioLabel: st ? (st.scenarioLabel || null) : (a.scenarioLabel || null),
+    basePattern: st ? (st.basePattern || null) : (a.basePattern || null),
+    basePatternLabel: st ? (st.basePatternLabel || null) : (a.basePatternLabel || null),
     updatedAt: Date.now(),
   };
 }
@@ -18129,7 +18207,7 @@ async function __autoBotScheduled(env) {
   try {
 
   const cfg = (await __autoKvGet(__AUTO_GLOBAL_CFG_KEY)) || { enabled: true, mode: 'both' };
-  __st = { lastRunAt: nowMs, updatedAt: nowMs, running: true, cfgEnabled: cfg.enabled !== false, kvOk: true, published: [], skipped: [], perPair: {}, error: null, version: 'v325-bot-rejection', oneServer: true };
+  __st = { lastRunAt: nowMs, updatedAt: nowMs, running: true, cfgEnabled: cfg.enabled !== false, kvOk: true, published: [], skipped: [], perPair: {}, error: null, version: 'v326-bot-base-final', oneServer: true };
   const __saveStatus = async () => { __st.updatedAt = Date.now(); Object.assign(__st, __autoKvStatus()); try { await __autoKvSet(__AUTO_STATUS_KEY, __st, 7 * 86400); } catch {} };
   // v301: heartbeat ditulis di AWAL scan (bukan hanya akhir). Scan 6 pair
   // bisa berjalan lama; status lama membuat heartbeat tampak basi >4 mnt
@@ -18199,8 +18277,8 @@ async function __autoBotScheduled(env) {
       if (isBuy ? (px <= sig.entry + tol && px > sig.origSl) : (px >= sig.entry - tol && px < sig.origSl)) {
         sig.status = 'RUNNING'; sig.filledTs = nowMs; changed = true;
         const __chgFill = await __autoChargeTrigger(sig);
-        await __autoPushNotice(`✅ Entry Triggered [${sig.style}] ${sig.symbol}`, `${sig.orderLabel} aktif @ ${__autoFmtPrice(sig.entry, sig.symbol)} | SL ${__autoFmtPrice(sig.sl, sig.symbol)}`, { type: 'ENTRY', signalId: sig.id, symbol: sig.symbol, mode: sig.mode, excludeEmails: __chgFill.exhausted });
-      } else if (sig.mode === 'scalping' && sig.expireMs && (isBuy ? 1 : -1) * (px - sig.entry) > Math.max(0.8 * (Number(sig.atrStruct) || 0), 2 * Math.abs(sig.entry - sig.origSl))) {
+        await __autoPushNotice(`✅ Entry Triggered [${sig.style}] ${sig.symbol}`, `${sig.orderLabel} aktif @ ${__autoFmtPrice(sig.entry, sig.symbol)} | SL ${__autoFmtPrice(sig.sl, sig.symbol)}${sig.basePatternLabel ? '\n' + sig.basePatternLabel : ''}${sig.scenarioLabel ? '\n' + sig.scenarioLabel : ''}`, { type: 'ENTRY', signalId: sig.id, symbol: sig.symbol, mode: sig.mode, excludeEmails: __chgFill.exhausted });
+      } else if (sig.mode === 'scalping' && !sig.basePattern && sig.expireMs && (isBuy ? 1 : -1) * (px - sig.entry) > Math.max(0.8 * (Number(sig.atrStruct) || 0), 2 * Math.abs(sig.entry - sig.origSl))) {
         // v322 EA LTF: harga lanjut tanpa mantul melewati batas -> limit
         // batal berlabel, bot membaca struktur baru (tidak mengejar).
         __autoCloseLabelled(sig, 'BATAL-STRUKTUR', 0, nowMs); changed = true;
@@ -18264,6 +18342,14 @@ async function __autoBotScheduled(env) {
       const activeSig = list.find(s => s && s.symbol === sym && s.mode === mode && ['PENDING', 'RUNNING'].includes(s.status));
       // v302: sinyal RUNNING tidak diganggu; limit PENDING dievaluasi ulang
       // tiap scan mengikuti struktur berjalan (area terdekat terbaru).
+      // v326 pending base final dipertahankan apa adanya sampai entry
+      // tersentuh / SL tembus sebelum fill / expire 60 menit (satu
+      // pending/aktif, anti flip-flop); tidak diganti zona lain.
+      if (activeSig && activeSig.status === 'PENDING' && mode === 'scalping' && activeSig.basePattern) {
+        __st.skipped.push(pairKey + ':pending-base');
+        __st.perPair[pairKey] = { status: 'pending-base', reason: 'limit base ' + activeSig.basePattern + ' menunggu entry, expire 60 menit', signalId: activeSig.id, scenario: activeSig.scenario || null, scenarioLabel: activeSig.scenarioLabel || null, basePattern: activeSig.basePattern, basePatternLabel: activeSig.basePatternLabel || null, ltf: activeSig.ltf || null, biasDir: activeSig.biasDir || 0, structDir: activeSig.structDir || 0, structEvent: activeSig.structEvent || null, candleCounts: null, price: priceCache[sym] || null, priceAt: nowMs, updatedAt: nowMs };
+        continue;
+      }
       if (activeSig && activeSig.status !== 'PENDING') { __st.skipped.push(pairKey + ':aktif'); __st.perPair[pairKey] = { status: 'aktif', reason: 'sinyal berjalan sudah entry', signalId: activeSig.id, scenario: activeSig.scenario || null, scenarioLabel: activeSig.scenarioLabel || null, ltf: activeSig.ltf || null, biasDir: activeSig.biasDir || 0, structDir: activeSig.structDir || 0, structEvent: activeSig.structEvent || null, momentum: activeSig.momentum || null, nowCheck: activeSig.nowCheck || null, updatedAt: Date.now() }; continue; }
       let analysis = null;
       try { analysis = await __autoAnalyzeAlgo(sym, mode); }
@@ -18354,6 +18440,16 @@ async function __autoBotScheduled(env) {
           }
         }
       }
+      // v326 zona base yang sudah pernah menerbitkan sinyal (pending/
+      // running/tertutup) tidak terbit ulang: first-return sudah terpakai,
+      // sama inventaris backtest yang membuang zona saat sinyal terbit.
+      if (st.basePattern && st.baseZone && list.some(s => s && s.symbol === st.symbol && s.mode === st.mode
+        && s.basePattern === st.basePattern && s.baseZone
+        && Number(s.baseZone.baseStartT) === Number(st.baseZone.baseStartT))) {
+        __st.skipped.push(pairKey + ':base-zona-terpakai');
+        __st.perPair[pairKey] = __autoPerPairSnap(analysis, 'base-zona-terpakai', 'zona base ' + st.basePattern + ' sudah pernah menerbitkan sinyal, menunggu zona first-return berikutnya');
+        continue;
+      }
       const stPip = __autoPipSize(sym);
       const dupe = list.some(s => s && s.symbol === st.symbol && s.mode === st.mode && s.scenario === st.scenario
         && (s.execution || 'LIMIT') === (st.execution || 'LIMIT')
@@ -18367,6 +18463,7 @@ async function __autoBotScheduled(env) {
       id: `BOT_${mode.toUpperCase()}_${st.symbol}_${nowMs}`,
       symbol: st.symbol, mode: st.mode, style: st.style,
       zoneTf: st.zoneTf, confirmTf: st.confirmTf, biasTf: st.biasTf || null, structTf: st.structTf || null, tfHierarchy: st.tfHierarchy || null, scenario: st.scenario || null, scenarioLabel: st.scenarioLabel || null, scenarioDistAtr: st.scenarioDistAtr != null ? st.scenarioDistAtr : null,
+      basePattern: st.basePattern || null, basePatternLabel: st.basePatternLabel || null, tpExitR: st.tpExitR || null, tpFullExit: !!st.tpFullExit, baseZone: st.baseZone || null,
       signal: st.signal, execution: st.execution, orderType: st.orderType, orderLabel: st.orderLabel,
       entry: st.entry, sl: st.sl, origSl: st.origSl, tp1: st.tp1, tp2: st.tp2, tp3: st.tp3,
       zoneLow: st.zoneLow, zoneHigh: st.zoneHigh, zoneLabel: st.zoneLabel,
@@ -18391,7 +18488,7 @@ async function __autoBotScheduled(env) {
     const __chgNow = sig.execution === 'NOW' ? await __autoChargeTrigger(sig) : { exhausted: [] };
     await __autoPushNotice(
       `${dynamic ? '🔄 ' + dynamic.label + ' · ' : sig.setupLabel ? sig.setupLabel + ' · ' : sig.candidate ? 'Kandidat Pantulan Terdekat · ' : ''}${sig.execution === 'NOW' ? (sig.signal + ' NOW') : (sig.signal + ' LIMIT')} ${sig.symbol} [${sig.style}]`,
-      `${sig.orderLabel} (${sig.zoneTf} → ${sig.confirmTf})${sig.scenarioLabel ? '\n' + sig.scenarioLabel : ''}\nEntry: ${__autoFmtPrice(sig.entry, sig.symbol)}\nSL: ${__autoFmtPrice(sig.sl, sig.symbol)}\nTP1: ${__autoFmtPrice(sig.tp1, sig.symbol)} | TP2: ${__autoFmtPrice(sig.tp2, sig.symbol)} | Max TP: ${__autoFmtPrice(sig.tp3, sig.symbol)}\n${sig.reason}`,
+      `${sig.orderLabel} (${sig.zoneTf} → ${sig.confirmTf})${sig.basePatternLabel ? '\n' + sig.basePatternLabel : ''}${sig.scenarioLabel ? '\n' + sig.scenarioLabel : ''}\nEntry: ${__autoFmtPrice(sig.entry, sig.symbol)}\nSL: ${__autoFmtPrice(sig.sl, sig.symbol)}\n${sig.basePattern ? 'TP 0,75R exit penuh (TP1=TP2=MAX TP): ' + __autoFmtPrice(sig.tp1, sig.symbol) : 'TP1: ' + __autoFmtPrice(sig.tp1, sig.symbol) + ' | TP2: ' + __autoFmtPrice(sig.tp2, sig.symbol) + ' | Max TP: ' + __autoFmtPrice(sig.tp3, sig.symbol)}\n${sig.reason}`,
       { type: 'NEW_SIGNAL', signalId: sig.id, symbol: sig.symbol, mode: sig.mode, signal: sig, excludeEmails: __chgNow.exhausted }
     );
       } catch (e) {
@@ -18633,7 +18730,7 @@ async function __autoBotSignalsHandler(req, res) {
   // v323: status pair+style terpilih tidak pernah kosong diam-diam. Bila
   // heartbeat lama belum punya perPair untuk pilihan ini, sintesis jujur
   // dari isi feed + alasan scan, sama untuk semua user.
-  status = { ...status, version: 'v325-bot-rejection', oneServer: true, perPair: { ...(status.perPair || {}) } };
+  status = { ...status, version: 'v326-bot-base-final', oneServer: true, perPair: { ...(status.perPair || {}) } };
   if (__AUTO_SYMBOLS.includes(qSym) && (qMode === 'scalping' || qMode === 'intraday')) {
     const pk = qSym + '/' + qMode;
     const actSel = signals.find(s => s && s.symbol === qSym && s.mode === qMode && ['PENDING', 'RUNNING'].includes(s.status)) || null;
@@ -18642,7 +18739,7 @@ async function __autoBotSignalsHandler(req, res) {
         actSel ? 'sinyal kanonis server aktif untuk semua user'
                : (status.reason || 'scan server belum menghasilkan sinyal pair+style ini; scan berikutnya dipicu otomatis'));
     }
-    if (actSel) status.perPair[pk] = { ...status.perPair[pk], signalId: actSel.id, feedActive: true, activeStatus: actSel.status, scenario: actSel.scenario || null, scenarioLabel: actSel.scenarioLabel || null, heldRunning: !!status.heldRunning && actSel.status === 'RUNNING' };
+    if (actSel) status.perPair[pk] = { ...status.perPair[pk], signalId: actSel.id, feedActive: true, activeStatus: actSel.status, scenario: actSel.scenario || null, scenarioLabel: actSel.scenarioLabel || null, basePattern: actSel.basePattern || null, basePatternLabel: actSel.basePatternLabel || null, heldRunning: !!status.heldRunning && actSel.status === 'RUNNING' };
     if (!actSel && status.perPair[pk].feedActive) status.perPair[pk] = { ...status.perPair[pk], feedActive: false };
   }
   return res.status(200).json({ ok: true, stale: staleFeed, botQuota, signals: __autoFilterFeed(signals, req).reverse(), status: { ...status, ...__autoKvStatus() } });
