@@ -102,7 +102,7 @@
   };
 })();
 </script>
-<script src="./api-bridge.js?v=90"></script>
+<script src="./api-bridge.js?v=101"></script>
 
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover, interactive-widget=resizes-content">
@@ -17014,7 +17014,8 @@ function evaluateScalpEaLtfLocal({ symbol = 'XAUUSD', candles = {}, price, pip =
     if (__bp340 && !__bp340.classList.contains('hidden')) { scanTick(); journalTick(); renderAll(); }
     var now = Date.now(), key = reqPair + '|' + reqMode;
     var __act338 = (typeof canonicalActive === 'function') ? canonicalActive() : null;
-    var __pollMs338 = (__act338 && (__act338.status === 'RUNNING' || __act338.status === 'PENDING')) ? 3000 : 4000; // v338 sinyal aktif poll 3 dtk; v358 feed kosong poll 4 dtk (scan server kini latar, hasil segar diambil poll berikut, bukan menunggu respons scan)
+    var __pollMs338 = (__act338 && (__act338.status === 'RUNNING' || __act338.status === 'PENDING')) ? 5000 : 20000; // v360 hemat kuota worker: poll 3-4 dtk/tab membakar batas harian 1027 (live 23:49-23:55 scan 2371 dtk label v356, ketiga worker 429/1027); aktif 5 dtk, kosong 20 dtk
+    if (!force && window.__ibQuotaUntil360 && now < window.__ibQuotaUntil360) return; // v360 backoff 1027: jangan hammer semua worker tiap poll // v338 sinyal aktif poll 3 dtk; v358 feed kosong poll 4 dtk (scan server kini latar, hasil segar diambil poll berikut, bukan menunggu respons scan)
     if (!force && ibSrvKey === key && now - ibSrvAt < __pollMs338) return;
     // v339: satu poll feed dalam penerbangan + timeout 10 dtk. Poll
     // yang menggantung (scan server lama/1027) tidak menumpuk request
@@ -17066,6 +17067,7 @@ function evaluateScalpEaLtfLocal({ symbol = 'XAUUSD', candles = {}, price, pip =
       // poll paksa berikutnya sudah mulai (dulu dibuang dan sebagian
       // user tidak pernah menerima record aktif -> garis tidak tampil);
       // hanya respons konteks lama yang dibuang.
+      if (!(sr && sr.ok && sr.data && Array.isArray(sr.data.signals))) window.__ibQuotaUntil360 = Date.now() + 120000; // v360 semua worker gagal/1027: jeda poll 2 menit, kuota pulih reset harian UTC
       if (seq !== ibReqSeq && (reqPair !== ibPair || reqMode !== ibMode)) return;
       var listEl = $('botSrvList'), cntEl = $('botSrvCount');
       if (sr && sr.ok && sr.data && Array.isArray(sr.data.signals)) {
