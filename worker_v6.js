@@ -6295,7 +6295,7 @@ const { monitorLTFStructure, calculatePreciseSL, LTF_TF } = __m['lib/ltf-dynamic
 const { renderSignalChart } = __m['lib/chart-render.js'];
 
 const config = { maxDuration: 60 };
-const VERSION = 'v358-bot-mt5-simple-ui';
+const VERSION = 'v359-bot-scan-live-fix';
 const HYBRID = process.env.HYBRID_VISION !== '0';
 const TL_BASE = 'https://api.tickerlayer.com';
 
@@ -18989,7 +18989,7 @@ async function __autoSendExternalPush(title, body, data, emails) {
 async function __autoPushConfigHandler(req, res) {
   const appId = (process.env.ONESIGNAL_APP_ID || '').trim();
   const restReady = !!(process.env.ONESIGNAL_REST_KEY || '').trim();
-  return res.status(200).json({ ok: true, oneSignalAppId: appId || null, pushReady: !!(appId && restReady), version: 'v358-bot-mt5-simple-ui' });
+  return res.status(200).json({ ok: true, oneSignalAppId: appId || null, pushReady: !!(appId && restReady), version: 'v359-bot-scan-live-fix' });
 }
 async function __autoSignalTestPushHandler(req, res) {
   if (req.method !== 'POST') return res.status(405).json({ ok: false, msg: 'Method not allowed' });
@@ -19160,7 +19160,7 @@ async function __autoBotScheduled(env) {
   // (screenshot pemilik 13:07 WIB scan terakhir 56 dtk). Pertahankan
   // perPair status sebelumnya sampai pair itu selesai di-scan ulang.
   const __prevSt = await __autoKvGet(__AUTO_STATUS_KEY).catch(() => null);
-  __st = { lastRunAt: nowMs, updatedAt: nowMs, running: true, cfgEnabled: cfg.enabled !== false, kvOk: true, published: [], skipped: [], perPair: { ...((__prevSt && __prevSt.perPair) || {}) }, error: null, version: 'v358-bot-mt5-simple-ui', oneServer: true, ea: __eaInfo() };
+  __st = { lastRunAt: nowMs, updatedAt: nowMs, running: true, cfgEnabled: cfg.enabled !== false, kvOk: true, published: [], skipped: [], perPair: { ...((__prevSt && __prevSt.perPair) || {}) }, error: null, version: 'v359-bot-scan-live-fix', oneServer: true, ea: __eaInfo() };
   let __lastSave358 = 0;
   const __saveStatus = async (force358) => {
     const __now358 = Date.now();
@@ -19948,10 +19948,30 @@ async function __autoBotSignalsHandler(req, res) {
       catch (e) { return { ran: false, reason: 'scan server gagal: ' + String((e && e.message) || e) }; }
       finally { __autoScanInFlight = 0; }
     })();
-    if (req && req.ctx && typeof req.ctx.waitUntil === 'function') {
+    // v359 live 23:40-23:43 WIB scan tetap 1667 dtk label v356:
+    // waitUntil saja tidak terbukti menulis heartbeat (isolate bisa
+    // mati sebelum scan KV selesai / respons dijawab worker lama).
+    // Scan basi kini ditunggu terbatas 6 dtk di respons ini (frontend
+    // timeout 8 dtk); belum selesai tetap lanjut di latar waitUntil
+    // dan percobaan dicatat agar poll berikut melihatnya.
+    const __race359 = await Promise.race([__scanP358, new Promise(r => setTimeout(() => r(null), 6000))]);
+    if (__race359) {
+      scanAttempt = __race359;
+      try {
+        status = (await __autoKvGetStrict(__AUTO_STATUS_KEY)) || status;
+        existing = await __autoKvGetStrict(__AUTO_ACTIVE_KEY);
+      } catch { /* pertahankan snapshot sebelum scan */ }
+      if (scanAttempt && Array.isArray(scanAttempt.signals)) {
+        const byId = new Map();
+        for (const s of [...(Array.isArray(existing) ? existing : []), ...scanAttempt.signals]) if (s && s.id) byId.set(s.id, s);
+        existing = [...byId.values()];
+      }
+      if (scanAttempt.ran === false && scanAttempt.reason) status = { ...(status || { perPair: {}, skipped: [] }), scanAttemptAt: Date.now(), reason: scanAttempt.reason };
+    } else if (req && req.ctx && typeof req.ctx.waitUntil === 'function') {
       req.ctx.waitUntil(__scanP358);
-      scanAttempt = { ran: false, background: true, reason: 'scan server dipicu di latar (heartbeat basi/feed kosong); status segar tampil pada poll berikut' };
+      scanAttempt = { ran: false, background: true, reason: 'scan server berjalan >6 dtk, dilanjutkan di latar; status segar tampil pada poll berikut' };
       status = { ...(status || { perPair: {}, skipped: [] }), scanAttemptAt: Date.now(), scanBackground: true, reason: scanAttempt.reason };
+      try { await __autoKvSet(__AUTO_STATUS_KEY, { ...status, version: 'v359-bot-scan-live-fix' }, 7 * 86400); } catch {}
     } else {
       scanAttempt = await __scanP358;
       try {
@@ -20017,7 +20037,7 @@ async function __autoBotSignalsHandler(req, res) {
   // v323: status pair+style terpilih tidak pernah kosong diam-diam. Bila
   // heartbeat lama belum punya perPair untuk pilihan ini, sintesis jujur
   // dari isi feed + alasan scan, sama untuk semua user.
-  status = { ...status, version: 'v358-bot-mt5-simple-ui', oneServer: true, ea: __eaInfo(), closeCheck: __autoLastCloseCheck, perPair: { ...(status.perPair || {}) } };
+  status = { ...status, version: 'v359-bot-scan-live-fix', oneServer: true, ea: __eaInfo(), closeCheck: __autoLastCloseCheck, perPair: { ...(status.perPair || {}) } };
   if (__AUTO_SYMBOLS.includes(qSym) && (qMode === 'scalping' || qMode === 'intraday')) {
     const pk = qSym + '/' + qMode;
     const actSel = signals.find(s => s && s.symbol === qSym && s.mode === qMode && ['PENDING', 'RUNNING'].includes(s.status)) || null;
