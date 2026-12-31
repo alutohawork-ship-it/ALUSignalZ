@@ -1368,7 +1368,7 @@ const STYLE_CFG = {
 };
 const SMC_TF_MAP = { 'Scalping': '5m', 'Intraday': '5m', 'Swing': '15m' };
 const BIAS_TF = [{ label: 'M5', iv: '5m' }, { label: 'M15', iv: '15m' }, { label: 'M30', iv: '30m' }, { label: 'H1', iv: '1h' }, { label: 'H4', iv: '4h' }, { label: 'Daily', iv: '1d' }];
-const CANDLE_TTL = { '1m': 30000, '5m': 60000, '15m': 120000, '30m': 180000, '1h': 300000, '4h': 600000, '1d': 900000 };
+const CANDLE_TTL = { '1m': 15000, '5m': 30000, '15m': 120000, '30m': 180000, '1h': 300000, '4h': 600000, '1d': 900000 };
 const PRIO_IV = ['1m', '5m', '15m', '30m', '1h', '4h', '1d'];
 const CANDLE_LIMIT = 300;
 const CANDLE_LIMIT_1M = 1000; // ~16 jam candle M1 untuk replay saat browser lama tertutup
@@ -3259,22 +3259,44 @@ function scheduleLiveUiRefresh() {
   }, 100);
 }
 
+// v340: satu pintu masuk tick untuk SEMUA jalur harga (WS XBTFX, SignalR
+// Biquote Chart-Z, poll live Chart-Z, poll anti-freeze). Sebelumnya tick
+// Biquote hanya menggambar Chart-Z dan poll Chart-Z menulis prices tanpa
+// addTick, sehingga status SignalZ (kena SL tetap RUNNING) dan candle
+// forming SignalZ tertinggal walau harga segar sudah ada di halaman.
+function ingestTick(k, p, bidV, askV) {
+  if (!k || k === 'VISION' || !MARKETS[k]) return false;
+  p = Number(p);
+  if (!Number.isFinite(p) || p <= 0) return false;
+  const cfg = MARKETS[k];
+  if (p < cfg.min || p > cfg.max) return false;
+  const last = prices[k] ? prices[k].price : null;
+  if (last && Math.abs(p - last) / last > 0.15) return false;
+  const bid = Number(bidV) > 0 ? Number(bidV) : (prices[k] && prices[k].bid > 0 ? prices[k].bid : null);
+  const ask = Number(askV) > 0 ? Number(askV) : (prices[k] && prices[k].ask > 0 ? prices[k].ask : null);
+  prices[k] = { price: p, bid, ask, dir: last == null ? 0 : p > last ? 1 : p < last ? -1 : prices[k].dir, recv: Date.now() };
+  window.__aluLastTickAt = Date.now();
+  addTick(k, p); // candle lokal + checkTrades: SL/TP SignalZ tertutup berlabel saat itu juga
+  Object.keys(dispCache).forEach(ck => { if (ck.startsWith(k + '|')) delete dispCache[ck]; });
+  scheduleLiveUiRefresh();
+  return true;
+}
+window.__aluIngestTick = ingestTick;
+// Tick SignalR Biquote (Chart-Z) ikut masuk pintu yang sama; listener
+// Chart-Z tetap menerima event yang sama untuk menggambar canvas-nya.
+window.addEventListener('alu:tick', ev => {
+  const d = ev && ev.detail;
+  if (!d || !d.symbol) return;
+  const k = ALIAS_MAP.get(norm(d.symbol)) || (MARKETS[String(d.symbol).toUpperCase()] ? String(d.symbol).toUpperCase() : null);
+  if (k) ingestTick(k, d.price != null ? d.price : d.bid, d.bid, d.ask);
+});
 function onQuote(m) {
   const p = [m.bid, m.mid, m.price, m.ask].map(parseFloat).find(n => n > 0);
   if (!p) return;
   const k = ALIAS_MAP.get(norm(m.symbol));
   if (!k) return;
-  const cfg = MARKETS[k];
-  if (p < cfg.min || p > cfg.max) return;
-  const last = prices[k] ? prices[k].price : null;
-  if (last && Math.abs(p - last) / last > 0.15) return;
   workingSym[k] = m.symbol;
-  const bidV = parseFloat(m.bid) > 0 ? parseFloat(m.bid) : null;
-  prices[k] = { price: p, bid: bidV, dir: last == null ? 0 : p > last ? 1 : p < last ? -1 : prices[k].dir, recv: Date.now() };
-  window.__aluLastTickAt = Date.now(); // v319 tick diterima
-  addTick(k, p);
-  Object.keys(dispCache).forEach(ck => { if (ck.startsWith(k + '|')) delete dispCache[ck]; });
-  scheduleLiveUiRefresh();
+  ingestTick(k, p, parseFloat(m.bid) > 0 ? parseFloat(m.bid) : null, parseFloat(m.ask) > 0 ? parseFloat(m.ask) : null);
 }
 
 function watchdog() {
@@ -3554,7 +3576,14 @@ function checkTrades(k, p) {
     const tlo = fillFresh ? p : lo, thi = fillFresh ? p : hi;
     if (evalTrade(t, p, tlo, thi, now)) ch = true;
   }
-  if (ch) { saveTrades(); renderHistory(); }
+  if (ch) {
+    saveTrades(); renderHistory();
+    // v340: penutupan berlabel (SL/TP/BE) langsung tampil di kartu + chart
+    // SignalZ, tidak menunggu interval render berikutnya.
+    try { if (typeof refreshCard === 'function') refreshCard(); } catch (_) {}
+    try { if (typeof drawChart === 'function') drawChart(); } catch (_) {}
+    try { if (typeof drawSMC === 'function') drawSMC(); } catch (_) {}
+  }
 }
 
 function evalTrade(t, p, lo = p, hi = p, now = Date.now()) {
@@ -3685,7 +3714,10 @@ function replayMissed() {
     // Tunggu sampai candle 1m dari SERVER sudah termuat (bukan hanya candle lokal sejak halaman dibuka)
     if (!s1.at || s1.rows.length < 10) continue;
     const rows = seriesRows(t.key, '1m');
-    const firstFull = Math.ceil((t.createdAt || 0) / 60000) * 60000;
+    // v340: candle menit pembuatan ikut dinilai dari harga close-nya saja
+    // (ekstrem sebelum sinyal terbit tidak dihitung), agar SL yang kena di
+    // menit yang sama saat tick terputus tidak lolos selamanya.
+    const firstFull = Math.floor((t.createdAt || 0) / 60000) * 60000;
     const scanned = t.scanAt || 0;
     for (const c of rows) {
       if (t.status === 'CLOSED') break;
@@ -3699,9 +3731,10 @@ function replayMissed() {
       if (t.filledAt && c.t <= Math.floor(t.filledAt / 60000) * 60000) { t.scanAt = end; continue; }
       // Jika candle searah dengan posisi (candle hijau untuk BUY / candle merah untuk SELL), cek arah profit dulu agar tidak salah kena SL duluan di candle yang sama
       const favFirst = (t.dir === 1 && c.c >= c.o) || (t.dir === -1 && c.c < c.o);
-      const path = favFirst
+      const partialBar = c.t < Math.ceil((t.createdAt || 0) / 60000) * 60000;
+      const path = partialBar ? [c.c] : (favFirst
         ? (t.dir === 1 ? [c.o, c.h, c.l, c.c] : [c.o, c.l, c.h, c.c])
-        : (c.c >= c.o ? [c.o, c.l, c.h, c.c] : [c.o, c.h, c.l, c.c]);
+        : (c.c >= c.o ? [c.o, c.l, c.h, c.c] : [c.o, c.h, c.l, c.c]));
       const wasPending = t.status === 'PENDING';
       const hadTp1Before = !!(t.hits && t.hits.tp1);
       for (const pt of path) {
@@ -3728,6 +3761,44 @@ function resumeCatchUp() {
 let __resumeT = 0;
 function resumeCatchUpDebounced() { const n = Date.now(); if (n - __resumeT < 1500) return; __resumeT = n; resumeCatchUp(); }
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') resumeCatchUpDebounced(); });
+// v340: selama ada trade SignalZ terbuka, harga tidak boleh basi diam-diam.
+// Poll live hanya simbol trade terbuka (ringan), timeout 5 dtk, masuk pintu
+// ingestTick yang sama; WS tanpa pesan >15 dtk disambung ulang (sebelumnya
+// menunggu feedWatch 60 dtk -> chart delay parah sesudah reload).
+let __szWatchBusy = false, __szWatchReconAt = 0;
+setInterval(async () => {
+  if (document.hidden || __szWatchBusy) return;
+  const open = trades.filter(t => t && t.src !== 'bot' && t.status !== 'CLOSED' && t.key && t.key !== 'VISION');
+  if (!open.length) return;
+  const now = Date.now();
+  if (!window.XBTFX_DISABLED && __wsLastMsg && now - __wsLastMsg > 15000 && now - __szWatchReconAt > 20000 && !authFailed) {
+    __szWatchReconAt = now;
+    try { connect(); } catch (_) {}
+  }
+  const staleKeys = [...new Set(open.map(t => t.key))].filter(k => !prices[k] || !prices[k].recv || now - prices[k].recv > 6000);
+  if (!staleKeys.length) return;
+  const email = localStorage.getItem(K.email);
+  if (!email) return;
+  __szWatchBusy = true;
+  try {
+    const ctl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const tm = ctl ? setTimeout(() => { try { ctl.abort(); } catch (_) {} }, 5000) : null;
+    try {
+      const r = await fetch('/api/candles', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email, value: email, mode: 'live', symbols: staleKeys }),
+        signal: ctl ? ctl.signal : undefined
+      });
+      const j = await r.json().catch(() => null);
+      const quotes = (j && Array.isArray(j.quotes)) ? j.quotes : [];
+      for (const q of quotes) {
+        const k = ALIAS_MAP.get(norm(q.symbol || '')) || String(q.symbol || '').toUpperCase();
+        ingestTick(k, Number(q.bid || q.price || q.mid || q.ask), q.bid, q.ask);
+      }
+    } finally { if (tm) clearTimeout(tm); }
+    try { replayMissed(); } catch (_) {}
+  } catch (_) {} finally { __szWatchBusy = false; }
+}, 2000);
 window.addEventListener('pageshow', resumeCatchUpDebounced);
 window.addEventListener('online', resumeCatchUpDebounced);
 window.addEventListener('focus', resumeCatchUpDebounced);
@@ -3735,11 +3806,9 @@ window.addEventListener('focus', resumeCatchUpDebounced);
 function closeTrade(t, result, exitPrice) {
   const closedAt = Date.now();
   Object.assign(t, { status: 'CLOSED', result, exitPrice, closedAt });
-  if (t.src === 'bot') {
-    t.hits = { tp1: null, tp2: null, tp3: null, sl: null, ...(t.hits || {}) };
-    if (result === 'SL' && !t.hits.sl) t.hits.sl = { at: closedAt, price: exitPrice };
-    window.__botWaitArea = null;
-  }
+  t.hits = { tp1: null, tp2: null, tp3: null, sl: null, ...(t.hits || {}) };
+  if (result === 'SL' && !t.hits.sl) t.hits.sl = { at: closedAt, price: exitPrice };
+  if (t.src === 'bot') window.__botWaitArea = null;
   t.maxTp = maxHit(t);
   const wp = pnlPips(t);
   t.pips = wp != null ? wp : pipsOf(t, recapPrice(t) ?? exitPrice);
@@ -5858,7 +5927,8 @@ function drawLiveMap(cv, cx, t, k, opts) {
   cx.textAlign = 'left';
   cx.textBaseline = 'top';
   cx.fillStyle = 'rgba(148,163,184,.9)';
-  cx.fillText(srcLabel(k, iv) + (LIVE_TYPE === 'line' ? ' · LINE' : ''), plotL + 2, 3);
+  const __tickAge340 = prices[k] && prices[k].recv ? Math.max(0, Math.round((Date.now() - prices[k].recv) / 1000)) : null;
+  cx.fillText(srcLabel(k, iv) + (LIVE_TYPE === 'line' ? ' · LINE' : '') + (__tickAge340 != null ? ' · tick ' + __tickAge340 + 'd' + (__tickAge340 >= 8 ? ' BASI' : '') : ' · tick --'), plotL + 2, 3);
 
   if (!allRows.length && live == null) {
     cx.font = 'bold 11px ui-monospace, monospace';
@@ -5870,7 +5940,21 @@ function drawLiveMap(cv, cx, t, k, opts) {
     return;
   }
 
-  const rows = (opts && opts.viewRows) ? opts.viewRows(allRows) : liveViewRows(allRows, t, tfMs);
+  // v340: candle forming mengikuti tick live walau candle lokal/server
+  // tertinggal (akar chart SignalZ delay sesudah reload). Salinan, bukan
+  // mutasi data bersama Bot/Chart-Z.
+  let rowsSrc = allRows;
+  if (live != null && allRows.length) {
+    const bucket = Math.floor(Date.now() / tfMs) * tfMs;
+    const lastBar = allRows[allRows.length - 1];
+    if (lastBar.t === bucket) {
+      rowsSrc = allRows.slice();
+      rowsSrc[rowsSrc.length - 1] = { ...lastBar, h: Math.max(lastBar.h, live), l: Math.min(lastBar.l, live), c: live };
+    } else if (bucket > lastBar.t && bucket - lastBar.t <= tfMs * 3) {
+      rowsSrc = allRows.concat([{ t: bucket, o: lastBar.c, h: Math.max(lastBar.c, live), l: Math.min(lastBar.c, live), c: live }]);
+    }
+  }
+  const rows = (opts && opts.viewRows) ? opts.viewRows(rowsSrc) : liveViewRows(rowsSrc, t, tfMs);
   const { vis, slot, xOfT } = layoutX(rows, plotL, plotR, tfMs);
   const smcData = getSmc(k, iv);
 
@@ -9615,12 +9699,13 @@ mountAluSignalZLogo('#aluHeaderLogo', { showText: false, width: 42 });
 (function initAntiFreezeLiveTicker() {
   if (window.__aluLivePollerInit) return;
   window.__aluLivePollerInit = true;
-  let busy = false;
+  let busy = false, busySince = 0;
   const histAttemptAt = {};
 
   async function pollStaleTickers() {
-    if (busy || document.hidden || typeof MARKETS === 'undefined' || typeof prices === 'undefined') return; // v315: jangan blokir saat worker utama limit, bridge failover ke cadangan
-    busy = true;
+    if (document.hidden || typeof MARKETS === 'undefined' || typeof prices === 'undefined') return; // v315: jangan blokir saat worker utama limit, bridge failover ke cadangan
+    if (busy && Date.now() - busySince < 12000) return; // v340: fetch menggantung tidak mengunci fallback selamanya
+    busy = true; busySince = Date.now();
     try {
       const now = Date.now();
       const email = localStorage.getItem((typeof K !== 'undefined' && K.email) ? K.email : 'alu_user_email') || '';
@@ -9633,11 +9718,14 @@ mountAluSignalZLogo('#aluHeaderLogo', { showText: false, width: 42 });
       // 1. Ambil harga live Biquote untuk pair yang stale via POST /api/candles mode=live
       if (staleKeys.length) {
         try {
+          const __ctl340 = typeof AbortController !== 'undefined' ? new AbortController() : null;
+          const __tm340 = __ctl340 ? setTimeout(() => { try { __ctl340.abort(); } catch (_) {} }, 6000) : null;
           const lr = await fetch('/api/candles', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ email, value: email, mode: 'live', symbols: staleKeys })
-          });
+            body: JSON.stringify({ email, value: email, mode: 'live', symbols: staleKeys }),
+            signal: __ctl340 ? __ctl340.signal : undefined
+          }).finally(() => { if (__tm340) clearTimeout(__tm340); });
           const lj = await lr.json();
           const quotes = (lj && Array.isArray(lj.quotes)) ? lj.quotes : [];
           for (const q of quotes) {
@@ -9645,13 +9733,8 @@ mountAluSignalZLogo('#aluHeaderLogo', { showText: false, width: 42 });
             const k = (typeof ALIAS_MAP !== 'undefined' && typeof norm === 'function' && ALIAS_MAP.get(norm(rawSym))) || rawSym;
             const px = Number(q.bid || q.price || q.mid || q.ask);
             if (!k || !MARKETS[k] || !Number.isFinite(px) || px <= 0) continue;
-            const prev = prices[k] ? prices[k].price : null;
-            prices[k] = {
-              price: px,
-              dir: prev == null ? 0 : (px > prev ? 1 : px < prev ? -1 : (prices[k].dir || 0)),
-              recv: Date.now()
-            };
-            if (typeof addTick === 'function') addTick(k, px);
+            if (typeof window.__aluIngestTick === 'function') window.__aluIngestTick(k, px, q.bid, q.ask);
+            else if (typeof addTick === 'function') addTick(k, px);
           }
         } catch (_) {}
       }
@@ -11962,11 +12045,15 @@ if ('serviceWorker' in navigator) {
       if (!(px > 0)) return;
       S.quote = px;
       if (S.shown == null) S.shown = px;
-      if (typeof prices !== 'undefined') {
+      // v340: harga poll Chart-Z masuk pintu tick bersama agar status
+      // SignalZ dan candle forming ikut segar (sebelumnya hanya menulis
+      // prices + recv segar, fallback anti-freeze melewati simbol ini).
+      if (typeof window.__aluIngestTick === 'function') window.__aluIngestTick(normSym(sym), px, q.bid, q.ask);
+      else if (typeof prices !== 'undefined') {
         var _pk = normSym(sym);
         var _prev = prices[_pk] ? prices[_pk].price : null;
         prices[_pk] = { price: px, bid: Number(q.bid) > 0 ? Number(q.bid) : px, ask: Number(q.ask) > 0 ? Number(q.ask) : null, dir: _prev == null ? 0 : px > _prev ? 1 : px < _prev ? -1 : (prices[_pk].dir || 0), recv: Date.now() };
-        window.__aluLastTickAt = Date.now(); // v319 tick diterima
+        window.__aluLastTickAt = Date.now();
       }
       applyLive(px);
     }).then(function () { __tickInFlight = false; }, function () { __tickInFlight = false; });
@@ -16564,7 +16651,11 @@ function evaluateScalpEaLtfLocal({ symbol = 'XAUUSD', candles = {}, price, pip =
     // Tidak ada analisa lokal yang menerbitkan sinyal, tidak ada jurnal
     // L_* baru; panel menunggu sinyal/status dari feed server di bawah.
     paintControls(); ensureSeries(reqPair, ibChartTf);
-    scanTick(); journalTick(); renderAll();
+    // v340 isolasi tab: feed bot tetap dipoll (toast/push jalan), tetapi
+    // render panel/chart bot yang tersembunyi dilewati agar tidak membebani
+    // main thread chart SignalZ. Render penuh lagi saat panel Bot dibuka.
+    var __bp340 = $('botPanel');
+    if (__bp340 && !__bp340.classList.contains('hidden')) { scanTick(); journalTick(); renderAll(); }
     var now = Date.now(), key = reqPair + '|' + reqMode;
     var __act338 = (typeof canonicalActive === 'function') ? canonicalActive() : null;
     var __pollMs338 = (__act338 && (__act338.status === 'RUNNING' || __act338.status === 'PENDING')) ? 3000 : 10000; // v338 sinyal aktif: poll 3 dtk agar penutupan cepat server (SL/Max TP) langsung tampil, visual hilang + re-scan
