@@ -15615,9 +15615,15 @@ function evaluateScalpEaLtfLocal({ symbol = 'XAUUSD', candles = {}, price, pip =
       if (!mss) {
         const __distLim = dir * (price - entry);
         const __tpDistLim = tpDistFor(risk);
-        const __tpBufLim = Math.min(3 * pip, Math.max(0, __tpDistLim - 20 * pip));
-        if (__distLim < 20 * pip || __distLim > __tpDistLim - __tpBufLim) {
-          rejected.push(label + ' harga di luar range entry-TP limit (jarak entry ' + Math.round(__distLim / pip * 10) / 10 + ' pip, range TP ' + Math.round(__tpDistLim / pip * 10) / 10 + ' pip) ditolak, menunggu masuk range lagi');
+        // v357 (pemilik 2026-12-31 23:10 WIB: jarak 20-50 pip tidak ada
+        // base zona, sebelum perbaikan bot sering kasih signal): jendela
+        // lama 20..TP-3 pip mustahil untuk risiko <23 pip (TP hit n run
+        // = risiko maks 35) sehingga LIMIT internal hampir tidak pernah
+        // terbit. Kini LIMIT internal terbit jarak entry 20-50 pip tanpa
+        // base; anti-churn dijaga hysteresis server (publish <=50,
+        // RESCAN hanya >53 pip), bukan jendela TP yang sempit.
+        if (__distLim < 20 * pip || __distLim > 50 * pip) {
+          rejected.push(label + ' harga di luar range limit internal 20-50 pip (jarak entry ' + Math.round(__distLim / pip * 10) / 10 + ' pip, range TP ' + Math.round(__tpDistLim / pip * 10) / 10 + ' pip) ditolak, menunggu masuk range 20-50 pip lagi');
           return;
         }
       }
@@ -15632,7 +15638,7 @@ function evaluateScalpEaLtfLocal({ symbol = 'XAUUSD', candles = {}, price, pip =
         entry, touchAt: null, mss: mss || null, htfWall: wc,
         internal: { kind, label, now: !!mss } }); // v355 now = entry market terkonfirmasi (MSS/kontinuitas), bukan LIMIT
     };
-    const nearBaseDir = d => zonePlans.some(x => x.z.dir === d && x.dist <= tpDistFor(x.risk)) || watchZones.some(w => w.z.dir === d); // v336 harga di dalam/dekat range base utama arah ini
+    const nearBaseDir = d => zonePlans.some(x => x.z.dir === d && x.dist > -20 * pip && x.dist <= tpDistFor(x.risk)) || watchZones.some(w => w.z.dir === d); // v357 dist negatif besar (harga sudah tembus distal) bukan dekat base; dulu memblokir MSS/kontinuitas internal selamanya // v336 harga di dalam/dekat range base utama arah ini
     for (const dir of internalDirs) {
       if (htfTouch && dir !== htfTouch.reactionDir) continue;
       const baseNear = nearBaseDir(dir); // v336 MSS internal hanya bila jauh dari zona base; dekat base utamakan limit base
@@ -15658,12 +15664,12 @@ function evaluateScalpEaLtfLocal({ symbol = 'XAUUSD', candles = {}, price, pip =
       // 2) Area OB/FVG M5 internal terdekat fresh (base/pantulan dinamis).
       const internalAligned = struct === dir || (ev && ev.dir === dir && ev.barsAgo <= 18) || (htfTouch && htfTouch.reactionDir === dir) || (bias === dir && struct !== -dir); // v355 bias M15 searah + struktur M5 tidak melawan cukup untuk area internal dinamis (dulu struct netral/event tua = area tidak pernah dicek, bot kosong)
       const areas = internalAligned ? botHtfAreasLocal(structClosed, dir, price)
-        .filter(a => (a.kind === 'OB' || a.kind === 'FVG') && (a.displacement || a.kind === 'OB') && !a.mitigated && (a.fresh || a.touches <= 1))
+        .filter(a => (a.kind === 'OB' || a.kind === 'FVG') && !a.mitigated && (a.fresh || a.touches <= 2)) // v357 FVG internal tanpa syarat displacement terpisah + sentuhan maks 2x (belum mitigasi); dulu area 20-50 pip gugur sebelum dicek
         .map(a => { const proximal = dir > 0 ? a.hi : a.lo;
           return { ...a, proximal, dist: dir * (price - proximal) }; })
-        .filter(a => a.dist >= 20 * pip && a.dist <= 2.0 * atrM5) // v336 limit area internal juga minimal 20 pip dari entry
+        .filter(a => a.dist >= 20 * pip && a.dist <= 50 * pip) // v357 area internal jarak entry 20-50 pip tanpa base zona (pemilik 23:10 WIB); limit minimal 20 pip tetap
         .sort((x, y) => x.dist - y.dist) : [];
-      for (const a of areas.slice(0, 3)) {
+      for (const a of areas.slice(0, 12)) { // v357 coba sampai 12 area terdekat: 3 terdekat yang ditolak risiko/HTF dulu menutup area 20-50 pip berikutnya yang valid
         mkInternal(dir, 'BASE', 'area ' + a.kind + ' M5 internal terdekat fresh', a.proximal,
           dir > 0 ? a.lo - buffer : a.hi + buffer, a.lo, a.hi, a.proximal, null);
       }
@@ -15675,7 +15681,7 @@ function evaluateScalpEaLtfLocal({ symbol = 'XAUUSD', candles = {}, price, pip =
           const pull = Math.min(Math.max(0.35 * atrM1, 3 * pip), 0.6 * atrM5);
           const entry = conf.close - dir * pull;
           const dist = dir * (price - entry);
-          if (dist >= 20 * pip && dist <= Math.max(1.0 * atrM5, 20 * pip)) { // v336 limit kontinuitas minimal 20 pip dari entry
+          if (dist >= 20 * pip && dist <= 50 * pip) { // v357 limit kontinuitas jarak entry 20-50 pip (dulu maks 1xATR, sering < jendela mkInternal sehingga selalu ditolak)
             mkInternal(dir, 'KONTINUITAS', 'kontinuitas internal ' + conf.label, entry,
               dir > 0 ? conf.extreme - buffer : conf.extreme + buffer,
               Math.min(entry, conf.extreme), Math.max(entry, conf.extreme), entry, null);
