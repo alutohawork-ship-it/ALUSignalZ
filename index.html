@@ -14993,7 +14993,7 @@ function evaluateScalpEaLtfLocal({ symbol = 'XAUUSD', candles = {}, price, pip =
     }
     watchZones.push({ z, proximal, distal, touchAt, mss });
   }
-  watchZones.sort((x, y) => x.touchAt - y.touchAt);
+  watchZones.sort((x, y) => y.touchAt - x.touchAt); // v331 watch paling fresh dulu
   const momentumFor = dir => botMomentumLocal(trigClosed, dir);
   const waitStructure = missing => ({
     ok: false, status: 'WAIT_STRUCTURE', style: 'Scalping', area: null,
@@ -15014,6 +15014,14 @@ function evaluateScalpEaLtfLocal({ symbol = 'XAUUSD', candles = {}, price, pip =
   // LIMIT hanya kandidat bila harga SUDAH masuk range entry-TP utama
   // (0 < jarak dari proximal <= 1,2R, simetris buy/sell); di luar range
   // zona hanya deteksi awal untuk watch MSS5, limit tidak muncul.
+  // v331 (case pemilik 2026-12-31 11:48 WIB): signal base terlalu fokus
+  // deep base jauh padahal ada zona base pantulan terdekat yang masih
+  // fresh. Pemilihan zona kini skor jarak+kesegaran (makin kecil makin
+  // diprioritaskan): jarak proximal dalam xATR M5 ditambah penalti umur
+  // zona 0,15 per jam (maks 24 jam). Zona terdekat fresh mengalahkan
+  // deep base jauh/tua; label alasan pemilihan ikut di sinyal.
+  const zonePickScore = (dist, bornAt) => Math.abs(dist) / atrM5
+    + Math.min(Math.max(0, nowMs - bornAt) / 3600000, 24) * 0.15;
   const zonePlans = liveZones.map(z => {
     const proximal = z.dir < 0 ? z.zoneLo : z.zoneHi;
     const distal = z.dir < 0 ? z.zoneHi : z.zoneLo;
@@ -15021,12 +15029,15 @@ function evaluateScalpEaLtfLocal({ symbol = 'XAUUSD', candles = {}, price, pip =
     const risk = Math.abs(proximal - sl), riskPips = risk / pip;
     const tpMain = proximal + z.dir * risk * TP_R;
     const dist = z.dir * (price - proximal);
-    return { z, proximal, distal, sl, risk, riskPips, tpMain, dist,
+    const ageMin = Math.max(0, Math.round((nowMs - z.bornAt) / 60000));
+    return { z, proximal, distal, sl, risk, riskPips, tpMain, dist, ageMin,
+      pickScore: Math.round(zonePickScore(dist, z.bornAt) * 100) / 100,
+      fresh: ageMin <= 120,
       inRange: dist > 0 && dist <= TP_R * risk && z.dir * (price - sl) > 0,
       riskOk: riskPips >= 25 && riskPips <= 60 };
   });
   const cands = zonePlans.filter(x => x.inRange)
-    .sort((x, y) => x.dist - y.dist || y.z.bornAt - x.z.bornAt);
+    .sort((x, y) => x.pickScore - y.pickScore || x.dist - y.dist); // v331 terdekat fresh dulu
   let chosen = null; const rejected = [];
   for (const x of cands) {
     if (!x.riskOk) {
@@ -15062,7 +15073,7 @@ function evaluateScalpEaLtfLocal({ symbol = 'XAUUSD', candles = {}, price, pip =
       return null;
     };
     const preRange = zonePlans.filter(x => x.riskOk && x.dist > TP_R * x.risk && x.dist <= Math.max(2.0 * atrM5, TP_R * x.risk + atrM5))
-      .sort((x, y) => x.dist - y.dist || y.z.bornAt - x.z.bornAt);
+      .sort((x, y) => x.pickScore - y.pickScore || x.dist - y.dist); // v331 terdekat fresh dulu
     for (const x of preRange) {
       const mss = freshMss(x.z.dir);
       if (!mss) continue;
@@ -15126,8 +15137,13 @@ function evaluateScalpEaLtfLocal({ symbol = 'XAUUSD', candles = {}, price, pip =
   const setupLabel = 'Base ' + z.pattern + (isMss ? ' Reaksi MSS5' : ' Limit');
   const distPips = Math.round(Math.abs(price - entry) / pip * 10) / 10;
   const distAtr = Math.round(Math.abs(chosen.dist || 0) / atrM5 * 100) / 100;
-  const reasons = [strategyLabel, basePatternLabel, scen.scenarioLabel,
-    'zona first-return umur ' + Math.max(0, Math.round((nowMs - z.bornAt) / 60000)) + ' menit',
+  const pickAgeMin = chosen.ageMin != null ? chosen.ageMin : Math.max(0, Math.round((nowMs - z.bornAt) / 60000));
+  const pickLabel = 'dipilih zona pantulan terdekat' + (pickAgeMin <= 120 ? ' fresh' : '')
+    + ' (jarak zona ' + (chosen.dist != null ? Math.round(Math.abs(chosen.dist) / pip * 10) / 10 : distPips) + ' pip, umur ' + pickAgeMin + ' menit'
+    + (chosen.pickScore != null ? ', skor jarak+kesegaran ' + chosen.pickScore : '') + ')'
+    + (zonePlans.length > 1 ? ', mengalahkan ' + (zonePlans.length - 1) + ' zona base lain yang lebih jauh/tua (deep base)' : '');
+  const reasons = [strategyLabel, basePatternLabel, scen.scenarioLabel, pickLabel,
+    'zona first-return umur ' + pickAgeMin + ' menit',
     'leg masuk ' + z.legInAtr + 'x ATR, leg keluar ' + z.legOutAtr + 'x ATR, base ' + z.baseLen + ' candle'];
   const area = { kind: z.pattern + ' BASE', lo: z.zoneLo, hi: z.zoneHi, score: null,
     label: 'Zona Base ' + z.pattern + ' M5 ' + z.zoneLo + '–' + z.zoneHi,
@@ -15148,6 +15164,8 @@ function evaluateScalpEaLtfLocal({ symbol = 'XAUUSD', candles = {}, price, pip =
     score: null, conviction: null, signal,
     scenario: scen.scenario, scenarioLabel: scen.scenarioLabel, scenarioDistAtr: scen.scenarioDistAtr,
     basePattern: z.pattern, basePatternLabel, strategy, strategyLabel, tpExitR: TP_R, tpFullExit: true,
+    zonePick: { label: pickLabel, score: chosen.pickScore != null ? chosen.pickScore : null,
+      distPips, ageMin: pickAgeMin, fresh: pickAgeMin <= 120, alternatives: Math.max(0, zonePlans.length - 1) },
     baseZone: { pattern: z.pattern, zoneLo: z.zoneLo, zoneHi: z.zoneHi, proximal: chosen.proximal,
       mainEntry: chosen.proximal, mainSl: chosen.z.dir < 0 ? z.zoneHi + buffer : z.zoneLo - buffer,
       mainTp: chosen.tpMain != null ? chosen.tpMain : chosen.proximal + z.dir * Math.abs(chosen.proximal - (z.dir < 0 ? z.zoneHi + buffer : z.zoneLo - buffer)) * TP_R,
