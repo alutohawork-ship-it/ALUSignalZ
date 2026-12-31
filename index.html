@@ -183,6 +183,12 @@ button,a,[role="button"],select{touch-action:manipulation;}
   #trMessagesBox::-webkit-scrollbar{width:6px;}
   #trMessagesBox::-webkit-scrollbar-thumb{background:rgba(148,163,184,0.25);border-radius:9999px;}
 }
+@media (min-width: 768px){
+  /* v351: tablet/PC freeze — mask ticker layar lebar + backdrop blur
+     memaksa repaint area besar tiap tick; mobile tidak berubah. */
+  .alu-dyn-ticker{mask-image:none;-webkit-mask-image:none;}
+  .backdrop-blur-md,.backdrop-blur-sm{backdrop-filter:none !important;-webkit-backdrop-filter:none !important;}
+}
 @media (max-width: 420px){
   #navTraderRoomBtn{padding-left:4px !important;padding-right:4px !important;}
 }
@@ -3297,12 +3303,31 @@ function openSocket(token) {
 
 // v346 pola MT5/TradingView: tick masuk state seketika, render digabung
 // satu frame (rAF) dan DOM ticker tidak dibangun ulang tiap tick.
-let __quoteUiTimer = null, __tickerDomAt = 0;
+let __quoteUiTimer = null, __tickerDomAt = 0, __canvasDrawAt = 0, __canvasTrail = null;
+// v351 freeze tablet/PC: canvas layar besar x DPR penuh = piksel berkali
+// lipat mobile, dan render tick sebelumnya jalan tiap frame (60fps).
+// State tick tetap seketika; gambar dibatasi budget per lebar layar dan
+// DPR dibatasi menurut luas canvas (mobile kecil tetap tajam maks 2).
+window.__aluDprCap = function (w, h) {
+  var d = window.devicePixelRatio || 1, a = (w || 0) * (h || 0);
+  var cap = a > 650000 ? 1 : a > 320000 ? 1.25 : a > 160000 ? 1.5 : 2;
+  return Math.min(d, cap);
+};
+window.__aluFrameMs = function () {
+  var w = window.innerWidth || 0;
+  return w >= 1024 ? 150 : w >= 768 ? 120 : 100;
+};
 function scheduleLiveUiRefresh() {
   if (__quoteUiTimer) return;
   __quoteUiTimer = requestAnimationFrame(() => {
     __quoteUiTimer = null;
     if (document.hidden) return;
+    var __now351 = Date.now(), __wait351 = window.__aluFrameMs() - (__now351 - __canvasDrawAt);
+    if (__wait351 > 0) {
+      if (!__canvasTrail) __canvasTrail = setTimeout(() => { __canvasTrail = null; scheduleLiveUiRefresh(); }, __wait351);
+      return;
+    }
+    __canvasDrawAt = __now351;
     if (Date.now() - __tickerDomAt >= 500) {
       __tickerDomAt = Date.now();
       const tl = document.getElementById('tickerList');
@@ -5668,7 +5693,7 @@ function fitCv(el, c) {
   }
   const r = cached;
   if (!r.width || !r.height) return null;
-  const dpr = window.devicePixelRatio || 1;
+  const dpr = window.__aluDprCap ? window.__aluDprCap(r.width, r.height) : Math.min(window.devicePixelRatio || 1, 2); // v351
   const W = Math.round(r.width * dpr), H = Math.round(r.height * dpr);
   if (el.width !== W || el.height !== H) { el.width = W; el.height = H; }
   c.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -11181,11 +11206,10 @@ mountAluSignalZLogo('#aluHeaderLogo', { showText: false, width: 42 });
     if (!canvas) return;
     const pts = getFilteredSeries();
     const wrap = canvas.parentElement;
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
     const w = Math.max(280, wrap ? wrap.clientWidth : 340);
     const h = 225;
-    canvas.width = w * dpr;
-    canvas.height = h * dpr;
+    const dpr = window.__aluDprCap ? window.__aluDprCap(w, h) : Math.min(window.devicePixelRatio || 1, 2); // v351
+    if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) { canvas.width = Math.round(w * dpr); canvas.height = Math.round(h * dpr); }
     canvas.style.width = w + 'px';
     canvas.style.height = h + 'px';
 
@@ -12335,7 +12359,7 @@ if ('serviceWorker' in navigator) {
     if (!cv) return;
     var rect = cv.parentNode.getBoundingClientRect();
     W = Math.floor(rect.width); H = Math.floor(rect.height);
-    dpr = window.devicePixelRatio || 1;
+    dpr = window.__aluDprCap ? window.__aluDprCap(W, H) : Math.min(window.devicePixelRatio || 1, 2); // v351
     cv.width = Math.floor(W * dpr); cv.height = Math.floor(H * dpr);
     markDirty();
   }
@@ -13895,7 +13919,7 @@ function build(){var w=document.createElement('div');w.style.cssText='position:r
  cv.onwheel=function(e){e.preventDefault();n=Math.max(20,Math.min(300,n*(e.deltaY>0?1.15:.87)));draw()};
  cv.ondblclick=function(){n=80;off=0;draw()}}
 function draw(){
- var W=cv.clientWidth,H=cv.clientHeight;if(!W)return;var d=window.devicePixelRatio||1;cv.width=W*d;cv.height=H*d;cx.setTransform(d,0,0,d,0,0);
+ var W=cv.clientWidth,H=cv.clientHeight;if(!W)return;var d=window.__aluDprCap?window.__aluDprCap(W,H):Math.min(window.devicePixelRatio||1,2);var _W351=Math.round(W*d),_H351=Math.round(H*d);if(cv.width!==_W351||cv.height!==_H351){cv.width=_W351;cv.height=_H351}cx.setTransform(d,0,0,d,0,0); // v351
  btn.style.cssText='position:absolute;top:6px;right:66px;padding:4px;border-radius:6px;border:1px solid #2a2e39;color:#fff;background:'+(smc?'#2962ff':'#1e222d');
  if(key!==market){key=market;off=0}
  var t=activeTrade(),iv=getLiveMapTf(t),cz=window.__aluChartZBridge?window.__aluChartZBridge.getBidLineState(market,iv):null;
@@ -14212,9 +14236,9 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
     var cv = document.getElementById('autoMapCanvas');
     if (!cv || !amData || !Array.isArray(amData.candles) || !amData.candles.length) return;
     var rect = cv.getBoundingClientRect();
-    var dpr = window.devicePixelRatio || 1;
     var w = Math.max(300, Math.floor(rect.width)), h = 380;
-    cv.width = w * dpr; cv.height = h * dpr;
+    var dpr = window.__aluDprCap ? window.__aluDprCap(w, h) : Math.min(window.devicePixelRatio || 1, 2); // v351
+    if (cv.width !== Math.round(w * dpr) || cv.height !== Math.round(h * dpr)) { cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr); }
     var ctx = cv.getContext('2d');
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.fillStyle = '#080d14'; ctx.fillRect(0, 0, w, h);
@@ -16805,7 +16829,13 @@ function evaluateScalpEaLtfLocal({ symbol = 'XAUUSD', candles = {}, price, pip =
   window.inlineBotZoom = function (f) { ibVisible = Math.max(18, Math.min(150, Math.round(ibVisible / f))); scheduleDraw(); };
   window.inlineBotReset = function () { resetView(); scheduleDraw(); };
 
-  function scheduleDraw() { if (ibRaf) return; ibRaf = requestAnimationFrame(function () { ibRaf = null; drawBotChart(); }); }
+  var ibDrawAt351 = 0, ibDrawTrail351 = null;
+  function scheduleDraw() {
+    if (ibRaf) return;
+    var wait351 = (window.__aluFrameMs ? window.__aluFrameMs() : 100) - (Date.now() - ibDrawAt351);
+    if (wait351 > 0) { if (!ibDrawTrail351) ibDrawTrail351 = setTimeout(function () { ibDrawTrail351 = null; scheduleDraw(); }, wait351); return; }
+    ibRaf = requestAnimationFrame(function () { ibRaf = null; ibDrawAt351 = Date.now(); drawBotChart(); });
+  } // v351 throttle gambar bot per lebar layar, tick state tetap seketika
   window.__drawInlineSmcBotChart = function () { scheduleDraw(); };   // kompatibel dengan pemanggil lama drawBotChart()
 
   window.refreshInlineBotMap = async function (force) {
@@ -17033,8 +17063,9 @@ function evaluateScalpEaLtfLocal({ symbol = 'XAUUSD', candles = {}, price, pip =
   // ───────── Renderer chart mandiri (tidak tergantung drawLiveMap) ─────────
   function drawBotChart() {
     var cv = $('botCanvas'); if (!cv) return;
-    var r = cv.getBoundingClientRect(); if (!r.width || !r.height) return;
-    var dpr = window.devicePixelRatio || 1, W = Math.round(r.width * dpr), H = Math.round(r.height * dpr);
+    if (!cv.__rect351 || Date.now() - cv.__rect351.at >= 250) { var rr351 = cv.getBoundingClientRect(); cv.__rect351 = { at: Date.now(), width: rr351.width, height: rr351.height }; }
+    var r = cv.__rect351; if (!r.width || !r.height) return;
+    var dpr = window.__aluDprCap ? window.__aluDprCap(r.width, r.height) : Math.min(window.devicePixelRatio || 1, 2), W = Math.round(r.width * dpr), H = Math.round(r.height * dpr); // v351
     if (cv.width !== W || cv.height !== H) { cv.width = W; cv.height = H; }
     var cx = cv.getContext('2d'); cx.setTransform(dpr, 0, 0, dpr, 0, 0); cx.clearRect(0, 0, r.width, r.height);
     var CW = r.width, CH = r.height, tf = ibChartTf;
