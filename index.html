@@ -208,26 +208,65 @@ button,a,[role="button"],select{touch-action:manipulation;}
   window.OneSignalDeferred = window.OneSignalDeferred || [];
   window.OneSignalDeferred.push(async function(OneSignal) {
     var appId = await window.__osConfigReady;
-    if (!appId) { window.__osNoAppId = true; return; }
-    await OneSignal.init({
-      appId: appId,
-      serviceWorkerPath: 'sw.js',
-      serviceWorkerParam: { scope: '/' },
-      allowLocalhostAsSecureOrigin: false,
-    });
+    if (!appId) { window.__osNoAppId = true; if (typeof window.__paintBotNotifStatus === 'function') window.__paintBotNotifStatus(); return; }
+    try {
+      await OneSignal.init({
+        appId: appId,
+        serviceWorkerPath: 'sw.js',
+        serviceWorkerParam: { scope: '/' },
+        allowLocalhostAsSecureOrigin: false,
+      });
+    } catch (e) { window.__osError = String((e && e.message) || e); if (typeof window.__paintBotNotifStatus === 'function') window.__paintBotNotifStatus(); return; }
     window.__osReady = true;
     try { var __em = localStorage.getItem('alu_user_email'); if (__em && OneSignal.login) await OneSignal.login(__em); } catch (_) {}
     // Izin sudah granted + AUTO SERVER & bot ON: pastikan langganan
     // perangkat ini aktif lagi tanpa menunggu user menekan toggle.
+    // v344: AUTO ON dari sebelum v343 + izin masih 'default' tidak
+    // pernah diminta izinnya (toggle hanya meminta saat dinyalakan),
+    // status tampil 'belum terlangganan (nyalakan AUTO SERVER)' padahal
+    // AUTO sudah ON. Keadaan itu kini ditandai jujur dan status
+    // menyediakan tombol IZINKAN + TES PUSH (gestur user) untuk
+    // meminta izin; requestPermission tanpa gestur tidak dipaksakan.
     try {
-      if (localStorage.getItem('aluAutoSigNotif_v2') === '1'
-        && localStorage.getItem('aluBotScannerRun_v1') === '1'
-        && 'Notification' in window && Notification.permission === 'granted') {
+      var __autoOn = localStorage.getItem('aluAutoSigNotif_v2') === '1'
+        && localStorage.getItem('aluBotScannerRun_v1') === '1';
+      if (__autoOn && 'Notification' in window && Notification.permission === 'granted') {
         await OneSignal.User.PushSubscription.optIn();
+      } else if (__autoOn && 'Notification' in window && Notification.permission === 'default') {
+        window.__osNeedsPermission = true;
       }
+      var __sub0 = OneSignal.User && OneSignal.User.PushSubscription;
+      window.__osOptedIn = __sub0 ? !!(await __sub0.optedIn) : false;
     } catch (_) {}
     if (typeof window.__paintBotNotifStatus === 'function') window.__paintBotNotifStatus();
   });
+  // v344: satu jalur subscribe yang DITUNGGU sampai optedIn terbaca.
+  // Dulu toggle/TES PUSH hanya mengantre callback OneSignalDeferred
+  // tanpa menunggu, jadi tes push terkirim sebelum perangkat
+  // terlangganan dan status tidak pernah konsisten.
+  window.__osSubscribe = async function (email) {
+    var appId = await window.__osConfigReady;
+    if (!appId) { window.__osNoAppId = true; return { ok: false, reason: 'no-app-id' }; }
+    if (!window.OneSignalDeferred) return { ok: false, reason: 'sdk-belum-termuat' };
+    var done = new Promise(function (resolve) {
+      window.OneSignalDeferred.push(async function (OneSignal) {
+        try {
+          var em = email || localStorage.getItem('alu_user_email') || '';
+          if (em && OneSignal.login) await OneSignal.login(em);
+          if (OneSignal.Notifications && OneSignal.Notifications.requestPermission) await OneSignal.Notifications.requestPermission();
+          else if ('Notification' in window && Notification.permission === 'default') await Notification.requestPermission();
+          await OneSignal.User.PushSubscription.optIn();
+          var sub = OneSignal.User && OneSignal.User.PushSubscription;
+          var opted = sub ? !!(await sub.optedIn) : false;
+          window.__osOptedIn = opted; window.__osNeedsPermission = !opted && 'Notification' in window && Notification.permission === 'default';
+          resolve({ ok: opted, reason: opted ? 'opted-in' : 'izin-' + (('Notification' in window) ? Notification.permission : 'tidak-didukung') });
+        } catch (e) { window.__osError = String((e && e.message) || e); resolve({ ok: false, reason: window.__osError }); }
+      });
+    });
+    var out = await Promise.race([done, new Promise(function (r) { setTimeout(function () { r({ ok: false, reason: 'timeout-subscribe' }); }, 15000); })]);
+    if (typeof window.__paintBotNotifStatus === 'function') window.__paintBotNotifStatus();
+    return out;
+  };
 </script>
 </head>
 <body class="bg-darkbg text-gray-200 font-sans min-h-screen flex flex-col justify-between p-2 sm:p-4">
@@ -2798,18 +2837,9 @@ async function enablePush(quiet) {
   // Satu sistem push aktif: OneSignal. Jalur VAPID lama dimatikan karena
   // endpoint worker-nya disabled; tidak ada lagi kegagalan diam-diam.
   if (!('Notification' in window)) { if (!quiet) alert('Browser ini tidak mendukung notifikasi.'); return; }
-  if (window.__ensureOneSignalAppId) { try { await window.__ensureOneSignalAppId(); } catch (_) {} }
-  if (window.OneSignalDeferred && window.ONESIGNAL_APP_ID) {
-    window.OneSignalDeferred.push(async function (OneSignal) {
-      try {
-        var em = localStorage.getItem('alu_user_email') || '';
-        if (em && OneSignal.login) await OneSignal.login(em);
-        await OneSignal.Notifications.requestPermission();
-        await OneSignal.User.PushSubscription.optIn();
-        if (!quiet) alert('Notifikasi OneSignal aktif di perangkat ini.');
-        if (typeof window.__paintBotNotifStatus === 'function') window.__paintBotNotifStatus();
-      } catch (e) { if (!quiet) alert('Gagal mengaktifkan notifikasi: ' + e.message); }
-    });
+  var __r344 = window.__osSubscribe ? await window.__osSubscribe(localStorage.getItem('alu_user_email') || '') : null;
+  if (__r344 && __r344.ok) {
+    if (!quiet) alert('Notifikasi OneSignal aktif di perangkat ini.');
   } else if (!quiet) {
     alert(window.__osNoAppId || !window.ONESIGNAL_APP_ID
       ? 'App ID OneSignal di server belum diisi (env ONESIGNAL_APP_ID worker utama+cadangan), pop-up luar browser belum bisa aktif.'
@@ -13991,23 +14021,12 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
     var email = '';
     try { email = (localStorage.getItem('alu_user_email') || '') || ''; } catch (_) {}
     try { if (typeof post === 'function') await post('/api/auto-signal/toggle', { email: email, enabled: localStorage.getItem('aluBotScannerRun_v1') === '1', botOn: localStorage.getItem('aluBotScannerRun_v1') === '1', autoPush: next, pair: localStorage.getItem('aluBotPair_v2') || 'XAUUSD', mode: localStorage.getItem('aluBotMode_v2') || 'scalping', tf: localStorage.getItem('aluBotTf_v2') || '1m' }); } catch (_) {}
-    if (window.__ensureOneSignalAppId) { try { await window.__ensureOneSignalAppId(); } catch (_) {} }
-    if (window.OneSignalDeferred && window.ONESIGNAL_APP_ID) {
-      window.OneSignalDeferred.push(async function (OneSignal) {
-        try {
-          if (next) {
-            await OneSignal.Notifications.requestPermission();
-            await OneSignal.User.PushSubscription.optIn();
-          }
-          // AUTO OFF hanya mematikan registry server; langganan OneSignal
-          // dipertahankan agar TES PUSH tetap bisa diterima.
-        } catch (_) {}
-      });
-    } else if (next && 'Notification' in window && Notification.permission === 'default') {
-      try { await Notification.requestPermission(); } catch (_) {}
-    }
+    // v344: subscribe ditunggu sampai optedIn terbaca (gestur toggle
+    // ini yang meminta izin); AUTO OFF hanya mematikan registry
+    // server, langganan dipertahankan agar TES PUSH tetap diterima.
+    var __subRes = next && window.__osSubscribe ? await window.__osSubscribe(email) : null;
     if (typeof window.srvBubble === 'function') {
-      window.srvBubble(next ? '🤖 AUTO SERVER ON — pop-up masuk walau aplikasi ditutup (bot harus ON)' : '🤖 AUTO SERVER OFF — pop-up di luar aplikasi berhenti');
+      window.srvBubble(next ? (__subRes && __subRes.ok ? '🤖 AUTO SERVER ON — pop-up masuk walau aplikasi ditutup (bot harus ON)' : '🤖 AUTO SERVER ON, tetapi perangkat ini belum terlangganan (' + ((__subRes && __subRes.reason) || 'izin belum diberikan') + ') — tekan IZINKAN + TES PUSH di status notifikasi') : '🤖 AUTO SERVER OFF — pop-up di luar aplikasi berhenti');
     }
     if (typeof window.__paintBotNotifStatus === 'function') window.__paintBotNotifStatus();
     if (next) pollAutoNotifs();
@@ -14607,7 +14626,7 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
     var perm = ('Notification' in window) ? Notification.permission : 'tidak didukung';
     var permTxt = perm === 'granted' ? '✅ diizinkan' : perm === 'denied' ? '⛔ ditolak (aktifkan di pengaturan situs)' : '⏳ belum diminta';
     var auto = autoServerOn();
-    el.innerHTML = 'Izin browser: ' + permTxt + '<br>Langganan OneSignal: <span id="botOsSub">memeriksa…</span><br>Bot (' + ibPair + ' · ' + ibMode + '): ' + (ibRunning ? '✅ ON — sinyal/garis aktif, saldo terpotong saat trigger' : '⏹ OFF — sinyal/garis/toast/push/potong saldo mati') + '<br>AUTO server: ' + (auto ? '✅ ON — pop-up tetap masuk walau aplikasi ditutup (bot harus ON)' : 'OFF — nyalakan AUTO SERVER untuk notifikasi di luar aplikasi');
+    el.innerHTML = 'Izin browser: ' + permTxt + '<br>Langganan OneSignal: <span id="botOsSub">memeriksa…</span>' + (auto && perm !== 'granted' ? ' <button type="button" onclick="testBotServerPush()" class="px-1.5 py-0.5 rounded bg-sky-500/20 text-sky-200 border border-sky-500/50 font-bold">IZINKAN + TES PUSH</button>' : '') + '<br>Bot (' + ibPair + ' · ' + ibMode + '): ' + (ibRunning ? '✅ ON — sinyal/garis aktif, saldo terpotong saat trigger' : '⏹ OFF — sinyal/garis/toast/push/potong saldo mati') + '<br>AUTO server: ' + (auto ? '✅ ON — pop-up tetap masuk walau aplikasi ditutup (bot harus ON, perangkat harus terlangganan di atas)' : 'OFF — nyalakan AUTO SERVER untuk notifikasi di luar aplikasi');
     var nb = $('botInlineAutoBtn');
     if (nb) {
       nb.textContent = auto ? '🔔 AUTO: ON' : '🔕 AUTO: OFF';
@@ -14621,7 +14640,12 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
           var sub = OneSignal.User && OneSignal.User.PushSubscription;
           var opted = sub ? await sub.optedIn : false;
           var t = document.getElementById('botOsSub');
-          if (t) t.textContent = opted ? '✅ terlangganan di perangkat ini' : 'belum terlangganan (nyalakan AUTO SERVER)';
+          window.__osOptedIn = !!opted;
+          if (t) t.textContent = opted ? '✅ terlangganan di perangkat ini'
+            : !auto ? 'belum terlangganan (AUTO SERVER OFF)'
+            : perm === 'denied' ? 'belum terlangganan — izin ditolak, aktifkan notifikasi di pengaturan situs/browser'
+            : perm === 'default' ? 'belum terlangganan — AUTO SERVER sudah ON, izin belum diminta: tekan IZINKAN + TES PUSH'
+            : 'belum terlangganan — AUTO SERVER ON + izin granted, tekan TES PUSH untuk opt-in ulang';
         } catch (_) { var t2 = document.getElementById('botOsSub'); if (t2) t2.textContent = 'tidak terbaca'; }
       });
     } else if (window.__ensureOneSignalAppId) {
@@ -15369,6 +15393,23 @@ function evaluateScalpEaLtfLocal({ symbol = 'XAUUSD', candles = {}, price, pip =
       const riskPips = risk / pip;
       if (riskPips < 12 || riskPips > 40) { rejected.push(label + ' risiko ' + Math.round(riskPips * 10) / 10 + ' pip di luar 12-40 pip ditolak'); return; }
       if (dir * (price - sl) <= 0) return;
+      // v344 anti-churn: LIMIT internal hanya terbit bila harga BENAR
+      // di dalam range entry-TP (jarak entry >=20 pip dan belum
+      // melewati TP, buffer 3 pip dari TP). Dulu area internal cukup
+      // jarak <=2xATR sehingga harga yang sudah melewati TP tetap
+      // menerbitkan limit yang sama, lalu OnTick menutupnya
+      // RESCAN-KELUAR-RANGE, re-scan menerbitkannya lagi, berputar
+      // terbit-tutup tiap menit (live 18:07-18:10 WIB 3x/3 menit).
+      // Harga masuk range lagi -> setup hidup lagi, tanpa putaran.
+      if (!mss) {
+        const __distLim = dir * (price - entry);
+        const __tpDistLim = tpDistFor(risk);
+        const __tpBufLim = Math.min(3 * pip, Math.max(0, __tpDistLim - 20 * pip));
+        if (__distLim < 20 * pip || __distLim > __tpDistLim - __tpBufLim) {
+          rejected.push(label + ' harga di luar range entry-TP limit (jarak entry ' + Math.round(__distLim / pip * 10) / 10 + ' pip, range TP ' + Math.round(__tpDistLim / pip * 10) / 10 + ' pip) ditolak, menunggu masuk range lagi');
+          return;
+        }
+      }
       const wc = botHtfWallCheckLocal(wallFor(dir), dir, entry, risk, tpDistFor(risk), pip);
       if (wc.blocked) { rejected.push(label + ' ditolak filter HTF: ' + wc.label); return; }
       const dist = dir * (price - proximal);
@@ -16171,6 +16212,7 @@ function evaluateScalpEaLtfLocal({ symbol = 'XAUUSD', candles = {}, price, pip =
     if (r.status !== 'CLOSED') return null;
     if (r.reason === 'CANCEL' || r.reason === 'EXPIRED' || r.reason === 'DIGANTI-JARAK' || r.reason === 'DIGANTI-STRUKTUR' || r.reason === 'CANCEL-REVERSAL' || r.reason === 'BATAL-STRUKTUR' || r.reason === 'REPLACED_STRONG' || r.reason === 'DUPLICATE' || r.reason === 'LOKAL-LAMA' || (!r.filledTs && r.src !== 'SERVER' && r.reason !== 'SL')) return 'VOID';
     if (r.reason === 'CANCEL' || r.reason === 'EXPIRED' || r.reason === 'DIGANTI-JARAK' || r.reason === 'DIGANTI-STRUKTUR' || r.reason === 'CANCEL-REVERSAL' || r.reason === 'BATAL-STRUKTUR') return 'VOID';
+    if (r.reason === 'TRAILING SL+' || r.result === 'WIN') return 'WIN'; // v345 balik sentuh BE+ = WIN, bukan SL
     if ((r.tpStage || 0) >= 1 || Number(r.pips) > 0) return 'WIN';
     if (Number(r.pips) < 0) return 'LOSS';
     return 'BE';
@@ -16271,7 +16313,7 @@ function evaluateScalpEaLtfLocal({ symbol = 'XAUUSD', candles = {}, price, pip =
         if (prev === undefined && ibRunning && (x.status === 'PENDING' || x.status === 'RUNNING') && Date.now() - (Number(x.ts) || 0) < 15 * 60000) // v319 toast NEW hanya scanner ON; penutupan berlabel tetap diumumkan
           notifyEvent('NEW', x.id, ((x.dynamicFrom && x.dynamicFrom.label) ? '🔄 ' + x.dynamicFrom.label + ' · ' : x.reversalFrom ? '↩️ CANCEL-REVERSAL pindah arah · ' : x.candidate ? '🔔 KANDIDAT PANTULAN TERDEKAT · ' : '🔔 SIGNAL TERSEDIA · ') + tag, (strategyLabelOf(x) ? strategyLabelOf(x) + '\n' : '') + (basePatternLabelOf(x) ? basePatternLabelOf(x) + '\n' : '') + (scenarioLabelOf(x) ? scenarioLabelOf(x) + '\n' : '') + 'Entry ' + fmtPx(x.entry) + '\nSL ' + fmtPx(x.sl) + ' · TP1 ' + fmtPx(x.tp1) + ' · MAX ' + fmtPx(x.tp3) + '\nRR 1:' + rr.r3.toFixed(1) + ' · Risiko ' + rr.riskPips.toFixed(1) + ' pip', x.signal === 'BUY' ? 'New buy signal available' : 'New sell signal available');
         else if (x.status === 'RUNNING' && (!prev || prev.indexOf('PENDING') === 0)) { if (!(ibBotQuota && ibBotQuota.exhausted)) notifyEvent('ENTRY', x.id, '✅ ENTRY AKTIF · ' + tag, 'Entry ' + fmtPx(x.entry), 'Signal running'); }
-        else if (x.status === 'RUNNING' && x.trailingSl && x.trailingSl.active && (!prev || prev.indexOf(':T') === -1)) notifyEvent('TP', x.id + '_trailing', '🔒 TRAILING SL+ · ' + tag, 'Sudah 70% menuju TP; SL terkunci +' + x.trailingSl.lockPips + ' pip @ ' + fmtPx(x.sl), 'Trailing stop locked');
+        else if (x.status === 'RUNNING' && x.trailingSl && x.trailingSl.active && (!prev || prev.indexOf(':T') === -1)) notifyEvent('TP', x.id + '_trailing', '🔒 TRAILING SL digeser ke BE+' + x.trailingSl.lockPips + ' · ' + tag, 'Sudah 70% menuju TP; garis SL digeser ke BE+' + x.trailingSl.lockPips + ' pip @ ' + fmtPx(x.sl) + ', posisi tetap RUNNING sampai TP atau balik menyentuh BE+', 'Trailing stop locked');
         else if (x.status === 'RUNNING' && (x.tpStage || 0) > 0) notifyEvent('TP', x.id + '_tp' + x.tpStage, '🎯 ' + tag + ' TP' + x.tpStage + ' tercapai', '', 'Take profit ' + x.tpStage);
         else if (x.status === 'CLOSED' && prev && prev.indexOf('CLOSED') !== 0) {
           var win = (x.tpStage || 0) > 0 || Number(x.pips) > 0;
@@ -16504,14 +16546,14 @@ function evaluateScalpEaLtfLocal({ symbol = 'XAUUSD', candles = {}, price, pip =
           + chkRow(!!plan, 'MSS5 duluan di luar range / LIMIT saat harga masuk range entry-TP utama', plan ? 'entry ' + fmtPx(plan.entry) + ' · TP ' + fmtPx(plan.tp1) : 'limit belum terbit di awal; watch MSS5 struktur berjalan')
           + chkRow(!!plan, 'LIMIT proximal · SL distal+buffer · risiko 12-40 pip · TP hit n run exit penuh', plan ? plan.signal + ' LIMIT @ ' + fmtPx(plan.entry) + ' · TP ' + fmtPx(plan.tp1) : 'belum, tidak ada sinyal')
           + chkRow(!!plan && !(plan.htfWall && plan.htfWall.blocked), 'Filter dinding HTF OB/FVG/Supply/Demand M15+H1', plan && plan.htfWall ? plan.htfWall.label : (d.htfWall ? d.htfWall.label : 'di luar area HTF: kontinuitas struktur'))
-          + chkRow(!!(plan && plan.trailingSl && plan.trailingSl.active), 'Trailing SL+ 70% entry→TP kunci +10 pip scalping', plan && plan.trailingSl && plan.trailingSl.active ? '🔒 aktif @ ' + fmtPx(plan.sl) : 'belum 70% menuju TP')
+          + chkRow(!!(plan && plan.trailingSl && plan.trailingSl.active), 'Trailing SL+ 70% entry→TP geser SL ke BE+10 scalping, tetap RUNNING', plan && plan.trailingSl && plan.trailingSl.active ? '🔒 aktif @ ' + fmtPx(plan.sl) : 'belum 70% menuju TP')
         : chkRow(!!biasDirC, 'Bias H4 (server)', biasDirC === 1 ? 'BULLISH' : biasDirC === -1 ? 'BEARISH' : 'belum jelas') +
       chkRow(!!(s.bos || s.choch || plan), 'Struktur H1 BOS / CHoCH (server)', (s.bos || s.choch) ? lastEv : plan ? 'terbentuk saat sinyal server terbit' : 'belum ada break') +
       chkRow(!!(plan && plan.area), 'Zona pantulan H1 (server)', plan && plan.area ? (plan.area.kind || 'zona') + ' skor ' + (plan.area.score != null ? plan.area.score : '-') + '/100' : 'menunggu kandidat server') +
       chkRow(inZone, 'Harga di zona / limit aktif', inZone ? 'ya' : (plan ? 'menunggu retest' : 'belum')) +
       chkRow(!!plan, 'Entry · SL · TP terbentuk (server)', plan ? plan.signal + ' @ ' + fmtPx(plan.entry) : 'belum') +
       chkRow(!!plan && !(plan.htfWall && plan.htfWall.blocked), 'Filter dinding HTF OB/FVG/Supply/Demand H4+H1', plan && plan.htfWall ? plan.htfWall.label : (d.htfWall ? d.htfWall.label : 'di luar area HTF: kontinuitas struktur')) +
-      chkRow(!!(plan && plan.trailingSl && plan.trailingSl.active), 'Trailing SL+ 70% entry→TP1 kunci +20 pip intraday', plan && plan.trailingSl && plan.trailingSl.active ? '🔒 aktif @ ' + fmtPx(plan.sl) : 'belum 70% menuju TP1')) +
+      chkRow(!!(plan && plan.trailingSl && plan.trailingSl.active), 'Trailing SL+ 70% entry→TP1 geser SL ke BE+20 intraday, tetap RUNNING', plan && plan.trailingSl && plan.trailingSl.active ? '🔒 aktif @ ' + fmtPx(plan.sl) : 'belum 70% menuju TP1')) +
       '<p class="mt-1 pt-1 border-t border-panelborder/60 text-[9px] ' + (plan ? 'text-emerald-300' : 'text-amber-300') + '">' + verdict + '</p>';
   }
   function renderBotScenarios(d, plan) {
@@ -16651,16 +16693,10 @@ function evaluateScalpEaLtfLocal({ symbol = 'XAUUSD', candles = {}, price, pip =
     paintControls(); updateCountdown(); scheduleDraw(); syncPrefToServer();
   };
   async function enableNotifications() {
-    if ('Notification' in window && Notification.permission === 'default') { try { await Notification.requestPermission(); } catch (_) {} }
-    if (window.__ensureOneSignalAppId) { try { await window.__ensureOneSignalAppId(); } catch (_) {} }
-    if (window.OneSignalDeferred && window.ONESIGNAL_APP_ID) {
-      window.OneSignalDeferred.push(async function (OneSignal) {
-        try {
-          var em = getEmail(); if (em && OneSignal.login) await OneSignal.login(em);
-          await OneSignal.Notifications.requestPermission(); await OneSignal.User.PushSubscription.optIn();
-        } catch (_) {}
-      });
-    }
+    // v344: ditunggu sampai optedIn; TES PUSH tidak lagi terkirim
+    // sebelum perangkat ini benar-benar terlangganan.
+    if (window.__osSubscribe) { try { return await window.__osSubscribe(getEmail()); } catch (_) {} }
+    return { ok: false, reason: 'sdk-belum-termuat' };
   }
   window.toggleInlineBotScanner = async function () {
     unlockAudio();
