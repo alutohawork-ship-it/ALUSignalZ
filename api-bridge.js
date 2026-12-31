@@ -1332,7 +1332,7 @@
 
     if (isApi && !__newsMacroFree) { // v349: 429 news/macro tidak memblokir jalur lain
       p.then(function (r) {
-        if (r && r.status === 429) window.__aluApiRateLimitedUntil = Date.now() + 15000;
+        if (r && r.status === 429) window.__aluApiRateLimitedUntil = Date.now() + 60000; // v360 cooldown 1027 diperpanjang agar kuota harian tidak makin terbakar
       }).catch(function () {});
     }
 
