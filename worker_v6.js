@@ -6269,7 +6269,7 @@ const { monitorLTFStructure, calculatePreciseSL, LTF_TF } = __m['lib/ltf-dynamic
 const { renderSignalChart } = __m['lib/chart-render.js'];
 
 const config = { maxDuration: 60 };
-const VERSION = 'v332-bot-rescan';
+const VERSION = 'v333-bot-htf-supply-filter';
 const HYBRID = process.env.HYBRID_VISION !== '0';
 const TL_BASE = 'https://api.tickerlayer.com';
 
@@ -13237,6 +13237,76 @@ function botAlgoScore(z, dir, price, rangeHi, rangeLo) {
   if ((dir > 0 && pos < 0.4) || (dir < 0 && pos > 0.6)) { score += 10; reasons.push(dir > 0 ? 'di area discount' : 'di area premium'); }
   return { score, reasons };
 }
+// v333 filter dinding HTF (case pemilik 2026-12-31 12:27-12:35 WIB):
+// bot terlalu fokus pola (base scalping / kandidat pantulan intraday)
+// sampai lupa area OB sell/supply (dan simetris OB buy/demand) HTF di
+// depan TP. Semua jenis area HTF berlaku: OB, FVG, dan Supply/Demand
+// swing. Dinding kuat = skor >=45, fresh/tersentuh maks 1x, ada
+// displacement atau OB (supply/demand swing: sentuhan ekstrem >=2x).
+// Sentuh area HTF = mode watch struktur LTF: entry hanya sesudah MSS
+// atau Base LTF terkonfirmasi searah reaksi HTF (sentuh supply -> cari
+// SELL, sentuh demand -> cari BUY), bukan pola melawan HTF.
+function botHtfWallInfo(sources, dir, price, atrStruct, pip) {
+  const opp = -dir, walls = [];
+  for (const src of (sources || [])) {
+    const rows = botCleanCandles(src && src.rows);
+    if (rows.length < 30) continue;
+    const look = rows.slice(-60);
+    const rangeHi = Math.max(...look.map(c => c.h)), rangeLo = Math.min(...look.map(c => c.l));
+    const aTf = botAlgoAtr(rows) || atrStruct || pip * 15;
+    const areas = botAlgoAreas(rows, opp, opp > 0 ? 1e12 : -1e12)
+      .map(z => ({ ...z, score: botAlgoScore(z, opp, price, rangeHi, rangeLo).score - 20 }));
+    // Supply/Demand swing HTF: ekstrem range 60 candle yang disentuh >=2x.
+    const w = Math.max(0.5 * aTf, 3 * pip);
+    if (opp < 0) {
+      const touches = look.filter(c => c.h >= rangeHi - 0.25 * aTf).length;
+      if (touches >= 2) areas.push({ kind: 'SUPPLY', lo: rangeHi - w, hi: rangeHi, touches, fresh: false, displacement: false, score: 55 });
+    } else {
+      const touches = look.filter(c => c.l <= rangeLo + 0.25 * aTf).length;
+      if (touches >= 2) areas.push({ kind: 'DEMAND', lo: rangeLo, hi: rangeLo + w, touches, fresh: false, displacement: false, score: 55 });
+    }
+    for (const z of areas) {
+      const strong = z.score >= 45 && (z.fresh || z.touches <= 1 || z.kind === 'SUPPLY' || z.kind === 'DEMAND')
+        && (z.displacement || z.kind === 'OB' || z.kind === 'SUPPLY' || z.kind === 'DEMAND');
+      if (!strong) continue;
+      const edge = dir > 0 ? z.lo : z.hi;
+      const tol = 0.15 * (atrStruct || aTf);
+      walls.push({ kind: z.kind, tf: src.tf, lo: z.lo, hi: z.hi, edge, score: z.score,
+        fresh: !!z.fresh, touches: z.touches, roomFromPrice: dir * (edge - price),
+        touch: price >= z.lo - tol && price <= z.hi + tol,
+        label: (dir > 0 ? 'OB sell/supply HTF ' : 'OB buy/demand HTF ') + z.kind + ' ' + src.tf + ' '
+          + Math.round(z.lo * 100) / 100 + '–' + Math.round(z.hi * 100) / 100 + ' skor ' + z.score + '/100' });
+    }
+  }
+  walls.sort((x, y) => x.roomFromPrice - y.roomFromPrice);
+  const nearest = walls.find(z => z.roomFromPrice > 0) || null;
+  const touch = walls.filter(z => z.touch).sort((x, y) => y.score - x.score)[0] || null;
+  return { walls, nearest, touch };
+}
+function botHtfTouchInfo(sources, price, atrStruct, pip) {
+  const supply = botHtfWallInfo(sources, 1, price, atrStruct, pip).touch;
+  const demand = botHtfWallInfo(sources, -1, price, atrStruct, pip).touch;
+  if (supply && (!demand || supply.score >= demand.score)) return { zone: supply, reactionDir: -1 };
+  if (demand) return { zone: demand, reactionDir: 1 };
+  return null;
+}
+function botHtfWallCheck(info, dir, entry, risk, tpDist, pip) {
+  const sum = w => w ? { kind: w.kind, tf: w.tf, lo: w.lo, hi: w.hi, edge: w.edge, score: w.score, label: w.label } : null;
+  if (info && info.touch) return { blocked: true, kind: 'HTF-TOUCH', wall: sum(info.touch), roomR: 0,
+    label: 'harga sentuh ' + info.touch.label + ': mode watch struktur LTF, entry hanya sesudah MSS/Base LTF searah reaksi HTF (' + (dir > 0 ? 'SELL' : 'BUY') + '), pola ' + (dir > 0 ? 'BUY' : 'SELL') + ' melawan HTF ditolak' };
+  const w = info && info.nearest;
+  if (w) {
+    const room = dir * (w.edge - entry);
+    if ((room > 0 && room < tpDist) || (entry >= w.lo && entry <= w.hi)) return { blocked: true, kind: 'HTF-WALL', wall: sum(w),
+      roomR: Math.round(room / risk * 100) / 100,
+      label: (dir > 0 ? 'BUY di bawah ' : 'SELL di atas ') + w.label + ', ruang entry ke dinding '
+        + Math.max(0, Math.round(room / pip * 10) / 10) + ' pip (' + Math.round(room / risk * 100) / 100 + 'R) lebih kecil dari TP, TP menembus dinding HTF' };
+    return { blocked: false, kind: null, wall: sum(w), roomR: Math.round(room / risk * 100) / 100,
+      label: 'dinding HTF terdekat ' + w.label + ' ruang ' + Math.round(room / pip * 10) / 10 + ' pip, TP tidak menembus' };
+  }
+  return { blocked: false, kind: null, wall: null, roomR: null, label: 'tidak ada dinding OB/FVG/Supply/Demand HTF kuat di depan TP' };
+}
+
 function botAlgoMomentum(rows, dir) {
   const a = botAlgoAtr(rows);
   const last = rows && rows[rows.length - 1];
@@ -13471,6 +13541,9 @@ function evaluateScalpEaLtf({ symbol = 'XAUUSD', candles = {}, price, pip = 0.1 
   const atrM5 = botAlgoAtr(structClosed) || pip * 15;
   const atrM1 = botAlgoAtr(trigClosed) || atrM5 / 3 || pip * 5;
   const nowMs = Date.now();
+  const htfSources = [{ tf: 'M15', rows: biasRows }, { tf: 'H1', rows: botCleanCandles(candles.h1) }]; // v333 dinding HTF scalping M15+H1
+  const wallCache = {}; const wallFor = d => wallCache[d] || (wallCache[d] = botHtfWallInfo(htfSources, d, price, atrM5, pip));
+  const htfTouch = botHtfTouchInfo(htfSources, price, atrM5, pip);
   const tMs = c => { const t = Number(c && c.t) || 0; return t > 0 ? (t < 1e12 ? t * 1000 : t) : 0; };
   // ATR M5 pada saat zona lahir (Wilder 14, sama definisi backtest).
   const atrSeries = new Array(structClosed.length).fill(0);
@@ -13642,7 +13715,9 @@ function evaluateScalpEaLtf({ symbol = 'XAUUSD', candles = {}, price, pip = 0.1 
       rejected.push('zona ' + x.z.pattern + ' risiko ' + Math.round(x.riskPips * 10) / 10 + ' pip di luar 25-60 pip ditolak');
       continue;
     }
-    chosen = { ...x, entry: x.proximal };
+    const wc = botHtfWallCheck(wallFor(x.z.dir), x.z.dir, x.proximal, x.risk, TP_R * x.risk, pip);
+    if (wc.blocked) { rejected.push('zona ' + x.z.pattern + ' ditolak filter HTF: ' + wc.label); continue; }
+    chosen = { ...x, entry: x.proximal, htfWall: wc };
     break;
   }
   let isMss = false;
@@ -13682,7 +13757,9 @@ function evaluateScalpEaLtf({ symbol = 'XAUUSD', candles = {}, price, pip = 0.1 
         rejected.push('MSS5 struktur berjalan zona ' + x.z.pattern + ' risiko ' + Math.round(riskPips * 10) / 10 + ' pip di luar 25-60 pip ditolak');
         continue;
       }
-      chosen = { ...x, entry, sl, risk, riskPips, touchAt: null, mss, preRange: true };
+      const wc = botHtfWallCheck(wallFor(x.z.dir), x.z.dir, entry, risk, TP_R * risk, pip);
+      if (wc.blocked) { rejected.push('MSS5 zona ' + x.z.pattern + ' ditolak filter HTF: ' + wc.label); continue; }
+      chosen = { ...x, entry, sl, risk, riskPips, touchAt: null, mss, preRange: true, htfWall: wc };
       isMss = true;
       break;
     }
@@ -13701,8 +13778,10 @@ function evaluateScalpEaLtf({ symbol = 'XAUUSD', candles = {}, price, pip = 0.1 
         continue;
       }
       if (w.z.dir * (entry - w.proximal) > 1.0 * atrM5) continue; // sudah extended
+      const wc = botHtfWallCheck(wallFor(w.z.dir), w.z.dir, entry, risk, TP_R * risk, pip);
+      if (wc.blocked) { rejected.push('reaksi MSS5 zona ' + w.z.pattern + ' ditolak filter HTF: ' + wc.label); continue; }
       chosen = { z: w.z, proximal: w.proximal, distal: w.distal, dist: 0,
-        entry, sl, risk, riskPips, touchAt: w.touchAt, mss: w.mss };
+        entry, sl, risk, riskPips, touchAt: w.touchAt, mss: w.mss, htfWall: wc };
       isMss = true;
       break;
     }
@@ -13721,6 +13800,7 @@ function evaluateScalpEaLtf({ symbol = 'XAUUSD', candles = {}, price, pip = 0.1 
       if (!w.mss) missing.push('zona ' + w.z.pattern + ' tersentuh, watch reaksi MSS5 sisa '
         + Math.max(0, Math.round((w.touchAt + 60 * 60000 - nowMs) / 60000)) + ' menit, MSS M1 belum terkonfirmasi');
     }
+    if (htfTouch) missing.push('sentuh area HTF ' + htfTouch.zone.label + ': mode watch struktur LTF, fokus cari MSS/Base LTF searah reaksi HTF (' + (htfTouch.reactionDir > 0 ? 'BUY' : 'SELL') + '), entry pola melawan HTF dilarang');
     if (rejected.length) missing.push(rejected.join('; '));
     return waitStructure(missing);
   }
@@ -13741,6 +13821,7 @@ function evaluateScalpEaLtf({ symbol = 'XAUUSD', candles = {}, price, pip = 0.1 
     + (chosen.pickScore != null ? ', skor jarak+kesegaran ' + chosen.pickScore : '') + ')'
     + (zonePlans.length > 1 ? ', mengalahkan ' + (zonePlans.length - 1) + ' zona base lain yang lebih jauh/tua (deep base)' : '');
   const reasons = [strategyLabel, basePatternLabel, scen.scenarioLabel, pickLabel,
+    (htfTouch && htfTouch.reactionDir === dir ? 'reaksi HTF terkonfirmasi MSS/Base LTF sesudah sentuh ' + htfTouch.zone.label : (chosen.htfWall ? chosen.htfWall.label : 'filter dinding HTF lolos')),
     'zona first-return umur ' + pickAgeMin + ' menit',
     'leg masuk ' + z.legInAtr + 'x ATR, leg keluar ' + z.legOutAtr + 'x ATR, base ' + z.baseLen + ' candle'];
   const area = { kind: z.pattern + ' BASE', lo: z.zoneLo, hi: z.zoneHi, score: null,
@@ -13761,7 +13842,7 @@ function evaluateScalpEaLtf({ symbol = 'XAUUSD', candles = {}, price, pip = 0.1 
     biasTf: 'M15', structTf: 'M5', triggerTf: 'M1', tfHierarchy: 'M15>M5>M1',
     score: null, conviction: null, signal,
     scenario: scen.scenario, scenarioLabel: scen.scenarioLabel, scenarioDistAtr: scen.scenarioDistAtr,
-    basePattern: z.pattern, basePatternLabel, strategy, strategyLabel, tpExitR: TP_R, tpFullExit: true,
+    basePattern: z.pattern, basePatternLabel, strategy, strategyLabel, tpExitR: TP_R, tpFullExit: true, htfWall: chosen.htfWall || null,
     zonePick: { label: pickLabel, score: chosen.pickScore != null ? chosen.pickScore : null,
       distPips, ageMin: pickAgeMin, fresh: pickAgeMin <= 120, alternatives: Math.max(0, zonePlans.length - 1) },
     baseZone: { pattern: z.pattern, zoneLo: z.zoneLo, zoneHi: z.zoneHi, proximal: chosen.proximal,
@@ -13812,11 +13893,56 @@ function evaluateBotAlgo({ style = 'Scalping', symbol = 'XAUUSD', candles = {}, 
   // v302: arah mengikuti struktur berjalan; CHoCH terkonfirmasi TF struktur
   // mengalahkan bias lama (reversal), selain itu bias HTF utama.
   const chochDir = structEvent && structEvent.type === 'CHoCH' && Number(structEvent.dir) === struct ? struct : 0;
-  const dir = chochDir || bias || struct || botAlgoTrend(triggerRows) || (pos0 > 0.6 ? -1 : 1);
+  let dir = chochDir || bias || struct || botAlgoTrend(triggerRows) || (pos0 > 0.6 ? -1 : 1);
   const biasNeutral = !bias;
   const structAgainst = !!(bias && struct && struct !== bias) && !chochDir;
-  const momentum = botAlgoMomentum(triggerRows, dir);
-  const trigger28 = botTrigger28(dir, triggerRows, structRows, a, pip);
+  let momentum = botAlgoMomentum(triggerRows, dir);
+  let trigger28 = botTrigger28(dir, triggerRows, structRows, a, pip);
+  // v333 dinding + sentuhan HTF intraday (H4+H1, semua jenis area
+  // OB/FVG/Supply/Demand). Di luar area HTF: mode kontinuitas/pergerakan
+  // struktur berjalan seperti sekarang. Sentuh area HTF: watch struktur
+  // LTF (M15/H1), entry hanya sesudah MSS/Base LTF searah reaksi HTF.
+  const htfSources = [{ tf: 'H4', rows: biasRows }, { tf: 'H1', rows: zoneRows }];
+  let htfWall = botHtfWallInfo(htfSources, dir, price, a, pip);
+  let htfReaction = null;
+  const htfTouch = botHtfTouchInfo(htfSources, price, a, pip);
+  if (htfTouch && htfTouch.reactionDir === dir) {
+    // Sentuh area HTF dan arah sudah searah reaksi: tetap wajib MSS/Base
+    // LTF terkonfirmasi sebelum entry, bukan kandidat pola membabi buta.
+    const momR = botAlgoMomentum(triggerRows, dir);
+    const mssLtf = momR.strong || (structEvent && structEvent.type === 'CHoCH' && Number(structEvent.dir) === dir && momR.displacement);
+    const baseLtf = botAlgoAreas(triggerRows, dir, price).some(z => z.fresh || z.touches <= 1);
+    if (mssLtf || baseLtf) {
+      htfReaction = { zone: htfTouch.zone, kind: mssLtf ? 'MSS LTF' : 'Base LTF',
+        label: 'reaksi HTF terkonfirmasi ' + (mssLtf ? 'MSS LTF (displacement+BOS M15)' : 'Base LTF M15') + ' sesudah sentuh ' + htfTouch.zone.label };
+    } else {
+      return { ok: false, status: 'WAIT_HTF', style, candidate: false, setupLabel: 'Watch Reaksi HTF',
+        reason: 'Sentuh area HTF ' + htfTouch.zone.label + ': mode watch struktur LTF (M15/H1), fokus cari MSS/Base LTF searah reaksi HTF (' + (dir > 0 ? 'BUY' : 'SELL') + '). Entry hanya sesudah MSS/Base LTF terkonfirmasi. Di luar area HTF bot kembali mode kontinuitas/pergerakan struktur.',
+        area: { kind: htfTouch.zone.kind, lo: htfTouch.zone.lo, hi: htfTouch.zone.hi, score: htfTouch.zone.score, label: htfTouch.zone.label, reasons: ['sentuh area HTF, watch MSS/Base LTF'], candidate: false, setupLabel: 'Watch Reaksi HTF' },
+        momentum, biasDir: bias, structDir: struct, structEvent, biasTf: 'H4', structTf: 'H1', triggerTf: 'M15', tfHierarchy: 'H4>H1>M15',
+        htfWall: { blocked: true, kind: 'HTF-TOUCH', wall: htfTouch.zone, label: htfTouch.zone.label },
+        ltf: { formed: false, missing: ['MSS/Base LTF searah reaksi HTF belum terkonfirmasi'], atrM1: null, atrM5: a } };
+    }
+  }
+  if (htfWall.touch) {
+    const reaction = -dir;
+    const momR = botAlgoMomentum(triggerRows, reaction);
+    const mssLtf = momR.strong || (structEvent && structEvent.type === 'CHoCH' && Number(structEvent.dir) === reaction && momR.displacement);
+    const baseLtf = botAlgoAreas(triggerRows, reaction, price).some(z => z.fresh || z.touches <= 1);
+    if (mssLtf || baseLtf) {
+      htfReaction = { zone: htfWall.touch, kind: mssLtf ? 'MSS LTF' : 'Base LTF',
+        label: 'reaksi HTF terkonfirmasi ' + (mssLtf ? 'MSS LTF (displacement+BOS M15)' : 'Base LTF M15') + ' sesudah sentuh ' + htfWall.touch.label + ' → arah dibalik searah reaksi HTF ' + (reaction > 0 ? 'BUY' : 'SELL') };
+      dir = reaction; momentum = momR; trigger28 = botTrigger28(dir, triggerRows, structRows, a, pip);
+      htfWall = botHtfWallInfo(htfSources, dir, price, a, pip);
+    } else {
+      return { ok: false, status: 'WAIT_HTF', style, candidate: false, setupLabel: 'Watch Reaksi HTF',
+        reason: 'Sentuh area HTF ' + htfWall.touch.label + ': mode watch struktur LTF (M15/H1), fokus cari MSS/Base LTF searah reaksi HTF (' + (reaction > 0 ? 'BUY' : 'SELL') + '). Entry hanya sesudah MSS/Base LTF terkonfirmasi, bukan kandidat pola ' + (dir > 0 ? 'BUY' : 'SELL') + ' melawan HTF. Di luar area HTF bot kembali mode kontinuitas/pergerakan struktur.',
+        area: { kind: htfWall.touch.kind, lo: htfWall.touch.lo, hi: htfWall.touch.hi, score: htfWall.touch.score, label: htfWall.touch.label, reasons: ['sentuh area HTF, watch MSS/Base LTF'], candidate: false, setupLabel: 'Watch Reaksi HTF' },
+        momentum, biasDir: bias, structDir: struct, structEvent, biasTf: 'H4', structTf: 'H1', triggerTf: 'M15', tfHierarchy: 'H4>H1>M15',
+        htfWall: { blocked: true, kind: 'HTF-TOUCH', wall: htfWall.touch, label: htfWall.touch.label },
+        ltf: { formed: false, missing: ['MSS/Base LTF searah reaksi HTF belum terkonfirmasi'], atrM1: null, atrM5: a } };
+    }
+  }
   let areas = botAlgoAreas(zoneRows, dir, price)
     .map(z => ({ ...z, ...botAlgoScore(z, dir, price, rangeHi, rangeLo) }));
   if (biasNeutral) areas.forEach(z => { z.score = Math.max(0, z.score - 20); z.reasons = z.reasons.filter(r => r !== 'searah bias HTF').concat('bias HTF netral, pantulan LTF'); });
@@ -13895,6 +14021,23 @@ function evaluateBotAlgo({ style = 'Scalping', symbol = 'XAUUSD', candles = {}, 
     return { entry, sl, risk };
   };
   const lp = limitPlan();
+  // v333: BUY di bawah OB sell/supply HTF kuat (simetris SELL di atas
+  // demand) yang TP-nya menembus dinding: skor diturunkan, dipaksa
+  // kandidat, TP dipotong sebelum dinding HTF, berlabel jujur.
+  const wc = botHtfWallCheck(htfWall, dir, lp.entry, lp.risk, 2 * lp.risk, pip);
+  let wallPenalty = 0, tpCap = null;
+  if (wc.blocked && wc.kind === 'HTF-WALL') {
+    wallPenalty = 30 + (wc.roomR < 0.5 ? 15 : 0);
+    tpCap = wc.wall.edge - dir * Math.max(2 * pip, 0.05 * a);
+    best.score = Math.max(0, best.score - wallPenalty);
+    best.reasons.push(wc.label + ' — skor -' + wallPenalty + ', TP dipotong sebelum dinding HTF');
+    areaInfo.score = best.score; areaInfo.reasons = best.reasons;
+  }
+  const capTp = v => tpCap == null ? v : (dir > 0 ? Math.min(v, tpCap) : Math.max(v, tpCap));
+  const finalCandidate = candidate || wallPenalty > 0;
+  const finalSetupLabel = finalCandidate ? (trigger28.confirmed ? 'Kandidat Pantulan Terkonfirmasi 28Des' : 'Kandidat Pantulan Terdekat') : setupLabel;
+  const finalConviction = finalCandidate ? Math.min(69, best.score) : conviction;
+  areaInfo.candidate = finalCandidate; areaInfo.setupLabel = finalSetupLabel;
   // v303 urutan cek pemilik: BUY/SELL NOW dicek DULU (dua arah), baru LIMIT.
   // NOW tidak mengarang: wajib konfirmasi struktur (bias HTF searah atau
   // BOS/CHoCH close TF struktur searah), displacement+BOS trigger, area
@@ -13919,7 +14062,11 @@ function evaluateBotAlgo({ style = 'Scalping', symbol = 'XAUUSD', candles = {}, 
     const liqRoom = d * ((d > 0 ? rangeHi : rangeLo) - price);
     if (slPips > cfg.maxSlPips) missing.push('SL NOW ' + Math.round(slPips) + ' pip melewati batas ' + cfg.maxSlPips + ' pip');
     if (liqRoom > 0 && liqRoom < risk * BOT_ALGO_CFG.now.minRrTp1) missing.push('ruang ke likuiditas lawan < 1R');
-    return { dir: d, signal: d > 0 ? 'BUY' : 'SELL', valid: !missing.length, missing, pastLimitAtr: Math.round(past * 100) / 100, inZone: inZoneNow, entry: price, sl, risk, score: areaBest ? areaBest.score : 0, momentum: mom };
+    const wi = botHtfWallInfo(htfSources, d, price, a, pip);
+    const wcNow = botHtfWallCheck(wi, d, price, risk, risk * BOT_ALGO_CFG.now.minRrTp1, pip);
+    if (wcNow.blocked) missing.push(wcNow.label);
+    const tpCapNow = wi.nearest && d * (wi.nearest.edge - price) < 2 * risk ? wi.nearest.edge - d * Math.max(2 * pip, 0.05 * a) : null;
+    return { dir: d, signal: d > 0 ? 'BUY' : 'SELL', valid: !missing.length, missing, pastLimitAtr: Math.round(past * 100) / 100, inZone: inZoneNow, entry: price, sl, risk, score: areaBest ? areaBest.score : 0, momentum: mom, htfWall: wcNow, tpCap: tpCapNow };
   };
   const oppDir = -dir;
   const oppAreas = botAlgoAreas(zoneRows, oppDir, price)
@@ -13948,9 +14095,11 @@ function evaluateBotAlgo({ style = 'Scalping', symbol = 'XAUUSD', candles = {}, 
       ok: true, status: 'SIGNAL', style, candidate: false, setupLabel: 'Area Kuat', price, atrStruct: a, maxDistAtr, biasDir: bias, structDir: struct, structEvent, biasTf: cfg.biasTf.toUpperCase(), structTf: cfg.structTf.toUpperCase(), triggerTf: cfg.triggerTf.toUpperCase(), tfHierarchy: style === 'Intraday' ? 'H4>H1>M15' : 'M15>M5>M1', score: validNow.score, scenario: null, scenarioLabel: null,
       signal: validNow.signal, execution: 'NOW', orderType: 'MARKET',
       entry: validNow.entry, sl: validNow.sl,
-      tp1: validNow.entry + d * validNow.risk, tp2: validNow.entry + d * validNow.risk * 1.5, tp3: validNow.entry + d * validNow.risk * 2,
-      conviction: Math.min(92, validNow.score), area: areaN, momentum: validNow.momentum, nowCheck, trigger28,
-      reason: nowLabel + ' Entry harga sekarang, SL di balik impulse terakhir, TP RR 1:1/1:1.5/1:2.',
+      tp1: (validNow.tpCap == null ? validNow.entry + d * validNow.risk : (d > 0 ? Math.min(validNow.entry + d * validNow.risk, validNow.tpCap) : Math.max(validNow.entry + d * validNow.risk, validNow.tpCap))),
+      tp2: (validNow.tpCap == null ? validNow.entry + d * validNow.risk * 1.5 : (d > 0 ? Math.min(validNow.entry + d * validNow.risk * 1.5, validNow.tpCap) : Math.max(validNow.entry + d * validNow.risk * 1.5, validNow.tpCap))),
+      tp3: (validNow.tpCap == null ? validNow.entry + d * validNow.risk * 2 : (d > 0 ? Math.min(validNow.entry + d * validNow.risk * 2, validNow.tpCap) : Math.max(validNow.entry + d * validNow.risk * 2, validNow.tpCap))),
+      conviction: Math.min(92, validNow.score), area: areaN, momentum: validNow.momentum, nowCheck, trigger28, htfWall: validNow.htfWall || null,
+      reason: nowLabel + (htfReaction ? ' ' + htfReaction.label + '.' : '') + ' Entry harga sekarang, SL di balik impulse terakhir, TP RR 1:1/1:1.5/1:2' + (validNow.tpCap != null ? ' dipotong sebelum dinding HTF' : '') + '.',
     };
   }
   const { entry, sl, risk } = lp;
@@ -13958,12 +14107,12 @@ function evaluateBotAlgo({ style = 'Scalping', symbol = 'XAUUSD', candles = {}, 
     ? 'Kandidat Pantulan Terdekat (bukan area kuat): ' + (biasNeutral ? 'bias HTF netral, pantulan LTF; ' : '') + (structAgainst ? 'struktur melawan bias HTF; ' : '') + 'zona ' + areaInfo.label + ' skor ' + best.score + '/100 (< ' + BOT_ALGO_CFG.minZoneScore + '), jarak entry ' + areaInfo.distPips + ' pip (' + areaInfo.distAtr + 'x ATR, batas ' + maxDistAtr + 'x ATR) dari harga. ' + best.reasons.join(', ') + '.'
     : 'LIMIT di area kuat ' + areaInfo.label + ': ' + best.reasons.join(', ') + '.' + (momentum.strong ? ' Momentum kuat, tetapi harga masih dekat area sehingga limit tetap realistis.' : '');
   return {
-    ok: true, status: 'SIGNAL', style, candidate, setupLabel, price, atrStruct: a, maxDistAtr, biasDir: bias, structDir: struct, structEvent, biasTf: cfg.biasTf.toUpperCase(), structTf: cfg.structTf.toUpperCase(), triggerTf: cfg.triggerTf.toUpperCase(), tfHierarchy: style === 'Intraday' ? 'H4>H1>M15' : 'M15>M5>M1', score: best.score, scenario: null, scenarioLabel: null,
+    ok: true, status: 'SIGNAL', style, candidate: finalCandidate, setupLabel: finalSetupLabel, price, atrStruct: a, maxDistAtr, biasDir: bias, structDir: struct, structEvent, biasTf: cfg.biasTf.toUpperCase(), structTf: cfg.structTf.toUpperCase(), triggerTf: cfg.triggerTf.toUpperCase(), tfHierarchy: style === 'Intraday' ? 'H4>H1>M15' : 'M15>M5>M1', score: best.score, scenario: null, scenarioLabel: null,
     signal: dir > 0 ? 'BUY' : 'SELL', execution: 'LIMIT', orderType: 'LIMIT',
     entry, sl,
-    tp1: entry + dir * risk, tp2: entry + dir * risk * 1.5, tp3: entry + dir * risk * 2,
-    conviction, area: areaInfo, momentum, nowCheck, trigger28,
-    reason: nowLabel + ' ' + why + ' Konfirmasi 28Des: ' + trigger28.label + '. Entry LIMIT di zona, SL di luar zona + buffer ATR, TP RR 1:1/1:1.5/1:2.',
+    tp1: capTp(entry + dir * risk), tp2: capTp(entry + dir * risk * 1.5), tp3: capTp(entry + dir * risk * 2),
+    conviction: finalConviction, area: areaInfo, momentum, nowCheck, trigger28, htfWall: wc,
+    reason: nowLabel + ' ' + why + (htfReaction ? ' ' + htfReaction.label + '.' : ' Di luar area HTF: mode kontinuitas/pergerakan struktur.') + ' ' + wc.label + '. Konfirmasi 28Des: ' + trigger28.label + '. Entry LIMIT di zona, SL di luar zona + buffer ATR, TP RR 1:1/1:1.5/1:2' + (tpCap != null ? ' dipotong sebelum dinding HTF' : '') + '.',
   };
 }
 
@@ -18193,7 +18342,7 @@ async function __autoAnalyzeAlgo(symbol, mode) {
   // v323 satu server: hasil non-sinyal (WAIT_STRUCTURE scalping / LOADING)
   // ikut diterbitkan ke status.perPair agar panel semua user menampilkan
   // checklist + alasan menunggu yang sama dari server, bukan hitungan lokal.
-  if (!verdict.ok) return { ok: false, status: verdict.status || 'LOADING', style, reason: verdict.status === 'WAIT_STRUCTURE' ? verdict.reason : (verdict.reason || 'Data candle belum cukup') + ' · ' + candleDiag, candleCounts, area: verdict.area || null, momentum: verdict.momentum || null, trigger28: verdict.trigger28 || null, nowCheck: verdict.nowCheck || null, ltf: verdict.ltf || null, biasDir: verdict.biasDir || 0, structDir: verdict.structDir || 0, structEvent: verdict.structEvent || null, biasTf: verdict.biasTf || (isIntra ? 'H4' : 'M15'), structTf: verdict.structTf || (isIntra ? 'H1' : 'M5'), tfHierarchy: verdict.tfHierarchy || (isIntra ? 'H4>H1>M15' : 'M15>M5>M1'), price, priceAt: Date.now(), setup: null };
+  if (!verdict.ok) return { ok: false, status: verdict.status || 'LOADING', style, reason: (verdict.status === 'WAIT_STRUCTURE' || verdict.status === 'WAIT_HTF') ? verdict.reason : (verdict.reason || 'Data candle belum cukup') + ' · ' + candleDiag, candleCounts, area: verdict.area || null, momentum: verdict.momentum || null, trigger28: verdict.trigger28 || null, nowCheck: verdict.nowCheck || null, ltf: verdict.ltf || null, htfWall: verdict.htfWall || null, biasDir: verdict.biasDir || 0, structDir: verdict.structDir || 0, structEvent: verdict.structEvent || null, biasTf: verdict.biasTf || (isIntra ? 'H4' : 'M15'), structTf: verdict.structTf || (isIntra ? 'H1' : 'M5'), tfHierarchy: verdict.tfHierarchy || (isIntra ? 'H4>H1>M15' : 'M15>M5>M1'), price, priceAt: Date.now(), setup: null };
   const dec = symbol === 'BTCUSD' || symbol === 'ETHUSD' || symbol === 'XAUUSD' ? 2 : 5;
   const r = v => Number(Number(v).toFixed(dec));
   const area = verdict.area || {};
@@ -18205,7 +18354,7 @@ async function __autoAnalyzeAlgo(symbol, mode) {
     scenario: isIntra ? null : (verdict.scenario || null), scenarioLabel: isIntra ? null : (verdict.scenarioLabel || null), scenarioDistAtr: verdict.scenarioDistAtr != null ? verdict.scenarioDistAtr : null, candidate: !!verdict.candidate, expireMs: verdict.expireMs || null, ltf: verdict.ltf || null,
     basePattern: isIntra ? null : (verdict.basePattern || null), basePatternLabel: isIntra ? null : (verdict.basePatternLabel || null),
     strategy: isIntra ? null : (verdict.strategy || null), strategyLabel: isIntra ? null : (verdict.strategyLabel || null),
-    tpExitR: verdict.tpExitR || null, tpFullExit: !!verdict.tpFullExit, baseZone: verdict.baseZone || null,
+    tpExitR: verdict.tpExitR || null, tpFullExit: !!verdict.tpFullExit, baseZone: verdict.baseZone || null, htfWall: verdict.htfWall || null, zonePick: verdict.zonePick || null,
     setupLabel: verdict.setupLabel || (verdict.candidate ? 'Kandidat Pantulan Terdekat' : 'Area Kuat'), signal: verdict.signal,
     execution: verdict.execution, orderType: verdict.orderType,
     orderLabel: (verdict.setupLabel ? verdict.setupLabel + ' · ' : verdict.candidate ? 'Kandidat Pantulan Terdekat · ' : '') + (verdict.execution === 'NOW' ? verdict.signal + ' NOW' : verdict.signal + ' LIMIT'),
@@ -18416,7 +18565,7 @@ async function __autoBotScheduled(env) {
   try {
 
   const cfg = (await __autoKvGet(__AUTO_GLOBAL_CFG_KEY)) || { enabled: true, mode: 'both' };
-  __st = { lastRunAt: nowMs, updatedAt: nowMs, running: true, cfgEnabled: cfg.enabled !== false, kvOk: true, published: [], skipped: [], perPair: {}, error: null, version: 'v332-bot-rescan', oneServer: true };
+  __st = { lastRunAt: nowMs, updatedAt: nowMs, running: true, cfgEnabled: cfg.enabled !== false, kvOk: true, published: [], skipped: [], perPair: {}, error: null, version: 'v333-bot-htf-supply-filter', oneServer: true };
   const __saveStatus = async () => { __st.updatedAt = Date.now(); Object.assign(__st, __autoKvStatus()); try { await __autoKvSet(__AUTO_STATUS_KEY, __st, 7 * 86400); } catch {} };
   // v301: heartbeat ditulis di AWAL scan (bukan hanya akhir). Scan 6 pair
   // bisa berjalan lama; status lama membuat heartbeat tampak basi >4 mnt
@@ -18792,7 +18941,7 @@ async function __autoBotScheduled(env) {
       id: `BOT_${mode.toUpperCase()}_${st.symbol}_${nowMs}`,
       symbol: st.symbol, mode: st.mode, style: st.style,
       zoneTf: st.zoneTf, confirmTf: st.confirmTf, biasTf: st.biasTf || null, structTf: st.structTf || null, tfHierarchy: st.tfHierarchy || null, scenario: st.scenario || null, scenarioLabel: st.scenarioLabel || null, scenarioDistAtr: st.scenarioDistAtr != null ? st.scenarioDistAtr : null,
-      basePattern: st.basePattern || null, basePatternLabel: st.basePatternLabel || null, strategy: st.strategy || null, strategyLabel: st.strategyLabel || null, tpExitR: st.tpExitR || null, tpFullExit: !!st.tpFullExit, baseZone: st.baseZone || null, zonePick: st.zonePick || null,
+      basePattern: st.basePattern || null, basePatternLabel: st.basePatternLabel || null, strategy: st.strategy || null, strategyLabel: st.strategyLabel || null, tpExitR: st.tpExitR || null, tpFullExit: !!st.tpFullExit, baseZone: st.baseZone || null, zonePick: st.zonePick || null, htfWall: st.htfWall || null,
       signal: st.signal, execution: st.execution, orderType: st.orderType, orderLabel: st.orderLabel,
       entry: st.entry, sl: st.sl, origSl: st.origSl, tp1: st.tp1, tp2: st.tp2, tp3: st.tp3,
       zoneLow: st.zoneLow, zoneHigh: st.zoneHigh, zoneLabel: st.zoneLabel,
@@ -19069,7 +19218,7 @@ async function __autoBotSignalsHandler(req, res) {
   // v323: status pair+style terpilih tidak pernah kosong diam-diam. Bila
   // heartbeat lama belum punya perPair untuk pilihan ini, sintesis jujur
   // dari isi feed + alasan scan, sama untuk semua user.
-  status = { ...status, version: 'v332-bot-rescan', oneServer: true, perPair: { ...(status.perPair || {}) } };
+  status = { ...status, version: 'v333-bot-htf-supply-filter', oneServer: true, perPair: { ...(status.perPair || {}) } };
   if (__AUTO_SYMBOLS.includes(qSym) && (qMode === 'scalping' || qMode === 'intraday')) {
     const pk = qSym + '/' + qMode;
     const actSel = signals.find(s => s && s.symbol === qSym && s.mode === qMode && ['PENDING', 'RUNNING'].includes(s.status)) || null;

@@ -14866,6 +14866,89 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
 // harga-nya terlanjur masuk range utama dibatalkan berlabel CANCEL-MSS5
 // di server dan diganti LIMIT utama pada scan yang sama. Sinyal hanya
 // dari server, sama untuk semua user tanpa scanner lokal.
+  // v333 filter dinding HTF lokal (cermin server): OB/FVG/Supply/Demand
+  // M15 kuat di depan TP menolak pola base/MSS5; sentuh area HTF = watch
+  // struktur LTF searah reaksi HTF.
+  function botHtfAreasLocal(rows, opp, price) {
+    var r = botCleanCandlesLocal(rows); if (r.length < 30) return [];
+    var a = botAtrWilderLocal(r); if (!(a > 0)) return [];
+    var isDisp = function (c) { var b = Math.abs(c.c - c.o), rg = c.h - c.l; return rg > 0 && b >= a && b / rg >= 0.6; };
+    var areas = [];
+    for (var i = 1; i < r.length; i++) {
+      var c = r[i], bull = c.c > c.o;
+      if ((opp > 0 ? bull : !bull) && isDisp(c)) {
+        for (var j = i - 1; j >= Math.max(0, i - 6); j--) {
+          var p = r[j];
+          if (opp > 0 ? p.c < p.o : p.c > p.o) { areas.push({ kind: 'OB', lo: p.l, hi: p.h, i: j, displacement: true }); break; }
+        }
+      }
+      if (i < r.length - 1) {
+        var prev = r[i - 1], next = r[i + 1];
+        if (opp > 0 && prev.h < next.l) areas.push({ kind: 'FVG', lo: prev.h, hi: next.l, i: i, displacement: isDisp(c) });
+        if (opp < 0 && prev.l > next.h) areas.push({ kind: 'FVG', lo: next.h, hi: prev.l, i: i, displacement: isDisp(c) });
+      }
+    }
+    var look = r.slice(-60);
+    var rangeHi = Math.max.apply(null, look.map(function (x) { return x.h; }));
+    var rangeLo = Math.min.apply(null, look.map(function (x) { return x.l; }));
+    var w = Math.max(0.5 * a, 0.3);
+    if (opp < 0 && look.filter(function (x) { return x.h >= rangeHi - 0.25 * a; }).length >= 2)
+      areas.push({ kind: 'SUPPLY', lo: rangeHi - w, hi: rangeHi, i: r.length - 1, displacement: false, swing: true });
+    if (opp > 0 && look.filter(function (x) { return x.l <= rangeLo + 0.25 * a; }).length >= 2)
+      areas.push({ kind: 'DEMAND', lo: rangeLo, hi: rangeLo + w, i: r.length - 1, displacement: false, swing: true });
+    return areas.map(function (z) {
+      var after = r.slice(z.i + 1);
+      var touches = z.swing ? 2 : after.filter(function (x) { return x.l <= z.hi && x.h >= z.lo; }).length;
+      var mitigated = !z.swing && after.some(function (x) { return opp > 0 ? x.c < z.lo : x.c > z.hi; });
+      var score = z.swing ? 55 : (touches === 0 ? 25 : touches === 1 ? 8 : 0) + (z.displacement ? 20 : 0) + (z.kind === 'OB' ? 10 : 0);
+      return { kind: z.kind, lo: z.lo, hi: z.hi, touches: touches, fresh: touches === 0 && !mitigated,
+        displacement: !!z.displacement, mitigated: mitigated, score: score };
+    }).filter(function (z) { return !z.mitigated; });
+  }
+  function botHtfWallLocal(sources, dir, price, atrStruct, pip) {
+    var opp = -dir, walls = [];
+    (sources || []).forEach(function (src) {
+      botHtfAreasLocal(src.rows, opp, price).forEach(function (z) {
+        var strong = z.score >= 45 && (z.fresh || z.touches <= 1 || z.kind === 'SUPPLY' || z.kind === 'DEMAND')
+          && (z.displacement || z.kind === 'OB' || z.kind === 'SUPPLY' || z.kind === 'DEMAND');
+        if (!strong) return;
+        var edge = dir > 0 ? z.lo : z.hi, tol = 0.15 * (atrStruct || pip * 15);
+        walls.push({ kind: z.kind, tf: src.tf, lo: z.lo, hi: z.hi, edge: edge, score: z.score,
+          fresh: !!z.fresh, touches: z.touches, roomFromPrice: dir * (edge - price),
+          touch: price >= z.lo - tol && price <= z.hi + tol,
+          label: (dir > 0 ? 'OB sell/supply HTF ' : 'OB buy/demand HTF ') + z.kind + ' ' + src.tf + ' '
+            + Math.round(z.lo * 100) / 100 + '–' + Math.round(z.hi * 100) / 100 + ' skor ' + z.score + '/100' });
+      });
+    });
+    walls.sort(function (x, y) { return x.roomFromPrice - y.roomFromPrice; });
+    var nearest = walls.filter(function (z) { return z.roomFromPrice > 0; })[0] || null;
+    var touch = walls.filter(function (z) { return z.touch; }).sort(function (x, y) { return y.score - x.score; })[0] || null;
+    return { walls: walls, nearest: nearest, touch: touch };
+  }
+  function botHtfTouchLocal(sources, price, atrStruct, pip) {
+    var supply = botHtfWallLocal(sources, 1, price, atrStruct, pip).touch;
+    var demand = botHtfWallLocal(sources, -1, price, atrStruct, pip).touch;
+    if (supply && (!demand || supply.score >= demand.score)) return { zone: supply, reactionDir: -1 };
+    if (demand) return { zone: demand, reactionDir: 1 };
+    return null;
+  }
+  function botHtfWallCheckLocal(info, dir, entry, risk, tpDist, pip) {
+    var sum = function (w) { return w ? { kind: w.kind, tf: w.tf, lo: w.lo, hi: w.hi, edge: w.edge, score: w.score, label: w.label } : null; };
+    if (info && info.touch) return { blocked: true, kind: 'HTF-TOUCH', wall: sum(info.touch), roomR: 0,
+      label: 'harga sentuh ' + info.touch.label + ': mode watch struktur LTF, entry hanya sesudah MSS/Base LTF searah reaksi HTF (' + (dir > 0 ? 'SELL' : 'BUY') + '), pola ' + (dir > 0 ? 'BUY' : 'SELL') + ' melawan HTF ditolak' };
+    var w = info && info.nearest;
+    if (w) {
+      var room = dir * (w.edge - entry);
+      if ((room > 0 && room < tpDist) || (entry >= w.lo && entry <= w.hi)) return { blocked: true, kind: 'HTF-WALL', wall: sum(w),
+        roomR: Math.round(room / risk * 100) / 100,
+        label: (dir > 0 ? 'BUY di bawah ' : 'SELL di atas ') + w.label + ', ruang entry ke dinding '
+          + Math.round(room / pip * 10) / 10 + ' pip (' + Math.round(room / risk * 100) / 100 + 'R) lebih kecil dari TP, TP menembus dinding HTF' };
+      return { blocked: false, kind: null, wall: sum(w), roomR: Math.round(room / risk * 100) / 100,
+        label: 'dinding HTF terdekat ' + w.label + ' ruang ' + Math.round(room / pip * 10) / 10 + ' pip, TP tidak menembus' };
+    }
+    return { blocked: false, kind: null, wall: null, roomR: null, label: 'tidak ada dinding OB/FVG/Supply/Demand HTF kuat di depan TP' };
+  }
+
 function evaluateScalpEaLtfLocal({ symbol = 'XAUUSD', candles = {}, price, pip = 0.1 }) {
   const biasRows = botCleanCandlesLocal(candles.m15);
   const structClosed = botClosedRowsLocal(botCleanCandlesLocal(candles.m5), 300000);
@@ -14879,6 +14962,9 @@ function evaluateScalpEaLtfLocal({ symbol = 'XAUUSD', candles = {}, price, pip =
   const atrM5 = botAtrWilderLocal(structClosed) || pip * 15;
   const atrM1 = botAtrWilderLocal(trigClosed) || atrM5 / 3 || pip * 5;
   const nowMs = Date.now();
+  const htfSources = [{ tf: 'M15', rows: biasRows }]; // v333 dinding HTF scalping M15 (lokal)
+  const wallCache = {}; const wallFor = d => wallCache[d] || (wallCache[d] = botHtfWallLocal(htfSources, d, price, atrM5, pip));
+  const htfTouch = botHtfTouchLocal(htfSources, price, atrM5, pip);
   const tMs = c => { const t = Number(c && c.t) || 0; return t > 0 ? (t < 1e12 ? t * 1000 : t) : 0; };
   // ATR M5 pada saat zona lahir (Wilder 14, sama definisi backtest).
   const atrSeries = new Array(structClosed.length).fill(0);
@@ -15050,7 +15136,9 @@ function evaluateScalpEaLtfLocal({ symbol = 'XAUUSD', candles = {}, price, pip =
       rejected.push('zona ' + x.z.pattern + ' risiko ' + Math.round(x.riskPips * 10) / 10 + ' pip di luar 25-60 pip ditolak');
       continue;
     }
-    chosen = { ...x, entry: x.proximal };
+    const wc = botHtfWallCheckLocal(wallFor(x.z.dir), x.z.dir, x.proximal, x.risk, TP_R * x.risk, pip);
+    if (wc.blocked) { rejected.push('zona ' + x.z.pattern + ' ditolak filter HTF: ' + wc.label); continue; }
+    chosen = { ...x, entry: x.proximal, htfWall: wc };
     break;
   }
   let isMss = false;
@@ -15090,7 +15178,9 @@ function evaluateScalpEaLtfLocal({ symbol = 'XAUUSD', candles = {}, price, pip =
         rejected.push('MSS5 struktur berjalan zona ' + x.z.pattern + ' risiko ' + Math.round(riskPips * 10) / 10 + ' pip di luar 25-60 pip ditolak');
         continue;
       }
-      chosen = { ...x, entry, sl, risk, riskPips, touchAt: null, mss, preRange: true };
+      const wc = botHtfWallCheckLocal(wallFor(x.z.dir), x.z.dir, entry, risk, TP_R * risk, pip);
+      if (wc.blocked) { rejected.push('MSS5 zona ' + x.z.pattern + ' ditolak filter HTF: ' + wc.label); continue; }
+      chosen = { ...x, entry, sl, risk, riskPips, touchAt: null, mss, preRange: true, htfWall: wc };
       isMss = true;
       break;
     }
@@ -15109,8 +15199,10 @@ function evaluateScalpEaLtfLocal({ symbol = 'XAUUSD', candles = {}, price, pip =
         continue;
       }
       if (w.z.dir * (entry - w.proximal) > 1.0 * atrM5) continue; // sudah extended
+      const wc = botHtfWallCheckLocal(wallFor(w.z.dir), w.z.dir, entry, risk, TP_R * risk, pip);
+      if (wc.blocked) { rejected.push('reaksi MSS5 zona ' + w.z.pattern + ' ditolak filter HTF: ' + wc.label); continue; }
       chosen = { z: w.z, proximal: w.proximal, distal: w.distal, dist: 0,
-        entry, sl, risk, riskPips, touchAt: w.touchAt, mss: w.mss };
+        entry, sl, risk, riskPips, touchAt: w.touchAt, mss: w.mss, htfWall: wc };
       isMss = true;
       break;
     }
@@ -15129,6 +15221,7 @@ function evaluateScalpEaLtfLocal({ symbol = 'XAUUSD', candles = {}, price, pip =
       if (!w.mss) missing.push('zona ' + w.z.pattern + ' tersentuh, watch reaksi MSS5 sisa '
         + Math.max(0, Math.round((w.touchAt + 60 * 60000 - nowMs) / 60000)) + ' menit, MSS M1 belum terkonfirmasi');
     }
+    if (htfTouch) missing.push('sentuh area HTF ' + htfTouch.zone.label + ': mode watch struktur LTF, fokus cari MSS/Base LTF searah reaksi HTF (' + (htfTouch.reactionDir > 0 ? 'BUY' : 'SELL') + '), entry pola melawan HTF dilarang');
     if (rejected.length) missing.push(rejected.join('; '));
     return waitStructure(missing);
   }
@@ -15149,6 +15242,7 @@ function evaluateScalpEaLtfLocal({ symbol = 'XAUUSD', candles = {}, price, pip =
     + (chosen.pickScore != null ? ', skor jarak+kesegaran ' + chosen.pickScore : '') + ')'
     + (zonePlans.length > 1 ? ', mengalahkan ' + (zonePlans.length - 1) + ' zona base lain yang lebih jauh/tua (deep base)' : '');
   const reasons = [strategyLabel, basePatternLabel, scen.scenarioLabel, pickLabel,
+    (htfTouch && htfTouch.reactionDir === dir ? 'reaksi HTF terkonfirmasi MSS/Base LTF sesudah sentuh ' + htfTouch.zone.label : (chosen.htfWall ? chosen.htfWall.label : 'filter dinding HTF lolos')),
     'zona first-return umur ' + pickAgeMin + ' menit',
     'leg masuk ' + z.legInAtr + 'x ATR, leg keluar ' + z.legOutAtr + 'x ATR, base ' + z.baseLen + ' candle'];
   const area = { kind: z.pattern + ' BASE', lo: z.zoneLo, hi: z.zoneHi, score: null,
@@ -15169,7 +15263,7 @@ function evaluateScalpEaLtfLocal({ symbol = 'XAUUSD', candles = {}, price, pip =
     biasTf: 'M15', structTf: 'M5', triggerTf: 'M1', tfHierarchy: 'M15>M5>M1',
     score: null, conviction: null, signal,
     scenario: scen.scenario, scenarioLabel: scen.scenarioLabel, scenarioDistAtr: scen.scenarioDistAtr,
-    basePattern: z.pattern, basePatternLabel, strategy, strategyLabel, tpExitR: TP_R, tpFullExit: true,
+    basePattern: z.pattern, basePatternLabel, strategy, strategyLabel, tpExitR: TP_R, tpFullExit: true, htfWall: chosen.htfWall || null,
     zonePick: { label: pickLabel, score: chosen.pickScore != null ? chosen.pickScore : null,
       distPips, ageMin: pickAgeMin, fresh: pickAgeMin <= 120, alternatives: Math.max(0, zonePlans.length - 1) },
     baseZone: { pattern: z.pattern, zoneLo: z.zoneLo, zoneHi: z.zoneHi, proximal: chosen.proximal,
@@ -16066,14 +16160,14 @@ function evaluateScalpEaLtfLocal({ symbol = 'XAUUSD', candles = {}, price, pip =
       biasTf: isScalp ? 'M15' : 'H4', structTf: isScalp ? 'M5' : 'H1',
       zoneTf: isScalp ? 'M5' : 'H1', confirmTf: isScalp ? 'M1' : 'M15',
       tfHierarchy: isScalp ? 'M15>M5>M1' : 'H4>H1>M15',
-      status: can ? 'SETUP' : (pp && pp.status === 'WAIT_STRUCTURE' ? 'WAIT_STRUCTURE' : 'SCANNING'),
+      status: can ? 'SETUP' : (pp && (pp.status === 'WAIT_STRUCTURE' || pp.status === 'WAIT_HTF') ? pp.status : 'SCANNING'),
       serverStatus: pp ? pp.status : (can ? 'aktif' : null),
       candidateSetup: can, setup: can, candidate: !!(can && can.candidate),
       waitArea: can ? (can.area || null) : null,
       waitReason: can ? (can.reason || '') : ((pp && pp.reason) || 'Menunggu scan server; sinyal yang sama akan tampil untuk semua user.'),
       momentum: can ? (can.momentum || null) : (pp && pp.momentum) || null,
       nowCheck: can ? (can.nowCheck || null) : (pp && pp.nowCheck) || null,
-      ltf: ltf, biasDir: biasDir, structDir: structDir, structEvent: structEvent,
+      ltf: ltf, htfWall: can ? (can.htfWall || null) : (pp && pp.htfWall) || null, biasDir: biasDir, structDir: structDir, structEvent: structEvent,
       htfTrend: biasDir === 1 ? 'BULLISH' : biasDir === -1 ? 'BEARISH' : 'SIDEWAYS',
       pdPos: null, price: pp ? pp.price : null, priceAt: pp ? pp.priceAt : null,
       stats: { swings: 0, obs: 0, fvgs: 0, sweeps: (ltf && ltf.confirmation && ltf.confirmation.kind === 'SWEEP_RECLAIM') ? 1 : 0,
@@ -16175,12 +16269,14 @@ function evaluateScalpEaLtfLocal({ symbol = 'XAUUSD', candles = {}, price, pip =
           + chkRow(!!(plan && plan.basePattern), 'Strategi Base Final Limit / Reaksi MSS5 · pola M5 RBD/DBD/DBR/RBR-bullish (server)', plan && plan.basePattern ? botLabelsOf(plan) : 'belum ada zona base valid (RBR hanya bullish)')
           + chkRow(!!plan, 'MSS5 duluan di luar range / LIMIT saat harga masuk range entry-TP utama', plan ? 'entry ' + fmtPx(plan.entry) + ' · TP ' + fmtPx(plan.tp1) : 'limit belum terbit di awal; watch MSS5 struktur berjalan')
           + chkRow(!!plan, 'LIMIT proximal · SL distal+buffer · risiko 25-60 pip · TP 1,2R exit penuh', plan ? plan.signal + ' LIMIT @ ' + fmtPx(plan.entry) + ' · TP ' + fmtPx(plan.tp1) : 'belum, tidak ada sinyal')
+          + chkRow(!!plan && !(plan.htfWall && plan.htfWall.blocked), 'Filter dinding HTF OB/FVG/Supply/Demand M15+H1', plan && plan.htfWall ? plan.htfWall.label : (d.htfWall ? d.htfWall.label : 'di luar area HTF: kontinuitas struktur'))
           + chkRow(!!(plan && plan.trailingSl && plan.trailingSl.active), 'Trailing SL+ 70% entry→TP kunci +10 pip scalping', plan && plan.trailingSl && plan.trailingSl.active ? '🔒 aktif @ ' + fmtPx(plan.sl) : 'belum 70% menuju TP')
         : chkRow(!!biasDirC, 'Bias H4 (server)', biasDirC === 1 ? 'BULLISH' : biasDirC === -1 ? 'BEARISH' : 'belum jelas') +
       chkRow(!!(s.bos || s.choch || plan), 'Struktur H1 BOS / CHoCH (server)', (s.bos || s.choch) ? lastEv : plan ? 'terbentuk saat sinyal server terbit' : 'belum ada break') +
       chkRow(!!(plan && plan.area), 'Zona pantulan H1 (server)', plan && plan.area ? (plan.area.kind || 'zona') + ' skor ' + (plan.area.score != null ? plan.area.score : '-') + '/100' : 'menunggu kandidat server') +
       chkRow(inZone, 'Harga di zona / limit aktif', inZone ? 'ya' : (plan ? 'menunggu retest' : 'belum')) +
       chkRow(!!plan, 'Entry · SL · TP terbentuk (server)', plan ? plan.signal + ' @ ' + fmtPx(plan.entry) : 'belum') +
+      chkRow(!!plan && !(plan.htfWall && plan.htfWall.blocked), 'Filter dinding HTF OB/FVG/Supply/Demand H4+H1', plan && plan.htfWall ? plan.htfWall.label : (d.htfWall ? d.htfWall.label : 'di luar area HTF: kontinuitas struktur')) +
       chkRow(!!(plan && plan.trailingSl && plan.trailingSl.active), 'Trailing SL+ 70% entry→TP1 kunci +20 pip intraday', plan && plan.trailingSl && plan.trailingSl.active ? '🔒 aktif @ ' + fmtPx(plan.sl) : 'belum 70% menuju TP1')) +
       '<p class="mt-1 pt-1 border-t border-panelborder/60 text-[9px] ' + (plan ? 'text-emerald-300' : 'text-amber-300') + '">' + verdict + '</p>';
   }
@@ -16190,7 +16286,7 @@ function evaluateScalpEaLtfLocal({ symbol = 'XAUUSD', candles = {}, price, pip =
     var st = d.status || 'SCANNING', stats = d.stats || {};
     var candSt = !!(d.candidate || (d.candidateSetup && d.candidateSetup.candidate) || (d.setup && d.setup.candidate));
     var stCls = st === 'SETUP' && !candSt ? 'text-emerald-300' : 'text-amber-300';
-    var stTxt = st === 'SETUP' ? ((d.candidateSetup && d.candidateSetup.setupLabel) ? d.candidateSetup.setupLabel.toUpperCase() : candSt ? 'KANDIDAT PANTULAN TERDEKAT' : 'SETUP AREA KUAT') : st === 'WAIT_STRUCTURE' ? 'MENUNGGU BASE LIMIT / REAKSI MSS5 (SERVER)' : d.serverStatus ? ('MENUNGGU SINYAL SERVER · ' + String(d.serverStatus).toUpperCase()) : 'MEMUAT STATUS SERVER';
+    var stTxt = st === 'SETUP' ? ((d.candidateSetup && d.candidateSetup.setupLabel) ? d.candidateSetup.setupLabel.toUpperCase() : candSt ? 'KANDIDAT PANTULAN TERDEKAT' : 'SETUP AREA KUAT') : st === 'WAIT_HTF' ? 'SENTUH AREA HTF — WATCH MSS/BASE LTF (SERVER)' : st === 'WAIT_STRUCTURE' ? 'MENUNGGU BASE LIMIT / REAKSI MSS5 (SERVER)' : d.serverStatus ? ('MENUNGGU SINYAL SERVER · ' + String(d.serverStatus).toUpperCase()) : 'MEMUAT STATUS SERVER';
     var src = '<span class="text-[8px] px-1 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">SERVER · SAMA SEMUA USER</span>';
     if (tp) tp.textContent = d.htfTrend || 'LIVE';
     if (pd) pd.textContent = 'PD: ' + (d.pdPos != null ? d.pdPos + '%' : '--%');
@@ -16199,7 +16295,7 @@ function evaluateScalpEaLtfLocal({ symbol = 'XAUUSD', candles = {}, price, pip =
       var biasTxt = 'Bias ' + biasTfTxt + ': <b>' + (d.biasDir === 1 ? 'BULLISH (cari BUY)' : d.biasDir === -1 ? 'BEARISH (cari SELL)' : 'belum jelas') + '</b>' + (d.structTf ? ' · Struktur ' + d.structTf + ': ' + (d.structDir === 1 ? 'BULLISH' : d.structDir === -1 ? 'BEARISH' : 'netral') : '');
       var cst = d.candidateSetup || d.setup || null;
       var candLevels = cst ? '<div class="text-[9px] text-gray-200 mb-1"><b>' + (cst.setupLabel || (cst.candidate ? 'Kandidat Pantulan Terdekat' : 'Area Kuat')) + ' · ' + cst.signal + ' ' + (cst.execution || 'LIMIT') + '</b> · Entry <b>' + fmtPx(cst.entry) + '</b> · SL <b>' + fmtPx(cst.sl) + '</b> · TP1 <b>' + fmtPx(cst.tp1) + '</b> · TP2 <b>' + fmtPx(cst.tp2) + '</b> · TP3 <b>' + fmtPx(cst.tp3) + '</b> · RR 1:1/1:1.5/1:2</div>' : '';
-      var waitTxt = st === 'WAIT_STRUCTURE'
+      var waitTxt = (st === 'WAIT_STRUCTURE' || st === 'WAIT_HTF')
         ? '<div class="text-[9px] text-amber-300 mb-1">' + (d.waitReason || 'Menunggu urutan scalping: MSS5 struktur berjalan di luar range entry-TP utama, atau LIMIT utama saat harga masuk range entry-TP (TP 1,2R).') + '</div>'
           + (biasTxt ? '<div class="text-[9px] text-gray-300 mb-1">' + biasTxt + '</div>' : '')
           + ((d.nowCheck && d.nowCheck.label) ? '<div class="text-[9px] text-sky-200 mb-1">' + d.nowCheck.label + '</div>' : '')
