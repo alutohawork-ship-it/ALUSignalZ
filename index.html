@@ -16212,6 +16212,7 @@ function evaluateScalpEaLtfLocal({ symbol = 'XAUUSD', candles = {}, price, pip =
     if (r.status !== 'CLOSED') return null;
     if (r.reason === 'CANCEL' || r.reason === 'EXPIRED' || r.reason === 'DIGANTI-JARAK' || r.reason === 'DIGANTI-STRUKTUR' || r.reason === 'CANCEL-REVERSAL' || r.reason === 'BATAL-STRUKTUR' || r.reason === 'REPLACED_STRONG' || r.reason === 'DUPLICATE' || r.reason === 'LOKAL-LAMA' || (!r.filledTs && r.src !== 'SERVER' && r.reason !== 'SL')) return 'VOID';
     if (r.reason === 'CANCEL' || r.reason === 'EXPIRED' || r.reason === 'DIGANTI-JARAK' || r.reason === 'DIGANTI-STRUKTUR' || r.reason === 'CANCEL-REVERSAL' || r.reason === 'BATAL-STRUKTUR') return 'VOID';
+    if (r.reason === 'TRAILING SL+' || r.result === 'WIN') return 'WIN'; // v345 balik sentuh BE+ = WIN, bukan SL
     if ((r.tpStage || 0) >= 1 || Number(r.pips) > 0) return 'WIN';
     if (Number(r.pips) < 0) return 'LOSS';
     return 'BE';
@@ -16312,7 +16313,7 @@ function evaluateScalpEaLtfLocal({ symbol = 'XAUUSD', candles = {}, price, pip =
         if (prev === undefined && ibRunning && (x.status === 'PENDING' || x.status === 'RUNNING') && Date.now() - (Number(x.ts) || 0) < 15 * 60000) // v319 toast NEW hanya scanner ON; penutupan berlabel tetap diumumkan
           notifyEvent('NEW', x.id, ((x.dynamicFrom && x.dynamicFrom.label) ? '🔄 ' + x.dynamicFrom.label + ' · ' : x.reversalFrom ? '↩️ CANCEL-REVERSAL pindah arah · ' : x.candidate ? '🔔 KANDIDAT PANTULAN TERDEKAT · ' : '🔔 SIGNAL TERSEDIA · ') + tag, (strategyLabelOf(x) ? strategyLabelOf(x) + '\n' : '') + (basePatternLabelOf(x) ? basePatternLabelOf(x) + '\n' : '') + (scenarioLabelOf(x) ? scenarioLabelOf(x) + '\n' : '') + 'Entry ' + fmtPx(x.entry) + '\nSL ' + fmtPx(x.sl) + ' · TP1 ' + fmtPx(x.tp1) + ' · MAX ' + fmtPx(x.tp3) + '\nRR 1:' + rr.r3.toFixed(1) + ' · Risiko ' + rr.riskPips.toFixed(1) + ' pip', x.signal === 'BUY' ? 'New buy signal available' : 'New sell signal available');
         else if (x.status === 'RUNNING' && (!prev || prev.indexOf('PENDING') === 0)) { if (!(ibBotQuota && ibBotQuota.exhausted)) notifyEvent('ENTRY', x.id, '✅ ENTRY AKTIF · ' + tag, 'Entry ' + fmtPx(x.entry), 'Signal running'); }
-        else if (x.status === 'RUNNING' && x.trailingSl && x.trailingSl.active && (!prev || prev.indexOf(':T') === -1)) notifyEvent('TP', x.id + '_trailing', '🔒 TRAILING SL+ · ' + tag, 'Sudah 70% menuju TP; SL terkunci +' + x.trailingSl.lockPips + ' pip @ ' + fmtPx(x.sl), 'Trailing stop locked');
+        else if (x.status === 'RUNNING' && x.trailingSl && x.trailingSl.active && (!prev || prev.indexOf(':T') === -1)) notifyEvent('TP', x.id + '_trailing', '🔒 TRAILING SL digeser ke BE+' + x.trailingSl.lockPips + ' · ' + tag, 'Sudah 70% menuju TP; garis SL digeser ke BE+' + x.trailingSl.lockPips + ' pip @ ' + fmtPx(x.sl) + ', posisi tetap RUNNING sampai TP atau balik menyentuh BE+', 'Trailing stop locked');
         else if (x.status === 'RUNNING' && (x.tpStage || 0) > 0) notifyEvent('TP', x.id + '_tp' + x.tpStage, '🎯 ' + tag + ' TP' + x.tpStage + ' tercapai', '', 'Take profit ' + x.tpStage);
         else if (x.status === 'CLOSED' && prev && prev.indexOf('CLOSED') !== 0) {
           var win = (x.tpStage || 0) > 0 || Number(x.pips) > 0;
@@ -16545,14 +16546,14 @@ function evaluateScalpEaLtfLocal({ symbol = 'XAUUSD', candles = {}, price, pip =
           + chkRow(!!plan, 'MSS5 duluan di luar range / LIMIT saat harga masuk range entry-TP utama', plan ? 'entry ' + fmtPx(plan.entry) + ' · TP ' + fmtPx(plan.tp1) : 'limit belum terbit di awal; watch MSS5 struktur berjalan')
           + chkRow(!!plan, 'LIMIT proximal · SL distal+buffer · risiko 12-40 pip · TP hit n run exit penuh', plan ? plan.signal + ' LIMIT @ ' + fmtPx(plan.entry) + ' · TP ' + fmtPx(plan.tp1) : 'belum, tidak ada sinyal')
           + chkRow(!!plan && !(plan.htfWall && plan.htfWall.blocked), 'Filter dinding HTF OB/FVG/Supply/Demand M15+H1', plan && plan.htfWall ? plan.htfWall.label : (d.htfWall ? d.htfWall.label : 'di luar area HTF: kontinuitas struktur'))
-          + chkRow(!!(plan && plan.trailingSl && plan.trailingSl.active), 'Trailing SL+ 70% entry→TP kunci +10 pip scalping', plan && plan.trailingSl && plan.trailingSl.active ? '🔒 aktif @ ' + fmtPx(plan.sl) : 'belum 70% menuju TP')
+          + chkRow(!!(plan && plan.trailingSl && plan.trailingSl.active), 'Trailing SL+ 70% entry→TP geser SL ke BE+10 scalping, tetap RUNNING', plan && plan.trailingSl && plan.trailingSl.active ? '🔒 aktif @ ' + fmtPx(plan.sl) : 'belum 70% menuju TP')
         : chkRow(!!biasDirC, 'Bias H4 (server)', biasDirC === 1 ? 'BULLISH' : biasDirC === -1 ? 'BEARISH' : 'belum jelas') +
       chkRow(!!(s.bos || s.choch || plan), 'Struktur H1 BOS / CHoCH (server)', (s.bos || s.choch) ? lastEv : plan ? 'terbentuk saat sinyal server terbit' : 'belum ada break') +
       chkRow(!!(plan && plan.area), 'Zona pantulan H1 (server)', plan && plan.area ? (plan.area.kind || 'zona') + ' skor ' + (plan.area.score != null ? plan.area.score : '-') + '/100' : 'menunggu kandidat server') +
       chkRow(inZone, 'Harga di zona / limit aktif', inZone ? 'ya' : (plan ? 'menunggu retest' : 'belum')) +
       chkRow(!!plan, 'Entry · SL · TP terbentuk (server)', plan ? plan.signal + ' @ ' + fmtPx(plan.entry) : 'belum') +
       chkRow(!!plan && !(plan.htfWall && plan.htfWall.blocked), 'Filter dinding HTF OB/FVG/Supply/Demand H4+H1', plan && plan.htfWall ? plan.htfWall.label : (d.htfWall ? d.htfWall.label : 'di luar area HTF: kontinuitas struktur')) +
-      chkRow(!!(plan && plan.trailingSl && plan.trailingSl.active), 'Trailing SL+ 70% entry→TP1 kunci +20 pip intraday', plan && plan.trailingSl && plan.trailingSl.active ? '🔒 aktif @ ' + fmtPx(plan.sl) : 'belum 70% menuju TP1')) +
+      chkRow(!!(plan && plan.trailingSl && plan.trailingSl.active), 'Trailing SL+ 70% entry→TP1 geser SL ke BE+20 intraday, tetap RUNNING', plan && plan.trailingSl && plan.trailingSl.active ? '🔒 aktif @ ' + fmtPx(plan.sl) : 'belum 70% menuju TP1')) +
       '<p class="mt-1 pt-1 border-t border-panelborder/60 text-[9px] ' + (plan ? 'text-emerald-300' : 'text-amber-300') + '">' + verdict + '</p>';
   }
   function renderBotScenarios(d, plan) {
