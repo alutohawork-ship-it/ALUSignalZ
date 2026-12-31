@@ -3034,7 +3034,7 @@ const __exp = {};
 // Sumber: https://biquote.io/api/news/market (fallback: /api/calendar/upcoming untuk judul terkait)
 const BQ_NEWS = 'https://biquote.io/api/news/market';
 const TTL_MS = 3 * 60 * 1000;
-let cache = { at: 0, hour: -1, items: [] };
+let cache = { at: 0, hour: -1, items: [], stats: {} }; // v348: status per sumber
 
 const relTime = (t, now = Date.now()) => {
   if (!t) return '';
@@ -3093,7 +3093,7 @@ async function fetchRssSource(url, srcName, maxN = 15) {
 
 async function refresh() {
   try {
-    const [bqItems, fxItems, flItems, bbcItems] = await Promise.all([
+    const [bqItems, fxItems, flItems, bbcItems, geoItems, invItems] = await Promise.all([
       (async () => {
         try {
           const r = await fetch(`${BQ_NEWS}?maxResults=30`, { headers: { 'user-agent': 'AluSignalZ/1.0' }, signal: AbortSignal.timeout(5000) });
@@ -3106,15 +3106,19 @@ async function refresh() {
       fetchRssSource('https://www.fxstreet.com/rss/news', 'FXStreet', 15),
       fetchRssSource('https://www.forexlive.com/feed/news', 'ForexLive', 15),
       fetchRssSource('https://feeds.bbci.co.uk/news/world/rss.xml', 'BBC World', 12),
+      // v348: geopolitik/katalis dari Google News RSS (publik, tanpa key)
+      fetchRssSource('https://news.google.com/rss/search?q=' + encodeURIComponent('gold geopolitics Fed tariff sanction war when:1d') + '&hl=en-US&gl=US&ceid=US:en', 'Geopolitik', 12),
+      fetchRssSource('https://www.investing.com/rss/news_25.rss', 'Investing', 10),
     ]);
     const seen = new Set();
-    const merged = [...fxItems, ...flItems, ...bbcItems, ...bqItems].filter(x => {
+    const merged = [...fxItems, ...flItems, ...geoItems, ...bbcItems, ...invItems, ...bqItems].filter(x => {
       const k = x.title.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 64);
       if (!k || seen.has(k)) return false;
       seen.add(k);
       return true;
     }).filter(x => !x.t || x.t <= Date.now() + 5 * 60000).sort((a, b) => (b.t || 0) - (a.t || 0)); // v307: buang timestamp masa depan
-    if (merged.length) cache = { at: Date.now(), hour: new Date().getUTCHours(), items: merged };
+    cache.stats = { FXStreet: fxItems.length, ForexLive: flItems.length, 'BBC World': bbcItems.length, Geopolitik: geoItems.length, Investing: invItems.length, Biquote: bqItems.length };
+    if (merged.length) cache = { at: Date.now(), hour: new Date().getUTCHours(), items: merged, stats: cache.stats };
     else cache.at = Date.now() - TTL_MS + 60000;
   } catch {
     cache.at = Date.now() - TTL_MS + 60000;
@@ -3135,7 +3139,7 @@ async function getNews({ source = '', limit = 20, force = false } = {}) {
 }
 
 __exp.getNews = getNews;
-__exp.getNewsMeta = () => ({ fetchedAt: cache.at || null, count: cache.items.length, sources: [...new Set(cache.items.map(x => x.src).filter(Boolean))] });
+__exp.getNewsMeta = () => ({ fetchedAt: cache.at || null, count: cache.items.length, sources: [...new Set(cache.items.map(x => x.src).filter(Boolean))], sourceStats: cache.stats || {} });
 return __exp;
 })();
 __m['lib/calendar.js'] = (() => {
@@ -3233,9 +3237,12 @@ async function fetchImportance(imp) {
   let combined;
   if (ffFiltered.length || bqRes.length) {
     const byKey = new Map();
-    for (const x of bqRes) byKey.set(x.title + '|' + x.t + '|' + x.country, { ...x });
+    // v348: samakan alias FF/Biquote (Unemployment Claims = Initial Jobless
+    // Claims) agar forecast/previous/actual dua sumber benar-benar menyatu.
+    const alias = t => String(t || '').toLowerCase().replace(/unemployment claims/g, 'initial jobless claims').replace(/[^a-z0-9]+/g, ' ').trim();
+    for (const x of bqRes) byKey.set(alias(x.title) + '|' + x.t + '|' + x.country, { ...x });
     for (const x of ffFiltered) {
-      const k = x.title + '|' + x.t + '|' + x.country;
+      const k = alias(x.title) + '|' + x.t + '|' + x.country;
       const bq = byKey.get(k);
       byKey.set(k, bq ? { ...bq, ...x, actual: x.actual || bq.actual || '', forecast: x.forecast || bq.forecast || '', previous: x.previous || bq.previous || '', previousRevised: x.previousRevised || bq.previousRevised || '' } : { ...x });
     }
@@ -3263,8 +3270,17 @@ async function getCalendar({ impact = 'High,Medium', currency = '', limit = 30, 
   const lim = Math.min(Math.max(limit, 1), 200);
   const high = deduped.filter(x => /high|3/i.test(String(x.impact || ''))).sort((a, b) => a.t - b.t);
   const rest = deduped.filter(x => !/high|3/i.test(String(x.impact || ''))).sort((a, b) => a.t - b.t);
-  return [...high.slice(0, lim), ...rest.slice(0, Math.max(0, lim - high.length))]
-    .sort((a, b) => a.t - b.t)
+  const ordered = [...high.slice(0, lim), ...rest.slice(0, Math.max(0, lim - high.length))].sort((a, b) => a.t - b.t);
+  // v348: previous kosong diisi actual/forecast event sejenis sebelumnya
+  // yang ada di daftar (jujur: hanya dari data sumber, bukan karangan).
+  const lastByTitle = {};
+  for (const x of [...deduped].sort((a, b) => a.t - b.t)) {
+    const k = String(x.title || '').toLowerCase() + '|' + x.country;
+    if (!x.previous && lastByTitle[k]) x.previous = lastByTitle[k];
+    const v = x.actual || x.forecast;
+    if (v) lastByTitle[k] = v;
+  }
+  return ordered
     .map(x => ({ ...x, actualAvailable: String(x.actual || '').trim() !== '', wib: fmtWib(x.t), cd: countdown(x.t, now), upcoming: x.t > now }));
 }
 
@@ -6269,7 +6285,7 @@ const { monitorLTFStructure, calculatePreciseSL, LTF_TF } = __m['lib/ltf-dynamic
 const { renderSignalChart } = __m['lib/chart-render.js'];
 
 const config = { maxDuration: 60 };
-const VERSION = 'v347-news-persistent-geo';
+const VERSION = 'v348-news-feed-fix';
 const HYBRID = process.env.HYBRID_VISION !== '0';
 const TL_BASE = 'https://api.tickerlayer.com';
 
