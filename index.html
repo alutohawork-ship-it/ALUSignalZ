@@ -16970,7 +16970,7 @@ function evaluateScalpEaLtfLocal({ symbol = 'XAUUSD', candles = {}, price, pip =
     if (__bp340 && !__bp340.classList.contains('hidden')) { scanTick(); journalTick(); renderAll(); }
     var now = Date.now(), key = reqPair + '|' + reqMode;
     var __act338 = (typeof canonicalActive === 'function') ? canonicalActive() : null;
-    var __pollMs338 = (__act338 && (__act338.status === 'RUNNING' || __act338.status === 'PENDING')) ? 3000 : 10000; // v338 sinyal aktif: poll 3 dtk agar penutupan cepat server (SL/Max TP) langsung tampil, visual hilang + re-scan
+    var __pollMs338 = (__act338 && (__act338.status === 'RUNNING' || __act338.status === 'PENDING')) ? 3000 : 4000; // v338 sinyal aktif poll 3 dtk; v358 feed kosong poll 4 dtk (scan server kini latar, hasil segar diambil poll berikut, bukan menunggu respons scan)
     if (!force && ibSrvKey === key && now - ibSrvAt < __pollMs338) return;
     // v339: satu poll feed dalam penerbangan + timeout 10 dtk. Poll
     // yang menggantung (scan server lama/1027) tidak menumpuk request
@@ -16990,12 +16990,26 @@ function evaluateScalpEaLtfLocal({ symbol = 'XAUUSD', candles = {}, price, pip =
         var qEmail = encodeURIComponent(getEmail() || '');
         var __apiTimeout339 = async function (url) {
           var ctl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
-          var tm = ctl ? setTimeout(function () { try { ctl.abort(); } catch (e) {} }, 10000) : null;
+          var tm = ctl ? setTimeout(function () { try { ctl.abort(); } catch (e) {} }, 8000) : null; // v358 respons feed tidak lagi menunggu scan penuh; 8 dtk cukup
           try { return await api(url, ctl ? { signal: ctl.signal } : {}); }
           finally { if (tm) clearTimeout(tm); }
         };
         sr = await __apiTimeout339('https://alusignalz.alutoha-work.workers.dev/api/bot-signals?symbol=' + reqPair + '&mode=' + reqMode + '&email=' + qEmail);
-        if (!sr || !sr.ok || !sr.data || !Array.isArray(sr.data.signals)) sr = await __apiTimeout339('/api/bot-signals?symbol=' + reqPair + '&mode=' + reqMode + '&email=' + qEmail);
+        var __primaryOk358 = !!(sr && sr.ok && sr.data && Array.isArray(sr.data.signals));
+        if (!__primaryOk358) sr = await __apiTimeout339('/api/bot-signals?symbol=' + reqPair + '&mode=' + reqMode + '&email=' + qEmail);
+        // v358 respons ok tetapi status scan basi >90 dtk (worker lama/
+        // cadangan tertinggal versi, live label v356 + scan 825 dtk):
+        // coba jalur relatif (bridge failover) sekali dan pakai status
+        // dengan lastRunAt paling segar, bukan mempertahankan yang basi.
+        if (__primaryOk358) {
+          var __st358 = (sr.data && sr.data.status) || {};
+          var __age358 = __st358.lastRunAt ? Date.now() - Number(__st358.lastRunAt) : Infinity;
+          if (__age358 > 90000) {
+            var __sr358 = await __apiTimeout339('/api/bot-signals?symbol=' + reqPair + '&mode=' + reqMode + '&email=' + qEmail);
+            if (__sr358 && __sr358.ok && __sr358.data && Array.isArray(__sr358.data.signals)
+              && (Number((__sr358.data.status || {}).lastRunAt) || 0) > (Number(__st358.lastRunAt) || 0)) sr = __sr358;
+          }
+        }
       }
       // v329: respons konteks pair+mode yang sama tetap diterima walau
       // poll paksa berikutnya sudah mulai (dulu dibuang dan sebagian
