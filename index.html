@@ -14234,7 +14234,9 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
         && (__aA.status === 'PENDING' || __aA.status === 'RUNNING')) arr = [__aA]; // v329 sama dengan chart/status
     }
     if (cntEl) cntEl.textContent = String(arr.length);
-    var kvLine = (status && status.kvSource) ? '<div class="text-[8px] text-gray-400">KV bot: ' + status.kvSource + (status.kvBackupConfigured ? ' · cadangan siap' : ' · cadangan belum diisi') + (status.kvSnapshotAt ? ' · snapshot ' + new Date(status.kvSnapshotAt).toLocaleTimeString('id-ID') : '') + '</div>' : '';
+    var __cc339 = status && status.closeCheck;
+    var __ccTxt339 = __cc339 ? '<div class="text-[8px] text-gray-500">Cek tutup server ' + (status.version || '') + ': harga ' + (__cc339.px != null ? __cc339.px : '-') + (__cc339.pxSource ? ' (' + __cc339.pxSource + ')' : '') + ' · ' + ((__cc339.hits && __cc339.hits.length) ? __cc339.hits.join(', ') : (__cc339.reason || __cc339.error || 'belum ada level kena')) + (__cc339.saveError ? ' · ' + __cc339.saveError : '') + ' · ' + Math.max(0, Math.round((Date.now() - (__cc339.at || Date.now())) / 1000)) + ' dtk lalu</div>' : (status && status.version ? '<div class="text-[8px] text-gray-500">Worker ' + status.version + ' · cek tutup belum jalan</div>' : '');
+    var kvLine = __ccTxt339 + ((status && status.kvSource) ? '<div class="text-[8px] text-gray-400">KV bot: ' + status.kvSource + (status.kvBackupConfigured ? ' · cadangan siap' : ' · cadangan belum diisi') + (status.kvSnapshotAt ? ' · snapshot ' + new Date(status.kvSnapshotAt).toLocaleTimeString('id-ID') : '') + '</div>' : '');
     listEl.innerHTML = kvLine + '<div class="text-[8px] text-gray-500">' + (arr.length ? 'Satu sinyal aktif ' + reqPair + ' ' + selModeLabel(reqMode) + ' — ikuti sinyal ini. Penutupan lama ada di Riwayat &amp; Winrate.' : 'Belum ada sinyal aktif ' + reqPair + ' ' + selModeLabel(reqMode) + ' dari server.') + '</div>' + (arr.length ? arr.map(function (s) {
       var col = s.signal === 'BUY' ? 'text-emerald-400' : 'text-rose-400';
       var stCol = s.status === 'RUNNING' ? 'bg-sky-500/20 text-sky-300' : s.status === 'PENDING' ? 'bg-amber-500/20 text-amber-300' : 'bg-slate-800 text-gray-300';
@@ -16567,8 +16569,13 @@ function evaluateScalpEaLtfLocal({ symbol = 'XAUUSD', candles = {}, price, pip =
     var __act338 = (typeof canonicalActive === 'function') ? canonicalActive() : null;
     var __pollMs338 = (__act338 && (__act338.status === 'RUNNING' || __act338.status === 'PENDING')) ? 3000 : 10000; // v338 sinyal aktif: poll 3 dtk agar penutupan cepat server (SL/Max TP) langsung tampil, visual hilang + re-scan
     if (!force && ibSrvKey === key && now - ibSrvAt < __pollMs338) return;
+    // v339: satu poll feed dalam penerbangan + timeout 10 dtk. Poll
+    // yang menggantung (scan server lama/1027) tidak menumpuk request
+    // tiap 3 dtk dan tidak membekukan feed RUNNING tanpa pembaruan.
+    if (!force && window.__ibPollInFlight339 && now - window.__ibPollInFlight339 < 12000) return;
     var seq = ++ibReqSeq;
     ibSrvAt = now; ibSrvKey = key;
+    window.__ibPollInFlight339 = now;
     // v323: /api/auto-signal/map per-request tidak lagi dipolling panel;
     // satu-satunya sumber panel/feed/chart/status = /api/bot-signals.
     try {
@@ -16578,8 +16585,14 @@ function evaluateScalpEaLtfLocal({ symbol = 'XAUUSD', candles = {}, price, pip =
       var sr = null;
       if (typeof api === 'function') {
         var qEmail = encodeURIComponent(getEmail() || '');
-        sr = await api('https://alusignalz.alutoha-work.workers.dev/api/bot-signals?symbol=' + reqPair + '&mode=' + reqMode + '&email=' + qEmail);
-        if (!sr || !sr.ok || !sr.data || !Array.isArray(sr.data.signals)) sr = await api('/api/bot-signals?symbol=' + reqPair + '&mode=' + reqMode + '&email=' + qEmail);
+        var __apiTimeout339 = async function (url) {
+          var ctl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+          var tm = ctl ? setTimeout(function () { try { ctl.abort(); } catch (e) {} }, 10000) : null;
+          try { return await api(url, ctl ? { signal: ctl.signal } : {}); }
+          finally { if (tm) clearTimeout(tm); }
+        };
+        sr = await __apiTimeout339('https://alusignalz.alutoha-work.workers.dev/api/bot-signals?symbol=' + reqPair + '&mode=' + reqMode + '&email=' + qEmail);
+        if (!sr || !sr.ok || !sr.data || !Array.isArray(sr.data.signals)) sr = await __apiTimeout339('/api/bot-signals?symbol=' + reqPair + '&mode=' + reqMode + '&email=' + qEmail);
       }
       // v329: respons konteks pair+mode yang sama tetap diterima walau
       // poll paksa berikutnya sudah mulai (dulu dibuang dan sebagian
@@ -16605,7 +16618,12 @@ function evaluateScalpEaLtfLocal({ symbol = 'XAUUSD', candles = {}, price, pip =
         var closureSel = prevSel ? freshSignals.filter(function (x) { return x && x.id === prevSel.id && x.status === 'CLOSED' && x.reason && (prevSel.status !== 'RUNNING' || RUN_CLOSE.indexOf(x.reason) > -1); })[0] : null;
         var replacementSel = (prevSel && freshSel && freshSel.id !== prevSel.id) ? freshSel : null;
         var __pp336 = sr.data.status && sr.data.status.perPair && sr.data.status.perPair[reqPair + '/' + reqMode];
-        var serverEmpty336 = !!(__pp336 && __pp336.feedActive === false && !__pp336.signalId && !__pp336.activeSignal);
+        // v339: signalId basi di perPair tidak lagi memblokir konfirmasi
+        // kosong server (akar visual RUNNING ditahan sesudah SL). Tetap
+        // butuh worker v339+ (closeCheck/version) agar status kosong
+        // basi dari worker lama tidak melepas RUNNING (v324).
+        var __ver339 = parseInt(String((sr.data.status && sr.data.status.version) || '').replace(/[^0-9]/g, ''), 10) || 0;
+        var serverEmpty336 = !!(__pp336 && __pp336.feedActive === false && !__pp336.activeSignal && (__ver339 >= 339 || (sr.data.status && sr.data.status.closeCheck)));
         // v336 sesudah hit SL/Max TP: status server mengonfirmasi kosong
         // -> visual entry/SL/TP hilang + langsung poll re-scan area baru,
         // tidak ditahan RUNNING lama tanpa batas.
