@@ -6269,7 +6269,7 @@ const { monitorLTFStructure, calculatePreciseSL, LTF_TF } = __m['lib/ltf-dynamic
 const { renderSignalChart } = __m['lib/chart-render.js'];
 
 const config = { maxDuration: 60 };
-const VERSION = 'v346-chart-tick-consistency';
+const VERSION = 'v347-news-persistent-geo';
 const HYBRID = process.env.HYBRID_VISION !== '0';
 const TL_BASE = 'https://api.tickerlayer.com';
 
@@ -11687,7 +11687,7 @@ async function runManual(ctx, d, style, forceFresh = false, reqBody = null) {
 ${STYLE_GUIDE}
 
 [MODE KETAT: HANYA FAKTA] [/crosscheck] [Verifikasi Fakta] [Sertakan Sumber] [Ultrathink / Berpikir Bertahap] [/red-team] [First Principles]:
-- NEWS PHASE (news_phase): WARN_2H = wajib beri tahu di thinking dan card bahwa ada high-impact dalam 2 jam (sebut judul, jam lokal device dari news_phase.localTime, forecast vs previous). PRE_SETUP T-30 s/d T-2 = WAITING NEWS (jam mundur, plan belum keluar); plan news final keluar T-2 s/d T-1 atau MACRO sesudah rilis, satu plan intraday terkunci sama untuk semua user (BUY/SELL NOW atau LIMIT sesuai kondisi, TP RR 1:1/1:1.5/1:2).
+- NEWS PHASE (news_phase): WARN_2H = wajib beri tahu di thinking dan card bahwa ada high-impact dalam 2 jam (sebut judul, jam lokal device dari news_phase.localTime, forecast vs previous). PRE_SETUP T-30 s/d T-2 = WAITING NEWS (jam mundur, plan belum keluar); plan news final keluar T-2 s/d T-1 atau MACRO sesudah rilis, satu plan intraday terkunci sama untuk semua user (WAJIB BUY NOW/SELL NOW di T-2, bukan LIMIT, TP RR 1:1/1:1.5/1:2). Prediksi T-2 wajib menilai geopolitik, katalis berita/isu, forecast vs previous vs actual, DXY/US10Y/VIX, dan korelasi pengaruhnya ke simbol (XAU safe-haven vs DXY/yield, BTC/ETH risk-on vs DXY/VIX); sebut headline+sumber yang benar-benar ada di data, jangan mengarang isu.
 - PROMPT MACRO (khusus, agar tidak bentrok): macro_regime adalah SATU-SATUNYA sumber bias makro (dari data rilis ketenagakerjaan dan inflasi). Jika macro_regime ada, abaikan bias DXY, US10Y, atau VIX sebagai bias makro. macro_regime.bias sudah dihitung untuk arah pair ini; jangan membalik arahnya. Jika bias BULLISH atau BEARISH, setup LAWAN arah bias hanya boleh bila struktur H4 dan H1 sama-sama membalik (CHoCH) dan wajib disebut di reason. Jika NEUTRAL, ikuti struktur teknikal.\n- ATURAN URUTAN ANALISA (WAJIB): baca dulu "structure" yang dibentuk dari SELURUH 200 candle per TF (trend BULLISH/BEARISH/MIXED/RANGE, bos, zone PREMIUM/DISCOUNT, swing high/low terakhir, resistance/support terdekat). Baru setelah itu baca ringkasan candle (recent_ohlc, live_candles_momentum) sebagai konfirmasi, bukan sebagai sumber utama. Cek "data_quality": jika ada TF dengan ok=false, sebut di reason bahwa data TF itu tipis.
 - WAJIB BACA "live_candles_momentum" dan "recent_ohlc" (candle M1/M5/M15/M30/H1/H4/D1 terbaru langsung dari data Chart-Z beserta jam WIB) SEBELUM menyimpulkan siapa yang dominan! Jika "market_map.tf[TF].struktur" masih bertuliskan "bull" dari swing lama tetapi "live_candles_momentum" / "recent_ohlc" menunjukkan tekanan jual aktif (misal STRONG_BEARISH / mayoritas candle terakhir merah turun tajam), DILARANG KERAS menulis "buyer mendominasi"—jelaskan apa adanya bahwa tekanan candle terbaru sedang bearish/terjun menekan struktur lama!
 - Petakan LEBIH DARI 1 likuiditas bila tersedia ("likuiditas_belum_terambil" EQH/EQL, PDH/PDL, dan "sweep_terbaru") agar narasi tidak terpaku pada satu likuiditas saja dan bervariasi sesuai data live terkini.
@@ -11754,7 +11754,7 @@ ATURAN MUTLAK:
      * Mid/low impact dan headline dadakan TIDAK mengunci scalping: jalankan teknikal biasa. Pengaman volatilitas (geser entry ke Extremum M5/M15 yang lebih dalam) hanya saat hot news geopolitik mendadak atau lonjakan DXY M15 tanpa jadwal high-impact: aktifkan pengaman volatilitas—wajib geser entry ke zona Extremum M5/M15 yang lebih dalam (di balik sweep/inducement) agar SL tidak tersapu wick berita, atau ikuti arah dorongan impulsif bila sejalan berita.
    - NEWS SETUP (news_phase — sumber: kalender high-impact, dihitung sistem):
        * phase "WARN_2H" (120–30 menit sebelum rilis): WAJIB beri peringatan di "thinking_steps" dan "reason": judul news, jam lokal device (news_phase.localTime), forecast vs previous. Scalping & swing masih boleh, tapi sebut risiko rilis.
-       * phase "PRE_SETUP" (T-30 s/d T-2 = WAITING NEWS, plan belum keluar) dan plan final T-2 s/d T-1/MACRO (hanya high-impact kalender): semua style dialihkan ke INTRADAY NEWS SETUP terkunci sama untuk semua user. Mid/low impact tidak mengunci. Jenis eksekusi ditentukan saat T-2 dari kondisi: BUY/SELL NOW atau LIMIT zona/spike (BUY di Discount <35% atau setelah sweep EQL/PDL, SELL di Premium >65% atau setelah sweep EQH/PDH). SL di balik struktur H1/H4 + buffer news. TP tetap RR 1:1 / 1:1.5 / 1:2 dari jarak entry-SL (dihitung sistem); swing high/low dan PDH/PDL hanya konteks halangan/peringatan.
+       * phase "PRE_SETUP" (T-30 s/d T-2 = WAITING NEWS, plan belum keluar) dan plan final T-2 s/d T-1/MACRO (hanya high-impact kalender): semua style dialihkan ke INTRADAY NEWS SETUP terkunci sama untuk semua user. Mid/low impact tidak mengunci. Eksekusi WAJIB BUY NOW/SELL NOW saat T-2 (keputusan pemilik 2026-12-31), arah dari gabungan struktur + geopolitik/katalis/korelasi makro; zona discount/premium dan sweep hanya konteks arah/SL, bukan alasan mengubah jadi LIMIT. SL di balik struktur H1/H4 + buffer news. TP tetap RR 1:1 / 1:1.5 / 1:2 dari jarak entry-SL (dihitung sistem); swing high/low dan PDH/PDL hanya konteks halangan/peringatan.
        * SL di luar struktur H1/H4 + buffer news (minimal 1.2x SL normal), agar tahan wick spike rilis.
        * "reason" wajib menyebut: nama news, jam lokal device, forecast vs previous, dan rencana BE/TRAIL setelah TP1 kena.
        * phase "NONE": jalankan playbook normal.
@@ -11867,7 +11867,7 @@ MODEL ENTRY NEWS (wajib jika news_phase WARN_2H, PRE_SETUP, atau MACRO, atau ada
 
 2. Berita (news_phase):
    - WARN_2H: beri peringatan di reason (judul berita, jam lokal news_phase.localTime, forecast vs previous). Setup boleh tetap diambil.
-   - PRE_SETUP T-30 s/d T-2 (HANYA kalender high-impact): WAITING NEWS, plan belum keluar. T-2 s/d T-1/MACRO: satu plan intraday news terkunci sama untuk semua user, jenis eksekusi NOW atau LIMIT ditentukan kondisi saat T-2. Mid/low impact TIDAK mengunci apa pun. Headline dadakan (phase HEADLINE) hanya peringatan, tidak mengunci. SL di balik struktur H1/H4 + buffer berita. TP tetap RR 1:1 / 1:1.5 / 1:2 dari jarak entry-SL (dihitung sistem). Reason wajib menyebut nama berita, jam lokal, forecast vs previous, actual bila news_phase.actualAvailable (bila tidak, tulis actual belum tersedia), semua event di news_phase.events, spread dari live_spread bila ada, dan rencana BE setelah TP1.
+   - PRE_SETUP T-30 s/d T-2 (HANYA kalender high-impact): WAITING NEWS, plan belum keluar. T-2 s/d T-1/MACRO: satu plan intraday news terkunci sama untuk semua user, eksekusi WAJIB BUY NOW/SELL NOW; reason wajib memuat geopolitik/katalis, headline+sumber dari data, korelasi DXY/yield/VIX ke simbol, dan skenario forecast vs previous vs actual. Mid/low impact TIDAK mengunci apa pun. Headline dadakan (phase HEADLINE) hanya peringatan, tidak mengunci. SL di balik struktur H1/H4 + buffer berita. TP tetap RR 1:1 / 1:1.5 / 1:2 dari jarak entry-SL (dihitung sistem). Reason wajib menyebut nama berita, jam lokal, forecast vs previous, actual bila news_phase.actualAvailable (bila tidak, tulis actual belum tersedia), semua event di news_phase.events, spread dari live_spread bila ada, dan rencana BE setelah TP1.
 3. Makro: macro_regime adalah satu-satunya sumber bias makro jika ada. Jangan membalik arahnya. Setup melawan bias makro hanya boleh jika H4 dan H1 sama-sama CHoCH, dan wajib disebut di reason.
 4. fundamental_map (DXY, US10Y, VIX, kalender, berita) hanya konfluensi. Jika searah makro, boleh targetkan TP2 dan TP3. Jika berlawanan, beri catatan risiko di reason. Jangan memblokir setup teknikal yang bersih kecuali news_phase aktif.
 5. Jika high_impact_warning aktif: pilih zona terdalam yang fresh (kekuatan >= 70) di balik inducement, dan catat risiko halangan, TP tetap RR 1:1/1:1.5/1:2.
@@ -14878,7 +14878,9 @@ async function handleCandles(body, lang, res, isBot, email) {
             regime: __fundW ? __fundW.regime : null,
             macroRegimeBias: __macroW ? __macroW.bias : null,
             calendarState: __fundW ? __fundW.calendarState : null,
-            headlines: __fundW && Array.isArray(__fundW.headlines) ? __fundW.headlines.slice(0, 3) : [],
+            headlines: __fundW && Array.isArray(__fundW.headlines) ? __fundW.headlines.slice(0, 5) : [],
+            geopolitics: (() => { const hs = (__fundW && Array.isArray(__fundW.headlines)) ? __fundW.headlines : []; const rx = /war|conflict|attack|missile|sanction|tariff|trade war|geopolit|iran|israel|russia|ukraine|taiwan|china|opec|oil|gold|safe haven|fed|fomc|powell|inflation|cpi|nfp|jobs|yield|treasury|dollar|dxy|vix|risk.off|risk.on/i; const hits = hs.filter(h => rx.test(String(h.title || ''))).slice(0, 5); return { hot: hits.length > 0, hits, note: hits.length ? 'katalis/geopolitik terdeteksi dari headline feed, wajib dinilai korelasinya di T-2' : 'tidak ada headline geopolitik/katalis spesifik di feed saat cek; jangan mengarang isu' }; })(),
+            correlation: symbol === 'XAUUSD' ? 'XAU: safe-haven, umumnya berlawanan DXY & US10Y yield; geopolitik/risk-off & dolar/yield turun mendukung BUY, sebaliknya SELL' : (symbol === 'BTCUSD' || symbol === 'ETHUSD') ? symbol + ': aset risk-on, umumnya searah risk appetite/Nasdaq dan berlawanan DXY/VIX; risk-off geopolitik menekan, risk-on mendukung BUY' : 'korelasi dinilai dari mata uang pair vs DXY/yield/VIX dan katalis kalender',
           };
         }
         const __evTxt = (__npw.events || []).map(e => `${e.title} forecast ${e.forecast} vs previous ${e.previous}${e.previousRevised ? ' (revisi ' + e.previousRevised + ')' : ''} vs actual ${e.actualAvailable ? e.actual : 'belum tersedia'}`).join('; ');
@@ -14889,7 +14891,8 @@ async function handleCandles(body, lang, res, isBot, email) {
             ? `2. Macro & fundamental (cek sungguhan saat waiting): DXY ${__fundW.dxy && __fundW.dxy.last ? __fundW.dxy.last : 'tidak tersedia'} H1 ${__fundW.dxy ? __fundW.dxy.macroDir : '-'} · bias fundamental ${__fundW.bias} · regime ${__fundW.regime} · macro_regime FRED ${__macroW ? __macroW.bias : 'tidak tersedia'} · headline: ${(__fundW.headlines || []).slice(0, 2).map(h => '[' + h.source + '] ' + h.title).join(' | ') || 'tidak ada headline spesifik'}. Analisa final AI dijalankan di T-2.`
             : `2. Macro & fundamental: cek awal tidak terkonfirmasi (sumber lambat/gagal) — tidak diklaim sudah dicek; analisa final AI dijalankan di T-2.`,
           `3. Structure candle server: M15 ${__trendOf(serverData.m15 || data.m15)} · H1 ${__trendOf(serverData.h1 || data.h1)} · H4 ${__trendOf(serverData.h4 || data.h4)} · likuiditas server ${(ctx.serverLiq || []).slice(0, 4).map(x => x.side + ' ' + x.tf + ' ' + x.p).join(', ') || 'tidak ada swing belum tersapu terdekat'}${ctx.spread ? ' · spread terukur ' + ctx.spread.spreadPips + ' pip' : ' · spread belum terukur'} (zona final ditentukan di T-2).`,
-          `4. WAITING NEWS: plan entry/SL/TP belum dikeluarkan. Sinyal final keluar otomatis maksimal 2 menit sebelum news; jenis eksekusi BUY/SELL NOW atau LIMIT ditentukan dari kondisi saat itu.`,
+          `4. Geopolitik & katalis: ${__newsInfo.waitingCheck && __newsInfo.waitingCheck.geopolitics ? __newsInfo.waitingCheck.geopolitics.note + (__newsInfo.waitingCheck.geopolitics.hits.length ? ' — ' + __newsInfo.waitingCheck.geopolitics.hits.map(h => '[' + h.source + '] ' + h.title).join(' | ') : '') : 'cek headline belum terkonfirmasi'}. Korelasi: ${__newsInfo.waitingCheck ? __newsInfo.waitingCheck.correlation : 'dinilai di T-2'}.`,
+          `5. WAITING NEWS persisten server: keluar-masuk browser kartu hitung mundur tampil lagi tanpa generate ulang. Sinyal final BUY NOW/SELL NOW keluar otomatis maksimal 2 menit sebelum news sesudah AI menilai geopolitik/katalis/korelasi + struktur.`,
         ];
         const __waitingPayload = (status, retryAfterSec) => ({
           ok: true, mode: 'candles', symbol, style: 'Intraday', requestedStyle: __requestedStyle, price,
@@ -14907,7 +14910,19 @@ async function handleCandles(body, lang, res, isBot, email) {
           diag: { version: VERSION, status, newsWaiting: __newsInfo, quotaConsumed: false, dataQuality: ctx.dataQuality },
         });
         if (__npw.phase === 'PRE_SETUP' && __msToNews > 120000) {
-          return res.status(200).json(__waitingPayload('WAITING_NEWS', Math.max(1, Math.round((__planAtMs - __nowMs) / 1000))));
+          // v347 persisten: sesi WAITING disimpan server (KV) per
+          // simbol+event + pointer terbaru, TTL sampai 1 jam sesudah
+          // rilis. Keluar-masuk browser memulihkan kartu + hitung
+          // mundur dari sesi ini tanpa generate ulang/kuota.
+          const __waitPayload = __waitingPayload('WAITING_NEWS', Math.max(1, Math.round((__planAtMs - __nowMs) / 1000)));
+          __waitPayload.newsWaiting.persistent = true;
+          __waitPayload.newsWaiting.sessionKey = `newswait:v347:${symbol}:${__npw.atMs}`;
+          try {
+            const __ttlW = Math.max(300, Math.round((__npw.atMs + 3600000 - __nowMs) / 1000));
+            await __m['lib/quota.js'].qkvCmd(['SET', __waitPayload.newsWaiting.sessionKey, JSON.stringify(__waitPayload), 'EX', __ttlW]);
+            await __m['lib/quota.js'].qkvCmd(['SET', `newswait:latest:v347:${symbol}`, __waitPayload.newsWaiting.sessionKey, 'EX', __ttlW]);
+          } catch {}
+          return res.status(200).json(__waitPayload);
         }
         // T-2 s/d T-1 dan MACRO: satu plan final per event+simbol.
         style = 'Intraday';
@@ -15185,7 +15200,25 @@ async function handleCandles(body, lang, res, isBot, email) {
         signal.newsPlanAtMs = Number(__npWinAt) ? Number(__npWinAt) - 120000 : null;
         signal.minutesToNewsAtPlan = Number(__npWinAt) ? Math.round((Number(__npWinAt) - Date.now()) / 60000) : null;
         signal.secondsToNewsAtPlan = Number(__npWinAt) ? Math.round((Number(__npWinAt) - Date.now()) / 1000) : null;
-        signal.executionLabel = signal.signal + ' ' + (String(signal.orderType || '').toUpperCase() === 'MARKET' ? 'NOW' : 'LIMIT');
+        // v347 keputusan pemilik: plan news T-2 WAJIB BUY/SELL NOW.
+        // Entry = harga live saat plan dibuat, jarak risiko dari
+        // analisa dipertahankan, TP dihitung ulang RR 1:1/1:1.5/1:2
+        // agar level terkunci sama untuk semua user.
+        {
+          const __risk = Math.abs(Number(signal.entry) - Number(signal.sl)) || Math.abs(price * 0.002);
+          const __dir = signal.signal === 'BUY' ? 1 : -1;
+          signal.entry = Number(price.toFixed(dec));
+          signal.sl = Number((price - __dir * __risk).toFixed(dec));
+          signal.tp1 = Number((price + __dir * __risk).toFixed(dec));
+          signal.tp2 = Number((price + __dir * __risk * 1.5).toFixed(dec));
+          signal.tp3 = Number((price + __dir * __risk * 2).toFixed(dec));
+          signal.orderType = 'MARKET'; signal.mode = 'MARKET'; signal.fill = 'NOW';
+          signal.status = 'RUNNING'; signal.state = 'RUNNING';
+          signal.entryBuffer = signal.entry; signal.bufferPct = 0;
+          signal.zoneLow = signal.entry; signal.zoneHigh = signal.entry;
+          signal.newsExecution = 'NOW_T2_GEO_CATALYST';
+        }
+        signal.executionLabel = signal.signal + ' NOW';
         signal.style = 'Intraday';
         signal.requestedStyle = __requestedStyle;
         await __m['lib/quota.js'].qkvCmd(['SET', __npWinKey, JSON.stringify(signal), 'EX', __ttl]);
@@ -19835,11 +19868,46 @@ const settingsHandler = __m['api/settings.js'].default;
 const macroDashboardHandler = __m['api/generate.js'].macroDashboardHandler;
 const macroReleasesHandler = __m['api/generate.js'].macroReleasesHandler;
 
+// v347: pulihkan sesi WAITING NEWS / plan terkunci tanpa generate ulang.
+// GET /api/news-waiting?symbol=XAUUSD[&releaseAtMs=...]
+async function __newsWaitingRestoreHandler(req, res) {
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  const symbol = String((req.query && req.query.symbol) || 'XAUUSD').toUpperCase();
+  const releaseAtMs = Number(req.query && req.query.releaseAtMs) || 0;
+  try {
+    const qkv = __m['lib/quota.js'].qkvCmd;
+    let key = releaseAtMs ? `newswait:v347:${symbol}:${releaseAtMs}` : null;
+    if (!key) { const ptr = await qkv(['GET', `newswait:latest:v347:${symbol}`]); key = ptr ? String(ptr) : null; }
+    if (key) {
+      const raw = await qkv(['GET', key]);
+      const sess = raw ? JSON.parse(raw) : null;
+      const rel = sess && sess.newsWaiting ? Number(sess.newsWaiting.releaseAtMs) : 0;
+      if (sess && rel && Date.now() < rel - 120000) {
+        sess.newsWaiting.secondsToNews = Math.round((rel - Date.now()) / 1000);
+        sess.newsWaiting.secondsToPlan = Math.max(0, Math.round((rel - 120000 - Date.now()) / 1000));
+        sess.newsWaiting.retryAfterSec = sess.newsWaiting.secondsToPlan;
+        sess.newsWaiting.restored = true;
+        return res.status(200).json(sess);
+      }
+      // Sudah T-2/lewat: kembalikan plan terkunci yang sama bila ada.
+      if (rel) {
+        const praw = await qkv(['GET', `newsplan:v292:${symbol}:${rel}`]);
+        const plan = praw ? JSON.parse(praw) : null;
+        if (plan && (plan.signal === 'BUY' || plan.signal === 'SELL')) {
+          return res.status(200).json({ ok: true, mode: 'candles', symbol, style: 'Intraday', status: 'NEWS_PLAN_LOCKED', signal: { ...plan, sticky: true, previous: false, newsPlanLocked: true }, diag: { version: VERSION, newsPlanLocked: true, restored: true, quotaConsumed: false } });
+        }
+        return res.status(200).json({ ok: true, status: 'WAITING_NEWS_PLAN', symbol, style: 'Intraday', newsWaiting: { ...(sess.newsWaiting || {}), retryAfterSec: 5, restored: true }, signal: sess.signal || null, diag: { version: VERSION, restored: true, quotaConsumed: false } });
+      }
+    }
+  } catch {}
+  return res.status(200).json({ ok: true, status: 'NONE', symbol, diag: { version: VERSION } });
+}
 const ROUTES = {
   '/api/candles': candlesHandler,
   '/api/login': loginHandler,
   '/api/user-info': userInfoHandler,
   '/api/generate': generateHandler,
+  '/api/news-waiting': __newsWaitingRestoreHandler,
   '/api/clients': clientsHandler,
   '/api/settings': settingsHandler,
   '/api/chart-indicator-ai': __xChartIndicatorAiHandler,
