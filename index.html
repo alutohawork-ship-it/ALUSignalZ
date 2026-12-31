@@ -14713,34 +14713,43 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
     return out;
   }
 
-  // v324 klasifikasi skenario scalping lokal: definisi & prioritas sama
-  // persis server/bot-core: DROP/RALLY > REVERSAL > RANGING/SIDEWAYS >
-  // KOREKSI > RETRACEMENT > KONTINUITAS (dir sinyal, M5, bias M15).
-  function botClassifyScalpScenarioLocal(dir, bias, struct, ev, structClosed, price, atrM5) {
-    var rows = structClosed || [], atr = Number(atrM5) || 0;
-    var labels = { DROP: 'Drop', RALLY: 'Rally', REVERSAL: 'Reversal', RANGING: 'Ranging/Sideways', KOREKSI: 'Koreksi', RETRACEMENT: 'Retracement', KONTINUITAS: 'Kontinuitas' };
-    var last6 = rows.slice(-6), leg = rows.slice(-30), range24 = rows.slice(-24);
+  // v325 klasifikasi skenario scalping lokal: definisi & prioritas sama
+  // persis server/bot-core: DROP/RALLY > REVERSAL > REJECTION >
+  // KOREKSI > RETRACEMENT > KONTINUITAS (dir sinyal, M5/M1, bias M15).
+  function botClassifyScalpScenarioLocal(dir, bias, struct, ev, structClosed, trigClosed, price, atrM5, atrM1) {
+    var rows = structClosed || [], trig = trigClosed || [], atr = Number(atrM5) || 0, atr1 = Number(atrM1) || 0;
+    var labels = { DROP: 'Drop', RALLY: 'Rally', REVERSAL: 'Reversal', REJECTION: 'Rejection', KOREKSI: 'Koreksi', RETRACEMENT: 'Retracement', KONTINUITAS: 'Kontinuitas' };
+    var last6 = rows.slice(-6), leg = rows.slice(-30);
     var extreme = leg.length ? (dir > 0 ? Math.max.apply(null, leg.map(function (c) { return c.h; })) : Math.min.apply(null, leg.map(function (c) { return c.l; }))) : price;
     var distAtr = atr > 0 ? (dir > 0 ? extreme - price : price - extreme) / atr : 0;
-    var rangeAtr = atr > 0 && range24.length ? (Math.max.apply(null, range24.map(function (c) { return c.h; })) - Math.min.apply(null, range24.map(function (c) { return c.l; }))) / atr : 99;
     var scenario;
     var impulse = atr > 0 && last6.length === 6 && (last6.some(function (c) { return dir * (c.c - c.o) >= 1.2 * atr; })
       || dir * (last6[last6.length - 1].c - last6[0].o) >= 2 * atr);
+    // REJECTION: pin wick M1 tertutup 3 terakhir menyapu extreme 10 M1
+    // sebelumnya, wick >=0,5xATR M1 dan >=2x body, close di 40% searah.
+    var rejection = atr1 > 0 && trig.length >= 13 && trig.slice(-3).some(function (c, k, arr) {
+      var idx = trig.length - arr.length + k, prior = trig.slice(idx - 10, idx);
+      var range = c.h - c.l, body = Math.abs(c.c - c.o);
+      var wick = dir > 0 ? Math.min(c.o, c.c) - c.l : c.h - Math.max(c.o, c.c);
+      var swept = dir > 0 ? c.l <= Math.min.apply(null, prior.map(function (x) { return x.l; })) : c.h >= Math.max.apply(null, prior.map(function (x) { return x.h; }));
+      var closePos = range > 0 ? (dir > 0 ? (c.c - c.l) / range : (c.h - c.c) / range) : 0;
+      return swept && range > 0 && wick >= 0.5 * atr1 && wick >= 2 * body && closePos >= 0.6;
+    });
     if (impulse) scenario = dir < 0 ? 'DROP' : 'RALLY';
     else if (ev && ev.type === 'CHoCH' && Number(ev.dir) === dir && Number(ev.barsAgo) <= 12) scenario = 'REVERSAL';
-    else if (rangeAtr < 3 && !last6.some(function (c) { return Math.abs(c.c - c.o) >= 0.8 * atr; }) && (!bias || !struct)) scenario = 'RANGING';
+    else if (rejection) scenario = 'REJECTION';
     else if (distAtr >= 1.5 || (bias && bias !== dir)) scenario = 'KOREKSI';
     else if (bias === dir && distAtr >= 0.5 && distAtr < 1.5) scenario = 'RETRACEMENT';
     else scenario = 'KONTINUITAS';
     return { scenario: scenario, scenarioLabel: 'Skenario: ' + labels[scenario],
-      scenarioDistAtr: Math.round(distAtr * 100) / 100, scenarioRangeAtr: Math.round(rangeAtr * 100) / 100 };
+      scenarioDistAtr: Math.round(distAtr * 100) / 100 };
   }
   // v324 label skenario tampil + catatan RUNNING ditahan.
   var ibHeldRunning = null; // {id, since} RUNNING ditahan menunggu konfirmasi server
   function scenarioLabelOf(r) {
-    if (!r) return '';
+    if (!r || r.scenario === 'RANGING') return '';
     if (r.scenarioLabel) return r.scenarioLabel;
-    var m = { DROP: 'Drop', RALLY: 'Rally', REVERSAL: 'Reversal', RANGING: 'Ranging/Sideways', KOREKSI: 'Koreksi', RETRACEMENT: 'Retracement', KONTINUITAS: 'Kontinuitas' };
+    var m = { DROP: 'Drop', RALLY: 'Rally', REVERSAL: 'Reversal', REJECTION: 'Rejection', KOREKSI: 'Koreksi', RETRACEMENT: 'Retracement', KONTINUITAS: 'Kontinuitas' };
     return m[r.scenario] ? 'Skenario: ' + m[r.scenario] : '';
   }
   function heldRunningNote(r) {
@@ -14844,7 +14853,7 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
     score += 25; reasons.push(confirmation.label);
     if ((dir > 0 && pos < 0.4) || (dir < 0 && pos > 0.6)) { score += 10; reasons.push(dir > 0 ? 'di area discount M5' : 'di area premium M5'); }
     score = Math.min(92, score);
-    var scen = botClassifyScalpScenarioLocal(dir, biasDir, structDir, ev, structClosed, price, atrM5);
+    var scen = botClassifyScalpScenarioLocal(dir, biasDir, structDir, ev, structClosed, trigClosed, price, atrM5, atrM1);
     reasons.push(scen.scenarioLabel);
     var candidate = score < 70;
     var setupLabel = 'EA Struktur LTF Terkonfirmasi';
@@ -14868,7 +14877,7 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
         sell: { valid: dir < 0, missing: dir < 0 ? [] : ['arah struktur BUY'] } };
       var areaN = mkArea(price);
       var setupN = {
-        symbol: pair, mode: 'scalping', signal: signal, scenario: scen.scenario, scenarioLabel: scen.scenarioLabel, scenarioDistAtr: scen.scenarioDistAtr, scenarioRangeAtr: scen.scenarioRangeAtr, inZone: false, pending: false,
+        symbol: pair, mode: 'scalping', signal: signal, scenario: scen.scenario, scenarioLabel: scen.scenarioLabel, scenarioDistAtr: scen.scenarioDistAtr, inZone: false, pending: false,
         execution: 'NOW', momentum: momentum, nowCheck: nowCheckN, candidate: candidate, setupLabel: setupLabel,
         trigger28: { confirmed: true, label: confirmation.label }, ltf: ltf, expireMs: 15 * 60000,
         orderLabel: 'EA Struktur LTF · ' + signal + ' NOW ' + areaKind + ' (M5/M1)',
@@ -14902,7 +14911,7 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
       sell: { valid: false, missing: dir < 0 ? nowMissing : ['arah struktur BUY'] } };
     var area = mkArea(limitEntry);
     var setup = {
-      symbol: pair, mode: 'scalping', signal: signal, scenario: scen.scenario, scenarioLabel: scen.scenarioLabel, scenarioDistAtr: scen.scenarioDistAtr, scenarioRangeAtr: scen.scenarioRangeAtr, inZone: false, pending: true,
+      symbol: pair, mode: 'scalping', signal: signal, scenario: scen.scenario, scenarioLabel: scen.scenarioLabel, scenarioDistAtr: scen.scenarioDistAtr, inZone: false, pending: true,
       execution: 'LIMIT', momentum: momentum, nowCheck: nowCheck, candidate: candidate, setupLabel: setupLabel,
       trigger28: { confirmed: true, label: confirmation.label }, ltf: ltf, expireMs: 15 * 60000,
       orderLabel: 'EA Struktur LTF · ' + signal + ' LIMIT ' + areaKind + ' (M5/M1)',

@@ -6269,7 +6269,7 @@ const { monitorLTFStructure, calculatePreciseSL, LTF_TF } = __m['lib/ltf-dynamic
 const { renderSignalChart } = __m['lib/chart-render.js'];
 
 const config = { maxDuration: 60 };
-const VERSION = 'v324-bot-running-skenario';
+const VERSION = 'v325-bot-rejection';
 const HYBRID = process.env.HYBRID_VISION !== '0';
 const TL_BASE = 'https://api.tickerlayer.com';
 
@@ -13360,33 +13360,43 @@ function botScalpConfirm(dir, trigClosed, atrM1, pip) {
   return out;
 }
 
-// v324 klasifikasi skenario scalping (keputusan pemilik 2026-12-31).
-// Prioritas WAJIB: DROP/RALLY > REVERSAL > RANGING/SIDEWAYS > KOREKSI >
+// v325 klasifikasi skenario scalping (keputusan pemilik 2026-12-31).
+// Prioritas WAJIB: DROP/RALLY > REVERSAL > REJECTION > KOREKSI >
 // RETRACEMENT > KONTINUITAS. dir=arah sinyal, struktur M5 tertutup,
-// bias M15. Intraday tidak memakai klasifikasi ini (scenario null).
-function botClassifyScalpScenario({ dir, bias, struct, structEvent, structClosed, price, atrM5 }) {
+// bias M15, trigger M1 tertutup. Intraday tidak memakai ini (null).
+function botClassifyScalpScenario({ dir, bias, struct, structEvent, structClosed, trigClosed, price, atrM5, atrM1 }) {
   const rows = clean(structClosed);
+  const trig = clean(trigClosed);
   const atr = Number(atrM5) || 0;
-  const labels = { DROP: 'Drop', RALLY: 'Rally', REVERSAL: 'Reversal', RANGING: 'Ranging/Sideways', KOREKSI: 'Koreksi', RETRACEMENT: 'Retracement', KONTINUITAS: 'Kontinuitas' };
+  const atr1 = Number(atrM1) || 0;
+  const labels = { DROP: 'Drop', RALLY: 'Rally', REVERSAL: 'Reversal', REJECTION: 'Rejection', KOREKSI: 'Koreksi', RETRACEMENT: 'Retracement', KONTINUITAS: 'Kontinuitas' };
   const last6 = rows.slice(-6);
   const leg = rows.slice(-30);
   const extreme = leg.length ? (dir > 0 ? Math.max(...leg.map(c => c.h)) : Math.min(...leg.map(c => c.l))) : price;
   const distAtr = atr > 0 ? (dir > 0 ? extreme - price : price - extreme) / atr : 0;
-  const range24 = rows.slice(-24);
-  const rangeAtr = atr > 0 && range24.length ? (Math.max(...range24.map(c => c.h)) - Math.min(...range24.map(c => c.l))) / atr : 99;
   let scenario;
   // DROP (SELL) / RALLY (BUY): displacement searah body>=1,2xATR M5 dalam
   // 6 candle M5 terakhir, atau harga bergerak searah >=2xATR M5 dalam 6
   // candle M5 (open candle pertama jendela -> close terakhir).
   const impulse = atr > 0 && last6.length === 6 && (last6.some(c => dir * (c.c - c.o) >= 1.2 * atr)
     || dir * (last6[last6.length - 1].c - last6[0].o) >= 2 * atr);
+  // REJECTION: pin wick M1 tertutup dalam 3 candle terakhir menyapu
+  // extreme 10 M1 sebelumnya, wick penolakan >=0,5xATR M1 dan >=2x body,
+  // close kembali di 40% range searah dir (BUY: wick bawah, close atas).
+  const rejection = atr1 > 0 && trig.length >= 13 && trig.slice(-3).some((c, k, arr) => {
+    const idx = trig.length - arr.length + k;
+    const prior = trig.slice(idx - 10, idx);
+    const range = c.h - c.l, body = Math.abs(c.c - c.o);
+    const wick = dir > 0 ? Math.min(c.o, c.c) - c.l : c.h - Math.max(c.o, c.c);
+    const swept = dir > 0 ? c.l <= Math.min(...prior.map(x => x.l)) : c.h >= Math.max(...prior.map(x => x.h));
+    const closePos = range > 0 ? (dir > 0 ? (c.c - c.l) / range : (c.h - c.c) / range) : 0;
+    return swept && range > 0 && wick >= 0.5 * atr1 && wick >= 2 * body && closePos >= 0.6;
+  });
   if (impulse) scenario = dir < 0 ? 'DROP' : 'RALLY';
   // REVERSAL: event struktur M5 segar CHoCH searah dir (<=12 candle,
   // definisi segar yang sama dengan gerbang struktur scalping).
   else if (structEvent && structEvent.type === 'CHoCH' && Number(structEvent.dir) === dir && Number(structEvent.barsAgo) <= 12) scenario = 'REVERSAL';
-  // RANGING/SIDEWAYS: range 24 M5 <3xATR, tanpa displacement
-  // body>=0,8xATR dalam 6 M5 terakhir, bias M15 / tren M5 netral.
-  else if (rangeAtr < 3 && !last6.some(c => Math.abs(c.c - c.o) >= 0.8 * atr) && (!bias || !struct)) scenario = 'RANGING';
+  else if (rejection) scenario = 'REJECTION';
   // KOREKSI: pullback dalam >=1,5xATR dari extreme searah leg M5
   // terakhir (30 candle M5), atau dir melawan bias M15 tanpa CHoCH segar.
   else if (distAtr >= 1.5 || (bias && bias !== dir)) scenario = 'KOREKSI';
@@ -13396,7 +13406,7 @@ function botClassifyScalpScenario({ dir, bias, struct, structEvent, structClosed
   // extreme searah jarak <0,5xATR, leg lanjutan).
   else scenario = 'KONTINUITAS';
   return { scenario, scenarioLabel: 'Skenario: ' + labels[scenario],
-    scenarioDistAtr: Math.round(distAtr * 100) / 100, scenarioRangeAtr: Math.round(rangeAtr * 100) / 100 };
+    scenarioDistAtr: Math.round(distAtr * 100) / 100 };
 }
 
 function evaluateScalpEaLtf({ symbol = 'XAUUSD', candles = {}, price, pip = 0.1 }) {
@@ -13468,7 +13478,7 @@ function evaluateScalpEaLtf({ symbol = 'XAUUSD', candles = {}, price, pip = 0.1 
   if ((dir > 0 && pos < 0.4) || (dir < 0 && pos > 0.6)) { score += 10; reasons.push(dir > 0 ? 'di area discount M5' : 'di area premium M5'); }
   score = Math.min(92, score);
   const candidate = score < BOT_ALGO_CFG.minZoneScore;
-  const scen = botClassifyScalpScenario({ dir, bias, struct, structEvent: ev, structClosed, price, atrM5 });
+  const scen = botClassifyScalpScenario({ dir, bias, struct, structEvent: ev, structClosed, trigClosed, price, atrM5, atrM1 });
   reasons.push(scen.scenarioLabel);
   const setupLabel = 'EA Struktur LTF Terkonfirmasi';
   const areaKind = dir > 0 ? 'MICRO-DEMAND' : 'MICRO-SUPPLY';
@@ -13482,7 +13492,7 @@ function evaluateScalpEaLtf({ symbol = 'XAUUSD', candles = {}, price, pip = 0.1 
     ok: true, status: 'SIGNAL', style: 'Scalping', candidate, setupLabel, price,
     atrStruct: atrM5, maxDistAtr: 1, biasDir: bias, structDir: struct, structEvent: ev,
     biasTf: 'M15', structTf: 'M5', triggerTf: 'M1', tfHierarchy: 'M15>M5>M1', score,
-    signal, scenario: scen.scenario, scenarioLabel: scen.scenarioLabel, scenarioDistAtr: scen.scenarioDistAtr, scenarioRangeAtr: scen.scenarioRangeAtr, expireMs: 15 * 60000,
+    signal, scenario: scen.scenario, scenarioLabel: scen.scenarioLabel, scenarioDistAtr: scen.scenarioDistAtr, expireMs: 15 * 60000,
     ltf: { ...ltfBase, formed: true, missing: [] },
     trigger28: { confirmed: true, label: confirmation.label },
     conviction: candidate ? Math.min(69, score) : Math.min(92, score),
@@ -17920,7 +17930,7 @@ async function __autoAnalyzeAlgo(symbol, mode) {
     zoneTf: isIntra ? 'H1' : 'M5', confirmTf: isIntra ? 'M15' : 'M1',
     biasTf: isIntra ? 'H4' : 'M15', structTf: isIntra ? 'H1' : 'M5',
     tfHierarchy: isIntra ? 'H4>H1>M15' : 'M15>M5>M1',
-    scenario: isIntra ? null : (verdict.scenario || null), scenarioLabel: isIntra ? null : (verdict.scenarioLabel || null), scenarioDistAtr: verdict.scenarioDistAtr != null ? verdict.scenarioDistAtr : null, scenarioRangeAtr: verdict.scenarioRangeAtr != null ? verdict.scenarioRangeAtr : null, candidate: !!verdict.candidate, expireMs: verdict.expireMs || null, ltf: verdict.ltf || null,
+    scenario: isIntra ? null : (verdict.scenario || null), scenarioLabel: isIntra ? null : (verdict.scenarioLabel || null), scenarioDistAtr: verdict.scenarioDistAtr != null ? verdict.scenarioDistAtr : null, candidate: !!verdict.candidate, expireMs: verdict.expireMs || null, ltf: verdict.ltf || null,
     setupLabel: verdict.setupLabel || (verdict.candidate ? 'Kandidat Pantulan Terdekat' : 'Area Kuat'), signal: verdict.signal,
     execution: verdict.execution, orderType: verdict.orderType,
     orderLabel: (verdict.setupLabel ? verdict.setupLabel + ' · ' : verdict.candidate ? 'Kandidat Pantulan Terdekat · ' : '') + (verdict.execution === 'NOW' ? verdict.signal + ' NOW' : verdict.signal + ' LIMIT'),
@@ -18119,7 +18129,7 @@ async function __autoBotScheduled(env) {
   try {
 
   const cfg = (await __autoKvGet(__AUTO_GLOBAL_CFG_KEY)) || { enabled: true, mode: 'both' };
-  __st = { lastRunAt: nowMs, updatedAt: nowMs, running: true, cfgEnabled: cfg.enabled !== false, kvOk: true, published: [], skipped: [], perPair: {}, error: null, version: 'v324-bot-running-skenario', oneServer: true };
+  __st = { lastRunAt: nowMs, updatedAt: nowMs, running: true, cfgEnabled: cfg.enabled !== false, kvOk: true, published: [], skipped: [], perPair: {}, error: null, version: 'v325-bot-rejection', oneServer: true };
   const __saveStatus = async () => { __st.updatedAt = Date.now(); Object.assign(__st, __autoKvStatus()); try { await __autoKvSet(__AUTO_STATUS_KEY, __st, 7 * 86400); } catch {} };
   // v301: heartbeat ditulis di AWAL scan (bukan hanya akhir). Scan 6 pair
   // bisa berjalan lama; status lama membuat heartbeat tampak basi >4 mnt
@@ -18356,7 +18366,7 @@ async function __autoBotScheduled(env) {
     const sig = {
       id: `BOT_${mode.toUpperCase()}_${st.symbol}_${nowMs}`,
       symbol: st.symbol, mode: st.mode, style: st.style,
-      zoneTf: st.zoneTf, confirmTf: st.confirmTf, biasTf: st.biasTf || null, structTf: st.structTf || null, tfHierarchy: st.tfHierarchy || null, scenario: st.scenario || null, scenarioLabel: st.scenarioLabel || null, scenarioDistAtr: st.scenarioDistAtr != null ? st.scenarioDistAtr : null, scenarioRangeAtr: st.scenarioRangeAtr != null ? st.scenarioRangeAtr : null,
+      zoneTf: st.zoneTf, confirmTf: st.confirmTf, biasTf: st.biasTf || null, structTf: st.structTf || null, tfHierarchy: st.tfHierarchy || null, scenario: st.scenario || null, scenarioLabel: st.scenarioLabel || null, scenarioDistAtr: st.scenarioDistAtr != null ? st.scenarioDistAtr : null,
       signal: st.signal, execution: st.execution, orderType: st.orderType, orderLabel: st.orderLabel,
       entry: st.entry, sl: st.sl, origSl: st.origSl, tp1: st.tp1, tp2: st.tp2, tp3: st.tp3,
       zoneLow: st.zoneLow, zoneHigh: st.zoneHigh, zoneLabel: st.zoneLabel,
@@ -18623,7 +18633,7 @@ async function __autoBotSignalsHandler(req, res) {
   // v323: status pair+style terpilih tidak pernah kosong diam-diam. Bila
   // heartbeat lama belum punya perPair untuk pilihan ini, sintesis jujur
   // dari isi feed + alasan scan, sama untuk semua user.
-  status = { ...status, version: 'v324-bot-running-skenario', oneServer: true, perPair: { ...(status.perPair || {}) } };
+  status = { ...status, version: 'v325-bot-rejection', oneServer: true, perPair: { ...(status.perPair || {}) } };
   if (__AUTO_SYMBOLS.includes(qSym) && (qMode === 'scalping' || qMode === 'intraday')) {
     const pk = qSym + '/' + qMode;
     const actSel = signals.find(s => s && s.symbol === qSym && s.mode === qMode && ['PENDING', 'RUNNING'].includes(s.status)) || null;
