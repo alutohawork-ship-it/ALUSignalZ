@@ -17049,9 +17049,16 @@ function evaluateScalpEaLtfLocal({ symbol = 'XAUUSD', candles = {}, price, pip =
           var __st358 = (sr.data && sr.data.status) || {};
           var __age358 = __st358.lastRunAt ? Date.now() - Number(__st358.lastRunAt) : Infinity;
           if (__age358 > 90000) {
-            var __sr358 = await __apiTimeout339('/api/bot-signals?symbol=' + reqPair + '&mode=' + reqMode + '&email=' + qEmail);
-            if (__sr358 && __sr358.ok && __sr358.data && Array.isArray(__sr358.data.signals)
-              && (Number((__sr358.data.status || {}).lastRunAt) || 0) > (Number(__st358.lastRunAt) || 0)) sr = __sr358;
+            // v359 coba SEMUA worker eksplisit (utama bisa 429 dan
+            // cadangan tertinggal versi, live label v356 scan 1667 dtk),
+            // pakai status lastRunAt paling segar.
+            var __bases359 = ['https://alusignalz-cadangan.aliyudintoha1.workers.dev', 'https://alusignalz-cadangan2.workaliyudin.workers.dev', ''];
+            for (var __bi359 = 0; __bi359 < __bases359.length; __bi359++) {
+              var __sr358 = await __apiTimeout339(__bases359[__bi359] + '/api/bot-signals?symbol=' + reqPair + '&mode=' + reqMode + '&email=' + qEmail);
+              if (__sr358 && __sr358.ok && __sr358.data && Array.isArray(__sr358.data.signals)
+                && (Number((__sr358.data.status || {}).lastRunAt) || 0) > (Number((sr.data.status || {}).lastRunAt) || 0)) sr = __sr358;
+              if (Date.now() - (Number((sr.data.status || {}).lastRunAt) || 0) < 90000) break;
+            }
           }
         }
       }
