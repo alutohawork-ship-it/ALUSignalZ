@@ -6269,7 +6269,7 @@ const { monitorLTFStructure, calculatePreciseSL, LTF_TF } = __m['lib/ltf-dynamic
 const { renderSignalChart } = __m['lib/chart-render.js'];
 
 const config = { maxDuration: 60 };
-const VERSION = 'v333-bot-htf-supply-filter';
+const VERSION = 'v334-bot-scalp-internal';
 const HYBRID = process.env.HYBRID_VISION !== '0';
 const TL_BASE = 'https://api.tickerlayer.com';
 
@@ -13670,7 +13670,7 @@ function evaluateScalpEaLtf({ symbol = 'XAUUSD', candles = {}, price, pip = 0.1 
     nowCheck: { checked: true, order: 'NOW→LIMIT', valid: false, signal: null,
       label: 'Urutan v329: watch MSS5 struktur berjalan di luar range entry-TP utama; LIMIT utama hanya terbit saat harga masuk range entry-TP. Belum ada yang valid → tidak ada sinyal.',
       buy: { valid: false, missing }, sell: { valid: false, missing } },
-    reason: 'Menunggu zona base scalping (M15>M5>M1): ' + missing.join('; ')
+    reason: 'Menunggu internal structure scalping dinamis (M15 struktur besar > M5/M1 berjalan): ' + missing.join('; ')
       + '. LIMIT utama tidak terbit di awal: hanya saat harga masuk range entry-TP utama (TP 1,2R); sebelum itu MSS5 struktur berjalan searah zona (buy/sell simetris) yang terkonfirmasi duluan jadi entry.',
   });
   const buffer = Math.max(0.15 * atrM1, 2 * pip);
@@ -13786,6 +13786,107 @@ function evaluateScalpEaLtf({ symbol = 'XAUUSD', candles = {}, price, pip = 0.1 
       break;
     }
   }
+
+  if (!chosen) {
+    // v334 (keputusan pemilik 2026-12-31 12:52 WIB): area sinyal scalping
+    // DINAMIS mengikuti internal structure M5/M1 yang sedang berjalan;
+    // bias M15 hanya struktur besar, bukan gerbang zona base jauh/kaku.
+    // Bila base final/MSS5 zona belum valid, bot membaca pergerakan
+    // internal terdekat fresh: MSS internal M1, area OB/FVG M5 internal
+    // (base/pantulan terdekat), atau kontinuitas BOS/CHoCH M5 +
+    // konfirmasi M1. Melawan bias M15 hanya bila CHoCH M5 segar searah
+    // internal atau reaksi HTF; filter dinding/sentuhan HTF v333 tetap.
+    const internalDirs = [];
+    const pushDir = d => { if (d && !internalDirs.includes(d)) internalDirs.push(d); };
+    if (htfTouch) pushDir(htfTouch.reactionDir);
+    if (ev && ev.barsAgo <= 18) pushDir(ev.dir);
+    pushDir(struct);
+    // Arah MSS M1 segar juga internal structure, walau M5 belum break.
+    for (const d of [1, -1]) {
+      const c = trigClosed[trigClosed.length - 1];
+      if (c && trigClosed.length >= 6) {
+        const prior = trigClosed.slice(-6, -1);
+        const swing = d > 0 ? Math.max(...prior.map(x => x.h)) : Math.min(...prior.map(x => x.l));
+        if (d * (c.c - swing) > 0 && d * (c.c - c.o) >= 0.5 * atrM1) pushDir(d);
+      }
+    }
+    pushDir(bias);
+    const internalCands = [];
+    const mkInternal = (dir, kind, label, entry, slRaw, zoneLo, zoneHi, proximal, mss) => {
+      let sl = slRaw;
+      let risk = Math.abs(entry - sl);
+      if (risk < 25 * pip) { sl = entry - dir * 25 * pip; risk = 25 * pip; }
+      const riskPips = risk / pip;
+      if (riskPips < 25 || riskPips > 60) { rejected.push(label + ' risiko ' + Math.round(riskPips * 10) / 10 + ' pip di luar 25-60 pip ditolak'); return; }
+      if (dir * (price - sl) <= 0) return;
+      const wc = botHtfWallCheck(wallFor(dir), dir, entry, risk, TP_R * risk, pip);
+      if (wc.blocked) { rejected.push(label + ' ditolak filter HTF: ' + wc.label); return; }
+      const dist = dir * (price - proximal);
+      internalCands.push({ z: { pattern: 'INT', dir, zoneLo, zoneHi, baseStartT: nowMs, bornAt: nowMs,
+          baseLen: 0, legInAtr: 0, legOutAtr: 0, zoneHeightAtr: Math.round((zoneHi - zoneLo) / atrM5 * 100) / 100 },
+        proximal, distal: dir > 0 ? zoneLo : zoneHi, sl, risk, riskPips,
+        tpMain: proximal + dir * risk * TP_R, dist, ageMin: 0,
+        pickScore: Math.round(Math.abs(dist) / atrM5 * 100) / 100, fresh: true,
+        entry, touchAt: null, mss: mss || null, htfWall: wc,
+        internal: { kind, label } });
+    };
+    for (const dir of internalDirs) {
+      if (htfTouch && dir !== htfTouch.reactionDir) continue;
+      const chochFresh = ev && ev.type === 'CHoCH' && ev.dir === dir && ev.barsAgo <= 18;
+      if (bias && dir !== bias && !chochFresh && !(htfTouch && htfTouch.reactionDir === dir)) continue;
+      // 1) MSS internal M1 segar (3 candle tertutup terakhir).
+      for (let i = trigClosed.length - 1; i >= Math.max(5, trigClosed.length - 3); i--) {
+        const c = trigClosed[i], prior = trigClosed.slice(i - 5, i);
+        const swing = dir > 0 ? Math.max(...prior.map(x => x.h)) : Math.min(...prior.map(x => x.l));
+        const body = dir * (c.c - c.o);
+        if (dir * (c.c - swing) > 0 && body >= 0.5 * atrM1) {
+          const opp = dir > 0 ? Math.min(...trigClosed.slice(i - 5, i + 1).map(x => x.l))
+                              : Math.max(...trigClosed.slice(i - 5, i + 1).map(x => x.h));
+          mkInternal(dir, 'MSS', 'MSS internal M1', price,
+            dir > 0 ? opp - buffer : opp + buffer,
+            Math.min(opp, price), Math.max(opp, price), price,
+            { idx: i, close: c.c, swing, at: (tMs(c) || nowMs) + 60000,
+              bodyAtr: Math.round(body / atrM1 * 100) / 100 });
+          break;
+        }
+      }
+      // 2) Area OB/FVG M5 internal terdekat fresh (base/pantulan dinamis).
+      const internalAligned = struct === dir || (ev && ev.dir === dir && ev.barsAgo <= 18) || (htfTouch && htfTouch.reactionDir === dir);
+      const areas = internalAligned ? botAlgoAreas(structClosed, dir, price)
+        .filter(a => (a.kind === 'OB' || a.kind === 'FVG') && (a.displacement || a.kind === 'OB') && !a.mitigated && (a.fresh || a.touches <= 1))
+        .map(a => { const proximal = dir > 0 ? a.hi : a.lo;
+          return { ...a, proximal, dist: dir * (price - proximal) }; })
+        .filter(a => a.dist >= 10 * pip && a.dist <= 2.0 * atrM5)
+        .sort((x, y) => x.dist - y.dist) : [];
+      for (const a of areas.slice(0, 3)) {
+        mkInternal(dir, 'BASE', 'area ' + a.kind + ' M5 internal terdekat fresh', a.proximal,
+          dir > 0 ? a.lo - buffer : a.hi + buffer, a.lo, a.hi, a.proximal, null);
+      }
+      // 3) Kontinuitas: struktur M5 searah + konfirmasi M1 tertutup,
+      // limit pantulan dekat harga mengikuti pergerakan internal.
+      if (struct === dir || (ev && ev.dir === dir && ev.barsAgo <= 18)) {
+        const conf = botScalpConfirm(dir, trigClosed, atrM1, pip);
+        if (conf.confirmed) {
+          const pull = Math.min(Math.max(0.35 * atrM1, 3 * pip), 0.6 * atrM5);
+          const entry = conf.close - dir * pull;
+          const dist = dir * (price - entry);
+          if (dist >= 0 && dist <= 1.0 * atrM5) {
+            mkInternal(dir, 'KONTINUITAS', 'kontinuitas internal ' + conf.label, entry,
+              dir > 0 ? conf.extreme - buffer : conf.extreme + buffer,
+              Math.min(entry, conf.extreme), Math.max(entry, conf.extreme), entry, null);
+          }
+        }
+      }
+    }
+    if (internalCands.length) {
+      const prio = { MSS: 0, BASE: 1, KONTINUITAS: 2 };
+      internalCands.sort((x, y) => prio[x.internal.kind] - prio[y.internal.kind]
+        || Math.abs(x.dist) - Math.abs(y.dist));
+      chosen = internalCands[0];
+      isMss = chosen.internal.kind === 'MSS';
+    }
+  }
+
   if (!chosen) {
     const missing = [];
     if (!liveZones.length) missing.push('tidak ada zona base RBD/DBD/DBR/RBR first-return valid (umur maks 24 jam, RBR hanya bias bullish)');
@@ -13807,12 +13908,12 @@ function evaluateScalpEaLtf({ symbol = 'XAUUSD', candles = {}, price, pip = 0.1 
   const z = chosen.z, dir = z.dir, signal = dir > 0 ? 'BUY' : 'SELL';
   const entry = chosen.entry, sl = chosen.sl, risk = chosen.risk;
   const tp = entry + dir * risk * TP_R; // v329 TP 1,2R
-  const patternNames = { RBD: 'Rally-Base-Drop', DBD: 'Drop-Base-Drop', DBR: 'Drop-Base-Rally', RBR: 'Rally-Base-Rally' };
-  const basePatternLabel = 'Pola Base: ' + z.pattern + ' (' + patternNames[z.pattern] + ')';
+  const patternNames = { RBD: 'Rally-Base-Drop', DBD: 'Drop-Base-Drop', DBR: 'Drop-Base-Rally', RBR: 'Rally-Base-Rally', INT: 'Internal Structure' };
+  const basePatternLabel = chosen.internal ? 'Area Internal: ' + chosen.internal.label + ' (M5/M1 dinamis)' : 'Pola Base: ' + z.pattern + ' (' + patternNames[z.pattern] + ')';
   const scen = botClassifyScalpScenario({ dir, bias, struct, structEvent: ev, structClosed, trigClosed, price, atrM5, atrM1 });
-  const strategy = isMss ? 'BASE_MSS5' : 'BASE_LIMIT';
-  const strategyLabel = isMss ? 'Strategi: Reaksi MSS5 Pullback Struktur' : 'Strategi: Base Final Limit';
-  const setupLabel = 'Base ' + z.pattern + (isMss ? ' Reaksi MSS5' : ' Limit');
+  const strategy = chosen.internal ? 'INTERNAL_' + chosen.internal.kind : (isMss ? 'BASE_MSS5' : 'BASE_LIMIT');
+  const strategyLabel = chosen.internal ? 'Strategi: Internal Structure Dinamis (bias M15 struktur besar, area M5/M1 berjalan)' : (isMss ? 'Strategi: Reaksi MSS5 Pullback Struktur' : 'Strategi: Base Final Limit');
+  const setupLabel = chosen.internal ? ('Internal ' + (chosen.internal.kind === 'MSS' ? 'MSS' : chosen.internal.kind === 'BASE' ? 'Base/Area' : 'Kontinuitas')) : ('Base ' + z.pattern + (isMss ? ' Reaksi MSS5' : ' Limit'));
   const distPips = Math.round(Math.abs(price - entry) / pip * 10) / 10;
   const distAtr = Math.round(Math.abs(chosen.dist || 0) / atrM5 * 100) / 100;
   const pickAgeMin = chosen.ageMin != null ? chosen.ageMin : Math.max(0, Math.round((nowMs - z.bornAt) / 60000));
@@ -13820,16 +13921,19 @@ function evaluateScalpEaLtf({ symbol = 'XAUUSD', candles = {}, price, pip = 0.1 
     + ' (jarak zona ' + (chosen.dist != null ? Math.round(Math.abs(chosen.dist) / pip * 10) / 10 : distPips) + ' pip, umur ' + pickAgeMin + ' menit'
     + (chosen.pickScore != null ? ', skor jarak+kesegaran ' + chosen.pickScore : '') + ')'
     + (zonePlans.length > 1 ? ', mengalahkan ' + (zonePlans.length - 1) + ' zona base lain yang lebih jauh/tua (deep base)' : '');
-  const reasons = [strategyLabel, basePatternLabel, scen.scenarioLabel, pickLabel,
+  const pickLabelFinal = chosen.internal ? 'area dinamis internal structure terdekat fresh (jarak ' + distPips + ' pip, bias M15 hanya struktur besar)' : pickLabel;
+  const reasons = [strategyLabel, basePatternLabel, scen.scenarioLabel, pickLabelFinal,
     (htfTouch && htfTouch.reactionDir === dir ? 'reaksi HTF terkonfirmasi MSS/Base LTF sesudah sentuh ' + htfTouch.zone.label : (chosen.htfWall ? chosen.htfWall.label : 'filter dinding HTF lolos')),
     'zona first-return umur ' + pickAgeMin + ' menit',
-    'leg masuk ' + z.legInAtr + 'x ATR, leg keluar ' + z.legOutAtr + 'x ATR, base ' + z.baseLen + ' candle'];
+    chosen.internal ? 'internal M5/M1 berjalan: ' + chosen.internal.label : 'leg masuk ' + z.legInAtr + 'x ATR, leg keluar ' + z.legOutAtr + 'x ATR, base ' + z.baseLen + ' candle'];
   const area = { kind: z.pattern + ' BASE', lo: z.zoneLo, hi: z.zoneHi, score: null,
-    label: 'Zona Base ' + z.pattern + ' M5 ' + z.zoneLo + '–' + z.zoneHi,
+    label: chosen.internal ? 'Area Internal M5/M1 ' + z.zoneLo + '–' + z.zoneHi : 'Zona Base ' + z.pattern + ' M5 ' + z.zoneLo + '–' + z.zoneHi,
     reasons, candidate: false, setupLabel, distPips, distAtr, maxDistAtr: 2 };
   const momentum = momentumFor(dir);
   const nowCheck = { checked: true, order: 'MSS5→LIMIT', valid: isMss, signal: isMss ? signal : null,
-    label: isMss
+    label: chosen.internal
+      ? 'Internal structure dinamis: ' + chosen.internal.label + ' terkonfirmasi mengikuti pergerakan M5/M1 berjalan (bias M15 hanya struktur besar) → ' + signal + ' ' + (isMss ? 'NOW market' : 'LIMIT pantulan terdekat') + ', filter HTF tetap.'
+      : isMss
       ? (chosen.preRange
         ? 'MSS5 struktur berjalan terkonfirmasi duluan di luar range entry-TP utama zona ' + z.pattern + ': close M1 menembus swing 5 candle searah zona (body ' + chosen.mss.bodyAtr + 'x ATR M1) → ' + signal + ' NOW market. Bila harga terlanjur masuk range entry-TP utama, MSS5 dibatalkan berlabel dan diganti LIMIT utama.'
         : 'Reaksi MSS5 terkonfirmasi: close M1 menembus swing 5 candle searah zona ' + z.pattern + ' (body ' + chosen.mss.bodyAtr + 'x ATR M1) dalam watch 60 menit → ' + signal + ' NOW market, SL balik distal base.')
@@ -13843,7 +13947,7 @@ function evaluateScalpEaLtf({ symbol = 'XAUUSD', candles = {}, price, pip = 0.1 
     score: null, conviction: null, signal,
     scenario: scen.scenario, scenarioLabel: scen.scenarioLabel, scenarioDistAtr: scen.scenarioDistAtr,
     basePattern: z.pattern, basePatternLabel, strategy, strategyLabel, tpExitR: TP_R, tpFullExit: true, htfWall: chosen.htfWall || null,
-    zonePick: { label: pickLabel, score: chosen.pickScore != null ? chosen.pickScore : null,
+    zonePick: { label: pickLabelFinal, score: chosen.pickScore != null ? chosen.pickScore : null,
       distPips, ageMin: pickAgeMin, fresh: pickAgeMin <= 120, alternatives: Math.max(0, zonePlans.length - 1) },
     baseZone: { pattern: z.pattern, zoneLo: z.zoneLo, zoneHi: z.zoneHi, proximal: chosen.proximal,
       mainEntry: chosen.proximal, mainSl: chosen.z.dir < 0 ? z.zoneHi + buffer : z.zoneLo - buffer,
@@ -13852,19 +13956,18 @@ function evaluateScalpEaLtf({ symbol = 'XAUUSD', candles = {}, price, pip = 0.1 
       distal: chosen.distal, baseStartT: z.baseStartT, bornAt: z.bornAt, baseLen: z.baseLen,
       legInAtr: z.legInAtr, legOutAtr: z.legOutAtr, zoneHeightAtr: z.zoneHeightAtr,
       strategy, touchAt: chosen.touchAt || null, mssAt: chosen.mss ? chosen.mss.at : null },
-    expireMs: isMss ? null : 60 * 60000, execution: isMss ? 'NOW' : 'LIMIT', orderType: isMss ? 'MARKET' : 'LIMIT', entry, sl,
+    expireMs: isMss ? null : (chosen.internal ? 30 * 60000 : 60 * 60000), execution: isMss ? 'NOW' : 'LIMIT', orderType: isMss ? 'MARKET' : 'LIMIT', entry, sl,
     tp1: tp, tp2: tp, tp3: tp, area, momentum, nowCheck,
     ltf: { formed: true, biasDir: bias, structDir: struct, structEvent: ev, displacementM5: true,
       confirmation: isMss ? { kind: 'MSS5', at: chosen.mss.at, swing: chosen.mss.swing, bodyAtr: chosen.mss.bodyAtr } : null, atrM1, atrM5, missing: [], baseZones: liveZones.length, baseWatch: watchZones.length, strategy,
       base: { pattern: z.pattern, label: basePatternLabel, bornAt: z.bornAt, baseStartT: z.baseStartT } },
     trigger28: { confirmed: true, label: strategyLabel + ' · ' + basePatternLabel },
     reason: nowCheck.label + ' ' + reasons.join(', ')
-      + (isMss ? '. Entry market sesudah MSS5, watch base ' + Math.max(0, Math.round((chosen.mss.at - chosen.touchAt) / 60000)) + ' menit sejak sentuhan proximal'
+      + (isMss ? '. Entry market sesudah MSS5, watch base ' + Math.max(0, Math.round((chosen.mss.at - (chosen.touchAt || chosen.mss.at)) / 60000)) + ' menit sejak sentuhan proximal'
                : '. Entry proximal ' + Math.round(entry * 100) / 100)
-      + ', SL ' + (chosen.preRange ? 'balik swing struktur berjalan' : 'balik distal + buffer max(0,15x ATR M1, 2 pip)') + ', risiko '
+      + ', SL ' + (chosen.internal || chosen.preRange ? 'balik swing/area internal struktur berjalan' : 'balik distal + buffer max(0,15x ATR M1, 2 pip)') + ', risiko '
       + Math.round(chosen.riskPips * 10) / 10 + ' pip (batas 25-60), TP 1,2R exit penuh (TP1=TP2=MAX TP), '
-      + (isMss ? 'satu zona satu sinyal, zona first-return umur maks 24 jam.'
-               : 'pending kedaluwarsa 60 menit, zona first-return umur maks 24 jam.'),
+      + (chosen.internal ? 'area internal dinamis re-scan tiap scan server, pending internal kedaluwarsa 30 menit.' : isMss ? 'satu zona satu sinyal, zona first-return umur maks 24 jam.' : 'pending kedaluwarsa 60 menit, zona first-return umur maks 24 jam.'),
   };
 }
 
@@ -18565,7 +18668,7 @@ async function __autoBotScheduled(env) {
   try {
 
   const cfg = (await __autoKvGet(__AUTO_GLOBAL_CFG_KEY)) || { enabled: true, mode: 'both' };
-  __st = { lastRunAt: nowMs, updatedAt: nowMs, running: true, cfgEnabled: cfg.enabled !== false, kvOk: true, published: [], skipped: [], perPair: {}, error: null, version: 'v333-bot-htf-supply-filter', oneServer: true };
+  __st = { lastRunAt: nowMs, updatedAt: nowMs, running: true, cfgEnabled: cfg.enabled !== false, kvOk: true, published: [], skipped: [], perPair: {}, error: null, version: 'v334-bot-scalp-internal', oneServer: true };
   const __saveStatus = async () => { __st.updatedAt = Date.now(); Object.assign(__st, __autoKvStatus()); try { await __autoKvSet(__AUTO_STATUS_KEY, __st, 7 * 86400); } catch {} };
   // v301: heartbeat ditulis di AWAL scan (bukan hanya akhir). Scan 6 pair
   // bisa berjalan lama; status lama membuat heartbeat tampak basi >4 mnt
@@ -19218,7 +19321,7 @@ async function __autoBotSignalsHandler(req, res) {
   // v323: status pair+style terpilih tidak pernah kosong diam-diam. Bila
   // heartbeat lama belum punya perPair untuk pilihan ini, sintesis jujur
   // dari isi feed + alasan scan, sama untuk semua user.
-  status = { ...status, version: 'v333-bot-htf-supply-filter', oneServer: true, perPair: { ...(status.perPair || {}) } };
+  status = { ...status, version: 'v334-bot-scalp-internal', oneServer: true, perPair: { ...(status.perPair || {}) } };
   if (__AUTO_SYMBOLS.includes(qSym) && (qMode === 'scalping' || qMode === 'intraday')) {
     const pk = qSym + '/' + qMode;
     const actSel = signals.find(s => s && s.symbol === qSym && s.mode === qMode && ['PENDING', 'RUNNING'].includes(s.status)) || null;
