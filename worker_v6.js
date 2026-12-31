@@ -6269,7 +6269,7 @@ const { monitorLTFStructure, calculatePreciseSL, LTF_TF } = __m['lib/ltf-dynamic
 const { renderSignalChart } = __m['lib/chart-render.js'];
 
 const config = { maxDuration: 60 };
-const VERSION = 'v338-bot-close-fast';
+const VERSION = 'v339-bot-close-fix';
 const HYBRID = process.env.HYBRID_VISION !== '0';
 const TL_BASE = 'https://api.tickerlayer.com';
 
@@ -18006,18 +18006,25 @@ function __autoMergeActiveLists(current, incoming) {
   const keepClosedAfter = Date.now() - 7 * 86400000;
   const act = merged.filter(x => ['PENDING', 'RUNNING'].includes(x.status));
   const closedAll = merged.filter(x => !['PENDING', 'RUNNING'].includes(x.status) && (Number(x.closedTs || x.closedAt || x.ts) || 0) >= keepClosedAfter);
-  const closedRunning = closedAll.filter(x => x.filledTs && __AUTO_RUNNING_CLOSE_LABELS.includes(x.reason));
-  const closedOther = closedAll.filter(x => !(x.filledTs && __AUTO_RUNNING_CLOSE_LABELS.includes(x.reason))).slice(-160);
+  const closedRunning = closedAll.filter(x => __AUTO_RUNNING_CLOSE_LABELS.includes(x.reason)); // v339 filledTs kosong tidak membuang record penutupan berlabel (closureSel frontend butuh record ini)
+  const closedOther = closedAll.filter(x => !__AUTO_RUNNING_CLOSE_LABELS.includes(x.reason)).slice(-160);
   const closed = [...new Map([...closedOther, ...closedRunning].map(x => [x.id, x])).values()];
   return [...closed, ...act].sort((x, y) => (Number(x.ts) || 0) - (Number(y.ts) || 0));
 }
+let __autoLastSaveError = null; // v339 diagnosa tulis KV daftar sinyal
 async function __autoSaveActive(list) {
   let merged = Array.isArray(list) ? list.slice() : [];
   try {
     const current = await __autoKvGetStrict(__AUTO_ACTIVE_KEY);
     merged = __autoMergeActiveLists(Array.isArray(current) ? current : [], merged);
   } catch { /* baca merge gagal: tulis daftar scan ini apa adanya */ }
-  await __autoKvSet(__AUTO_ACTIVE_KEY, merged, 7 * 86400);
+  // v339: hasil tulis tidak lagi ditelan. Gagal tulis utama+cadangan
+  // dicoba sekali lagi dan dicatat ke diagnosa closeCheck; daftar
+  // in-memory tetap dikembalikan agar respons poll ini sudah
+  // menampilkan penutupan (visual hilang) walau KV sedang gagal.
+  let __okSave = await __autoKvSet(__AUTO_ACTIVE_KEY, merged, 7 * 86400);
+  if (!__okSave) __okSave = await __autoKvSet(__AUTO_ACTIVE_KEY, merged, 7 * 86400);
+  __autoLastSaveError = __okSave ? null : 'KV tulis daftar sinyal gagal di utama+cadangan (cek kuota Upstash)';
   return merged;
 }
 // Snapshot feed terakhir yang valid di isolate ini: scan/baca gagal
@@ -18149,93 +18156,116 @@ async function __autoLivePrice(symbol) {
 // re-scan area baru pada request yang sama karena pair kosong.
 const __autoFastCloseAt = {};
 const __autoFastCloseBusy = {};
+let __autoLastCloseCheck = null; // v339 diagnosa cek penutupan terakhir (tampil di status feed)
 async function __autoFastCloseCheck(list, sym, mode, nowMs) {
   const key = sym + '/' + mode;
   if (__autoFastCloseBusy[key] || nowMs - (__autoFastCloseAt[key] || 0) < 4000) return null;
-  const sig = (Array.isArray(list) ? list : []).find(x => x && x.symbol === sym && x.mode === mode && ['PENDING', 'RUNNING'].includes(x.status));
-  if (!sig) return null;
+  // v339: SEMUA sinyal aktif pair+style dievaluasi, bukan hanya yang
+  // pertama di daftar. Duplikat RUNNING/PENDING warisan race tidak
+  // boleh menutupi sinyal kanonis yang tampil di feed/chart.
+  const actives = (Array.isArray(list) ? list : []).filter(x => x && x.symbol === sym && x.mode === mode && ['PENDING', 'RUNNING'].includes(x.status));
+  if (!actives.length) return null;
   __autoFastCloseBusy[key] = true; __autoFastCloseAt[key] = nowMs;
   try {
     let px = await __autoLivePrice(sym);
-    let hi = px, lo = px;
-    if (sig.status === 'RUNNING') {
-      try {
-        const rows = await __autoFetchCandles(sym, '1m', 6);
-        const filled = Number(sig.filledTs || sig.ts) || 0;
-        for (const c of rows || []) {
-          if (!c || !(Number(c.t) >= filled)) continue;
-          if (Number(c.h) > 0) hi = hi > 0 ? Math.max(hi, Number(c.h)) : Number(c.h);
-          if (Number(c.l) > 0) lo = lo > 0 ? Math.min(lo, Number(c.l)) : Number(c.l);
-          if (!(px > 0) && Number(c.c) > 0) px = Number(c.c);
-        }
-      } catch {}
-    }
-    if (!(px > 0)) return null;
-    const isBuy = sig.signal === 'BUY';
+    let pxSource = px > 0 ? 'live' : null;
+    let rows = [];
+    try { rows = await __autoFetchCandles(sym, '1m', 6); } catch {}
+    const lastC = (rows || []).filter(c => c && Number(c.c) > 0).slice(-1)[0];
+    // v339: harga live kosong (Biquote latest gagal/stale) tidak lagi
+    // membatalkan cek penutupan; close candle M1 terakhir jadi harga.
+    if (!(px > 0) && lastC) { px = Number(lastC.c); pxSource = 'candle-m1'; }
+    const diag = { at: nowMs, sym, mode, px: px > 0 ? px : null, pxSource, closed: false, hits: [], saveError: null,
+      sigs: actives.map(s => ({ id: s.id, status: s.status, signal: s.signal, entry: Number(s.entry), sl: Number(s.sl), tp1: Number(s.tp1) })) };
+    __autoLastCloseCheck = diag;
+    if (!(px > 0)) { diag.reason = 'harga live+candle kosong, cek penutupan dilewati'; return null; }
     const notices = [];
     let changed = false;
-    if (sig.status === 'PENDING') {
-      if (isBuy ? px <= sig.origSl : px >= sig.origSl) {
-        __autoCloseLabelled(sig, 'CANCEL', 0, nowMs); changed = true;
-        notices.push([`⌛ Cancel [${sig.style}] ${sig.symbol}`, `Harga tembus SL sebelum limit tersentuh (${__autoFmtPrice(px, sig.symbol)}).`, { type: 'CANCEL', signalId: sig.id, symbol: sig.symbol, mode: sig.mode }]);
-      } else {
-        const tol = __autoPipSize(sig.symbol) * 0.5;
-        if (isBuy ? (px <= sig.entry + tol && px > sig.origSl) : (px >= sig.entry - tol && px < sig.origSl)) {
-          sig.status = 'RUNNING'; sig.filledTs = nowMs; changed = true;
-          const chg = await __autoChargeTrigger(sig);
-          notices.push([`✅ Entry Triggered [${sig.style}] ${sig.symbol}`, `${sig.orderLabel} aktif @ ${__autoFmtPrice(sig.entry, sig.symbol)} | SL ${__autoFmtPrice(sig.sl, sig.symbol)}`, { type: 'ENTRY', signalId: sig.id, symbol: sig.symbol, mode: sig.mode, excludeEmails: chg.exhausted }]);
+    for (const sig of actives) {
+      const isBuy = String(sig.signal || '').toUpperCase().startsWith('BUY');
+      const entry = Number(sig.entry), sl = Number(sig.sl), origSl = Number(sig.origSl != null ? sig.origSl : sig.sl);
+      if (!(entry > 0) || !(sl > 0)) { diag.hits.push(sig.id + ':level-tidak-valid'); continue; }
+      // Ekstrem candle sesudah fill (toleransi 60 dtk sebelum filledTs
+      // untuk pembulatan menit candle); tanpa candle di jendela itu,
+      // ekstrem = harga sekarang, hit SL/TP tetap dinilai dari px.
+      let hi = px, lo = px;
+      if (sig.status === 'RUNNING') {
+        const filled = (Number(sig.filledTs || sig.ts) || 0) - 60000;
+        for (const c of rows || []) {
+          if (!c || !(Number(c.t) >= filled)) continue;
+          if (Number(c.h) > 0) hi = Math.max(hi, Number(c.h));
+          if (Number(c.l) > 0) lo = Math.min(lo, Number(c.l));
         }
       }
-    } else {
-      const hitStop = isBuy ? lo <= sig.sl : hi >= sig.sl;
-      const tpLvl = (sig.basePattern || sig.tpFullExit) ? sig.tp1 : sig.tp3;
-      const hitTp = isBuy ? hi >= tpLvl : lo <= tpLvl;
+      if (sig.status === 'PENDING') {
+        if (isBuy ? px <= origSl : px >= origSl) {
+          __autoCloseLabelled(sig, 'CANCEL', 0, nowMs); changed = true; diag.closed = true; diag.hits.push(sig.id + ':CANCEL-tembus-SL');
+          notices.push([`⌛ Cancel [${sig.style}] ${sig.symbol}`, `Harga tembus SL sebelum limit tersentuh (${__autoFmtPrice(px, sig.symbol)}).`, { type: 'CANCEL', signalId: sig.id, symbol: sig.symbol, mode: sig.mode }]);
+        } else {
+          const tol = __autoPipSize(sig.symbol) * 0.5;
+          if (isBuy ? (px <= entry + tol && px > origSl) : (px >= entry - tol && px < origSl)) {
+            sig.status = 'RUNNING'; sig.filledTs = nowMs; changed = true; diag.hits.push(sig.id + ':FILL');
+            const chg = await __autoChargeTrigger(sig);
+            notices.push([`✅ Entry Triggered [${sig.style}] ${sig.symbol}`, `${sig.orderLabel} aktif @ ${__autoFmtPrice(entry, sig.symbol)} | SL ${__autoFmtPrice(sl, sig.symbol)}`, { type: 'ENTRY', signalId: sig.id, symbol: sig.symbol, mode: sig.mode, excludeEmails: chg.exhausted }]);
+          }
+        }
+        continue;
+      }
+      const hitStop = isBuy ? lo <= sl : hi >= sl;
+      const tpLvl = (sig.basePattern || sig.tpFullExit) ? Number(sig.tp1) : Number(sig.tp3);
+      const hitTp = tpLvl > 0 && (isBuy ? hi >= tpLvl : lo <= tpLvl);
       if (hitStop) { // SL dinilai dulu bila satu candle menyentuh keduanya (konservatif)
-        const label = (sig.trailingSl && sig.trailingSl.active) ? 'TRAILING SL+' : sig.tpStage === 0 ? 'SL' : 'BE SL+';
-        const pips = __autoCalcPips(sig, sig.sl);
-        sig.hits = { ...(sig.hits || {}), sl: { at: nowMs, price: sig.sl } };
-        __autoCloseLabelled(sig, label, pips, nowMs); changed = true;
-        notices.push([`${pips >= 0 ? '✅' : '🛑'} [${sig.style}] Hit ${label} ${__autoFmtPips(pips)}`, `${sig.symbol} ${sig.orderLabel} selesai di ${__autoFmtPrice(sig.sl, sig.symbol)}.`, { type: label, signalId: sig.id, symbol: sig.symbol, mode: sig.mode, pips }]);
+        const label = (sig.trailingSl && sig.trailingSl.active) ? 'TRAILING SL+' : (sig.tpStage || 0) === 0 ? 'SL' : 'BE SL+';
+        const pips = __autoCalcPips(sig, sl);
+        sig.hits = { ...(sig.hits || {}), sl: { at: nowMs, price: sl } };
+        __autoCloseLabelled(sig, label, pips, nowMs); changed = true; diag.closed = true; diag.hits.push(sig.id + ':' + label);
+        notices.push([`${pips >= 0 ? '✅' : '🛑'} [${sig.style}] Hit ${label} ${__autoFmtPips(pips)}`, `${sig.symbol} ${sig.orderLabel} selesai di ${__autoFmtPrice(sl, sig.symbol)}.`, { type: label, signalId: sig.id, symbol: sig.symbol, mode: sig.mode, pips }]);
       } else if ((sig.basePattern || sig.tpFullExit) && hitTp) {
         sig.tpStage = 3;
         sig.hits = { tp1: { at: nowMs, price: sig.tp1 }, tp2: { at: nowMs, price: sig.tp2 }, tp3: { at: nowMs, price: sig.tp3 }, sl: null };
         const pips = __autoCalcPips(sig, sig.tp1);
-        __autoCloseLabelled(sig, 'MAX TP', pips, nowMs); changed = true;
+        __autoCloseLabelled(sig, 'MAX TP', pips, nowMs); changed = true; diag.closed = true; diag.hits.push(sig.id + ':MAX TP');
         notices.push([`🏆 [${sig.style}] MAX TP ${String(sig.tpExitR || 1.2).replace('.', ',')}R ${__autoFmtPips(pips)}`, `${sig.symbol} ${sig.orderLabel} selesai di ${__autoFmtPrice(sig.tp1, sig.symbol)}.`, { type: 'MAX_TP', signalId: sig.id, symbol: sig.symbol, mode: sig.mode, pips }]);
       } else {
         const trail = __autoMaybeTrailingSl(sig, px, nowMs);
         if (trail) {
-          changed = true;
+          changed = true; diag.hits.push(sig.id + ':TRAILING-SL+');
           notices.push([`🔒 [${sig.style}] TRAILING SL+ ${__autoFmtPips(trail.lockPips)}`, `${sig.symbol} ${sig.orderLabel} SL terkunci di ${__autoFmtPrice(sig.sl, sig.symbol)}.`, { type: 'TRAILING_SL', signalId: sig.id, symbol: sig.symbol, mode: sig.mode, pips: trail.lockPips }]);
         }
-        for (const [lvl, price] of [[1, sig.tp1], [2, sig.tp2], [3, sig.tp3]]) {
-          if (!(isBuy ? hi >= price : lo <= price) || (sig.tpStage || 0) >= lvl) continue;
-          sig.tpStage = lvl; changed = true;
+        for (const [lvl, priceRaw] of [[1, sig.tp1], [2, sig.tp2], [3, sig.tp3]]) {
+          const price = Number(priceRaw);
+          if (!(price > 0) || !(isBuy ? hi >= price : lo <= price) || (sig.tpStage || 0) >= lvl) continue;
+          sig.tpStage = lvl; changed = true; diag.hits.push(sig.id + ':TP' + lvl);
           const pips = __autoCalcPips(sig, price);
           if (lvl === 1) {
             const be = Number(__autoBeSlPrice(sig).toFixed(2));
-            if ((isBuy ? 1 : -1) * (be - sig.sl) > 0) sig.sl = be;
+            if ((isBuy ? 1 : -1) * (be - Number(sig.sl)) > 0) sig.sl = be;
             notices.push([`✅ [${sig.style}] Hit TP 1 ${__autoFmtPips(pips)}`, `${sig.symbol} ${sig.orderLabel} → SL geser BE SL+ (${__autoFmtPrice(sig.sl, sig.symbol)}).`, { type: 'TP1', signalId: sig.id, symbol: sig.symbol, mode: sig.mode, pips }]);
           } else if (lvl === 2) {
             sig.sl = sig.tp1;
             notices.push([`🎯 [${sig.style}] Hit TP 2 ${__autoFmtPips(pips)}`, `${sig.symbol} ${sig.orderLabel} → SL geser ke TP1 (${__autoFmtPrice(sig.sl, sig.symbol)}).`, { type: 'TP2', signalId: sig.id, symbol: sig.symbol, mode: sig.mode, pips }]);
           } else {
-            __autoCloseLabelled(sig, 'MAX TP', pips, nowMs);
+            __autoCloseLabelled(sig, 'MAX TP', pips, nowMs); diag.closed = true;
             notices.push([`🏆 [${sig.style}] MAX TP ${__autoFmtPips(pips)}`, `${sig.symbol} ${sig.orderLabel} selesai di MAX TP (${__autoFmtPrice(price, sig.symbol)}).`, { type: 'MAX_TP', signalId: sig.id, symbol: sig.symbol, mode: sig.mode, pips }]);
             break;
           }
         }
       }
     }
-    if (!changed) return null;
-    // Simpan DULU, push sesudahnya: penutupan tidak boleh hilang karena
-    // push lambat/crash (akar v337). Merge per id menjaga penutupan
-    // berlabel sah menang atas salinan RUNNING scan yang sedang jalan.
+    if (!changed) { diag.reason = 'tidak ada level kena pada harga ' + px; return null; }
+    // Simpan DULU, push sesudahnya. Push dibatasi 2,5 dtk agar respons
+    // poll penutupan tidak tertahan rantai KV/OneSignal push; record
+    // tertutup sudah tersimpan sebelum push dimulai.
     const merged = await __autoSaveActive(list);
+    diag.saveError = __autoLastSaveError;
     __autoFeedCachePut(merged, null);
-    for (const [t, b, m] of notices) { try { await __autoPushNotice(t, b, m); } catch {} }
+    const pushAll = (async () => { for (const [t, b, m] of notices) { try { await __autoPushNotice(t, b, m); } catch {} } })();
+    await Promise.race([pushAll, new Promise(r => setTimeout(r, 2500))]);
     return merged;
-  } catch { return null; } finally { __autoFastCloseBusy[key] = false; }
+  } catch (e) {
+    __autoLastCloseCheck = { at: nowMs, sym, mode, closed: false, hits: [], error: String((e && e.message) || e).slice(0, 160) };
+    return null;
+  } finally { __autoFastCloseBusy[key] = false; }
 }
 function __autoSwings(candles, left = 2, right = 2) {
   const hs = [], ls = [];
@@ -18788,7 +18818,7 @@ async function __autoBotScheduled(env) {
   // (screenshot pemilik 13:07 WIB scan terakhir 56 dtk). Pertahankan
   // perPair status sebelumnya sampai pair itu selesai di-scan ulang.
   const __prevSt = await __autoKvGet(__AUTO_STATUS_KEY).catch(() => null);
-  __st = { lastRunAt: nowMs, updatedAt: nowMs, running: true, cfgEnabled: cfg.enabled !== false, kvOk: true, published: [], skipped: [], perPair: { ...((__prevSt && __prevSt.perPair) || {}) }, error: null, version: 'v338-bot-close-fast', oneServer: true };
+  __st = { lastRunAt: nowMs, updatedAt: nowMs, running: true, cfgEnabled: cfg.enabled !== false, kvOk: true, published: [], skipped: [], perPair: { ...((__prevSt && __prevSt.perPair) || {}) }, error: null, version: 'v339-bot-close-fix', oneServer: true };
   const __saveStatus = async () => { __st.updatedAt = Date.now(); Object.assign(__st, __autoKvStatus()); try { await __autoKvSet(__AUTO_STATUS_KEY, __st, 7 * 86400); } catch {} };
   // v301: heartbeat ditulis di AWAL scan (bukan hanya akhir). Scan 6 pair
   // bisa berjalan lama; status lama membuat heartbeat tampak basi >4 mnt
@@ -18842,6 +18872,15 @@ async function __autoBotScheduled(env) {
     if (!sig || !['PENDING', 'RUNNING'].includes(sig.status)) continue;
     if (!(sig.symbol in priceCache)) {
       priceCache[sig.symbol] = await __autoLivePrice(sig.symbol);
+      if (!(priceCache[sig.symbol] > 0)) {
+        // v339: harga live kosong tidak melewatkan evaluasi SL/TP scan;
+        // close candle M1 terakhir dipakai (sama seperti fast-close).
+        try {
+          const __rowsPx = await __autoFetchCandles(sig.symbol, '1m', 3);
+          const __lastPx = (__rowsPx || []).filter(c => c && Number(c.c) > 0).slice(-1)[0];
+          if (__lastPx) priceCache[sig.symbol] = Number(__lastPx.c);
+        } catch {}
+      }
     }
     const px = priceCache[sig.symbol];
     if (!px) continue;
@@ -19375,7 +19414,9 @@ async function __autoBotSignalsHandler(req, res) {
   // gagal menyajikan snapshot valid terakhir (stale), bukan feed 0 dan
   // bukan klaim "belum ada heartbeat cron".
   let status = null, existing = null, readError = null;
-  const botQuota = await __autoBotQuotaFor(req.query && req.query.email);
+  // v339: botQuota dibaca SESUDAH cek penutupan cepat agar subrequest
+  // kuota tidak mendahului/menghabiskan budget penutupan SL/Max TP.
+  let botQuota = null;
   try {
     status = await __autoKvGetStrict(__AUTO_STATUS_KEY);
     existing = await __autoKvGetStrict(__AUTO_ACTIVE_KEY);
@@ -19397,6 +19438,7 @@ async function __autoBotSignalsHandler(req, res) {
       } catch (e) { readError = String((e && e.message) || e); }
     }
     if (readError) {
+      botQuota = await __autoBotQuotaFor(req.query && req.query.email);
       const c = __autoFeedCache;
       const reason = (scanRes && scanRes.reason) || ('KV feed tidak terbaca: ' + readError);
       return res.status(200).json({
@@ -19415,10 +19457,13 @@ async function __autoBotSignalsHandler(req, res) {
   // v338 cek penutupan cepat tiap poll pair terpilih (throttle di
   // helper): SL/Max TP tertutup berlabel + tersimpan sebelum respons,
   // visual hilang; pair kosong sesudahnya memicu re-scan di bawah.
+  let __justClosed339 = false;
   if (__AUTO_SYMBOLS.includes(qSym) && (qMode === 'scalping' || qMode === 'intraday') && Array.isArray(existing)) {
     const __fast = await __autoFastCloseCheck(existing, qSym, qMode, Date.now());
     if (__fast) existing = __fast;
+    __justClosed339 = !!(__autoLastCloseCheck && __autoLastCloseCheck.closed && __autoLastCloseCheck.sym === qSym && __autoLastCloseCheck.mode === qMode && Date.now() - __autoLastCloseCheck.at < 15000);
   }
+  botQuota = await __autoBotQuotaFor(req.query && req.query.email);
   const pairEmpty = __AUTO_SYMBOLS.includes(qSym) && (qMode === 'scalping' || qMode === 'intraday')
     ? !(Array.isArray(existing) && existing.some(s => s && s.symbol === qSym && s.mode === qMode && ['PENDING', 'RUNNING'].includes(s.status)))
     : (!Array.isArray(existing) || !existing.some(s => s && ['PENDING', 'RUNNING'].includes(s.status)));
@@ -19430,7 +19475,11 @@ async function __autoBotSignalsHandler(req, res) {
   // v301: heartbeat >60 dtk ATAU feed pair+style kosong memicu scan saat
   // feed dibuka, kecuali scan lain benar-benar sedang berjalan segar.
   let scanAttempt = null;
-  if (!scanRunningFresh && (stale || pairEmpty || (pendingSelected && sinceUpdate > 20000)) && !__autoScanInFlight) {
+  // v339: poll yang baru menutup SL/Max TP menjawab SEGERA (visual
+  // hilang saat itu juga); re-scan area baru jalan pada poll berikut
+  // (frontend poll ulang 1,5 dtk sesudah server kosong / interval 3 dtk),
+  // bukan menahan respons penutupan selama scan 6 pair.
+  if (!__justClosed339 && !scanRunningFresh && (stale || pairEmpty || (pendingSelected && sinceUpdate > 20000)) && !__autoScanInFlight) {
     __autoScanInFlight = true;
     try { scanAttempt = await __autoBotScheduled(null); } catch (e) { scanAttempt = { ran: false, reason: 'scan server gagal: ' + String((e && e.message) || e) }; }
     __autoScanInFlight = false;
@@ -19468,7 +19517,7 @@ async function __autoBotSignalsHandler(req, res) {
   const closureRecorded = Array.isArray(__autoFeedCache.signals) && __autoFeedCache.signals.some(c => __sel(c) && ['PENDING', 'RUNNING'].includes(c.status) && signals.some(x => x && x.id === c.id && x.status === 'CLOSED' && x.reason && (c.status !== 'RUNNING' || __AUTO_RUNNING_CLOSE_LABELS.includes(x.reason))));
   // v324: RUNNING cache ditahan tanpa batas 10 menit; PENDING perilaku lama.
   const __ppSel = status && status.perPair && status.perPair[qSym + '/' + qMode];
-  const __serverEmpty = !!(__ppSel && __ppSel.feedActive === false && !__ppSel.signalId && !__ppSel.activeSignal && status.lastRunAt && Date.now() - Number(status.lastRunAt) < 180000);
+  const __serverEmpty = !!(__ppSel && __ppSel.feedActive === false && !__ppSel.activeSignal && status.lastRunAt && Date.now() - Number(status.lastRunAt) < 180000); // v339 signalId basi tidak memblokir konfirmasi kosong
   // v336 status scan segar yang mengonfirmasi pair kosong (sesudah
   // SL/Max TP + re-scan belum ada area baru) dipercaya: visual hilang,
   // tidak ditahan cache RUNNING lama.
@@ -19496,7 +19545,7 @@ async function __autoBotSignalsHandler(req, res) {
   // v323: status pair+style terpilih tidak pernah kosong diam-diam. Bila
   // heartbeat lama belum punya perPair untuk pilihan ini, sintesis jujur
   // dari isi feed + alasan scan, sama untuk semua user.
-  status = { ...status, version: 'v338-bot-close-fast', oneServer: true, perPair: { ...(status.perPair || {}) } };
+  status = { ...status, version: 'v339-bot-close-fix', oneServer: true, closeCheck: __autoLastCloseCheck, perPair: { ...(status.perPair || {}) } };
   if (__AUTO_SYMBOLS.includes(qSym) && (qMode === 'scalping' || qMode === 'intraday')) {
     const pk = qSym + '/' + qMode;
     const actSel = signals.find(s => s && s.symbol === qSym && s.mode === qMode && ['PENDING', 'RUNNING'].includes(s.status)) || null;
@@ -19506,7 +19555,7 @@ async function __autoBotSignalsHandler(req, res) {
                : (status.reason || 'scan server belum menghasilkan sinyal pair+style ini; scan berikutnya dipicu otomatis'));
     }
     if (actSel) status.perPair[pk] = { ...status.perPair[pk], signalId: actSel.id, feedActive: true, activeSignal: actSel, activeStatus: actSel.status, scenario: actSel.scenario || null, scenarioLabel: actSel.scenarioLabel || null, basePattern: actSel.basePattern || null, basePatternLabel: actSel.basePatternLabel || null, heldRunning: !!status.heldRunning && actSel.status === 'RUNNING' };
-    if (!actSel && status.perPair[pk].feedActive) status.perPair[pk] = { ...status.perPair[pk], feedActive: false, activeSignal: null };
+    if (!actSel) status.perPair[pk] = { ...status.perPair[pk], feedActive: false, activeSignal: null, signalId: null, activeStatus: null }; // v339 bersihkan signalId basi sesudah penutupan
   }
   return res.status(200).json({ ok: true, stale: staleFeed, botQuota, signals: __autoFilterFeed(signals, req).reverse(), status: { ...status, ...__autoKvStatus() } });
 }
