@@ -242,8 +242,11 @@ button,a,[role="button"],select{touch-action:manipulation;}
   body.bot-desktop-mode #aluColControl>div:has(> #botPanel)>*:not(#botPanel){display:none !important;}
   body.bot-desktop-mode #botPanel{flex-direction:column;flex:1;min-height:0;}
   body.bot-desktop-mode #botPanel>div:nth-of-type(2){flex:1;min-height:0;grid-template-columns:308px minmax(0,1fr) !important;}
-  body.bot-desktop-mode #botPanel .alu-mt5-left{grid-column:auto;overflow-y:auto;max-height:100%;padding-right:2px;}
-  body.bot-desktop-mode #botPanel .alu-mt5-chart{grid-column:auto;display:flex;flex-direction:column;min-height:0;}
+  /* v362: order:-1 chart v358 (chart dulu di HP) ikut menempatkan chart
+     di kolom 308px desktop sehingga Market Watch terbalik ke kanan.
+     Desktop eksplisit: Market Watch kolom 1 kiri, chart kolom 2 kanan. */
+  body.bot-desktop-mode #botPanel .alu-mt5-left{order:1;grid-column:1;grid-row:1;min-width:0;overflow-y:auto;max-height:100%;padding-right:2px;}
+  body.bot-desktop-mode #botPanel .alu-mt5-chart{order:2;grid-column:2;grid-row:1;min-width:0;width:100%;display:flex;flex-direction:column;min-height:0;}
   body.bot-desktop-mode #botPanel .alu-mt5-chart .relative{flex:1 1 auto;height:auto !important;min-height:380px;}
   body.bot-desktop-mode #botPairXau,body.bot-desktop-mode #botPairBtc{text-align:left;padding-left:10px;font-size:11px;}
   /* Toolbox bot: tab bar + satu panel terbuka */
@@ -3076,8 +3079,18 @@ function syncMarket(tradeId) {
   // v329: menghidupkan/membuka bot langsung mengambil sinyal kanonis
   // server yang sama untuk semua user; scanner lokal tidak diperlukan
   // agar garis limit/entry/SL/TP tampil.
-  if (isBot && typeof window.refreshInlineBotMap === 'function') window.refreshInlineBotMap(true);
+  // v362: kelas layout desktop dipasang SEBELUM refresh/draw, dan canvas
+  // digambar ulang sesudah layout final; sebelumnya draw pertama memakai
+  // ukuran kolom lama (cache rect) sehingga canvas bisa kosong/sempit.
   document.body.classList.toggle('bot-desktop-mode', isBot);
+  if (isBot && typeof window.refreshInlineBotMap === 'function') window.refreshInlineBotMap(true);
+  if (isBot && typeof window.__drawInlineSmcBotChart === 'function') {
+    requestAnimationFrame(function () { requestAnimationFrame(function () {
+      var __bc362 = document.getElementById('botCanvas'); if (__bc362) __bc362.__rect351 = null;
+      window.__drawInlineSmcBotChart();
+      setTimeout(function () { var __bc2 = document.getElementById('botCanvas'); if (__bc2) __bc2.__rect351 = null; window.__drawInlineSmcBotChart(); }, 360);
+    }); });
+  }
 
   const chatBotPanel = $('chatBotPanel');
   if (chatBotPanel) chatBotPanel.classList.toggle('hidden', !isChatBot);
@@ -14872,7 +14885,19 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
     return allRowsFor(sym, tf).slice(-(lim || 110)).map(function (c) { return { t: Number(c.t || 0), o: +c.o, h: +c.h, l: +c.l, c: +c.c }; });
   }
   function ensureSeries(sym, tf) {
-    try { if (typeof fetchSeries === 'function') { var p = fetchSeries(sym, tf); if (p && p.catch) p.catch(function () {}); } } catch (_) {}
+    try {
+      if (typeof fetchSeries !== 'function') return;
+      // v362: canvas pair inti kosong (mis. BTCUSD sesudah ganti pair saat
+      // fetch sebelumnya gagal/kena retryAt 30 dtk) dipaksa ambil candle
+      // sekali; yang sudah terisi tetap hemat kuota lewat TTL biasa.
+      var kosong362 = allRowsFor(sym, tf).length < 10;
+      var __fk362 = sym + '|' + tf, __now362 = Date.now();
+      window.__ibForceCandle362 = window.__ibForceCandle362 || {};
+      var paksa362 = kosong362 && __now362 - (window.__ibForceCandle362[__fk362] || 0) >= 15000;
+      if (paksa362) window.__ibForceCandle362[__fk362] = __now362;
+      var p = fetchSeries(sym, tf, paksa362);
+      if (p && p.then) p.then(function () { scheduleDraw(); }).catch(function () {});
+    } catch (_) {}
   }
   function getLivePrice(sym) {
     try { if (typeof prices !== 'undefined' && prices[sym] && isFinite(Number(prices[sym].price))) return Number(prices[sym].price); } catch (_) {}
@@ -17024,6 +17049,7 @@ function evaluateScalpEaLtfLocal({ symbol = 'XAUUSD', candles = {}, price, pip =
   function resetView() { ibOffset = 0; ibVisible = 60; }
   function switchContext() {
     ibData = null; ibLocal = null; ibSrvKey = ''; ibOffset = 0; scanReset();
+    var __cv362 = $('botCanvas'); if (__cv362) __cv362.__rect351 = null; // v362 ukuran kolom final dibaca ulang
     paintFilterLabels();
     if (ibSrvLastGood && ibSrvLastGood.signals) renderSrvFeed(ibSrvLastGood.signals, ibSrvLastGood.status, ibPair, ibMode);
     else renderSrvFeed([], null, ibPair, ibMode);
@@ -17331,8 +17357,20 @@ function evaluateScalpEaLtfLocal({ symbol = 'XAUUSD', candles = {}, price, pip =
     cx.fillText(ibPair + ' · ' + tfLabel(tf) + ' · WIB' + (__ta2 != null ? ' · tick ' + __ta2 + 'd' + (__ta2 >= 8 ? ' BASI' : '') : '') + (__planHdr && botLabelsOf(__planHdr) ? ' · ' + botLabelsOf(__planHdr) : '') + (__planHdr && heldRunningNote(__planHdr) ? ' · RUNNING menunggu konfirmasi server' : ''), 8, 4);
     if (!all.length) {
       ensureSeries(ibPair, tf);
+      // v362: canvas tidak pernah kosong polos — grid + harga live (bila
+      // tick sudah masuk) + label memuat tetap tampil sambil candle datang.
+      cx.strokeStyle = 'rgba(148,163,184,.10)'; cx.lineWidth = 1;
+      for (var __g362 = 1; __g362 < 5; __g362++) { var __gy = CH * __g362 / 5; cx.beginPath(); cx.moveTo(6, __gy); cx.lineTo(CW - 64, __gy); cx.stroke(); }
+      var __px362 = getLivePrice(ibPair);
+      if (__px362 > 0) {
+        cx.strokeStyle = 'rgba(52,211,153,.7)'; cx.setLineDash([3, 3]);
+        cx.beginPath(); cx.moveTo(6, CH / 2); cx.lineTo(CW - 64, CH / 2); cx.stroke(); cx.setLineDash([]);
+        cx.fillStyle = '#34d399'; cx.fillRect(CW - 61, CH / 2 - 7, 58, 14);
+        cx.fillStyle = '#04130c'; cx.font = 'bold 9px ui-monospace, monospace'; cx.textAlign = 'left'; cx.textBaseline = 'middle';
+        cx.fillText(fmtPx(__px362), CW - 58, CH / 2 + .5);
+      }
       cx.fillStyle = '#94a3b8'; cx.textAlign = 'center'; cx.textBaseline = 'middle'; cx.font = 'bold 11px ui-monospace, monospace';
-      cx.fillText('Memuat candle ' + ibPair + ' ' + tfLabel(tf) + '...', CW / 2, CH / 2); return;
+      cx.fillText('Memuat candle ' + ibPair + ' ' + tfLabel(tf) + '...', Math.max(80, (CW - 64) / 2), CH / 2 - 18); return;
     }
     // v318 candle forming dari tick live: candle terakhir selalu
     // mengikuti harga live (h/l/c), dan bucket baru dibuat bila candle
@@ -17525,7 +17563,7 @@ function evaluateScalpEaLtfLocal({ symbol = 'XAUUSD', candles = {}, price, pip =
     bindInlineCanvas(); paintControls(); renderHistory(); renderRunning(); window.refreshInlineBotMap(true);
     loadPrefFromServer().then(function () { syncPrefToServer(); }); // v330 saklar bot perangkat ini dicatat ke registry (OFF tidak push/potong)
   });
-  window.addEventListener('resize', scheduleDraw);
+  window.addEventListener('resize', function () { var __cvR = $('botCanvas'); if (__cvR) __cvR.__rect351 = null; scheduleDraw(); }); // v362
   document.addEventListener('visibilitychange', function () {
     if (!document.hidden) { paintControls(); window.refreshInlineBotMap(true); }   // balik ke browser/tab → data langsung disegarkan, pair tetap
   });
