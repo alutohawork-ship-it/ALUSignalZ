@@ -1,7 +1,7 @@
 // live-news-fix.js — blok "Berita" (gaya Jelajah > Berita) di Home & Signal. Tanpa edit index.html.
 // Data: POST /api/candles { mode:'news' }. Judul & sumber di-escape; link dibuka di tab baru.
 (function () {
-  const SOURCES = ['Semua', 'FXStreet', 'ForexLive', 'BBC World', 'Biquote']; // v307: samakan sumber worker getNews
+  const SOURCES = ['Semua', 'FXStreet', 'ForexLive', 'Geopolitik', 'BBC World', 'Investing', 'Biquote']; // v348 // v307: samakan sumber worker getNews
   const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const I = () => window.AluI18n;
   const T = (k, fb) => (I() ? I().t(k) : fb);

@@ -46,14 +46,14 @@
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(Object.assign({ email: val, value: val }, bodyObj))
           });
-          if (r.status !== 405 && r.status !== 404 && r.status < 500) return r;
+          if (r.status !== 405 && r.status !== 404 && r.status !== 429 && r.status < 500) return r; // v348: 429/1027 worker utama -> failover cadangan, jangan sajikan kosong
         } catch (_) {}
 
         if (isAuth && val) {
           try {
             const sep = target.includes('?') ? '&' : '?';
             const rGet = await nativeFetch(target + sep + 'email=' + encodeURIComponent(val) + '&value=' + encodeURIComponent(val));
-            if (rGet.status !== 405 && rGet.status !== 404 && rGet.status < 500) return rGet;
+            if (rGet.status !== 405 && rGet.status !== 404 && rGet.status !== 429 && rGet.status < 500) return rGet;
           } catch (_) {}
         }
       }
@@ -84,7 +84,7 @@
     if (urlStr.startsWith('/api/trader-chat')) {
       let last;
       for (const base of WORKERS) {
-        try { last = await nativeFetch(base + urlStr, init); if (last.status < 500 && last.status !== 404) return last; } catch (_) {}
+        try { last = await nativeFetch(base + urlStr, init); if (last.status < 500 && last.status !== 404 && last.status !== 429) return last; } catch (_) {}
         if (init && init.signal && init.signal.aborted) break;
       }
       if (last) return last;
@@ -4484,6 +4484,12 @@ async function refreshBias(force) {
     new Promise(r => setTimeout(r, 12000))
   ]);
   renderBias();
+  // v348: fetch gagal cepat (mis. 429) dulu meninggalkan Loading selamanya
+  // karena render terjadi sebelum jendela 12 dtk dan tidak ada render ulang.
+  if (BIAS_TF.some(tf => calcBias(seriesRows(market, tf.iv)).bias === 'WAIT')) {
+    setTimeout(() => { renderBias(); }, 12500);
+    setTimeout(() => { if (BIAS_TF.some(tf => calcBias(seriesRows(market, tf.iv)).bias === 'WAIT')) refreshBias(true).catch(() => {}); }, 3000);
+  }
 }
 function renderBias() {
   if (market === 'VISION') return;
