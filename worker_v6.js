@@ -6295,7 +6295,7 @@ const { monitorLTFStructure, calculatePreciseSL, LTF_TF } = __m['lib/ltf-dynamic
 const { renderSignalChart } = __m['lib/chart-render.js'];
 
 const config = { maxDuration: 60 };
-const VERSION = 'v354-signalz-lose-audit';
+const VERSION = 'v355-bot-no-signal';
 const HYBRID = process.env.HYBRID_VISION !== '0';
 const TL_BASE = 'https://api.tickerlayer.com';
 
@@ -13864,12 +13864,13 @@ function evaluateScalpEaLtf({ symbol = 'XAUUSD', candles = {}, price, pip = 0.1 
     // yang sudah masuk range tidak sampai sini (LIMIT menang di atas,
     // watch MSS5 batal).
     const freshMss = dir => {
-      for (let i = trigClosed.length - 1; i >= Math.max(5, trigClosed.length - 3); i--) {
+      for (let i = trigClosed.length - 1; i >= Math.max(5, trigClosed.length - 5); i--) { // v355 MSS segar 5 candle M1 tertutup (scan bisa telat <90 dtk, MSS 3 candle gampang kelewat)
         const c = trigClosed[i];
         const prior = trigClosed.slice(i - 5, i);
         const swing = dir > 0 ? Math.max(...prior.map(x => x.h)) : Math.min(...prior.map(x => x.l));
         const body = dir * (c.c - c.o);
         if (dir * (c.c - swing) > 0 && body >= 0.5 * atrM1) {
+          if (dir * (price - c.c) > 0.8 * atrM5) return null; // v355 anti-chasing: harga sudah lari >0,8xATR M5 dari close MSS, jangan kejar
           const opp = dir > 0 ? Math.min(...trigClosed.slice(i - 5, i + 1).map(x => x.l))
                               : Math.max(...trigClosed.slice(i - 5, i + 1).map(x => x.h));
           return { idx: i, close: c.c, swing, opp, at: (tMs(c) || nowMs) + 60000,
@@ -13878,7 +13879,7 @@ function evaluateScalpEaLtf({ symbol = 'XAUUSD', candles = {}, price, pip = 0.1 
       }
       return null;
     };
-    const preRange = zonePlans.filter(x => x.riskOk && x.dist > tpDistFor(x.risk) && x.dist <= Math.max(2.0 * atrM5, tpDistFor(x.risk) + atrM5)) // v336 MSS5 HANYA jauh dari zona base (di luar range entry-TP); di dalam/dekat range (<20 pip dari entry) utamakan LIMIT base, MSS dilarang keluar
+    const preRange = zonePlans.filter(x => x.riskOk && x.dist > tpDistFor(x.risk) && x.dist <= Math.max(3.5 * atrM5, tpDistFor(x.risk) + 2.0 * atrM5)) // v336 MSS5 HANYA jauh dari zona base (di luar range entry-TP); di dalam/dekat range (<20 pip dari entry) utamakan LIMIT base, MSS dilarang keluar. v355 (case pemilik 2026-12-31 22:41 WIB: base RBD SELL entry 3587.39 TP 3583.89 harga 3578.85 jarak 85,4 pip, feed 0): batas lama 2,0xATR membuang zona yang harga-nya sudah melewati TP utama sehingga MSS5 struktur berjalan tidak pernah dicek dan bot kosong; batas diperlebar, LIMIT base tetap tidak dikejar di luar range
       .sort((x, y) => x.pickScore - y.pickScore || x.dist - y.dist); // v331 terdekat fresh dulu
     for (const x of preRange) {
       const mss = freshMss(x.z.dir);
@@ -13978,7 +13979,7 @@ function evaluateScalpEaLtf({ symbol = 'XAUUSD', candles = {}, price, pip = 0.1 
         tpMain: proximal + dir * tpDistFor(risk), dist, ageMin: 0,
         pickScore: Math.round(Math.abs(dist) / atrM5 * 100) / 100, fresh: true,
         entry, touchAt: null, mss: mss || null, htfWall: wc,
-        internal: { kind, label } });
+        internal: { kind, label, now: !!mss } }); // v355 now = entry market terkonfirmasi (MSS/kontinuitas), bukan LIMIT
     };
     const nearBaseDir = d => zonePlans.some(x => x.z.dir === d && x.dist <= tpDistFor(x.risk)) || watchZones.some(w => w.z.dir === d); // v336 harga di dalam/dekat range base utama arah ini
     for (const dir of internalDirs) {
@@ -13986,12 +13987,13 @@ function evaluateScalpEaLtf({ symbol = 'XAUUSD', candles = {}, price, pip = 0.1 
       const baseNear = nearBaseDir(dir); // v336 MSS internal hanya bila jauh dari zona base; dekat base utamakan limit base
       const chochFresh = ev && ev.type === 'CHoCH' && ev.dir === dir && ev.barsAgo <= 18;
       if (bias && dir !== bias && !chochFresh && !(htfTouch && htfTouch.reactionDir === dir)) continue;
-      // 1) MSS internal M1 segar (3 candle tertutup terakhir), hanya jauh dari base.
-      for (let i = baseNear ? -1 : trigClosed.length - 1; i >= Math.max(5, trigClosed.length - 3); i--) {
+      // 1) MSS internal M1 segar (5 candle tertutup terakhir, v355), hanya jauh dari base.
+      for (let i = baseNear ? -1 : trigClosed.length - 1; i >= Math.max(5, trigClosed.length - 5); i--) {
         const c = trigClosed[i], prior = trigClosed.slice(i - 5, i);
         const swing = dir > 0 ? Math.max(...prior.map(x => x.h)) : Math.min(...prior.map(x => x.l));
         const body = dir * (c.c - c.o);
         if (dir * (c.c - swing) > 0 && body >= 0.5 * atrM1) {
+          if (dir * (price - c.c) > 0.8 * atrM5) break; // v355 anti-chasing MSS internal
           const opp = dir > 0 ? Math.min(...trigClosed.slice(i - 5, i + 1).map(x => x.l))
                               : Math.max(...trigClosed.slice(i - 5, i + 1).map(x => x.h));
           mkInternal(dir, 'MSS', 'MSS internal M1', price,
@@ -14003,7 +14005,7 @@ function evaluateScalpEaLtf({ symbol = 'XAUUSD', candles = {}, price, pip = 0.1 
         }
       }
       // 2) Area OB/FVG M5 internal terdekat fresh (base/pantulan dinamis).
-      const internalAligned = struct === dir || (ev && ev.dir === dir && ev.barsAgo <= 18) || (htfTouch && htfTouch.reactionDir === dir);
+      const internalAligned = struct === dir || (ev && ev.dir === dir && ev.barsAgo <= 18) || (htfTouch && htfTouch.reactionDir === dir) || (bias === dir && struct !== -dir); // v355 bias M15 searah + struktur M5 tidak melawan cukup untuk area internal dinamis (dulu struct netral/event tua = area tidak pernah dicek, bot kosong)
       const areas = internalAligned ? botAlgoAreas(structClosed, dir, price)
         .filter(a => (a.kind === 'OB' || a.kind === 'FVG') && (a.displacement || a.kind === 'OB') && !a.mitigated && (a.fresh || a.touches <= 1))
         .map(a => { const proximal = dir > 0 ? a.hi : a.lo;
@@ -14016,7 +14018,7 @@ function evaluateScalpEaLtf({ symbol = 'XAUUSD', candles = {}, price, pip = 0.1 
       }
       // 3) Kontinuitas: struktur M5 searah + konfirmasi M1 tertutup,
       // limit pantulan dekat harga mengikuti pergerakan internal.
-      if (!baseNear && (struct === dir || (ev && ev.dir === dir && ev.barsAgo <= 18))) { // v336 kontinuitas dekat base dilarang
+      if (!baseNear && (struct === dir || (ev && ev.dir === dir && ev.barsAgo <= 18) || (bias === dir && struct !== -dir))) { // v336 kontinuitas dekat base dilarang; v355 bias searah struct tidak melawan boleh
         const conf = botScalpConfirm(dir, trigClosed, atrM1, pip);
         if (conf.confirmed) {
           const pull = Math.min(Math.max(0.35 * atrM1, 3 * pip), 0.6 * atrM5);
@@ -14026,6 +14028,20 @@ function evaluateScalpEaLtf({ symbol = 'XAUUSD', candles = {}, price, pip = 0.1 
             mkInternal(dir, 'KONTINUITAS', 'kontinuitas internal ' + conf.label, entry,
               dir > 0 ? conf.extreme - buffer : conf.extreme + buffer,
               Math.min(entry, conf.extreme), Math.max(entry, conf.extreme), entry, null);
+          } else if (dist > -20 * pip && dir * (price - conf.close) <= 0.8 * atrM5) {
+            // v355: konfirmasi M1 tertutup valid tetapi limit pantulan
+            // di luar jendela 20..TP-3 pip (TP hit n run maks 35 pip,
+            // jendela limit hanya ~20-32 pip) dulu selalu ditolak dan
+            // bot kosong. Harga belum lari >0,8xATR M5 dari close
+            // konfirmasi dan belum balik melewati entry pantulan
+            // >20 pip -> kontinuitas NOW market di harga live, SL
+            // balik extreme konfirmasi, risiko tetap 12-40 pip dan
+            // filter HTF tetap di mkInternal. Jauh dari base saja
+            // (baseNear di atas), sama seperti MSS internal.
+            mkInternal(dir, 'KONTINUITAS', 'kontinuitas internal NOW ' + conf.label, price,
+              dir > 0 ? conf.extreme - buffer : conf.extreme + buffer,
+              Math.min(price, conf.extreme), Math.max(price, conf.extreme), price,
+              { idx: trigClosed.length - 1, close: conf.close, swing: conf.extreme, at: nowMs, bodyAtr: 0 });
           }
         }
       }
@@ -14035,7 +14051,7 @@ function evaluateScalpEaLtf({ symbol = 'XAUUSD', candles = {}, price, pip = 0.1 
       internalCands.sort((x, y) => prio[x.internal.kind] - prio[y.internal.kind]
         || Math.abs(x.dist) - Math.abs(y.dist));
       chosen = internalCands[0];
-      isMss = chosen.internal.kind === 'MSS';
+      isMss = chosen.internal.kind === 'MSS' || !!chosen.internal.now; // v355 kontinuitas NOW = market seperti MSS
     }
   }
 
@@ -14115,7 +14131,7 @@ function evaluateScalpEaLtf({ symbol = 'XAUUSD', candles = {}, price, pip = 0.1 
       base: { pattern: z.pattern, label: basePatternLabel, bornAt: z.bornAt, baseStartT: z.baseStartT } },
     trigger28: { confirmed: true, label: strategyLabel + ' · ' + basePatternLabel },
     reason: nowCheck.label + ' ' + reasons.join(', ')
-      + (isMss ? '. Entry market sesudah MSS5, watch base ' + Math.max(0, Math.round((chosen.mss.at - (chosen.touchAt || chosen.mss.at)) / 60000)) + ' menit sejak sentuhan proximal'
+      + (isMss ? (chosen.internal ? '. Entry market kontinuitas/MSS internal terkonfirmasi candle M1 tertutup' : '. Entry market sesudah MSS5, watch base ' + Math.max(0, Math.round((chosen.mss.at - (chosen.touchAt || chosen.mss.at)) / 60000)) + ' menit sejak sentuhan proximal')
                : '. Entry proximal ' + Math.round(entry * 100) / 100)
       + ', SL ' + (chosen.internal || chosen.preRange ? 'balik swing/area internal struktur berjalan' : 'balik distal + buffer max(0,15x ATR M1, 2 pip)') + ', risiko '
       + Math.round(chosen.riskPips * 10) / 10 + ' pip (batas 12-40), TP hit n run ' + Math.round(tpDistFor(risk) / pip * 10) / 10 + ' pip exit penuh (TP1=TP2=MAX TP), '
@@ -18915,7 +18931,7 @@ async function __autoSendExternalPush(title, body, data, emails) {
 async function __autoPushConfigHandler(req, res) {
   const appId = (process.env.ONESIGNAL_APP_ID || '').trim();
   const restReady = !!(process.env.ONESIGNAL_REST_KEY || '').trim();
-  return res.status(200).json({ ok: true, oneSignalAppId: appId || null, pushReady: !!(appId && restReady), version: 'v346-chart-tick-consistency' });
+  return res.status(200).json({ ok: true, oneSignalAppId: appId || null, pushReady: !!(appId && restReady), version: 'v355-bot-no-signal' });
 }
 async function __autoSignalTestPushHandler(req, res) {
   if (req.method !== 'POST') return res.status(405).json({ ok: false, msg: 'Method not allowed' });
@@ -19061,7 +19077,7 @@ async function __autoBotScheduled(env) {
   }
   const nowMs = Date.now();
   const lockToken = `bot2:${nowMs}:${Math.random().toString(36).slice(2, 10)}`;
-  let gotLock = await __autoKvSetNX(__AUTO_LOCK_KEY, lockToken, 90);
+  let gotLock = await __autoKvSetNX(__AUTO_LOCK_KEY, lockToken, 45); // v355 lock 45 dtk (dulu 90): scan crash/lambat tidak mengunci feed ~88 dtk seperti screenshot pemilik 22:41 WIB
   // v304: lock macet dari scan yang crash/isolate mati tidak boleh
   // mengunci feed selamanya. Bila lock sibuk tetapi heartbeat sudah
   // basi >100 dtk (atau tidak ada), lock lama dianggap mati: hapus dan
@@ -19069,9 +19085,9 @@ async function __autoBotScheduled(env) {
   if (gotLock === false) {
     const prevSt = await __autoKvGet(__AUTO_STATUS_KEY);
     const prevAt = prevSt ? Number(prevSt.updatedAt || prevSt.lastRunAt) || 0 : 0;
-    if (!prevAt || nowMs - prevAt > 100000) {
+    if (!prevAt || nowMs - prevAt > 50000) { // v355 heartbeat basi >50 dtk = lock lama dianggap mati
       try { await __autoKvRaw(['DEL', __AUTO_LOCK_KEY]); } catch {}
-      gotLock = await __autoKvSetNX(__AUTO_LOCK_KEY, lockToken, 90);
+      gotLock = await __autoKvSetNX(__AUTO_LOCK_KEY, lockToken, 45);
     }
   }
   // Lock tidak didapat ATAU KV error (null): jangan scan tanpa lock,
@@ -19086,7 +19102,7 @@ async function __autoBotScheduled(env) {
   // (screenshot pemilik 13:07 WIB scan terakhir 56 dtk). Pertahankan
   // perPair status sebelumnya sampai pair itu selesai di-scan ulang.
   const __prevSt = await __autoKvGet(__AUTO_STATUS_KEY).catch(() => null);
-  __st = { lastRunAt: nowMs, updatedAt: nowMs, running: true, cfgEnabled: cfg.enabled !== false, kvOk: true, published: [], skipped: [], perPair: { ...((__prevSt && __prevSt.perPair) || {}) }, error: null, version: 'v346-chart-tick-consistency', oneServer: true, ea: __eaInfo() };
+  __st = { lastRunAt: nowMs, updatedAt: nowMs, running: true, cfgEnabled: cfg.enabled !== false, kvOk: true, published: [], skipped: [], perPair: { ...((__prevSt && __prevSt.perPair) || {}) }, error: null, version: 'v355-bot-no-signal', oneServer: true, ea: __eaInfo() };
   const __saveStatus = async () => { __st.updatedAt = Date.now(); Object.assign(__st, __autoKvStatus()); try { await __autoKvSet(__AUTO_STATUS_KEY, __st, 7 * 86400); } catch {} };
   // v301: heartbeat ditulis di AWAL scan (bukan hanya akhir). Scan 6 pair
   // bisa berjalan lama; status lama membuat heartbeat tampak basi >4 mnt
@@ -19903,7 +19919,7 @@ async function __autoBotSignalsHandler(req, res) {
   // v323: status pair+style terpilih tidak pernah kosong diam-diam. Bila
   // heartbeat lama belum punya perPair untuk pilihan ini, sintesis jujur
   // dari isi feed + alasan scan, sama untuk semua user.
-  status = { ...status, version: 'v346-chart-tick-consistency', oneServer: true, ea: __eaInfo(), closeCheck: __autoLastCloseCheck, perPair: { ...(status.perPair || {}) } };
+  status = { ...status, version: 'v355-bot-no-signal', oneServer: true, ea: __eaInfo(), closeCheck: __autoLastCloseCheck, perPair: { ...(status.perPair || {}) } };
   if (__AUTO_SYMBOLS.includes(qSym) && (qMode === 'scalping' || qMode === 'intraday')) {
     const pk = qSym + '/' + qMode;
     const actSel = signals.find(s => s && s.symbol === qSym && s.mode === qMode && ['PENDING', 'RUNNING'].includes(s.status)) || null;
