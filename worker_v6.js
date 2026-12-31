@@ -6269,7 +6269,7 @@ const { monitorLTFStructure, calculatePreciseSL, LTF_TF } = __m['lib/ltf-dynamic
 const { renderSignalChart } = __m['lib/chart-render.js'];
 
 const config = { maxDuration: 60 };
-const VERSION = 'v321-bot-tf-hierarchy';
+const VERSION = 'v322-bot-scalp-ea-ltf';
 const HYBRID = process.env.HYBRID_VISION !== '0';
 const TL_BASE = 'https://api.tickerlayer.com';
 
@@ -13038,7 +13038,9 @@ const _sharedKey = `sig_shared_v1:${ctx.symbol}:${style}:${_sharedBucket}${newsS
 // v321 keputusan pemilik 2026-12-31: hierarki TF bot
 // Scalping M15 > M5 > M1: bias M15, zona+struktur M5, trigger M1.
 // Intraday H4 > H1 > M15: bias H4, zona+struktur H1, trigger M15.
-// v293 (keputusan pemilik 2026-12-30): WAIT dihapus. Area kuat skor >= 70
+// v322: scalping metode EA struktur LTF (evaluateScalpEaLtf di bawah),
+// LTF belum terbentuk = tidak ada sinyal scalping. Intraday tetap v293:
+// WAIT dihapus. Area kuat skor >= 70
 // tetap sinyal utama; bila tidak ada, bot memberi Kandidat Pantulan Terdekat
 // yang ideal/logis (zona OB/FVG/demand/supply terdekat searah bias HTF, atau
 // pantulan LTF bila bias netral) berlabel jujur + skor apa adanya < 70.
@@ -13283,7 +13285,211 @@ function botTrigger28(dir, triggerRows, structRows, atrStruct, pip) {
   if (out.confirmed) out.label = out.sweepPin ? 'sweep+pin candle tertutup (28Des)' : 'three-candle tertutup (28Des)';
   return out;
 }
+// v322 keputusan pemilik 2026-12-31: scalping metode EA struktur LTF
+// berjalan (M15>M5>M1). Bot tidak menunggu area jauh: bias M15, struktur
+// M5 yang sedang terbentuk (BOS/CHoCH/displacement segar), konfirmasi
+// candle M1 TERTUTUP (engulfing/pin/sweep+reclaim/three-candle), lalu
+// LIMIT pantulan dekat harga di tepi micro-supply/demand (contoh pemilik:
+// konfirmasi sell close 4016.58 -> limit 4017, sedikit mantul, bukan sell
+// now). BUY/SELL NOW hanya displacement kuat. Harga lanjut tanpa pantul
+// melewati batas = batal, baca struktur baru. LTF belum terbentuk = TIDAK
+// ADA sinyal scalping apa pun (pengecualian always-signal khusus scalping
+// atas keputusan pemilik); panel jujur menunggu pembentukan struktur.
+// Intraday H4>H1>M15 tidak diubah sama sekali.
+function botClosedRows(rows, tfMs) {
+  const r = Array.isArray(rows) ? rows : [];
+  if (r.length < 2) return r.slice();
+  const last = r[r.length - 1];
+  let t = Number(last && last.t) || 0;
+  if (t > 0 && t < 1e12) t *= 1000;
+  // Candle terakhir masih forming (atau timestamp tidak jelas) -> buang;
+  // konfirmasi hanya dari candle yang sudah tertutup.
+  if (!(t > 0) || t + tfMs > Date.now() + 5000) return r.slice(0, -1);
+  return r.slice();
+}
+function botScalpStructEvent(rows, L = 2) {
+  const r = (Array.isArray(rows) ? rows : []).filter(c => c && [c.o, c.h, c.l, c.c].every(v => Number.isFinite(Number(v))));
+  if (r.length < L * 2 + 4) return null;
+  let lastH = null, lastL = null, trend = 0, ev = null;
+  for (let i = L * 2; i < r.length; i++) {
+    const ci = i - L, c = r[ci];
+    let isH = true, isL = true;
+    for (let j = 1; j <= L; j++) {
+      const nb = r[ci - j], na = r[ci + j];
+      if (!nb || !na) { isH = false; isL = false; break; }
+      if (c.h <= nb.h || c.h <= na.h) isH = false;
+      if (c.l >= nb.l || c.l >= na.l) isL = false;
+    }
+    if (isH) lastH = c.h;
+    if (isL) lastL = c.l;
+    const cur = r[i];
+    if (lastH != null && cur.c > lastH) { ev = { type: trend === -1 ? 'CHoCH' : 'BOS', dir: 1, level: lastH, at: Number(cur.t) || null, idx: i, barsAgo: (r.length - 1) - i }; trend = 1; lastH = null; }
+    else if (lastL != null && cur.c < lastL) { ev = { type: trend === 1 ? 'CHoCH' : 'BOS', dir: -1, level: lastL, at: Number(cur.t) || null, idx: i, barsAgo: (r.length - 1) - i }; trend = -1; lastL = null; }
+  }
+  return ev;
+}
+function botScalpConfirm(dir, trigClosed, atrM1, pip) {
+  const out = { confirmed: false, kind: null, label: 'belum ada konfirmasi candle M1 tertutup', close: null, extreme: null, sweepLevel: null };
+  if (!dir || !Array.isArray(trigClosed) || trigClosed.length < 14) return out;
+  const last = trigClosed[trigClosed.length - 1], prev = trigClosed[trigClosed.length - 2];
+  const body = Math.abs(last.c - last.o), range = Math.max(last.h - last.l, pip);
+  const tol = pip * 0.5;
+  const prior = trigClosed.slice(-13, -1);
+  const swingHi = Math.max(...prior.map(c => c.h)), swingLo = Math.min(...prior.map(c => c.l));
+  const sweepReclaim = dir > 0
+    ? (last.l < swingLo && last.c > swingLo && last.c > last.o)
+    : (last.h > swingHi && last.c < swingHi && last.c < last.o);
+  const engulfing = dir > 0
+    ? (prev.c < prev.o && last.c > last.o && last.o <= prev.c + tol && last.c >= prev.o - tol && body >= 0.3 * atrM1)
+    : (prev.c > prev.o && last.c < last.o && last.o >= prev.c - tol && last.c <= prev.o + tol && body >= 0.3 * atrM1);
+  const wick = dir > 0 ? Math.min(last.o, last.c) - last.l : last.h - Math.max(last.o, last.c);
+  const pin = (dir > 0 ? last.c > last.o : last.c < last.o) && wick > body * 1.5 && wick >= range * 0.45;
+  const trio = trigClosed.slice(-3);
+  const pat = trio.map(c => c.c > c.o ? 'G' : c.c < c.o ? 'R' : 'D').join('');
+  const three = ((dir > 0 && pat === 'RGG') || (dir < 0 && pat === 'GRR'))
+    && trio.every(c => Math.abs(c.c - c.o) >= 0.15 * atrM1);
+  if (sweepReclaim) { out.kind = 'SWEEP_RECLAIM'; out.label = 'sweep+reclaim candle M1 tertutup'; out.sweepLevel = dir > 0 ? swingLo : swingHi; }
+  else if (engulfing) { out.kind = 'ENGULFING'; out.label = 'engulfing candle M1 tertutup'; }
+  else if (pin) { out.kind = 'PIN'; out.label = 'pin rejection candle M1 tertutup'; }
+  else if (three) { out.kind = 'THREE_CANDLE'; out.label = 'three-candle M1 tertutup (' + pat + ')'; }
+  out.confirmed = !!out.kind;
+  out.close = last.c;
+  out.extreme = dir > 0
+    ? Math.min(last.l, prev.l, out.sweepLevel != null ? out.sweepLevel : Infinity)
+    : Math.max(last.h, prev.h, out.sweepLevel != null ? out.sweepLevel : -Infinity);
+  return out;
+}
+function evaluateScalpEaLtf({ symbol = 'XAUUSD', candles = {}, price, pip = 0.1 }) {
+  const cfg = { ...BOT_ALGO_CFG.scalping, ...((BOT_ALGO_SL_LIMITS[symbol] || {}).scalping || {}) };
+  const biasRows = clean(candles.m15);
+  const structClosed = botClosedRows(clean(candles.m5), 300000);
+  const trigClosed = botClosedRows(clean(candles.m1), 60000);
+  if (!(price > 0) || biasRows.length < 30 || structClosed.length < 30 || trigClosed.length < 30) {
+    return { ok: false, status: 'LOADING', style: 'Scalping', reason: 'Data candle M15/M5/M1 belum cukup, scanner memuat data.', area: null, momentum: null };
+  }
+  const bias = botAlgoTrend(biasRows);
+  const struct = botAlgoTrend(structClosed);
+  const ev = botScalpStructEvent(structClosed);
+  const atrM5 = botAlgoAtr(structClosed) || pip * 15;
+  const atrM1 = botAlgoAtr(trigClosed) || atrM5 / 3 || pip * 5;
+  const chochDir = ev && ev.type === 'CHoCH' && ev.barsAgo <= 18 ? ev.dir : 0;
+  const dir = chochDir || bias || struct || 0;
+  const dispM5 = dir ? structClosed.slice(-6).some(c => {
+    const b = (c.c - c.o) * dir, rg = c.h - c.l;
+    return rg > 0 && b >= 0.8 * atrM5 && Math.abs(c.c - c.o) / rg >= 0.55;
+  }) : false;
+  const evFresh = !!(dir && ev && ev.dir === dir && ev.barsAgo <= 18);
+  const structFormed = !!(dir && (evFresh || (struct === dir && dispM5)));
+  const confirmation = botScalpConfirm(dir, trigClosed, atrM1, pip);
+  const momentum = dir ? botAlgoMomentum(trigClosed, dir) : { strong: false, displacement: false, bos: false, bodyAtr: 0, bodyRatio: 0, missing: ['arah struktur belum jelas'] };
+  const ltfBase = { formed: false, biasDir: bias, structDir: struct, structEvent: ev, displacementM5: dispM5, confirmation, atrM1, atrM5 };
+  const waitStructure = (missing) => ({
+    ok: false, status: 'WAIT_STRUCTURE', style: 'Scalping', area: null, momentum,
+    biasDir: bias, structDir: struct, structEvent: ev, biasTf: 'M15', structTf: 'M5', triggerTf: 'M1', tfHierarchy: 'M15>M5>M1',
+    ltf: { ...ltfBase, missing },
+    nowCheck: { checked: true, order: 'NOW→LIMIT', valid: false, signal: null,
+      label: 'Cek NOW dulu: BUY/SELL NOW tidak valid (struktur LTF belum terbentuk) → tidak ada LIMIT, menunggu pembentukan struktur.',
+      buy: { valid: false, missing }, sell: { valid: false, missing } },
+    reason: 'Menunggu pembentukan struktur LTF scalping (M15>M5>M1): ' + missing.join('; ')
+      + '. Tidak ada sinyal scalping sampai struktur M5 + konfirmasi candle M1 tertutup terbentuk.',
+  });
+  const missing = [];
+  if (!dir) missing.push('bias M15 dan struktur M5 belum jelas arahnya');
+  else if (!structFormed) missing.push('struktur M5 belum terbentuk searah ' + (dir > 0 ? 'BUY' : 'SELL') + ' (BOS/CHoCH segar atau displacement M5 belum ada' + (struct && struct !== dir ? ', struktur M5 masih melawan' : '') + ')');
+  if (dir && structFormed && !confirmation.confirmed) missing.push('konfirmasi candle M1 tertutup belum terbentuk (engulfing/pin/sweep+reclaim/three-candle searah ' + (dir > 0 ? 'BUY' : 'SELL') + ')');
+  if (missing.length) return waitStructure(missing);
+
+  const signal = dir > 0 ? 'BUY' : 'SELL';
+  const confClose = confirmation.close;
+  // Limit pantulan dekat harga: sedikit berlawanan arah dari close
+  // konfirmasi (sell close 4016.58, ATR M1 ~1.2 -> limit ~4017.00).
+  const bounce = Math.min(Math.max(0.35 * atrM1, 3 * pip), 0.6 * atrM5);
+  let limitEntry = confClose - dir * bounce;
+  const buffer = Math.max(0.2 * atrM1, 2 * pip);
+  const extreme = confirmation.extreme;
+  const pastAtr = atrM5 > 0 ? dir * (price - limitEntry) / atrM5 : 0;
+  if (pastAtr > BOT_ALGO_CFG.now.maxExtendedAtr) {
+    return waitStructure(['harga sudah lanjut ' + pastAtr.toFixed(2) + 'x ATR M5 melewati limit pantulan tanpa mantul (extended, tidak dikejar); menunggu struktur LTF baru']);
+  }
+  const rangeRef = structClosed.slice(-60);
+  const rangeHi = Math.max(...rangeRef.map(c => c.h)), rangeLo = Math.min(...rangeRef.map(c => c.l));
+  const pos = rangeHi > rangeLo ? (price - rangeLo) / (rangeHi - rangeLo) : 0.5;
+  let score = 0; const reasons = [];
+  if (bias === dir) { score += 20; reasons.push('bias M15 searah'); }
+  else if (chochDir === dir) { score += 10; reasons.push('CHoCH M5 melawan bias M15 (reversal struktur)'); }
+  if (evFresh) { score += 25; reasons.push(ev.type + ' M5 segar (' + ev.barsAgo + ' candle lalu)'); }
+  if (dispM5) { score += 15; reasons.push('displacement M5'); }
+  score += 25; reasons.push(confirmation.label);
+  if ((dir > 0 && pos < 0.4) || (dir < 0 && pos > 0.6)) { score += 10; reasons.push(dir > 0 ? 'di area discount M5' : 'di area premium M5'); }
+  score = Math.min(92, score);
+  const candidate = score < BOT_ALGO_CFG.minZoneScore;
+  const setupLabel = 'EA Struktur LTF Terkonfirmasi';
+  const areaKind = dir > 0 ? 'MICRO-DEMAND' : 'MICRO-SUPPLY';
+  const mkArea = (entry) => ({
+    kind: areaKind, lo: Math.min(entry, extreme), hi: Math.max(entry, extreme), score,
+    label: areaKind + ' M5/M1 Scalping EA skor ' + score, reasons, candidate, setupLabel,
+    distPips: Math.round(Math.abs(price - entry) / pip * 10) / 10,
+    distAtr: Math.round(Math.abs(price - entry) / atrM5 * 100) / 100, maxDistAtr: 1,
+  });
+  const common = {
+    ok: true, status: 'SIGNAL', style: 'Scalping', candidate, setupLabel, price,
+    atrStruct: atrM5, maxDistAtr: 1, biasDir: bias, structDir: struct, structEvent: ev,
+    biasTf: 'M15', structTf: 'M5', triggerTf: 'M1', tfHierarchy: 'M15>M5>M1', score,
+    signal, scenario: 'EA_LTF', expireMs: 15 * 60000,
+    ltf: { ...ltfBase, formed: true, missing: [] },
+    trigger28: { confirmed: true, label: confirmation.label },
+    conviction: candidate ? Math.min(69, score) : Math.min(92, score),
+  };
+  // NOW hanya displacement kuat: momentum M1 displacement+BOS, displacement
+  // M5, dan harga sudah melewati limit pantulan >0.75x ATR M5 sehingga
+  // limit tidak realistis lagi (tetapi belum extended >2.5x, dicek di atas).
+  if (pastAtr > BOT_ALGO_CFG.now.limitDistAtr && momentum.strong && dispM5) {
+    let sl = extreme - dir * buffer;
+    let risk = Math.abs(price - sl);
+    if (risk < cfg.minSlPips * pip) { sl = price - dir * cfg.minSlPips * pip; risk = cfg.minSlPips * pip; }
+    const liqRoom = dir * ((dir > 0 ? rangeHi : rangeLo) - price);
+    if (risk > cfg.maxSlPips * pip) return waitStructure(['displacement kuat tetapi SL ' + signal + ' NOW ' + Math.round(risk / pip) + ' pip melewati batas scalping ' + cfg.maxSlPips + ' pip; menunggu struktur baru']);
+    if (liqRoom > 0 && liqRoom < risk) return waitStructure(['displacement kuat tetapi ruang ke likuiditas lawan < 1R; menunggu struktur baru']);
+    const nowCheck = { checked: true, order: 'NOW→LIMIT', valid: true, signal,
+      label: 'Cek NOW dulu: ' + signal + ' NOW valid (displacement kuat M5+M1, harga sudah ' + pastAtr.toFixed(2) + 'x ATR M5 melewati limit pantulan) → eksekusi NOW.',
+      buy: { valid: dir > 0, missing: dir > 0 ? [] : ['arah struktur SELL'] },
+      sell: { valid: dir < 0, missing: dir < 0 ? [] : ['arah struktur BUY'] } };
+    return { ...common, execution: 'NOW', orderType: 'MARKET', entry: price, sl,
+      tp1: price + dir * risk, tp2: price + dir * risk * 1.5, tp3: price + dir * risk * 2,
+      area: mkArea(price), momentum, nowCheck,
+      reason: nowCheck.label + ' Struktur LTF terbentuk: ' + reasons.join(', ') + '. SL di balik swing/sweep + buffer ATR M1, TP RR 1:1/1:1.5/1:2.' };
+  }
+  // LIMIT pantulan: entry harus di sisi pantulan harga live. Bila harga
+  // sudah mantul melewati limit awal tetapi belum menembus extreme/SL,
+  // limit digeser sedikit di depan harga live (tetap dekat, bukan area jauh).
+  if (dir * (price - limitEntry) >= 0) {
+    if (dir * (price - extreme) >= 0) return waitStructure(['harga sudah menembus extreme struktur ' + signal + '; struktur batal, menunggu pembentukan struktur LTF baru']);
+    limitEntry = price - dir * Math.max(pip, 0.15 * atrM1);
+  }
+  let sl = extreme - dir * buffer;
+  let risk = Math.abs(limitEntry - sl);
+  if (risk < cfg.minSlPips * pip) { sl = limitEntry - dir * cfg.minSlPips * pip; risk = cfg.minSlPips * pip; }
+  if (risk > cfg.maxSlPips * pip) {
+    return waitStructure(['swing/sweep struktur terlalu lebar, risiko LIMIT ' + Math.round(risk / pip) + ' pip melewati batas scalping ' + cfg.maxSlPips + ' pip; menunggu struktur LTF yang lebih rapat']);
+  }
+  const nowMissing = momentum.strong
+    ? ['displacement ada tetapi harga belum melewati limit pantulan, LIMIT pantulan lebih realistis']
+    : (momentum.missing && momentum.missing.length ? momentum.missing : ['displacement belum kuat']);
+  const nowCheck = { checked: true, order: 'NOW→LIMIT', valid: false, signal: null,
+    label: 'Cek NOW dulu: ' + signal + ' NOW tidak valid (' + nowMissing.join('; ') + ') → LIMIT pantulan dekat harga di tepi ' + areaKind.toLowerCase() + '.',
+    buy: { valid: false, missing: dir > 0 ? nowMissing : ['arah struktur SELL'] },
+    sell: { valid: false, missing: dir < 0 ? nowMissing : ['arah struktur BUY'] } };
+  return { ...common, execution: 'LIMIT', orderType: 'LIMIT', entry: limitEntry, sl,
+    tp1: limitEntry + dir * risk, tp2: limitEntry + dir * risk * 1.5, tp3: limitEntry + dir * risk * 2,
+    area: mkArea(limitEntry), momentum, nowCheck,
+    reason: nowCheck.label + ' Struktur LTF terbentuk: ' + reasons.join(', ')
+      + '. Konfirmasi close ' + confClose + ' -> limit pantulan ' + Math.round(limitEntry * 100) / 100
+      + ' (sedikit mantul, bukan ' + signal + ' NOW), SL di balik swing/sweep + buffer ATR M1, TP RR 1:1/1:1.5/1:2. '
+      + 'Batal bila harga lanjut tanpa mantul melewati batas atau limit tidak tersentuh 15 menit.' };
+}
+
 function evaluateBotAlgo({ style = 'Scalping', symbol = 'XAUUSD', candles = {}, price, pip = 0.1 }) {
+  if (style !== 'Intraday') return evaluateScalpEaLtf({ symbol, candles, price, pip });
   const base = style === 'Intraday' ? BOT_ALGO_CFG.intraday : BOT_ALGO_CFG.scalping;
   const symLimits = (BOT_ALGO_SL_LIMITS[symbol] || {})[style === 'Intraday' ? 'intraday' : 'scalping'];
   const cfg = symLimits ? { ...base, ...symLimits } : base;
@@ -13472,14 +13678,14 @@ function runBot(ctx, d, botStyle = 'Scalping') {
   const verdict = evaluateBotAlgo({ style, symbol: ctx.symbol, candles, price: ctx.price, pip: ctx.pip });
   if (!verdict.ok) {
     const out = standby(ctx, 'scalperbot', verdict.reason);
-    out.signal.status = 'LOADING';
-    out.signal.state = 'LOADING';
+    out.signal.status = verdict.status || 'LOADING';
+    out.signal.state = verdict.status || 'LOADING';
     out.signal.area = verdict.area || null;
     out.signal.momentum = verdict.momentum || null;
     out.signal.ai = false;
     out.signal.source = 'bot-algorithm';
     out.facts = {
-      symbol: ctx.symbol, style: 'scalperbot', botStyle: style, status: 'LOADING',
+      symbol: ctx.symbol, style: 'scalperbot', botStyle: style, status: verdict.status || 'LOADING', ltf: verdict.ltf || null,
       why: verdict.reason, area: verdict.area || null, momentum: verdict.momentum || null, trigger28: verdict.trigger28 || null, nowCheck: verdict.nowCheck || null, dec: ctx.dec, price: ctx.f(ctx.price),
       preReason: { id: verdict.reason, en: verdict.reason, ai: false },
     };
@@ -13495,8 +13701,8 @@ function runBot(ctx, d, botStyle = 'Scalping') {
     dir: dirB, entry: verdict.entry, sl: verdict.sl, type: verdict.execution === 'NOW' ? 'MARKET' : 'LIMIT',
     tps: [verdict.tp1, verdict.tp2, verdict.tp3], tpCount: 3,
     riskPips: ctx.dp(risk / ctx.pip), conviction: verdict.conviction,
-    setupType: { type: (verdict.candidate ? 'Kandidat Pantulan Terdekat ' : verdict.execution === 'NOW' ? verdict.signal + ' NOW Momentum Kuat ' : 'Bot Area Kuat ') + style, id: verdict.area ? verdict.area.label : 'Bot' },
-    scenario: { id: verdict.candidate ? 'BOT_BOUNCE' : 'BOT_ALGO', name: (verdict.candidate ? 'Kandidat Pantulan Terdekat ' : verdict.execution === 'NOW' ? verdict.signal + ' NOW ' : 'Bot Area Kuat ') + style, why: verdict.reason },
+    setupType: { type: (verdict.setupLabel ? verdict.setupLabel + ' ' : verdict.candidate ? 'Kandidat Pantulan Terdekat ' : verdict.execution === 'NOW' ? verdict.signal + ' NOW Momentum Kuat ' : 'Bot Area Kuat ') + style, id: verdict.area ? verdict.area.label : 'Bot' },
+    scenario: { id: verdict.scenario || (verdict.candidate ? 'BOT_BOUNCE' : 'BOT_ALGO'), name: (verdict.setupLabel ? verdict.setupLabel + ' ' : verdict.candidate ? 'Kandidat Pantulan Terdekat ' : verdict.execution === 'NOW' ? verdict.signal + ' NOW ' : 'Bot Area Kuat ') + style, why: verdict.reason },
     orderReason: verdict.reason, cancelDistPips: verdict.execution === 'NOW' ? 0 : 150, steps: [], zone: null,
   };
   const s = sigOf(p, ctx, style);
@@ -13511,7 +13717,8 @@ function runBot(ctx, d, botStyle = 'Scalping') {
   s.zoneLabel = verdict.area ? verdict.area.label : '';
   s.ai = false;
   s.source = 'bot-algorithm';
-  s.expiresAt = Date.now() + (style === 'Intraday' ? 480 * 6e4 : 50 * 6e4);
+  s.expiresAt = Date.now() + (verdict.expireMs || (style === 'Intraday' ? 480 * 6e4 : 50 * 6e4));
+  s.ltf = verdict.ltf || null; s.expireMs = verdict.expireMs || null;
   const f = {
     symbol: ctx.symbol, style: 'scalperbot', botStyle: style, status: s.status, signal: s.signal,
     orderType: s.orderType, execution: s.execution, momentum: verdict.momentum || null, entry: s.entry, sl: s.sl, tp1: s.tp1, tp2: s.tp2, tp3: s.tp3, tp4: null, tp5: null,
@@ -17608,7 +17815,7 @@ async function __autoAnalyzeAlgo(symbol, mode) {
   const price = last ? Number(last.c) : 0;
   if (!(price > 0)) return { ok: false, status: 'LOADING', reason: 'Harga/candle server kosong: ' + candleDiag, candleCounts, setup: null };
   const verdict = evaluateBotAlgo({ style, symbol, candles: { m1, m5, m15, h1, h4 }, price, pip: __autoPipSize(symbol) });
-  if (!verdict.ok) return { ok: false, status: 'LOADING', style, reason: (verdict.reason || 'Data candle belum cukup') + ' · ' + candleDiag, candleCounts, area: verdict.area || null, momentum: verdict.momentum || null, trigger28: verdict.trigger28 || null, setup: null };
+  if (!verdict.ok) return { ok: false, status: verdict.status || 'LOADING', style, reason: verdict.status === 'WAIT_STRUCTURE' ? verdict.reason : (verdict.reason || 'Data candle belum cukup') + ' · ' + candleDiag, candleCounts, area: verdict.area || null, momentum: verdict.momentum || null, trigger28: verdict.trigger28 || null, nowCheck: verdict.nowCheck || null, ltf: verdict.ltf || null, setup: null };
   const dec = symbol === 'BTCUSD' || symbol === 'ETHUSD' || symbol === 'XAUUSD' ? 2 : 5;
   const r = v => Number(Number(v).toFixed(dec));
   const area = verdict.area || {};
@@ -17617,10 +17824,10 @@ async function __autoAnalyzeAlgo(symbol, mode) {
     zoneTf: isIntra ? 'H1' : 'M5', confirmTf: isIntra ? 'M15' : 'M1',
     biasTf: isIntra ? 'H4' : 'M15', structTf: isIntra ? 'H1' : 'M5',
     tfHierarchy: isIntra ? 'H4>H1>M15' : 'M15>M5>M1',
-    scenario: verdict.candidate ? 'BOT_BOUNCE' : 'BOT_ALGO', candidate: !!verdict.candidate,
+    scenario: verdict.scenario || (verdict.candidate ? 'BOT_BOUNCE' : 'BOT_ALGO'), candidate: !!verdict.candidate, expireMs: verdict.expireMs || null, ltf: verdict.ltf || null,
     setupLabel: verdict.setupLabel || (verdict.candidate ? 'Kandidat Pantulan Terdekat' : 'Area Kuat'), signal: verdict.signal,
     execution: verdict.execution, orderType: verdict.orderType,
-    orderLabel: (verdict.candidate ? 'Kandidat Pantulan Terdekat · ' : '') + (verdict.execution === 'NOW' ? verdict.signal + ' NOW' : verdict.signal + ' LIMIT'),
+    orderLabel: (verdict.setupLabel ? verdict.setupLabel + ' · ' : verdict.candidate ? 'Kandidat Pantulan Terdekat · ' : '') + (verdict.execution === 'NOW' ? verdict.signal + ' NOW' : verdict.signal + ' LIMIT'),
     inZone: verdict.execution === 'NOW', pending: verdict.execution !== 'NOW',
     entry: r(verdict.entry), sl: r(verdict.sl), origSl: r(verdict.sl),
     tp1: r(verdict.tp1), tp2: r(verdict.tp2), tp3: r(verdict.tp3),
@@ -17836,7 +18043,13 @@ async function __autoBotScheduled(env) {
         sig.status = 'RUNNING'; sig.filledTs = nowMs; changed = true;
         const __chgFill = await __autoChargeTrigger(sig);
         await __autoPushNotice(`✅ Entry Triggered [${sig.style}] ${sig.symbol}`, `${sig.orderLabel} aktif @ ${__autoFmtPrice(sig.entry, sig.symbol)} | SL ${__autoFmtPrice(sig.sl, sig.symbol)}`, { type: 'ENTRY', signalId: sig.id, symbol: sig.symbol, mode: sig.mode, excludeEmails: __chgFill.exhausted });
-      } else if (nowMs - sig.ts > (sig.candidate ? (sig.mode === 'intraday' ? __AUTO_PENDING_EXPIRE_MS : 50 * 60 * 1000) : __AUTO_PENDING_EXPIRE_MS)) {
+      } else if (sig.mode === 'scalping' && sig.expireMs && (isBuy ? 1 : -1) * (px - sig.entry) > Math.max(0.8 * (Number(sig.atrStruct) || 0), 2 * Math.abs(sig.entry - sig.origSl))) {
+        // v322 EA LTF: harga lanjut tanpa mantul melewati batas -> limit
+        // batal berlabel, bot membaca struktur baru (tidak mengejar).
+        sig.status = 'CLOSED'; sig.reason = 'BATAL-STRUKTUR'; sig.pips = 0; sig.closedTs = nowMs; changed = true;
+        sig.cancelReason = 'Harga lanjut tanpa mantul melewati batas limit pantulan; struktur LTF dibaca ulang dari awal.';
+        await __autoPushNotice(`⌛ Batal-Struktur [${sig.style}] ${sig.symbol}`, `Harga lanjut tanpa mantul ke limit ${__autoFmtPrice(sig.entry, sig.symbol)}; menunggu struktur LTF baru.`, { type: 'BATAL_STRUKTUR', signalId: sig.id, symbol: sig.symbol, mode: sig.mode });
+      } else if (nowMs - sig.ts > (sig.expireMs || (sig.candidate ? (sig.mode === 'intraday' ? __AUTO_PENDING_EXPIRE_MS : 50 * 60 * 1000) : __AUTO_PENDING_EXPIRE_MS))) {
         sig.status = 'CLOSED'; sig.reason = 'EXPIRED'; sig.pips = 0; sig.closedTs = nowMs; changed = true;
         await __autoPushNotice(`⌛ Expired [${sig.style}] ${sig.symbol}`, `Limit ${__autoFmtPrice(sig.entry, sig.symbol)} tidak tersentuh.`, { type: 'EXPIRED', signalId: sig.id, symbol: sig.symbol, mode: sig.mode });
       }
@@ -18002,7 +18215,7 @@ async function __autoBotScheduled(env) {
       zoneLow: st.zoneLow, zoneHigh: st.zoneHigh, zoneLabel: st.zoneLabel,
       candidate: !!st.candidate, setupLabel: st.setupLabel || null, distPips: st.distPips != null ? st.distPips : null, distAtr: st.distAtr != null ? st.distAtr : null,
       atrStruct: st.atrStruct || null, maxDistAtr: st.maxDistAtr || null,
-      area: st.area || null, momentum: st.momentum || null, nowCheck: st.nowCheck || null, trigger28: st.trigger28 || null, score: st.score, conviction: st.conviction,
+      area: st.area || null, momentum: st.momentum || null, nowCheck: st.nowCheck || null, trigger28: st.trigger28 || null, expireMs: st.expireMs || null, ltf: st.ltf || null, score: st.score, conviction: st.conviction,
       biasDir: st.biasDir || 0, structDir: st.structDir || 0, structEvent: st.structEvent || null,
       dynamicFrom: dynamic ? { id: activeSig.id, signal: activeSig.signal, entry: activeSig.entry, label: dynamic.label, reason: dynamic.reason } : null,
       reversalFrom: reversal ? { id: activeSig.id, signal: activeSig.signal, entry: activeSig.entry, reason: reversal.reason } : null,
@@ -18020,7 +18233,7 @@ async function __autoBotScheduled(env) {
     // client AUTO yang cocok. LIMIT pending tidak dipotong di sini.
     const __chgNow = sig.execution === 'NOW' ? await __autoChargeTrigger(sig) : { exhausted: [] };
     await __autoPushNotice(
-      `${dynamic ? '🔄 ' + dynamic.label + ' · ' : sig.candidate ? 'Kandidat Pantulan Terdekat · ' : ''}${sig.execution === 'NOW' ? (sig.signal + ' NOW') : (sig.signal + ' LIMIT')} ${sig.symbol} [${sig.style}]`,
+      `${dynamic ? '🔄 ' + dynamic.label + ' · ' : sig.setupLabel ? sig.setupLabel + ' · ' : sig.candidate ? 'Kandidat Pantulan Terdekat · ' : ''}${sig.execution === 'NOW' ? (sig.signal + ' NOW') : (sig.signal + ' LIMIT')} ${sig.symbol} [${sig.style}]`,
       `${sig.orderLabel} (${sig.zoneTf} → ${sig.confirmTf})\nEntry: ${__autoFmtPrice(sig.entry, sig.symbol)}\nSL: ${__autoFmtPrice(sig.sl, sig.symbol)}\nTP1: ${__autoFmtPrice(sig.tp1, sig.symbol)} | TP2: ${__autoFmtPrice(sig.tp2, sig.symbol)} | Max TP: ${__autoFmtPrice(sig.tp3, sig.symbol)}\n${sig.reason}`,
       { type: 'NEW_SIGNAL', signalId: sig.id, symbol: sig.symbol, mode: sig.mode, signal: sig, excludeEmails: __chgNow.exhausted }
     );
@@ -18271,7 +18484,17 @@ async function __autoSignalMapHandler(req, res) {
     const symbol = __AUTO_SYMBOLS.includes(rawSym) ? rawSym : 'XAUUSD';
     const map = await __autoAnalyzeDualMode(symbol, mode);
     if (!map) return res.status(200).json({ ok: false, msg: 'Data candle belum cukup.' });
-    try { const algo = await __autoAnalyzeAlgo(symbol, mode); map.algoStatus = algo.status; map.algoReason = algo.reason || null; map.algoSetup = algo.setup || null; map.algoArea = algo.area || (algo.setup && algo.setup.area) || null; } catch {}
+    try { const algo = await __autoAnalyzeAlgo(symbol, mode); map.algoStatus = algo.status; map.algoReason = algo.reason || null; map.algoSetup = algo.setup || null; map.algoArea = algo.area || (algo.setup && algo.setup.area) || null; map.algoLtf = algo.ltf || (algo.setup && algo.setup.ltf) || null;
+      if (mode === 'scalping') {
+        // v322: setup scalping hanya dari EA struktur LTF. Map dual-mode
+        // lama (zona jauh) tidak boleh menampilkan sinyal scalping saat
+        // struktur LTF belum terbentuk.
+        map.setup = algo.setup || null; map.setups = algo.setup ? [algo.setup] : [];
+        map.candidatesCount = algo.setup ? 1 : 0;
+        map.status = algo.setup ? 'SETUP' : (algo.status || 'WAIT_STRUCTURE');
+        map.waitReason = algo.setup ? algo.setup.reason : (algo.reason || null);
+      }
+    } catch {}
     // Sertakan sinyal aktif untuk mode terkait jika ada
     const list = (await __autoKvGet(__AUTO_ACTIVE_KEY)) || [];
     const active = list.slice().reverse().find(s => s && s.symbol === symbol && s.mode === mode && ['PENDING', 'RUNNING'].includes(s.status)) || null;
