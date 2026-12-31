@@ -6269,7 +6269,7 @@ const { monitorLTFStructure, calculatePreciseSL, LTF_TF } = __m['lib/ltf-dynamic
 const { renderSignalChart } = __m['lib/chart-render.js'];
 
 const config = { maxDuration: 60 };
-const VERSION = 'v331-bot-nearest-fresh-base';
+const VERSION = 'v332-bot-rescan';
 const HYBRID = process.env.HYBRID_VISION !== '0';
 const TL_BASE = 'https://api.tickerlayer.com';
 
@@ -13625,7 +13625,13 @@ function evaluateScalpEaLtf({ symbol = 'XAUUSD', candles = {}, price, pip = 0.1 
     return { z, proximal, distal, sl, risk, riskPips, tpMain, dist, ageMin,
       pickScore: Math.round(zonePickScore(dist, z.bornAt) * 100) / 100,
       fresh: ageMin <= 120,
-      inRange: dist > 0 && dist <= TP_R * risk && z.dir * (price - sl) > 0,
+      // v332 (case pemilik 2026-12-31 12:00 WIB): LIMIT aktif wajib
+      // harga dalam range entry-TP DAN jarak entry minimal 20 pip
+      // saat terbit, agar user punya ruang menyiapkan order; lebih
+      // dekat dari 20 pip belum terbit limit, watch MSS5 saja.
+      distPips: Math.round(Math.abs(dist) / pip * 10) / 10,
+      closeInRange: dist > 0 && dist < 20 * pip,
+      inRange: dist >= 20 * pip && dist <= TP_R * risk && z.dir * (price - sl) > 0,
       riskOk: riskPips >= 25 && riskPips <= 60 };
   });
   const cands = zonePlans.filter(x => x.inRange)
@@ -13664,7 +13670,7 @@ function evaluateScalpEaLtf({ symbol = 'XAUUSD', candles = {}, price, pip = 0.1 
       }
       return null;
     };
-    const preRange = zonePlans.filter(x => x.riskOk && x.dist > TP_R * x.risk && x.dist <= Math.max(2.0 * atrM5, TP_R * x.risk + atrM5))
+    const preRange = zonePlans.filter(x => x.riskOk && ((x.dist > 0 && x.dist < 20 * pip) || (x.dist > TP_R * x.risk && x.dist <= Math.max(2.0 * atrM5, TP_R * x.risk + atrM5)))) // v332 di luar range / jarak entry <20 pip: watch MSS5, limit belum terbit
       .sort((x, y) => x.pickScore - y.pickScore || x.dist - y.dist); // v331 terdekat fresh dulu
     for (const x of preRange) {
       const mss = freshMss(x.z.dir);
@@ -13709,7 +13715,7 @@ function evaluateScalpEaLtf({ symbol = 'XAUUSD', candles = {}, price, pip = 0.1 
       if (nearPlan) missing.push('base ' + nearPlan.z.pattern + ' ' + (nearPlan.z.dir > 0 ? 'BUY' : 'SELL')
         + ' terdeteksi entry utama ' + Math.round(nearPlan.proximal * 100) / 100
         + ' TP utama ' + Math.round(nearPlan.tpMain * 100) / 100
-        + ', harga ' + Math.round(price * 100) / 100 + ' masih di luar range entry-TP: LIMIT belum terbit, watch MSS5 struktur berjalan searah zona');
+        + ', harga ' + Math.round(price * 100) / 100 + ' jarak entry ' + nearPlan.distPips + ' pip belum memenuhi syarat LIMIT aktif (dalam range entry-TP dan jarak entry minimal 20 pip): LIMIT belum terbit, re-scan area + watch MSS5 struktur berjalan searah zona');
     }
     for (const w of watchZones) {
       if (!w.mss) missing.push('zona ' + w.z.pattern + ' tersentuh, watch reaksi MSS5 sisa '
@@ -13746,7 +13752,7 @@ function evaluateScalpEaLtf({ symbol = 'XAUUSD', candles = {}, price, pip = 0.1 
       ? (chosen.preRange
         ? 'MSS5 struktur berjalan terkonfirmasi duluan di luar range entry-TP utama zona ' + z.pattern + ': close M1 menembus swing 5 candle searah zona (body ' + chosen.mss.bodyAtr + 'x ATR M1) → ' + signal + ' NOW market. Bila harga terlanjur masuk range entry-TP utama, MSS5 dibatalkan berlabel dan diganti LIMIT utama.'
         : 'Reaksi MSS5 terkonfirmasi: close M1 menembus swing 5 candle searah zona ' + z.pattern + ' (body ' + chosen.mss.bodyAtr + 'x ATR M1) dalam watch 60 menit → ' + signal + ' NOW market, SL balik distal base.')
-      : 'Base Final LIMIT: harga sudah masuk range entry-TP utama zona ' + z.pattern + ' first-return → ' + signal + ' LIMIT di proximal, watch MSS5 batal.',
+      : 'Base Final LIMIT: harga sudah masuk range entry-TP utama zona ' + z.pattern + ' first-return dan jarak entry minimal 20 pip → ' + signal + ' LIMIT di proximal, watch MSS5 batal. Re-scan tiap scan server: keluar range tanpa sentuh entry dibatalkan berlabel RESCAN-KELUAR-RANGE, area baru yang lebih baik mengganti berlabel.',
     buy: { valid: isMss && dir > 0, missing: dir > 0 ? [] : ['arah zona base SELL'] },
     sell: { valid: isMss && dir < 0, missing: dir < 0 ? [] : ['arah zona base BUY'] } };
   return {
@@ -18410,7 +18416,7 @@ async function __autoBotScheduled(env) {
   try {
 
   const cfg = (await __autoKvGet(__AUTO_GLOBAL_CFG_KEY)) || { enabled: true, mode: 'both' };
-  __st = { lastRunAt: nowMs, updatedAt: nowMs, running: true, cfgEnabled: cfg.enabled !== false, kvOk: true, published: [], skipped: [], perPair: {}, error: null, version: 'v331-bot-nearest-fresh-base', oneServer: true };
+  __st = { lastRunAt: nowMs, updatedAt: nowMs, running: true, cfgEnabled: cfg.enabled !== false, kvOk: true, published: [], skipped: [], perPair: {}, error: null, version: 'v332-bot-rescan', oneServer: true };
   const __saveStatus = async () => { __st.updatedAt = Date.now(); Object.assign(__st, __autoKvStatus()); try { await __autoKvSet(__AUTO_STATUS_KEY, __st, 7 * 86400); } catch {} };
   // v301: heartbeat ditulis di AWAL scan (bukan hanya akhir). Scan 6 pair
   // bisa berjalan lama; status lama membuat heartbeat tampak basi >4 mnt
@@ -18611,7 +18617,46 @@ async function __autoBotScheduled(env) {
           && __stN.zonePick && __stN.zonePick.fresh
           && __atrN > 0 && __oldDist - __newDist >= 0.75 * __atrN
           && __newDist <= __oldDist * 0.6);
-        if (!__nearerFresh) {
+        // v332 re-scanning pending (case pemilik 2026-12-31 12:00 WIB:
+        // BUY LIMIT lama entry 3570.49 jarak 69,4 pip masih muncul padahal
+        // harga 3577.43 sudah di atas TP/range). Pending base di-re-scan
+        // TIAP scan server, tidak dipertahankan membabi buta sampai expire:
+        // (a) harga masuk area/range lalu tidak menyentuh entry dan keluar
+        // range entry-TP (melewati TP) -> batal berlabel
+        // RESCAN-KELUAR-RANGE dan scan area baru pada scan yang sama
+        // (setup MSS5/area baru dari __preAnalysis langsung diterbitkan di
+        // bawah; tanpa setup valid status menunggu/watch MSS5, bukan
+        // sinyal lama). (b) area baru yang lebih baik (zona terdekat fresh
+        // material lebih dekat, atau MSS5 terkonfirmasi) mengganti pending
+        // lama berlabel. Limit yang sudah aktif dan harga mendekat ke
+        // entry (<20 pip menuju fill) TIDAK dibatalkan di depan entry;
+        // syarat minimal 20 pip berlaku saat limit terbit (evaluator).
+        const __dirR = activeSig.signal === 'BUY' ? 1 : -1;
+        const __distR = __pxN > 0 ? __dirR * (__pxN - Number(activeSig.entry)) : 0;
+        const __rangeR = __dirR * (Number(activeSig.tp1) - Number(activeSig.entry));
+        if (__pxN > 0 && __rangeR > 0 && __distR > 0 && __distR <= __rangeR && !activeSig.rangeEnteredAt) {
+          activeSig.rangeEnteredAt = nowMs; changed = true; // penanda pernah masuk range
+        }
+        const __exitedRange = !!(__pxN > 0 && __rangeR > 0 && __distR > __rangeR);
+        const __mssNew = !!(__stN && __stN.strategy === 'BASE_MSS5' && __stN.baseZone
+          && Number(__stN.baseZone.baseStartT) !== Number(activeSig.baseZone && activeSig.baseZone.baseStartT));
+        if (__exitedRange || __mssNew) {
+          const __labelR = __exitedRange ? 'RESCAN-KELUAR-RANGE' : 'DIGANTI-AREA-BARU';
+          __autoCloseLabelled(activeSig, __labelR, 0, nowMs); changed = true;
+          activeSig.cancelReason = __exitedRange
+            ? 'Re-scan: harga masuk area/range entry-TP base ' + activeSig.basePattern + ' tanpa menyentuh limit entry '
+              + __autoFmtPrice(activeSig.entry, sym) + ' lalu keluar range (harga ' + __autoFmtPrice(__pxN, sym)
+              + ', jarak ' + Math.round(Math.abs(__distR) / __pipN * 10) / 10 + ' pip melewati TP '
+              + __autoFmtPrice(activeSig.tp1, sym) + '); sinyal lama dibatalkan berlabel, bot re-scan area baru + watch MSS5.'
+            : 'Re-scan: setup MSS5 area baru ' + __stN.basePattern + ' terkonfirmasi; pending limit lama base '
+              + activeSig.basePattern + ' jarak ' + Math.round(__oldDist / __pipN * 10) / 10
+              + ' pip diganti berlabel agar user tidak jenuh menunggu limit jauh.';
+          __closedForReplace = activeSig;
+          __st.skipped.push(pairKey + ':' + __labelR.toLowerCase());
+          await __autoPushNotice(`🔄 ${__labelR} [${activeSig.style}] ${activeSig.symbol}`,
+            activeSig.cancelReason, { type: __labelR.replace(/-/g, '_'), signalId: activeSig.id, symbol: activeSig.symbol, mode: activeSig.mode, pips: 0 });
+          activeSig = null;
+        } else if (!__nearerFresh) {
           __st.skipped.push(pairKey + ':pending-base');
           __st.perPair[pairKey] = { status: 'pending-base', reason: 'limit base ' + activeSig.basePattern + ' menunggu entry, expire 60 menit', signalId: activeSig.id, scenario: activeSig.scenario || null, scenarioLabel: activeSig.scenarioLabel || null, basePattern: activeSig.basePattern, basePatternLabel: activeSig.basePatternLabel || null, strategy: activeSig.strategy || null, strategyLabel: activeSig.strategyLabel || null, ltf: activeSig.ltf || null, biasDir: activeSig.biasDir || 0, structDir: activeSig.structDir || 0, structEvent: activeSig.structEvent || null, candleCounts: null, price: priceCache[sym] || null, priceAt: nowMs, updatedAt: nowMs };
           continue;
@@ -18725,7 +18770,11 @@ async function __autoBotScheduled(env) {
         && Number(s.baseZone.baseStartT) === Number(st.baseZone.baseStartT)
         // v329 pengecualian urutan: MSS5 zona yang sama yang dibatalkan
         // karena harga masuk range utama tidak memblokir LIMIT utamanya.
-        && !(st.strategy === 'BASE_LIMIT' && s.strategy === 'BASE_MSS5' && s.status === 'CLOSED' && s.reason === 'CANCEL-MSS5'))) {
+        && !(st.strategy === 'BASE_LIMIT' && s.strategy === 'BASE_MSS5' && s.status === 'CLOSED' && s.reason === 'CANCEL-MSS5')
+        // v332 pengecualian re-scan: limit lama yang dibatalkan karena
+        // keluar range / diganti area baru tidak memblokir setup MSS5
+        // hasil re-scan pada scan yang sama.
+        && !(s.status === 'CLOSED' && ['RESCAN-KELUAR-RANGE', 'DIGANTI-AREA-BARU', 'DIGANTI-ZONA-DEKAT'].includes(s.reason) && (Number(s.closedTs) || 0) >= nowMs - 60000))) {
         __st.skipped.push(pairKey + ':base-zona-terpakai');
         __st.perPair[pairKey] = __autoPerPairSnap(analysis, 'base-zona-terpakai', 'zona base ' + st.basePattern + ' sudah pernah menerbitkan sinyal, menunggu zona first-return berikutnya');
         continue;
@@ -19020,7 +19069,7 @@ async function __autoBotSignalsHandler(req, res) {
   // v323: status pair+style terpilih tidak pernah kosong diam-diam. Bila
   // heartbeat lama belum punya perPair untuk pilihan ini, sintesis jujur
   // dari isi feed + alasan scan, sama untuk semua user.
-  status = { ...status, version: 'v331-bot-nearest-fresh-base', oneServer: true, perPair: { ...(status.perPair || {}) } };
+  status = { ...status, version: 'v332-bot-rescan', oneServer: true, perPair: { ...(status.perPair || {}) } };
   if (__AUTO_SYMBOLS.includes(qSym) && (qMode === 'scalping' || qMode === 'intraday')) {
     const pk = qSym + '/' + qMode;
     const actSel = signals.find(s => s && s.symbol === qSym && s.mode === qMode && ['PENDING', 'RUNNING'].includes(s.status)) || null;
