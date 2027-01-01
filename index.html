@@ -2626,20 +2626,25 @@ async function exportAuditCsv() {
 async function registerClient() {
   const email = $('newClientEmail').value.trim().toLowerCase();
   if (!email) return alert('Masukkan email klien.');
+  const st = $('newClientStatus').value;
   const cur = await api('/api/clients', { headers: adminH() });
   const existing = cur.ok && Array.isArray(cur.data) ? cur.data.find(d => String(d.email).toLowerCase() === email) : null;
   if (existing) {
-    const exp = existing.expires_at ? new Date(existing.expires_at).toLocaleDateString('id-ID') : '-';
-    const dispSt = existing.status === 'lifetime' ? 'LIFETIME' : 'REGULAR';
-    return alert(`Email ini sudah terdaftar.\nStatus: ${dispSt}\nBerlaku s/d: ${exp}\n\nHapus dulu dari daftar jika ingin mendaftarkan ulang.`);
+    // v368: klien lama + paket lebih tinggi (mis. Lifetime) = upgrade
+    // langsung di server ke kedua database, tidak perlu hapus dulu.
+    const rank = { admin: 5, lifetime: 4, monthly: 3, regular: 2, trial: 1 };
+    if ((rank[st] || 0) <= (rank[String(existing.status || '').toLowerCase()] || 0)) {
+      const exp = existing.expires_at ? new Date(existing.expires_at).toLocaleDateString('id-ID') : '-';
+      return alert(`Email ini sudah terdaftar.\nStatus: ${String(existing.status || '').toUpperCase()}\nBerlaku s/d: ${exp}`);
+    }
+    if (!confirm(`Klien sudah terdaftar (${String(existing.status || '').toUpperCase()}).\nUpgrade ke ${st.toUpperCase()} sekarang?`)) return;
   }
-  const st = $('newClientStatus').value;
   const qRaw = $('newClientQuota') ? $('newClientQuota').value.trim() : '';
   const body = { email, status: st, ...auditFields() };
   if (st === 'regular') body.quota = qRaw !== '' ? Math.max(0, Math.round(Number(qRaw) || 0)) : 5;
   const r = await post('/api/clients', body, adminH());
   if (!r.ok || !r.data || !r.data.ok) return alert((r.data && r.data.msg) || errOf(r, 'Gagal mendaftarkan klien.'));
-  alert('Berhasil mendaftarkan klien: ' + email);
+  alert((r.data.upgraded ? 'Berhasil upgrade klien ke ' + st.toUpperCase() + ': ' : 'Berhasil mendaftarkan klien: ') + email);
   $('newClientEmail').value = '';
   await loadClients();
   setTimeout(() => {
@@ -2678,7 +2683,13 @@ async function loadClients(silent) {
   const box = $('adminClientTableList');
   if(!box) return;
   if (!silent) box.innerHTML = '<p class="text-[10px] text-gray-500 text-center py-2">Memuat data...</p>';
-  const r = await api('/api/clients', { headers: adminH() });
+  let r = await api('/api/clients', { headers: adminH() });
+  if (!r.ok && /promise|request that has since ended/i.test(errOf(r, ''))) {
+    // v368: promise yatim antar-request di server; coba sekali lagi,
+    // request baru memulai rekonsiliasi segar.
+    await new Promise(res => setTimeout(res, 1500));
+    r = await api('/api/clients', { headers: adminH() });
+  }
   if (!r.ok) {
     if (!silent) box.innerHTML = `<p class="text-[10px] text-red-400 text-center">${esc(errOf(r, 'Gagal memuat.'))}</p>`;
     return;
