@@ -102,7 +102,7 @@
   };
 })();
 </script>
-<script src="./api-bridge.js?v=102"></script>
+<script src="./api-bridge.js?v=103"></script>
 
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover, interactive-widget=resizes-content">
@@ -619,7 +619,13 @@ button,a,[role="button"],select{touch-action:manipulation;}
 </div>
 <script>
 function setAdminTab(t) {
-  ['klien', 'bell', 'popup', 'harga'].forEach(function (k) {
+  // v397: daftar tab diturunkan dari tombol [data-adm]; daftar hardcoded
+  // lama tertinggal 'insting' sehingga panel rapot tetap hidden (kosong)
+  // walau tombolnya aktif kuning di screenshot pemilik.
+  var __admTabs = [];
+  document.querySelectorAll('[data-adm]').forEach(function (b) { if (__admTabs.indexOf(b.dataset.adm) === -1) __admTabs.push(b.dataset.adm); });
+  if (__admTabs.indexOf(t) === -1) __admTabs.push(t);
+  __admTabs.forEach(function (k) {
     var el = document.getElementById('admTab-' + k);
     if (el) el.classList.toggle('hidden', k !== t);
   });
