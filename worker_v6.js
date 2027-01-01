@@ -6295,7 +6295,7 @@ const { monitorLTFStructure, calculatePreciseSL, LTF_TF } = __m['lib/ltf-dynamic
 const { renderSignalChart } = __m['lib/chart-render.js'];
 
 const config = { maxDuration: 60 };
-const VERSION = 'v362-bot-mt5-left-right-fix';
+const VERSION = 'v363-signalz-desktop-compact';
 const HYBRID = process.env.HYBRID_VISION !== '0';
 const TL_BASE = 'https://api.tickerlayer.com';
 
@@ -18989,7 +18989,7 @@ async function __autoSendExternalPush(title, body, data, emails) {
 async function __autoPushConfigHandler(req, res) {
   const appId = (process.env.ONESIGNAL_APP_ID || '').trim();
   const restReady = !!(process.env.ONESIGNAL_REST_KEY || '').trim();
-  return res.status(200).json({ ok: true, oneSignalAppId: appId || null, pushReady: !!(appId && restReady), version: 'v362-bot-mt5-left-right-fix' });
+  return res.status(200).json({ ok: true, oneSignalAppId: appId || null, pushReady: !!(appId && restReady), version: 'v363-signalz-desktop-compact' });
 }
 async function __autoSignalTestPushHandler(req, res) {
   if (req.method !== 'POST') return res.status(405).json({ ok: false, msg: 'Method not allowed' });
@@ -19170,7 +19170,7 @@ async function __autoBotScheduled(env, only) {
   // (screenshot pemilik 13:07 WIB scan terakhir 56 dtk). Pertahankan
   // perPair status sebelumnya sampai pair itu selesai di-scan ulang.
   const __prevSt = await __autoKvGet(__AUTO_STATUS_KEY).catch(() => null);
-  __st = { lastRunAt: nowMs, updatedAt: nowMs, running: true, cfgEnabled: cfg.enabled !== false, kvOk: true, published: [], skipped: [], perPair: { ...((__prevSt && __prevSt.perPair) || {}) }, error: null, version: 'v362-bot-mt5-left-right-fix', oneServer: true, ea: __eaInfo() };
+  __st = { lastRunAt: nowMs, updatedAt: nowMs, running: true, cfgEnabled: cfg.enabled !== false, kvOk: true, published: [], skipped: [], perPair: { ...((__prevSt && __prevSt.perPair) || {}) }, error: null, version: 'v363-signalz-desktop-compact', oneServer: true, ea: __eaInfo() };
   let __lastSave358 = 0;
   const __saveStatus = async (force358) => {
     const __now358 = Date.now();
@@ -19986,7 +19986,7 @@ async function __autoBotSignalsHandler(req, res) {
       req.ctx.waitUntil(__scanP358);
       scanAttempt = { ran: false, background: true, reason: 'scan server berjalan >6 dtk, dilanjutkan di latar; status segar tampil pada poll berikut' };
       status = { ...(status || { perPair: {}, skipped: [] }), scanAttemptAt: Date.now(), scanBackground: true, reason: scanAttempt.reason };
-      try { await __autoKvSet(__AUTO_STATUS_KEY, { ...status, version: 'v362-bot-mt5-left-right-fix' }, 7 * 86400); } catch {}
+      try { await __autoKvSet(__AUTO_STATUS_KEY, { ...status, version: 'v363-signalz-desktop-compact' }, 7 * 86400); } catch {}
     } else {
       scanAttempt = await __scanP358;
       try {
@@ -20052,7 +20052,7 @@ async function __autoBotSignalsHandler(req, res) {
   // v323: status pair+style terpilih tidak pernah kosong diam-diam. Bila
   // heartbeat lama belum punya perPair untuk pilihan ini, sintesis jujur
   // dari isi feed + alasan scan, sama untuk semua user.
-  status = { ...status, version: 'v362-bot-mt5-left-right-fix', oneServer: true, ea: __eaInfo(), closeCheck: __autoLastCloseCheck, perPair: { ...(status.perPair || {}) } };
+  status = { ...status, version: 'v363-signalz-desktop-compact', oneServer: true, ea: __eaInfo(), closeCheck: __autoLastCloseCheck, perPair: { ...(status.perPair || {}) } };
   if (__AUTO_SYMBOLS.includes(qSym) && (qMode === 'scalping' || qMode === 'intraday')) {
     const pk = qSym + '/' + qMode;
     const actSel = signals.find(s => s && s.symbol === qSym && s.mode === qMode && ['PENDING', 'RUNNING'].includes(s.status)) || null;

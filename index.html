@@ -259,6 +259,37 @@ button,a,[role="button"],select{touch-action:manipulation;}
   #botToolboxBody details.alu-mt5-fold{display:none;border:none;background:transparent;padding:0;}
   #botToolboxBody details.alu-mt5-fold.tb-on{display:block;}
   #botToolboxBody details.alu-mt5-fold>summary{display:none;}
+  /* v363 SignalZ desktop satu layar (keluhan pemilik 2027-01-01: masih
+     panjang ke bawah). Akar: grid dihitung 100vh-90px padahal header +
+     ticker kuota + padding main di luarnya, min-height chart 400px dan
+     recap 248px mendorong lewat layar, lalu section di bawah main
+     (riwayat bawah/aktivitas) menambah panjang halaman. Mode khusus
+     SignalZ (pair terpilih, bukan Bot/ChatBot/Vision) mengunci tinggi
+     aplikasi ke 100dvh: chart bagi dua Live Entry + SMC menyusut
+     mengikuti sisa ruang, kontrol/kartu ringkas scroll di kolomnya,
+     recap Toolbox 190px, section bawah main disembunyikan (rekap &
+     riwayat sudah ada di Toolbox). Bot MT5 dan mobile tidak berubah. */
+  body.signalz-desktop-mode #mainApp{height:100dvh;min-height:0;overflow:hidden;}
+  body.signalz-desktop-mode main{flex:1 1 auto;min-height:0;padding:8px;}
+  body.signalz-desktop-mode #aluMainGrid{height:100%;grid-template-rows:minmax(0,1fr) 190px;gap:8px;}
+  body.signalz-desktop-mode #aluColChart{grid-column:span 8 / span 8;display:grid;grid-template-columns:1fr 1fr;grid-template-rows:minmax(0,1fr) auto;gap:8px;overflow:hidden;height:100%;min-height:0;}
+  body.signalz-desktop-mode #chartPanel:not(.hidden){order:1;min-height:0 !important;display:flex;flex-direction:column;overflow:hidden;}
+  body.signalz-desktop-mode #smcPanel:not(.hidden){order:2;min-height:0 !important;height:100%;}
+  body.signalz-desktop-mode #smcBox{min-height:0 !important;}
+  body.signalz-desktop-mode #chartPanel>div.relative{flex:1 1 0;height:auto !important;min-height:80px;}
+  body.signalz-desktop-mode #xMapBox{flex:1 1 0;min-height:0;display:flex;flex-direction:column;}
+  body.signalz-desktop-mode #xMapBox .relative{flex:1 1 0;height:auto !important;min-height:60px;}
+  body.signalz-desktop-mode #szLiveAreaBadge{order:3;grid-column:span 2;max-height:126px;overflow-y:auto;padding:8px;}
+  body.signalz-desktop-mode #szLiveAreaBadge>.grid{grid-template-columns:repeat(3,minmax(0,1fr));}
+  body.signalz-desktop-mode #homeUnifiedTickerWrap,body.signalz-desktop-mode #sessionPanel{display:none !important;}
+  body.signalz-desktop-mode #aluColControl{grid-column:span 4 / span 4;height:100%;min-height:0;overflow-y:auto;gap:8px;}
+  body.signalz-desktop-mode #streamPanel{display:none !important;}
+  body.signalz-desktop-mode #imaList{max-height:84px;}
+  body.signalz-desktop-mode #signalBtn{padding-top:8px;padding-bottom:8px;}
+  body.signalz-desktop-mode #aluColRecap{grid-column:span 12 / span 12;flex-direction:row;overflow-x:auto;overflow-y:hidden;height:190px;padding-bottom:2px;gap:8px;}
+  body.signalz-desktop-mode #aluColRecap>*{min-width:320px;max-width:460px;flex:1 1 0;min-height:0 !important;overflow-y:auto;}
+  body.signalz-desktop-mode #aluColRecap>div:first-child{min-width:150px;max-width:170px;align-items:flex-start;flex-direction:column;justify-content:center;overflow:hidden;}
+  body.signalz-desktop-mode #szBottomHistoryWrap,body.signalz-desktop-mode #userActivityWrap,body.signalz-desktop-mode #visionHistoryWrap{display:none !important;}
 }
 </style>
 <script src="https://cdn.onesignal.com/sdks/web/v16/OneSignalSDK.page.js" defer></script>
@@ -3083,6 +3114,16 @@ function syncMarket(tradeId) {
   // digambar ulang sesudah layout final; sebelumnya draw pertama memakai
   // ukuran kolom lama (cache rect) sehingga canvas bisa kosong/sempit.
   document.body.classList.toggle('bot-desktop-mode', isBot);
+  // v363: SignalZ desktop satu layar hanya saat pair SignalZ terpilih;
+  // Bot/ChatBot/Vision memakai tata letaknya sendiri.
+  var __isSignalZ363 = !isBot && !isChatBot && !isVision;
+  document.body.classList.toggle('signalz-desktop-mode', __isSignalZ363);
+  if (__isSignalZ363) {
+    requestAnimationFrame(function () { requestAnimationFrame(function () {
+      if (typeof drawSMC === 'function') drawSMC();
+      if (typeof scheduleDraw === 'function') scheduleDraw();
+    }); });
+  }
   if (isBot && typeof window.refreshInlineBotMap === 'function') window.refreshInlineBotMap(true);
   if (isBot && typeof window.__drawInlineSmcBotChart === 'function') {
     requestAnimationFrame(function () { requestAnimationFrame(function () {
