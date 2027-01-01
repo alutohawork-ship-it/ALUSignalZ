@@ -6974,7 +6974,7 @@ const { monitorLTFStructure, calculatePreciseSL, LTF_TF } = __m['lib/ltf-dynamic
 const { renderSignalChart } = __m['lib/chart-render.js'];
 
 const config = { maxDuration: 60 };
-const VERSION = 'v381-signalz-cowork-audit';
+const VERSION = 'v382-signalz-cowork-model';
 const HYBRID = process.env.HYBRID_VISION !== '0';
 const TL_BASE = 'https://api.tickerlayer.com';
 
@@ -7063,16 +7063,19 @@ const VIS_KEYS = VIS_KEY_ENTRIES.map(e => e.key);
 // verdict-nya hanya memengaruhi conviction/label/risk, dan NOW berconviction
 // rendah tetap diturunkan LIMIT oleh finalizer v354. Always-signal utuh.
 // Pasangan hemat dari daftar model gateway pemilik (saldo $1.40 per
-// 2027-01-01): auditor deepseek-v4.1-flash ($0.065 in / $0.350 out per 1M),
-// cadangan qwen3.8-flash ($0.080 in / $0.250 out) hanya bila auditor utama
-// gagal. Payload auditor ringkas (bukan payload penuh AI utama) dan output
+// 2027-01-01): AI utama tetap gpt-6.2-sol. Auditor v382 glm-5.3-flash
+// ($0.040 in / $0.120 out per 1M, flash termurah di daftar), cadangan
+// qwen3.8-flash ($0.080 in / $0.250 out) hanya bila auditor utama gagal.
+// Auditor lama deepseek-v4.1-flash diganti atas kata pemilik 2027-01-01
+// 14:39 WIB sesudah timeout live v381 (8,4 dtk, verdict tidak keluar);
+// pemilik menolak menukar peran utama/auditor, utama tetap GPT. Payload auditor ringkas (bukan payload penuh AI utama) dan output
 // dibatasi, jadi tambahan biaya per generate jauh di bawah AI utama.
 // Trial berakhir 2027-01-08 23:59 WIB; sesudah itu otomatis kembali satu AI
 // sampai pemilik memutuskan lanjut. Matikan/ubah tanpa edit kode:
 // VISION_AI_MODEL_COWORK=<model auditor> (env resmi sejak v380, terpasang
 // di wrangler.toml [vars] worker utama + cadangan + cadangan2; cara pasang
 // manual di dashboard Cloudflare ada di VISION-AI-MODEL-COWORK.md).
-// Kosong/tidak terpasang = default deepseek-v4.1-flash. AI_AUDITOR_MODEL
+// Kosong/tidak terpasang = default glm-5.3-flash. AI_AUDITOR_MODEL
 // nama lama v379, tetap dibaca sebagai cadangan sesudah env resmi.
 // AI_COWORK=off, AI_COWORK_UNTIL=<ISO>, AI_COWORK_MS=<4000..20000>.
 // Semua env co-work dibaca DINAMIS per request (bukan konstanta module
@@ -7086,9 +7089,13 @@ const coworkTrialUntilMs = () => {
 };
 const coworkActive = () => String(process.env.AI_COWORK || 'on').trim().toLowerCase() !== 'off' && Date.now() <= coworkTrialUntilMs();
 // Urutan model auditor: env resmi VISION_AI_MODEL_COWORK -> nama lama
-// AI_AUDITOR_MODEL -> default deepseek-v4.1-flash -> cadangan qwen3.8-flash.
-const coworkAuditorModels = () => [process.env.VISION_AI_MODEL_COWORK, process.env.AI_AUDITOR_MODEL, 'deepseek-v4.1-flash', 'qwen3.8-flash']
-  .map(m => String(m || '').trim()).filter((v, i, a) => v && a.indexOf(v) === i);
+// AI_AUDITOR_MODEL -> default glm-5.3-flash -> cadangan qwen3.8-flash.
+// v382: nilai env lama deepseek-v4.1-flash (keep_vars Cloudflare bisa
+// menyisakannya walau wrangler.toml sudah diganti) dipetakan ke
+// glm-5.3-flash agar auditor benar-benar berganti sesudah deploy.
+const coworkAuditorModels = () => [process.env.VISION_AI_MODEL_COWORK, process.env.AI_AUDITOR_MODEL, 'glm-5.3-flash', 'qwen3.8-flash']
+  .map(m => { const v = String(m || '').trim(); return v === 'deepseek-v4.1-flash' ? 'glm-5.3-flash' : v; })
+  .filter((v, i, a) => v && a.indexOf(v) === i);
 const coworkAuditMs = () => Math.max(4000, Math.min(30000, Number(process.env.AI_COWORK_MS) || 22000)); // v381: default 22 dtk (dulu 12 dtk, model flash reasoning kehabisan waktu)
 
 const TL_KEYS = ['TICKERLAYER_API_KEY', ...Array.from({ length: 19 }, (_, i) => 'TICKERLAYER_API_KEY_' + (i + 1))].map(n => process.env[n] || '').filter(Boolean);
@@ -19607,7 +19614,7 @@ async function __backupCsvHandler(req, res) {
     res.setHeader('x-backup-belum-migrasi', String(diag.counts.belumMigrasi || 0));
     res.setHeader('x-kv-backup-keys', String(diag.counts.kvCadangan == null ? '' : diag.counts.kvCadangan));
     if (req.query && String(req.query.diagnosa || '') === '1') {
-      return res.status(200).json({ ok: true, version: 'v381-signalz-cowork-audit', diagnosa: diag });
+      return res.status(200).json({ ok: true, version: 'v382-signalz-cowork-model', diagnosa: diag });
     }
     const lines = [['sumber', 'bagian', 'email_atau_kunci', 'status_atau_nilai', 'expires_at_atau_exp', 'trial_bot_used_atau_detail', 'detail'].join(',')];
     const push = (sumber, bagian, kunci, nilai, exp, extra, detail) =>
@@ -19664,7 +19671,7 @@ async function __clientsImportCsvHandler(req, res) {
     // sesudah impor, rekonsiliasi penuh Neon lama <-> cadangan
     let rec = null;
     try { rec = await __m['lib/db.js'].db.reconcile(true); } catch {}
-    return res.status(200).json({ ok: !out.errors.cadangan, version: 'v381-signalz-cowork-audit', impor: out, lifetimeLamaBelumMasukCadangan: rec ? (rec.lifetimeLamaBelumMasukCadangan ?? null) : null });
+    return res.status(200).json({ ok: !out.errors.cadangan, version: 'v382-signalz-cowork-model', impor: out, lifetimeLamaBelumMasukCadangan: rec ? (rec.lifetimeLamaBelumMasukCadangan ?? null) : null });
   } catch (e) { return res.status(500).json({ ok: false, msg: String((e && e.message) || e).slice(0, 200) }); }
 }
 
@@ -20499,7 +20506,7 @@ async function __autoSendExternalPush(title, body, data, emails) {
 async function __autoPushConfigHandler(req, res) {
   const appId = (process.env.ONESIGNAL_APP_ID || '').trim();
   const restReady = !!(process.env.ONESIGNAL_REST_KEY || '').trim();
-  return res.status(200).json({ ok: true, oneSignalAppId: appId || null, pushReady: !!(appId && restReady), version: 'v381-signalz-cowork-audit' });
+  return res.status(200).json({ ok: true, oneSignalAppId: appId || null, pushReady: !!(appId && restReady), version: 'v382-signalz-cowork-model' });
 }
 async function __autoSignalTestPushHandler(req, res) {
   if (req.method !== 'POST') return res.status(405).json({ ok: false, msg: 'Method not allowed' });
@@ -20680,7 +20687,7 @@ async function __autoBotScheduled(env, only) {
   // (screenshot pemilik 13:07 WIB scan terakhir 56 dtk). Pertahankan
   // perPair status sebelumnya sampai pair itu selesai di-scan ulang.
   const __prevSt = await __autoKvGet(__AUTO_STATUS_KEY).catch(() => null);
-  __st = { lastRunAt: nowMs, updatedAt: nowMs, running: true, cfgEnabled: cfg.enabled !== false, kvOk: true, published: [], skipped: [], perPair: { ...((__prevSt && __prevSt.perPair) || {}) }, error: null, version: 'v381-signalz-cowork-audit', oneServer: true, ea: __eaInfo() };
+  __st = { lastRunAt: nowMs, updatedAt: nowMs, running: true, cfgEnabled: cfg.enabled !== false, kvOk: true, published: [], skipped: [], perPair: { ...((__prevSt && __prevSt.perPair) || {}) }, error: null, version: 'v382-signalz-cowork-model', oneServer: true, ea: __eaInfo() };
   let __lastSave358 = 0;
   const __saveStatus = async (force358) => {
     const __now358 = Date.now();
@@ -21520,7 +21527,7 @@ async function __autoBotSignalsHandler(req, res) {
       req.ctx.waitUntil(__scanP358);
       scanAttempt = { ran: false, background: true, reason: 'scan server berjalan >6 dtk, dilanjutkan di latar; status segar tampil pada poll berikut' };
       status = { ...(status || { perPair: {}, skipped: [] }), scanAttemptAt: Date.now(), scanBackground: true, reason: scanAttempt.reason };
-      try { await __autoKvSet(__AUTO_STATUS_KEY, { ...status, version: 'v381-signalz-cowork-audit' }, 7 * 86400); } catch {}
+      try { await __autoKvSet(__AUTO_STATUS_KEY, { ...status, version: 'v382-signalz-cowork-model' }, 7 * 86400); } catch {}
     } else {
       scanAttempt = await __scanP358;
       try {
@@ -21586,7 +21593,7 @@ async function __autoBotSignalsHandler(req, res) {
   // v323: status pair+style terpilih tidak pernah kosong diam-diam. Bila
   // heartbeat lama belum punya perPair untuk pilihan ini, sintesis jujur
   // dari isi feed + alasan scan, sama untuk semua user.
-  status = { ...status, version: 'v381-signalz-cowork-audit', oneServer: true, ea: __eaInfo(), closeCheck: __autoLastCloseCheck, perPair: { ...(status.perPair || {}) } };
+  status = { ...status, version: 'v382-signalz-cowork-model', oneServer: true, ea: __eaInfo(), closeCheck: __autoLastCloseCheck, perPair: { ...(status.perPair || {}) } };
   if (__AUTO_SYMBOLS.includes(qSym) && (qMode === 'scalping' || qMode === 'intraday')) {
     const pk = qSym + '/' + qMode;
     const actSel = signals.find(s => s && s.symbol === qSym && s.mode === qMode && ['PENDING', 'RUNNING'].includes(s.status)) || null;
