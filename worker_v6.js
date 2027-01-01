@@ -6974,7 +6974,7 @@ const { monitorLTFStructure, calculatePreciseSL, LTF_TF } = __m['lib/ltf-dynamic
 const { renderSignalChart } = __m['lib/chart-render.js'];
 
 const config = { maxDuration: 60 };
-const VERSION = 'v384-signalz-cowork-gateway';
+const VERSION = 'v385-signalz-generate-timeout';
 const HYBRID = process.env.HYBRID_VISION !== '0';
 const TL_BASE = 'https://api.tickerlayer.com';
 
@@ -8905,7 +8905,7 @@ Balas HANYA JSON: {"verdict":"SETUJU|HATI_HATI|TIDAK_SETUJU","score":0,"issues":
 // verdict yang sama dan auditor tidak dibayar ulang per user), atau null
 // bila co-work nonaktif/trial selesai. Kegagalan auditor = objek berlabel
 // fallback satu AI, bukan error generate.
-async function runCoworkAudit({ ctx, style, aiRes, smcMap, fundamentalCtx, atrRef }) {
+async function runCoworkAudit({ ctx, style, aiRes, smcMap, fundamentalCtx, atrRef, budgetMs }) {
   if (!coworkActive() || !aiRes || (aiRes.signal !== 'BUY' && aiRes.signal !== 'SELL')) return null;
   const tfs = style === 'Swing' ? ['D1', 'H4', 'H1'] : style === 'Intraday' ? ['H4', 'H1', 'M15', 'M5'] : ['H1', 'M15', 'M5', 'M1'];
   const trends = {};
@@ -8939,7 +8939,7 @@ async function runCoworkAudit({ ctx, style, aiRes, smcMap, fundamentalCtx, atrRe
     news_phase: ctx.newsPhase ? { phase: ctx.newsPhase.phase || 'NONE', title: ctx.newsPhase.title || null, minutesToNews: ctx.newsPhase.minutesToNews ?? null } : { phase: 'NONE' },
     primary_reason: String(aiRes.reason || '').slice(0, 350),
   };
-  const out = await aiAuditorJson(SYS_COWORK_AUDITOR, payload, coworkAuditMs()).catch(() => null);
+  const out = await aiAuditorJson(SYS_COWORK_AUDITOR, payload, Math.max(4000, Math.min(coworkAuditMs(), Number(budgetMs) || coworkAuditMs()))).catch(() => null); // v385: auditor dibatasi sisa deadline generate
   const base = {
     enabled: true,
     trialUntil: new Date(coworkTrialUntilMs()).toISOString(),
@@ -12316,6 +12316,11 @@ function newsStructureTps(rowsObj, dir, entry, sl) {
 }
 // Batas waktu scan AI (detik) agar thinking tidak lebih dari ~10 detik.
 const SCAN_BUDGET_MS = Math.min(AI_WAIT_MS, _numEnv(process.env.SIGNAL_AI_BUDGET_MS, 45000)); // v286: VISION_API_KEY budget penuh selaras AI_WAIT_MS (45 dtk), tidak dipotong 26 dtk
+// v385: deadline TOTAL satu generate SignalZ di worker. Watchdog frontend
+// 115 dtk; worker ditargetkan menjawab <=90 dtk agar kartu sinyal/fallback
+// selalu tampil sebelum watchdog (sisa 25 dtk untuk bridge/jaringan/render).
+// AI utama + auditor co-work berbagi deadline ini, bukan budget sendiri-sendiri.
+const GENERATE_DEADLINE_MS = Math.max(60000, Math.min(100000, Number(process.env.GENERATE_DEADLINE_MS) || 90000));
 // Instruksi tambahan saat AI diminta mengaudit analisa awalnya sendiri (dipanggil dari bridge setelah guard).
 const SYS_AUDIT_SUFFIX = `
 
@@ -13416,7 +13421,7 @@ const _sharedKey = `sig_shared_v1:${ctx.symbol}:${style}:${_sharedBucket}${newsS
         const _drifted = Math.abs(_px - Number(_cAi.entry)) > atrRef * 1.5;
         const _sharedAgeMs = Date.now() - (Number(_cachedSig.ts) || 0);
         const _sharedFreshMs = style === 'Swing' ? 900000 : style === 'Intraday' ? 300000 : 120000;
-        if (!_slHit && !_tpHit && !_drifted && _cachedSig.usedAi && _sharedAgeMs >= 0 && _sharedAgeMs <= _sharedFreshMs && !(coworkActive() && _cAi.cowork && !_cAi.cowork.verdict)) { aiRes = JSON.parse(JSON.stringify(_cAi)); usedAi = true; } // v376 clone: mutasi request ini tidak mencemari cache bersama
+        if (!_slHit && !_tpHit && !_drifted && _cachedSig.usedAi && _sharedAgeMs >= 0 && _sharedAgeMs <= _sharedFreshMs && !(coworkActive() && _cAi.cowork && !_cAi.cowork.verdict && _cAi.cowork.status !== 'auditor-dilewati-budget')) { aiRes = JSON.parse(JSON.stringify(_cAi)); usedAi = true; } // v376 clone: mutasi request ini tidak mencemari cache bersama
       }
     } catch {}
   }
@@ -13436,8 +13441,18 @@ const _sharedKey = `sig_shared_v1:${ctx.symbol}:${style}:${_sharedBucket}${newsS
     __timing.payloadCap = __payloadCap;
     __timing.promptChars = SYS_SIGNAL.length;
     let aiRaw = null;
+    // v385: budget AI utama dihitung dari sisa deadline total generate
+    // (tahap candle/kalender/fundamental sebelum ini ikut terhitung),
+    // menyisakan ruang auditor co-work + simpan/respons. Tanpa ini AI
+    // utama 45 dtk + auditor 32 dtk + tahap awal menembus watchdog 115 dtk.
+    const __genLeftMs = () => (ctx.genDeadlineMs ? ctx.genDeadlineMs - Date.now() : Infinity);
+    const __coworkReserveMs = (!newsSetupOn && !__audit && coworkActive()) ? Math.min(coworkAuditMs(), 24000) : 0;
+    const __postReserveMs = 8000;
+    const __mainBudgetMs = Math.max(6000, Math.min(SCAN_BUDGET_MS, __genLeftMs() - __coworkReserveMs - __postReserveMs));
+    __timing.genDeadlineMs = ctx.genDeadlineMs ? Math.max(0, __genLeftMs()) : null;
+    __timing.mainBudgetMs = __mainBudgetMs;
     if (!__audit && String(process.env.AI_TOOL_MODE || 'off').toLowerCase() === 'on') { // v280: tool-loop multi-ronde default mati, payload sudah lengkap
-      aiRaw = await aiToolLoop(SYS_SIGNAL + AI_TOOL_SUFFIX, payloadAI, aiToolDefs(), makeAiToolExec(ctx, d, smcMap, f), Math.floor(SCAN_BUDGET_MS * 0.7)).catch(() => null);
+      aiRaw = await aiToolLoop(SYS_SIGNAL + AI_TOOL_SUFFIX, payloadAI, aiToolDefs(), makeAiToolExec(ctx, d, smcMap, f), Math.floor(__mainBudgetMs * 0.7)).catch(() => null);
       if (aiRaw) delete aiRaw.__toolCalls;
     }
     // v375: render chart real 3 panel dari candle server Biquote (panel
@@ -13459,7 +13474,7 @@ const _sharedKey = `sig_shared_v1:${ctx.symbol}:${style}:${_sharedBucket}${newsS
       if (__chartImg) payloadAI.chart_image = 'Gambar terlampir: chart real 3 panel (' + __panels.map(p => p.label).join(', ') + ') render server dari candle Biquote yang sama dengan data angka; garis harga live tertera. Baca struktur/wick/displacement dari gambar DAN angka; bila bertentangan, angka candle closed yang menang.';
     } catch (e) { __chartImg = null; }
     __timing.chartImageRendered = !!__chartImg;
-    if (!aiRaw) aiRaw = await aiJson(__audit ? SYS_SIGNAL + SYS_AUDIT_SUFFIX : SYS_SIGNAL, payloadAI, Math.max(4000, SCAN_BUDGET_MS - (Date.now() - __t0)), { maxTokens: __audit ? 3500 : 6000, reasoningEffort: 'low', imageDataUrl: __chartImg }); // v287: ruang reasoning+JSON, 1400 terpotong live
+    if (!aiRaw) aiRaw = await aiJson(__audit ? SYS_SIGNAL + SYS_AUDIT_SUFFIX : SYS_SIGNAL, payloadAI, Math.max(4000, __mainBudgetMs - (Date.now() - __t0)), { maxTokens: __audit ? 3500 : 6000, reasoningEffort: 'low', imageDataUrl: __chartImg }); // v287 token; v385 budget dari sisa deadline total
     __timing.chartImageUsed = !!(aiRaw && aiRaw.__chartImageUsed);
     __timing.aiMs = Date.now() - __t0;
     aiErr = aiRaw ? null : lastAiErr;
@@ -13478,12 +13493,23 @@ const _sharedKey = `sig_shared_v1:${ctx.symbol}:${style}:${_sharedBucket}${newsS
     // AI, generate tetap jalan (always-signal).
     if (usedAi && !newsSetupOn && !__audit && coworkActive()) {
       try {
-        const __cw = await runCoworkAudit({ ctx, style, aiRes, smcMap, fundamentalCtx, atrRef });
-        if (__cw) { aiRes.cowork = __cw; __timing.coworkMs = __cw.auditMs; __timing.coworkVerdict = __cw.verdict; __timing.coworkAuditor = __cw.auditorModel; }
+        // v385: auditor memakai sisa deadline sesudah AI utama, menyisakan
+        // tahap simpan/respons. Sisa <10 dtk: auditor dilewati berlabel
+        // jujur (bukan auditor gagal) agar kartu tetap keluar sebelum
+        // watchdog frontend; sinyal AI utama tetap tampil (always-signal).
+        const __cwBudgetMs = Math.min(coworkAuditMs(), __genLeftMs() - __postReserveMs);
+        __timing.coworkBudgetMs = __cwBudgetMs;
+        if (__cwBudgetMs >= 10000) {
+          const __cw = await runCoworkAudit({ ctx, style, aiRes, smcMap, fundamentalCtx, atrRef, budgetMs: __cwBudgetMs });
+          if (__cw) { aiRes.cowork = __cw; __timing.coworkMs = __cw.auditMs; __timing.coworkVerdict = __cw.verdict; __timing.coworkAuditor = __cw.auditorModel; }
+        } else {
+          aiRes.cowork = { enabled: true, status: 'auditor-dilewati-budget', verdict: null, score: null, issues: [], auditorModel: coworkAuditorModels()[0] || null, auditorModels: coworkAuditorModels(), primaryModel: LOCKED_MODEL, trialUntil: new Date(coworkTrialUntilMs()).toISOString(), auditMs: 0, attempts: [], errorShort: 'budget', noteId: 'Auditor AI kedua dilewati agar sinyal keluar sebelum batas waktu generate; sinyal memakai AI utama saja.', noteEn: 'Second AI auditor skipped so the signal returns before the generate time limit; signal uses the primary AI only.' };
+          __timing.coworkMs = 0; __timing.coworkVerdict = null; __timing.coworkAuditor = aiRes.cowork.auditorModel;
+        }
       } catch (e) { __timing.coworkMs = null; }
     }
     try {
-      if (ctx.receiverVerified && usedAi && !(aiRes.cowork && !aiRes.cowork.verdict)) { // v281: hanya hasil AI yang masuk shared cache; v381: verdict auditor gagal tidak di-cache agar generate berikutnya mencoba auditor lagi
+      if (ctx.receiverVerified && usedAi && !(aiRes.cowork && !aiRes.cowork.verdict && aiRes.cowork.status !== 'auditor-dilewati-budget')) { // v281 shared cache AI; v381 verdict gagal tidak di-cache; v385 dilewati-budget di-cache agar tidak timeout berulang
         if (__sharedMem.size > 500) { for (const [k, v] of __sharedMem) if (Date.now() > v.exp) __sharedMem.delete(k); }
         __sharedMem.set(_sharedKey, { val: { aiRes: JSON.parse(JSON.stringify(aiRes)), usedAi, ts: Date.now() }, exp: Date.now() + _sharedTtlSec * 1000 }); // v376 clone saat simpan
       }
@@ -16009,6 +16035,7 @@ async function handleCandles(body, lang, res, isBot, email) {
   if (!(price > 0)) return res.status(200).json({ ok: false, status: 'DATA_TIDAK_CUKUP', reason: 'Harga live belum tersedia.', dataQuality: rxQuality(data, isBot ? botStyle : style, rxSources, priceCheck) });
 
   const ctx = { symbol, dec, price, pip: pipVal, pipScale, dp: v => Math.round(num(v) * pipScale), f: v => Number(num(v, price).toFixed(dec)) };
+  if (!isBot) ctx.genDeadlineMs = __rxT0 + GENERATE_DEADLINE_MS; // v385 deadline total generate sejak request masuk worker
   ctx.liveZones = buildLiveZones(body.smcLive, price, pipVal);
   ctx.liveLiq = buildLiveLiq(body.smcLive);
   ctx.serverData = serverData;
@@ -16253,7 +16280,7 @@ async function handleCandles(body, lang, res, isBot, email) {
   const __prevGenAt = prev ? (Number(prev.generatedAt) || Number(prev.createdAt) || 0) : 0;
   const __prevAgeMs = __prevGenAt > 0 ? Date.now() - __prevGenAt : Infinity;
   const __stickyFreshMs = style === 'Swing' ? 900000 : style === 'Intraday' ? 300000 : 120000;
-  const __stickyAllowed = isBot || !!(prev && prev.ai_used === true && __prevAgeMs >= 0 && __prevAgeMs <= __stickyFreshMs && !body.audit && !(coworkActive() && prev.cowork && !prev.cowork.verdict)); // v383 sticky verdict auditor gagal dimatikan agar auditor dicoba lagi
+  const __stickyAllowed = isBot || !!(prev && prev.ai_used === true && __prevAgeMs >= 0 && __prevAgeMs <= __stickyFreshMs && !body.audit && !(coworkActive() && prev.cowork && !prev.cowork.verdict && prev.cowork.status !== 'auditor-dilewati-budget')); // v383 sticky verdict gagal dimatikan; v385 dilewati-budget tetap sticky
   if (!__npWinKey && life && !life.dead && !body.forceNew && !__isOldNonNews && __stickyAllowed) { // v291 hanya plan terkunci sesudah release yang boleh sama
     const managed = norm3TP(repairTPs({ ...life.prev, ...life.patch, sticky: true }, ctx.f, ctx.pip), { forceRr: !isBot });
     if (isValidStoredSig(managed)) {
@@ -19567,7 +19594,7 @@ async function __backupCsvHandler(req, res) {
     res.setHeader('x-backup-belum-migrasi', String(diag.counts.belumMigrasi || 0));
     res.setHeader('x-kv-backup-keys', String(diag.counts.kvCadangan == null ? '' : diag.counts.kvCadangan));
     if (req.query && String(req.query.diagnosa || '') === '1') {
-      return res.status(200).json({ ok: true, version: 'v384-signalz-cowork-gateway', diagnosa: diag });
+      return res.status(200).json({ ok: true, version: 'v385-signalz-generate-timeout', diagnosa: diag });
     }
     const lines = [['sumber', 'bagian', 'email_atau_kunci', 'status_atau_nilai', 'expires_at_atau_exp', 'trial_bot_used_atau_detail', 'detail'].join(',')];
     const push = (sumber, bagian, kunci, nilai, exp, extra, detail) =>
@@ -19624,7 +19651,7 @@ async function __clientsImportCsvHandler(req, res) {
     // sesudah impor, rekonsiliasi penuh Neon lama <-> cadangan
     let rec = null;
     try { rec = await __m['lib/db.js'].db.reconcile(true); } catch {}
-    return res.status(200).json({ ok: !out.errors.cadangan, version: 'v384-signalz-cowork-gateway', impor: out, lifetimeLamaBelumMasukCadangan: rec ? (rec.lifetimeLamaBelumMasukCadangan ?? null) : null });
+    return res.status(200).json({ ok: !out.errors.cadangan, version: 'v385-signalz-generate-timeout', impor: out, lifetimeLamaBelumMasukCadangan: rec ? (rec.lifetimeLamaBelumMasukCadangan ?? null) : null });
   } catch (e) { return res.status(500).json({ ok: false, msg: String((e && e.message) || e).slice(0, 200) }); }
 }
 
@@ -20459,7 +20486,7 @@ async function __autoSendExternalPush(title, body, data, emails) {
 async function __autoPushConfigHandler(req, res) {
   const appId = (process.env.ONESIGNAL_APP_ID || '').trim();
   const restReady = !!(process.env.ONESIGNAL_REST_KEY || '').trim();
-  return res.status(200).json({ ok: true, oneSignalAppId: appId || null, pushReady: !!(appId && restReady), version: 'v384-signalz-cowork-gateway' });
+  return res.status(200).json({ ok: true, oneSignalAppId: appId || null, pushReady: !!(appId && restReady), version: 'v385-signalz-generate-timeout' });
 }
 async function __autoSignalTestPushHandler(req, res) {
   if (req.method !== 'POST') return res.status(405).json({ ok: false, msg: 'Method not allowed' });
@@ -20640,7 +20667,7 @@ async function __autoBotScheduled(env, only) {
   // (screenshot pemilik 13:07 WIB scan terakhir 56 dtk). Pertahankan
   // perPair status sebelumnya sampai pair itu selesai di-scan ulang.
   const __prevSt = await __autoKvGet(__AUTO_STATUS_KEY).catch(() => null);
-  __st = { lastRunAt: nowMs, updatedAt: nowMs, running: true, cfgEnabled: cfg.enabled !== false, kvOk: true, published: [], skipped: [], perPair: { ...((__prevSt && __prevSt.perPair) || {}) }, error: null, version: 'v384-signalz-cowork-gateway', oneServer: true, ea: __eaInfo() };
+  __st = { lastRunAt: nowMs, updatedAt: nowMs, running: true, cfgEnabled: cfg.enabled !== false, kvOk: true, published: [], skipped: [], perPair: { ...((__prevSt && __prevSt.perPair) || {}) }, error: null, version: 'v385-signalz-generate-timeout', oneServer: true, ea: __eaInfo() };
   let __lastSave358 = 0;
   const __saveStatus = async (force358) => {
     const __now358 = Date.now();
@@ -21480,7 +21507,7 @@ async function __autoBotSignalsHandler(req, res) {
       req.ctx.waitUntil(__scanP358);
       scanAttempt = { ran: false, background: true, reason: 'scan server berjalan >6 dtk, dilanjutkan di latar; status segar tampil pada poll berikut' };
       status = { ...(status || { perPair: {}, skipped: [] }), scanAttemptAt: Date.now(), scanBackground: true, reason: scanAttempt.reason };
-      try { await __autoKvSet(__AUTO_STATUS_KEY, { ...status, version: 'v384-signalz-cowork-gateway' }, 7 * 86400); } catch {}
+      try { await __autoKvSet(__AUTO_STATUS_KEY, { ...status, version: 'v385-signalz-generate-timeout' }, 7 * 86400); } catch {}
     } else {
       scanAttempt = await __scanP358;
       try {
@@ -21546,7 +21573,7 @@ async function __autoBotSignalsHandler(req, res) {
   // v323: status pair+style terpilih tidak pernah kosong diam-diam. Bila
   // heartbeat lama belum punya perPair untuk pilihan ini, sintesis jujur
   // dari isi feed + alasan scan, sama untuk semua user.
-  status = { ...status, version: 'v384-signalz-cowork-gateway', oneServer: true, ea: __eaInfo(), closeCheck: __autoLastCloseCheck, perPair: { ...(status.perPair || {}) } };
+  status = { ...status, version: 'v385-signalz-generate-timeout', oneServer: true, ea: __eaInfo(), closeCheck: __autoLastCloseCheck, perPair: { ...(status.perPair || {}) } };
   if (__AUTO_SYMBOLS.includes(qSym) && (qMode === 'scalping' || qMode === 'intraday')) {
     const pk = qSym + '/' + qMode;
     const actSel = signals.find(s => s && s.symbol === qSym && s.mode === qMode && ['PENDING', 'RUNNING'].includes(s.status)) || null;
