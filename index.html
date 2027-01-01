@@ -496,6 +496,7 @@ button,a,[role="button"],select{touch-action:manipulation;}
           <div class="flex items-center gap-3">
             <button onclick="exportClientsCsv()" class="text-[9px] text-emerald-400 hover:underline"><i class="fa-solid fa-file-csv"></i> CSV</button>
             <button onclick="exportBackupCsv()" class="text-[9px] text-yellow-300 hover:underline"><i class="fa-solid fa-database"></i> CSV Cadangan</button>
+            <button onclick="document.getElementById('importClientsCsvFile').click()" class="text-[9px] text-emerald-300 hover:underline"><i class="fa-solid fa-file-import"></i> Impor CSV Terakhir</button><input type="file" id="importClientsCsvFile" accept=".csv,text/csv" class="hidden" onchange="importClientsCsv(this)">
             <button onclick="loadClients()" class="text-[9px] text-accentblue hover:underline"><i class="fa-solid fa-rotate"></i> Refresh</button>
           </div>
         </div>
@@ -2734,6 +2735,26 @@ async function exportBackupCsv() {
       '\nBelum migrasi ke utama: ' + (r.headers.get('x-backup-belum-migrasi') || '0') +
       '\nKunci KV cadangan: ' + (r.headers.get('x-kv-backup-keys') || '-'));
   } catch (e) { alert('Gagal ekspor CSV cadangan: ' + (e && e.message || e)); }
+}
+
+// v367: impor CSV database terakhir (email,status,expires_at,
+// trial_bot_used) -> merge-max ke cadangan + Neon lama di server,
+// lifetime tidak pernah turun. Balasan hitungan saja.
+async function importClientsCsv(input) {
+  const f = input && input.files && input.files[0];
+  if (!f) return;
+  if (!confirm('Impor ' + f.name + ' sebagai database terakhir? Status tertinggi + expiry terjauh menang, tidak ada yang diturunkan.')) { input.value = ''; return; }
+  try {
+    const text = await f.text();
+    const r = await fetch('/api/clients-import-csv', { method: 'POST', headers: { ...adminH(), 'content-type': 'text/csv' }, body: text });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || !j.ok) return alert('Gagal impor CSV: ' + (j.msg || ('HTTP ' + r.status)) + (j.impor && j.impor.errors ? '\n' + JSON.stringify(j.impor.errors) : ''));
+    alert('Impor CSV terakhir selesai.\nBaris valid: ' + j.impor.barisValid + ' (lifetime ' + j.impor.lifetimeCsv + ')' +
+      '\nKe cadangan: ' + j.impor.keCadangan + '\nKe Neon lama: ' + j.impor.keNeonLama +
+      '\nLifetime Neon lama belum masuk cadangan (sebelum gabung): ' + (j.lifetimeLamaBelumMasukCadangan == null ? '-' : j.lifetimeLamaBelumMasukCadangan));
+    loadClients();
+  } catch (e) { alert('Gagal impor CSV: ' + (e && e.message || e)); }
+  finally { input.value = ''; }
 }
 if (!window.__aluLiveQuotaSync) {
   window.__aluLiveQuotaSync = true;
