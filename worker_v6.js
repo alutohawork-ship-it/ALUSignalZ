@@ -6979,7 +6979,7 @@ const { monitorLTFStructure, calculatePreciseSL, LTF_TF } = __m['lib/ltf-dynamic
 const { renderSignalChart } = __m['lib/chart-render.js'];
 
 const config = { maxDuration: 60 };
-const VERSION = 'v397-instinct-report-render';
+const VERSION = 'v398-instinct-cache-fix';
 const HYBRID = process.env.HYBRID_VISION !== '0';
 const TL_BASE = 'https://api.tickerlayer.com';
 
@@ -17358,6 +17358,11 @@ __exp.botReversalDecision = botReversalDecision;
 // ReferenceError setiap ada limit pending: scan tidak pernah selesai,
 // sinyal baru tidak terbit, dan feed kosong dengan heartbeat tidak jujur.
 __exp.botDynamicDecision = botDynamicDecision;
+// v398: handler rapot insting hidup di scope src/index.js, sedangkan
+// cache/memori insting hidup di scope modul api/generate.js ini.
+// Tanpa ekspor jembatan ini rapot crash ReferenceError
+// "__instinctCache is not defined" (screenshot pemilik 2027-01-01).
+__exp.instinctReportApi = { VERSION, LOCKED_MODEL, coworkAuditorModels, loadInstinctMemory, __instinctCache, __instinctKey, __instinctStats, __instinctBucket, __instinctKvPairs, httpJson };
 return __exp;
 })();
 __m['api/clients.js'] = (() => {
@@ -19303,6 +19308,9 @@ const __botGetClient = __m['lib/access.js'].getClient;
 // POST+email akses) — panggilan GET lama selalu ditolak 405 sehingga
 // candle server selalu kosong dan feed selalu LOADING.
 const evaluateBotAlgo = __m['api/generate.js'].evaluateBotAlgo;
+// v398: impor jembatan rapot insting dari modul api/generate.js
+// (cache/memori insting tidak hidup di scope src/index.js ini).
+const { VERSION, LOCKED_MODEL, coworkAuditorModels, loadInstinctMemory, __instinctCache, __instinctKey, __instinctStats, __instinctBucket, __instinctKvPairs, httpJson } = __m['api/generate.js'].instinctReportApi;
 const __autoFetchFallbackCandles = __m['api/candles.js'].fetchFallbackCandles;
 const __autoFetchLiveSnapshot = __m['api/candles.js'].fetchFallbackLiveSnapshot;
 const loginHandler = __m['api/login.js'].default;
