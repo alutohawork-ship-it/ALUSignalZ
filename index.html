@@ -17961,15 +17961,19 @@ function evaluateScalpEaLtfLocal({ symbol = 'XAUUSD', candles = {}, price, pip =
 
 
 <script>
-/* v371-market-holiday-blur + v372-signalz-market-libur: market libur
-   -> chart buram + label libur di Chart-Z, Bot MT5, dan Auto Bot Live
-   Map. Keputusan pemilik 2027-01-01 12:39 WIB: chart SignalZ (live
-   entry + SMC) tetap JERNIH, status libur hanya keluar saat generate
-   (kartu MARKET LIBUR, lihat showMarketHolidayCard). Simbol mengikuti
-   yang tampil di tiap chart: XAUUSD libur diburamkan, BTCUSD/ETHUSD
-   tetap jernih dan jalan. Overlay tidak menghalangi sentuhan
-   (pointer-events none), hanya penanda visual; blur lepas sendiri
-   saat market buka / ganti pair crypto. */
+/* v371-market-holiday-blur + v372-signalz-market-libur +
+   v374-chartz-clear-holiday: market libur -> chart Bot MT5 dan
+   Auto Bot Live Map buram + label libur, scan pause. Keputusan
+   pemilik 2027-01-01 12:39 WIB: chart SignalZ (live entry + SMC)
+   tetap JERNIH, status libur hanya keluar saat generate (kartu
+   MARKET LIBUR, lihat showMarketHolidayCard). Keputusan pemilik
+   2027-01-01 12:53 WIB: Chart-Z JANGAN dibuat market close/buram
+   karena client suka bikin planning di chart / edukasi — Chart-Z
+   tetap JERNIH dan bisa digambar saat libur, hanya label kecil
+   MARKET LIBUR/MARKET CLOSED di pojok (pointer-events none, tidak
+   menghalangi tool gambar). Simbol mengikuti yang tampil di tiap
+   chart: XAUUSD libur, BTCUSD/ETHUSD tetap jernih dan jalan.
+   Blur/label lepas sendiri saat market buka / ganti pair crypto. */
 (function () {
   if (window.__ALU_HOLIDAY_BLUR_V371__) return;
   window.__ALU_HOLIDAY_BLUR_V371__ = true;
@@ -17979,7 +17983,8 @@ function evaluateScalpEaLtfLocal({ symbol = 'XAUUSD', candles = {}, price, pip =
     '.alu-holiday-overlay{position:absolute;inset:0;z-index:30;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;text-align:center;pointer-events:none;background:rgba(5,8,13,.38);padding:12px}' +
     '.alu-holiday-overlay .alu-hol-title{font:900 20px/1.15 system-ui,sans-serif;letter-spacing:.14em;color:#fbbf24;text-shadow:0 2px 14px rgba(0,0,0,.9)}' +
     '.alu-holiday-overlay .alu-hol-sub{font:700 11px/1.45 system-ui,sans-serif;color:#e5e7eb;text-shadow:0 1px 8px rgba(0,0,0,.95);max-width:92%}' +
-    '.alu-holiday-overlay .alu-hol-note{font:600 9.5px/1.4 system-ui,sans-serif;color:#9ca3af;text-shadow:0 1px 8px rgba(0,0,0,.95)}';
+    '.alu-holiday-overlay .alu-hol-note{font:600 9.5px/1.4 system-ui,sans-serif;color:#9ca3af;text-shadow:0 1px 8px rgba(0,0,0,.95)}' +
+    '.alu-holiday-badge{position:absolute;top:8px;left:8px;z-index:30;pointer-events:none;font:800 9.5px/1.35 system-ui,sans-serif;letter-spacing:.06em;color:#fbbf24;background:rgba(5,8,13,.72);border:1px solid rgba(251,191,36,.45);border-radius:999px;padding:3px 8px;text-shadow:0 1px 6px rgba(0,0,0,.9);max-width:92%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}';
   document.head.appendChild(style);
   function szSym() {
     var e = document.getElementById('sigChartSymbol');
@@ -17990,14 +17995,47 @@ function evaluateScalpEaLtfLocal({ symbol = 'XAUUSD', candles = {}, price, pip =
     var e = document.getElementById('botPairTitle');
     return e && e.textContent.trim() ? e.textContent.trim() : 'XAUUSD';
   }
+  function chartZSym() {
+    return window.__aluChartZBridge && window.__aluChartZBridge.getSym ? window.__aluChartZBridge.getSym() : 'XAUUSD';
+  }
+  // v374: Chart-Z tetap jernih untuk planning/edukasi saat libur —
+  // bersihkan blur/overlay penuh v371 bila sesi lama belum reload,
+  // tampilkan label kecil saja (bilingual ENG/Indonesia).
+  function applyChartZ() {
+    var cv = document.querySelector('#pane-chart canvas');
+    if (!cv || !cv.parentElement) return;
+    cv.classList.remove('alu-holiday-blur');
+    var parent = cv.parentElement;
+    var ov = parent.querySelector(':scope > .alu-holiday-overlay');
+    if (ov) ov.remove();
+    var badge = parent.querySelector(':scope > .alu-holiday-badge');
+    var info = null;
+    if (window.__aluMarketHoliday) {
+      try { info = window.__aluMarketHoliday(chartZSym()); } catch (_) {}
+    }
+    if (!info) { if (badge) badge.remove(); return; }
+    if (!badge) {
+      badge = document.createElement('div');
+      badge.className = 'alu-holiday-badge';
+      if (getComputedStyle(parent).position === 'static') parent.style.position = 'relative';
+      parent.appendChild(badge);
+    }
+    var en = window.__aluLang373 === 'en';
+    badge.textContent = (en ? 'MARKET CLOSED' : 'MARKET LIBUR') + ' · ' + info.symbol +
+      ' · ' + (en ? 'reopens ' : 'buka lagi ') + info.reopenLabel;
+    badge.title = en
+      ? 'Last price before the holiday. Chart stays clear for planning/education.'
+      : 'Harga terakhir sebelum libur. Chart tetap jernih untuk planning/edukasi.';
+  }
   function targets() {
+    // v374: Chart-Z sengaja TIDAK di daftar blur (lihat applyChartZ).
     return [
-      { cv: document.querySelector('#pane-chart canvas'), sym: function () { return window.__aluChartZBridge && window.__aluChartZBridge.getSym ? window.__aluChartZBridge.getSym() : 'XAUUSD'; } },
       { cv: document.getElementById('botCanvas'), sym: botSym },
       { cv: document.getElementById('autoMapCanvas'), sym: function () { return 'XAUUSD'; } }
     ];
   }
   function apply() {
+    applyChartZ(); // v374: Chart-Z jernih + label kecil saja
     // v372: SignalZ tetap jernih — bersihkan sisa blur/overlay v371
     // pada canvas SignalZ bila sesi lama belum reload penuh.
     ['smcCanvas', 'priceChart', 'xCandleCanvas', 'xSmcCanvas'].forEach(function (id) {
@@ -18026,9 +18064,12 @@ function evaluateScalpEaLtfLocal({ symbol = 'XAUUSD', candles = {}, price, pip =
         if (getComputedStyle(parent).position === 'static') parent.style.position = 'relative';
         parent.appendChild(ov);
       }
-      ov.children[0].textContent = 'MARKET LIBUR';
-      ov.children[1].textContent = info.symbol + ' · ' + info.label + ' — buka lagi ' + info.reopenLabel;
-      ov.children[2].textContent = 'Harga terakhir sebelum libur · scan ' + info.symbol + ' pause · BTCUSD tetap jalan';
+      var en374 = window.__aluLang373 === 'en';
+      ov.children[0].textContent = en374 ? 'MARKET CLOSED' : 'MARKET LIBUR';
+      ov.children[1].textContent = info.symbol + ' · ' + info.label + (en374 ? ' — reopens ' : ' — buka lagi ') + info.reopenLabel;
+      ov.children[2].textContent = en374
+        ? 'Last price before the holiday · ' + info.symbol + ' scan paused · BTCUSD keeps running'
+        : 'Harga terakhir sebelum libur · scan ' + info.symbol + ' pause · BTCUSD tetap jalan';
     });
   }
   window.__aluHolidayBlurRefresh = apply;
