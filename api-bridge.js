@@ -1208,7 +1208,7 @@
     // timeout AI tidak diulang agar tidak dobel kuota/waktu.
     var maxAttempts = isAuthCall ? Math.min(2, n) : n; // v349: macro boleh failover
     var timeoutMs = (isNewsCal || isMacroCall) ? 20000 : (isLiveOrCandle ? 6000 : // v392: dulu 3000 membunuh respons live worker (Biquote s/d 2,5 dtk + failover) -> tick BASI
-         (isGenerateCall ? 80000 : (isAiCall ? 95000 : (isAdminCall ? 20000 : (isAuthCall ? 25000 : 25000))))); // v391 generate maks 80 dtk (worker deadline 72 + jaringan); dulu 95 dtk + enrich + double-check 20 dtk menembus watchdog 115 dtk
+         (isGenerateCall ? 68000 : (isAiCall ? 95000 : (isAdminCall ? 20000 : (isAuthCall ? 25000 : 25000))))); // v391 generate maks 80 dtk (worker deadline 72 + jaringan); dulu 95 dtk + enrich + double-check 20 dtk menembus watchdog 115 dtk
     var __attemptT0 = Date.now(); // v391
     var __workerLabel = idx === 0 ? 'utama' : ('cadangan' + idx);
     var __annotateWorker = function (r) {
@@ -1336,7 +1336,7 @@
     // deadlineMs memberi tahu worker batas totalnya (72 dtk).
     if (isApi && u.indexOf('/api/generate') === 0 && parsedBody && !parsedBody.probe && !isBotReq && !parsedBody.audit) {
       window.__aluGenT0 = Date.now();
-      if (!parsedBody.deadlineMs) parsedBody.deadlineMs = 72000;
+      if (!parsedBody.deadlineMs) parsedBody.deadlineMs = 60000; // v396
       o = Object.assign({}, o, { body: JSON.stringify(parsedBody) });
       finalGenerateBody = parsedBody;
     }
@@ -1406,7 +1406,7 @@
           // v391: double-check memakai sisa budget total (target kartu
           // <96 dtk sejak klik), maks 12 dtk; sisa <2,5 dtk dilewati
           // agar kartu sinyal langsung tampil sebelum watchdog 115 dtk.
-          var __dcBudget = Math.max(0, Math.min(12000, 96000 - (Date.now() - (window.__aluGenT0 || Date.now()))));
+          var __dcBudget = Math.max(0, Math.min(8000, 82000 - (Date.now() - (window.__aluGenT0 || Date.now())))); // v396 target kartu <82 dtk
           if (__dcBudget < 2500) return r;
           return Promise.race([
             runSignalDoubleCheck(j, finalGenerateBody, __dcBudget),

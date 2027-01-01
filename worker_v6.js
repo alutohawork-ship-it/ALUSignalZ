@@ -6979,7 +6979,7 @@ const { monitorLTFStructure, calculatePreciseSL, LTF_TF } = __m['lib/ltf-dynamic
 const { renderSignalChart } = __m['lib/chart-render.js'];
 
 const config = { maxDuration: 60 };
-const VERSION = 'v395-signalz-instinct-internal';
+const VERSION = 'v396-signalz-instinct-report';
 const HYBRID = process.env.HYBRID_VISION !== '0';
 const TL_BASE = 'https://api.tickerlayer.com';
 
@@ -7101,7 +7101,7 @@ const coworkActive = () => String(process.env.AI_COWORK || 'on').trim().toLowerC
 const coworkAuditorModels = () => [process.env.VISION_AI_MODEL_COWORK, process.env.AI_AUDITOR_MODEL, 'glm-5.3-flash', 'qwen3.8-flash']
   .map(m => { const v = String(m || '').trim(); return v === 'deepseek-v4.1-flash' ? 'glm-5.3-flash' : v; })
   .filter((v, i, a) => v && a.indexOf(v) === i);
-const coworkAuditMs = () => Math.max(8000, Math.min(40000, Number(process.env.AI_COWORK_MS) || 32000)); // v384: default 32 dtk budget penuh per lane auditor (lihat aiAuditorJson)
+const coworkAuditMs = () => Math.max(8000, Math.min(20000, Number(process.env.AI_COWORK_MS) || 16000)); // v396 auditor maks 16 dtk (dulu 32): dua lane race tetap dibayar, jangan menahan kartu
 
 const TL_KEYS = ['TICKERLAYER_API_KEY', ...Array.from({ length: 19 }, (_, i) => 'TICKERLAYER_API_KEY_' + (i + 1))].map(n => process.env[n] || '').filter(Boolean);
 
@@ -7389,6 +7389,7 @@ function __instinctDims(sig, style) {
     hourBucket: c.hourBucket || __instinctHourBucket(created), session: c.session || '-',
     volatility: __instinctVol(c.volatility), newsPhase: String(c.newsPhase || 'NONE').toUpperCase(),
     counterTrend: !!(sig && sig.counterTrend) || !!c.counterTrend, createdAt: created,
+    primaryModel: c.primaryModel || (sig && sig.ai_models && sig.ai_models.primary) || '-', auditorModel: c.auditorModel || (sig && sig.ai_models && sig.ai_models.auditor) || '-', coworkVerdict: c.coworkVerdict || (sig && sig.cowork && sig.cowork.verdict) || '-', // v396 rapot per model, kemampuan tetap di bucket setup/konteks
   };
 }
 const __instinctBucket = () => ({ n: 0, w: 0, l: 0, be: 0, nofill: 0, rSum: 0, lastAt: 0 });
@@ -7435,8 +7436,8 @@ async function recordInstinctOutcome(prev, life, style) {
   for (const k of ['ALL', 'setup:' + dims.setupKind, 'setupDir:' + dims.setupKind + ':' + dims.direction,
     'hour:' + dims.hourBucket, 'vol:' + dims.volatility, 'news:' + dims.newsPhase,
     'order:' + dims.orderType, 'ctx:' + dims.setupKind + '|' + dims.hourBucket + '|' + dims.volatility + '|' + dims.newsPhase,
-    dims.counterTrend ? 'counterTrend:1' : 'counterTrend:0']) __instinctBump(mem, k, cls, r);
-  mem.recent = [{ t: Date.now(), setupKind: dims.setupKind, direction: dims.direction, orderType: dims.orderType, hourBucket: dims.hourBucket, volatility: dims.volatility, newsPhase: dims.newsPhase, outcome: out, cls, r }, ...(Array.isArray(mem.recent) ? mem.recent : [])].slice(0, 30);
+    dims.counterTrend ? 'counterTrend:1' : 'counterTrend:0', 'model:' + dims.primaryModel, 'auditor:' + dims.auditorModel, 'verdict:' + dims.coworkVerdict]) __instinctBump(mem, k, cls, r); // v396
+  mem.recent = [{ t: Date.now(), setupKind: dims.setupKind, direction: dims.direction, orderType: dims.orderType, hourBucket: dims.hourBucket, volatility: dims.volatility, newsPhase: dims.newsPhase, outcome: out, cls, r, primaryModel: dims.primaryModel, auditorModel: dims.auditorModel, coworkVerdict: dims.coworkVerdict }, ...(Array.isArray(mem.recent) ? mem.recent : [])].slice(0, 30);
   mem.seen = [id, ...(Array.isArray(mem.seen) ? mem.seen : [])].slice(0, 200);
   __instinctCache.set(__instinctKey(dims.symbol, dims.style), { at: Date.now(), mem });
   // Tulis ke semua KV yang terkonfigurasi (cadangan utama + lama cermin).
@@ -12459,7 +12460,7 @@ function newsStructureTps(rowsObj, dir, entry, sl) {
   return out;
 }
 // Batas waktu scan AI (detik) agar thinking tidak lebih dari ~10 detik.
-const SCAN_BUDGET_MS = Math.min(AI_WAIT_MS, _numEnv(process.env.SIGNAL_AI_BUDGET_MS, 45000)); // v286: VISION_API_KEY budget penuh selaras AI_WAIT_MS (45 dtk), tidak dipotong 26 dtk
+const SCAN_BUDGET_MS = Math.min(AI_WAIT_MS, _numEnv(process.env.SIGNAL_AI_BUDGET_MS, 34000)); // v396 AI utama maks 34 dtk (dulu 45): gambar chart+payload besar membuat gateway lambat
 // v391-signalz-timeout2 (audit timeout berulang 2027-01-01 16:57 WIB,
 // ETH scalping watchdog 115 dtk HTTP 408 124 dtk sesudah v385/v390):
 // deadline v385 90 dtk baru mulai di handleCandles, sesudah cek akses/
@@ -12471,7 +12472,7 @@ const SCAN_BUDGET_MS = Math.min(AI_WAIT_MS, _numEnv(process.env.SIGNAL_AI_BUDGET
 // 72 dtk dihitung sejak handler generate paling luar dan mencakup
 // tahap awal, candle, kalender, AI utama, auditor, dan tahap akhir;
 // bridge membatasi enrich+fetch+double-check agar total <100 dtk.
-const GENERATE_DEADLINE_MS = Math.max(45000, Math.min(78000, Number(process.env.GENERATE_DEADLINE_MS) || 72000));
+const GENERATE_DEADLINE_MS = Math.max(40000, Math.min(65000, Number(process.env.GENERATE_DEADLINE_MS) || 60000)); // v396 beban diringankan: deadline 72->60 dtk
 // Race janji dengan sisa deadline; janji asal tetap jalan di latar
 // (hasilnya dibuang) agar tahap lambat tidak menahan kartu sinyal.
 function __raceMs391(pr, ms, fb) {
@@ -13596,7 +13597,7 @@ const _sharedKey = `sig_shared_v1:${ctx.symbol}:${style}:${_sharedBucket}${newsS
     const __t0 = Date.now();
     // v287: cap payload ditegakkan sebelum tool-loop/AI; payloadChars adalah
     // ukuran JSON final yang benar-benar dikirim (target <30000 scalping).
-    const __payloadCap = style === 'Swing' ? 23000 : style === 'Intraday' ? 19000 : 15000; // v289
+    const __payloadCap = style === 'Swing' ? 19000 : style === 'Intraday' ? 16000 : 12000; // v396 payload dipangkas, prompt+JSON cukup
     __timing.payloadChars = capPayloadChars(payloadAI, __payloadCap);
     __timing.payloadCap = __payloadCap;
     __timing.promptChars = SYS_SIGNAL.length;
@@ -13610,7 +13611,7 @@ const _sharedKey = `sig_shared_v1:${ctx.symbol}:${style}:${_sharedBucket}${newsS
     // v391: cadangan auditor hanya diambil bila sisa waktu memang cukup;
     // lantai budget lama (maks(6000, ...)) membuat AI tetap dipanggil
     // 6 dtk walau deadline sudah lewat, lalu lantai aiJson 4 dtk lagi.
-    const __coworkReserveMs = (!newsSetupOn && !__audit && coworkActive() && __genLeftMs() > 42000) ? Math.min(coworkAuditMs(), 20000) : 0;
+    const __coworkReserveMs = (!newsSetupOn && !__audit && coworkActive() && __genLeftMs() > 34000) ? Math.min(coworkAuditMs(), 14000) : 0; // v396
     const __mainBudgetMs = Math.max(0, Math.min(SCAN_BUDGET_MS, __genLeftMs() - __coworkReserveMs - __postReserveMs));
     __timing.genDeadlineMs = ctx.genDeadlineMs ? Math.max(0, __genLeftMs()) : null;
     __timing.mainBudgetMs = __mainBudgetMs;
@@ -13633,14 +13634,14 @@ const _sharedKey = `sig_shared_v1:${ctx.symbol}:${style}:${_sharedBucket}${newsS
       const __panels = __panels375
         .map(([label, tf, n]) => ({ label: label + (label === __panels375[0][0] ? ' HTF' : label === __panels375[1][0] ? ' MTF' : ' LTF'), rows: (Array.isArray(d[tf]) ? d[tf] : []).slice(-n), zones: [], pools: [] }))
         .filter(p => p.rows.length >= 10);
-      if (__panels.length >= 2) __chartImg = renderSignalChart({ dec: ctx.dec, live: ctx.price, panels: __panels });
+      if (__panels.length >= 2) __chartImg = renderSignalChart({ dec: ctx.dec, live: ctx.price, panels: __panels, width: 640, panelH: 220 }); // v396 gambar lebih kecil = token vision+latensi turun
       if (__chartImg) payloadAI.chart_image = 'Gambar terlampir: chart real 3 panel (' + __panels.map(p => p.label).join(', ') + ') render server dari candle Biquote yang sama dengan data angka; garis harga live tertera. Baca struktur/wick/displacement dari gambar DAN angka; bila bertentangan, angka candle closed yang menang.';
     } catch (e) { __chartImg = null; }
     __timing.chartImageRendered = !!__chartImg;
     // v391: sisa budget AI <4 dtk = AI dilewati, fallback deterministik
     // langsung terbit berlabel (always-signal) sebelum deadline habis.
     const __aiCallMs = __mainBudgetMs - (Date.now() - __t0);
-    if (!aiRaw && __aiCallMs >= 4000) aiRaw = await aiJson(__audit ? SYS_SIGNAL + SYS_AUDIT_SUFFIX : SYS_SIGNAL, payloadAI, __aiCallMs, { maxTokens: __audit ? 3500 : 6000, reasoningEffort: 'low', imageDataUrl: __chartImg }); // v287 token; v385/v391 budget dari sisa deadline total
+    if (!aiRaw && __aiCallMs >= 4000) aiRaw = await aiJson(__audit ? SYS_SIGNAL + SYS_AUDIT_SUFFIX : SYS_SIGNAL, payloadAI, __aiCallMs, { maxTokens: __audit ? 2500 : 3500, reasoningEffort: 'low', imageDataUrl: __chartImg }); // v396 maxTokens 3500 // v287 token; v385/v391 budget dari sisa deadline total
     else if (!aiRaw) { lastAiErr = { status: 'deadline', stage: 'ai-budget', model: LOCKED_MODEL, msg: 'Budget AI habis sebelum panggilan (tahap awal lambat); fallback rule-based diterbitkan agar kartu keluar sebelum batas waktu.' }; }
     __timing.chartImageUsed = !!(aiRaw && aiRaw.__chartImageUsed);
     __timing.aiMs = Date.now() - __t0;
@@ -14333,7 +14334,7 @@ const _sharedKey = `sig_shared_v1:${ctx.symbol}:${style}:${_sharedBucket}${newsS
     },
     cowork: aiRes.cowork || null,
     instinct: aiRes.instinct || null,
-    instinctContext: { symbol: ctx.symbol, style, setupKind: aiRes.setup_kind || null, direction: aiRes.signal, orderType: aiRes.orderType, hourBucket: __instinctHourBucket(Date.now()), session: sess ? sess.key : 'GLOBAL', volatility: __instinctVol(volLabel), volatilityRatio: volRatio, newsPhase: String((ctx.newsPhase && ctx.newsPhase.phase) || 'NONE').toUpperCase(), counterTrend: !!aiRes.counterTrend, conviction: aiRes.conviction, createdAt: Date.now() },
+    instinctContext: { symbol: ctx.symbol, style, setupKind: aiRes.setup_kind || null, direction: aiRes.signal, orderType: aiRes.orderType, hourBucket: __instinctHourBucket(Date.now()), session: sess ? sess.key : 'GLOBAL', volatility: __instinctVol(volLabel), volatilityRatio: volRatio, newsPhase: String((ctx.newsPhase && ctx.newsPhase.phase) || 'NONE').toUpperCase(), counterTrend: !!aiRes.counterTrend, conviction: aiRes.conviction, createdAt: Date.now(), primaryModel: usedAi ? LOCKED_MODEL : 'fallback-rule-based', auditorModel: aiRes.cowork ? (aiRes.cowork.auditorModel || '-') : '-', coworkVerdict: aiRes.cowork ? (aiRes.cowork.verdict || aiRes.cowork.status || '-') : '-' }, // v396
     ai_models: { primary: usedAi ? LOCKED_MODEL : null, auditor: aiRes.cowork ? aiRes.cowork.auditorModel : null },
     fatalIssues: aiRes.fatalIssues || [],
     sharpenedFromFatal: aiRes.sharpenedFromFatal || [],
@@ -16262,7 +16263,7 @@ async function handleCandles(body, lang, res, isBot, email, genDeadlineMs) { // 
   ctx.requestedStyle = __requestedStyle; // v376 audit style diminta vs efektif
   if (!isBot && !body.audit) {
     try {
-      ctx.newsPhase = await __raceMs391(newsPhaseFor(symbol, body.tzOffsetMin), Math.min(9000, Math.max(1500, (ctx.genDeadlineMs || Date.now() + 9000) - Date.now() - 40000)), { phase: 'NONE', calendarKnown: false }); // v391 kalender tidak boleh memakan budget AI
+      ctx.newsPhase = await __raceMs391(newsPhaseFor(symbol, body.tzOffsetMin), Math.min(5000, Math.max(1200, (ctx.genDeadlineMs || Date.now() + 5000) - Date.now() - 34000)), { phase: 'NONE', calendarKnown: false }); // v396 kalender maks 5 dtk
       const __npw = ctx.newsPhase;
       const __isNewsActive = !!__npw && (__npw.phase === 'PRE_SETUP' || __npw.phase === 'MACRO');
       if (__npw && __npw.calendarKnown === false && !__isNewsActive) ctx.calendarUnverified = true;
@@ -16302,8 +16303,8 @@ async function handleCandles(body, lang, res, isBot, email, genDeadlineMs) { // 
         if (__nowMs < __planAtMs) {
           const __race = (pr, ms) => Promise.race([Promise.resolve(pr).catch(() => null), new Promise(r => setTimeout(() => r(null), ms))]);
           const [__fundW, __macroW] = await Promise.all([
-            __race(getWorkerFundamentalContext({ symbol, style: 'Intraday' }), 4500),
-            __race(getMacroRegime(symbol), 4500),
+            __race(getWorkerFundamentalContext({ symbol, style: 'Intraday' }), 3000),
+            __race(getMacroRegime(symbol), 3000),
           ]);
           __waitCheck = { fund: __fundW, macro: __macroW, checkedAtMs: Date.now() };
           __newsInfo.waitingCheck = {
@@ -16457,7 +16458,7 @@ async function handleCandles(body, lang, res, isBot, email, genDeadlineMs) { // 
   if (life && life.prev) life.prev = norm3TP(repairTPs(life.prev, ctx.f, ctx.pip), { forceRr: !isBot }); // v378 sticky lama ber-RR rusak diperbaiki; Bot hit n run tidak dipaksa ladder
   if (life && life.dead) {
     await saveOutcome(key, { dir: life.prev.signal, out: life.out, t: Date.now() });
-    if (!isBot) { try { await Promise.race([recordInstinctOutcome(life.prev, life, style), new Promise(r => setTimeout(r, 2500))]); } catch {} } // v394 catat outcome tertutup ke memori insting
+    if (!isBot) { try { recordInstinctOutcome(life.prev, life, style).catch(() => {}); } catch {} } // v396 latar: pencatatan outcome tidak menahan kartu (dulu serial s/d 2,5 dtk)
     await dropSignal(symbol, style);
   }
   if (!__npWinKey && life && life.dead && String(life.out).startsWith('TP') && life.patch && life.patch.finished) { // v291 plan news final tidak diganti sinyal selesai lama
@@ -16506,8 +16507,13 @@ async function handleCandles(body, lang, res, isBot, email, genDeadlineMs) { // 
   }
   let out;
   if (!isBot) {
-    try { ctx.recentOutcome = await loadOutcome(key); } catch {}
-    try { ctx.instinctMemory = await Promise.race([loadInstinctMemory(symbol, style), new Promise(r => setTimeout(() => r(null), 1800))]); ctx.instinctSummary = instinctSummary(ctx.instinctMemory); } catch { ctx.instinctMemory = null; ctx.instinctSummary = { available: false }; } // v394 dibaca AI sebelum analisa, dibatasi agar deadline aman
+    // v396: outcome+insting dibaca PARALEL (dulu serial s/d 1,8 dtk
+    // sesudah lifecycle) dan dipotong 900ms; gagal = analisa struktur
+    // murni, kartu tidak menunggu memori.
+    const __race900 = pr => Promise.race([Promise.resolve(pr).catch(() => null), new Promise(r => setTimeout(() => r(null), 900))]);
+    const [__ro, __im] = await Promise.all([__race900(loadOutcome(key)), __race900(loadInstinctMemory(symbol, style))]);
+    ctx.recentOutcome = __ro || ctx.recentOutcome;
+    ctx.instinctMemory = __im; ctx.instinctSummary = instinctSummary(ctx.instinctMemory);
   }
   const forceFresh = !!body.forceNew || !prev || (!isBot && !__stickyAllowed); // v288: fallback/tua -> AI segar, lewati shared cache
   try {
@@ -19860,6 +19866,88 @@ async function __clientsImportCsvHandler(req, res) {
   } catch (e) { return res.status(500).json({ ok: false, msg: String((e && e.message) || e).slice(0, 200) }); }
 }
 
+
+// v396-signalz-instinct-report: rapot insting AI untuk admin saja.
+// Jujur apa adanya: n kecil = belum cukup bukti, tidak ada klaim
+// winrate/profit. Kemampuan (bucket setup/konteks) portabel antar
+// model lewat CSV ekspor/impor; tag model hanya untuk evaluasi,
+// ganti model tidak menghapus kemampuan yang sudah terkumpul.
+const __INSTINCT_COMBOS = ['XAUUSD','BTCUSD','ETHUSD'].flatMap(s => ['Scalping','Intraday','Swing'].map(st => [s, st]));
+function __instinctVerdictJujur(st) {
+  if (!st || !st.n) return 'BELUM ADA DATA: belum ada outcome tertutup tercatat.';
+  const decided = st.wins + st.losses;
+  if (decided < 30) return 'BELUM CUKUP BUKTI: baru ' + decided + ' outcome menang/kalah (<30), angka di bawah hanya catatan awal, bukan bukti kualitas.';
+  if (decided < 100) return 'DATA AWAL: ' + decided + ' outcome menang/kalah (30-99), boleh dievaluasi arahnya, belum layak klaim winrate.';
+  return 'LAYAK EVALUASI: ' + decided + ' outcome menang/kalah (>=100) sesuai patokan pemilik; tetap forward test versi dibekukan sebelum klaim profit.';
+}
+async function __instinctReportData() {
+  const rows = [];
+  for (const [symbol, style] of __INSTINCT_COMBOS) {
+    __instinctCache.delete(__instinctKey(symbol, style));
+    const mem = await loadInstinctMemory(symbol, style).catch(() => null);
+    if (!mem) continue;
+    const buckets = Object.entries(mem.buckets || {}).map(([k, b]) => ({ bucket: k, ...( __instinctStats(b) || { n:0,wins:0,losses:0,be:0,nofill:0,winRate:null,avgR:null }), rSum: Number(b.rSum)||0, lastAt: Number(b.lastAt)||0 }))
+      .sort((a,b) => b.n - a.n);
+    rows.push({ symbol, style, total: Number(mem.total)||0, updatedAt: mem.updatedAt||null,
+      overall: __instinctStats(mem.buckets && mem.buckets.ALL), verdict: __instinctVerdictJujur(__instinctStats(mem.buckets && mem.buckets.ALL)),
+      buckets, recent: (Array.isArray(mem.recent)?mem.recent:[]).slice(0,30) });
+  }
+  const tot = rows.reduce((a,r)=>a+r.total,0);
+  return { ok:true, version: VERSION, dibuatPada: new Date().toISOString(), target: 'Ultra Instinct (project jangka panjang)',
+    modelUtama: LOCKED_MODEL, auditor: coworkAuditorModels(), totalOutcome: tot,
+    catatanJujur: 'Rapot ini catatan outcome apa adanya. Insting baru belajar dari outcome sesudah v394; sampel kecil bukan bukti. Kemampuan ada di bucket setup/konteks dan portabel antar model lewat CSV; tag model hanya evaluasi per model.',
+    combos: rows };
+}
+async function __instinctReportHandler(req, res) {
+  if (!__backupCsvAdminOk(req)) return res.status(403).json({ ok:false, msg:'Butuh header x-admin-code yang benar.' });
+  try {
+    if (req.method === 'GET' && req.query && String(req.query.format||'') === 'csv') {
+      const data = await __instinctReportData();
+      const lines = [['symbol','style','bucket','n','wins','losses','be','nofill','r_sum','win_rate','avg_r','last_at','total_combo','verdict_jujur'].join(',')];
+      for (const c of data.combos) for (const b of c.buckets)
+        lines.push([c.symbol,c.style,b.bucket,b.n,b.wins,b.losses,b.be,b.nofill,b.rSum,b.winRate==null?'':b.winRate,b.avgR==null?'':b.avgR,b.lastAt?new Date(b.lastAt).toISOString():'',c.total,c.verdict].map(__csvCell366).join(','));
+      if (lines.length === 1) lines.push(['-','-','BELUM_ADA_DATA',0,0,0,0,0,0,'','','',0,'BELUM ADA DATA'].map(__csvCell366).join(','));
+      res.setHeader('cache-control','no-store'); res.setHeader('content-type','text/csv; charset=utf-8');
+      res.setHeader('content-disposition','attachment; filename="rapot-insting-alusignalz-'+new Date().toISOString().slice(0,10)+'.csv"');
+      return res.status(200).send('\uFEFF'+lines.join('\n'));
+    }
+    if (req.method === 'GET') { res.setHeader('cache-control','no-store'); return res.status(200).json(await __instinctReportData()); }
+    if (req.method === 'POST') {
+      // Impor CSV rapot (format ekspor di atas): bucket digabung
+      // aditif ke memori pair+style tujuan, tidak menghapus yang ada.
+      // Inilah cara kemampuan ditempel ke model AI berikutnya.
+      const text = typeof req.body === 'string' ? req.body : (req.body && typeof req.body.csv === 'string' ? req.body.csv : '');
+      if (!text || text.length > 2000000) return res.status(400).json({ ok:false, msg:'CSV kosong atau terlalu besar (maks 2MB).' });
+      const lines = text.replace(/^\uFEFF/,'').split(/\r?\n/).filter(l=>l.trim());
+      const split = l => { const out=[]; let cur='',q=false; for(let i=0;i<l.length;i++){const c=l[i]; if(q){ if(c==='"'){ if(l[i+1]==='"'){cur+='"';i++;} else q=false; } else cur+=c; } else if(c==='"') q=true; else if(c===','){out.push(cur);cur='';} else cur+=c;} out.push(cur); return out.map(s=>s.trim()); };
+      const head = split(lines[0]||'').map(s=>s.toLowerCase()); const ix = n => head.indexOf(n);
+      if (ix('symbol')<0 || ix('bucket')<0 || ix('n')<0) return res.status(400).json({ ok:false, msg:'Format CSV rapot insting tidak dikenal (butuh kolom symbol,style,bucket,n,wins,losses,be,nofill,r_sum).' });
+      const perCombo = {}; let baris = 0;
+      for (let i=1;i<lines.length && i<5000;i++) {
+        const c = split(lines[i]); const symbol=String(c[ix('symbol')]||'').toUpperCase(), style=c[ix('style')]||'Scalping', bucket=c[ix('bucket')]||'';
+        if (!/^(XAUUSD|BTCUSD|ETHUSD)$/.test(symbol) || !bucket || bucket==='BELUM_ADA_DATA') continue;
+        const num = n => Math.max(0, Number(c[ix(n)])||0);
+        const key = symbol+'|'+style; (perCombo[key] = perCombo[key] || []).push({ bucket, n:num('n'), w:num('wins'), l:num('losses'), be:num('be'), nofill:num('nofill'), rSum:Number(c[ix('r_sum')])||0 });
+        baris++;
+      }
+      let comboDiimpor = 0;
+      for (const [key, list] of Object.entries(perCombo)) {
+        const [symbol, style] = key.split('|');
+        const mem = await loadInstinctMemory(symbol, style);
+        for (const r of list) { const b = mem.buckets[r.bucket] || (mem.buckets[r.bucket] = __instinctBucket());
+          b.n+=r.n; b.w+=r.w; b.l+=r.l; b.be+=r.be; b.nofill+=r.nofill; b.rSum=Number((b.rSum+r.rSum).toFixed(3)); b.lastAt=Date.now(); }
+        const all = list.find(r=>r.bucket==='ALL'); if (all) mem.total = (Number(mem.total)||0) + all.n;
+        mem.updatedAt = new Date().toISOString();
+        __instinctCache.set(__instinctKey(symbol,style), { at: Date.now(), mem });
+        await Promise.all(__instinctKvPairs().map(async ([u,t]) => { try { await httpJson(u,{method:'POST',headers:{Authorization:'Bearer '+t,'Content-Type':'application/json'},body:JSON.stringify(['SET',__instinctKey(symbol,style),JSON.stringify(mem),'EX',String(180*86400)])},2500); } catch {} }));
+        comboDiimpor++;
+      }
+      return res.status(200).json({ ok:true, version: VERSION, impor:{ barisValid: baris, combo: comboDiimpor, catatan:'Bucket digabung aditif; kemampuan lama tidak dihapus. Impor CSV yang sama dua kali menggandakan hitungan.' } });
+    }
+    return res.status(405).json({ ok:false, msg:'Method not allowed' });
+  } catch (e) { return res.status(500).json({ ok:false, msg:String((e&&e.message)||e).slice(0,200) }); }
+}
+
 // v324: label penutupan RUNNING yang sah. RUNNING hanya boleh berakhir
 // dengan salah satu label ini, tercatat closedTs+closedAt+closeLabel di
 // riwayat. Label lain (DUPLICATE/CANCEL/dll) tidak pernah menutup RUNNING.
@@ -21982,6 +22070,7 @@ const ROUTES = {
   '/api/bot-kv-snapshot': __autoBotKvSnapshotHandler,
   '/api/backup-csv': __backupCsvHandler,
   '/api/clients-import-csv': __clientsImportCsvHandler,
+  '/api/instinct-report': __instinctReportHandler, // v396 rapot insting admin
   '/api/auto-signal/latest': __autoSignalLatestHandler,
   '/api/auto-signal/map': __autoSignalMapHandler,
   '/api/auto-signal/toggle': __autoSignalToggleHandler,
@@ -22009,7 +22098,7 @@ async function toReq(request, url) {
     const text = await request.text();
     // v367: impor CSV database terakhir mengirim CSV mentah; jangan
     // dibuang parser JSON (body jadi {} dan impor selalu kosong).
-    if (url.pathname === '/api/clients-import-csv' || /text\/csv/i.test(request.headers.get('content-type') || '')) body = text;
+    if (url.pathname === '/api/clients-import-csv' || url.pathname === '/api/instinct-report' || /text\/csv/i.test(request.headers.get('content-type') || '')) body = text; // v396
     else try { body = text ? JSON.parse(text) : {}; } catch { body = {}; }
     if (body && typeof body === 'object') delete body.__internalCron;
   }
