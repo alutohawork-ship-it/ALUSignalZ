@@ -6979,7 +6979,7 @@ const { monitorLTFStructure, calculatePreciseSL, LTF_TF } = __m['lib/ltf-dynamic
 const { renderSignalChart } = __m['lib/chart-render.js'];
 
 const config = { maxDuration: 60 };
-const VERSION = 'v393-chart-holiday-drawing';
+const VERSION = 'v394-signalz-instinct';
 const HYBRID = process.env.HYBRID_VISION !== '0';
 const TL_BASE = 'https://api.tickerlayer.com';
 
@@ -7343,6 +7343,142 @@ async function loadOutcome(key) {
     if (j && typeof j === 'object') { outcomes.set(key, j); return j; }
   } catch {}
   return null;
+}
+
+// ── v394 MEMORI INSTING AI SIGNALZ (keputusan pemilik 2027-01-01) ──
+// Insting = pola outcome nyata, bukan perasaan: tiap sinyal SignalZ yang
+// tertutup dicatat per setup/pair/style/jam/volatilitas/news, ringkasannya
+// dibaca AI utama sebelum analisa sebagai prior, dan resolver kode
+// menyesuaikan conviction (setup sering kalah turun, sering menang
+// diprioritaskan). Always-signal utuh: memori tidak pernah memblokir
+// sinyal, tidak membalik arah, tidak mengubah level/RR. Sampel kecil
+// (<8 outcome setup) tidak menggerakkan conviction (anti overfit).
+// Simpan di KV cadangan lebih dulu (sumber utama sejak v366), KV lama
+// cermin/failover; baca dibatasi waktu agar tidak menembus deadline v391.
+const __instinctCache = new Map();
+const __instinctKvPairs = () => [
+  [process.env.KV_REST_API_URL_BACKUP || process.env.UPSTASH_REDIS_REST_URL_BACKUP, process.env.KV_REST_API_TOKEN_BACKUP || process.env.UPSTASH_REDIS_REST_TOKEN_BACKUP],
+  [process.env.KV_REST_API_URL || process.env.UPSTASH_REDIS_REST_URL, process.env.KV_REST_API_TOKEN || process.env.UPSTASH_REDIS_REST_TOKEN],
+].map(([u, t]) => [String(u || '').replace(/\/+$/, ''), String(t || '')]).filter(([u, t]) => u && t)
+  .filter((x, i, a) => a.findIndex(y => y[0] === x[0]) === i);
+async function __instinctKv(args, ms = 1500) {
+  for (const [u, t] of __instinctKvPairs()) {
+    try {
+      const r = await httpJson(u, { method: 'POST', headers: { Authorization: 'Bearer ' + t, 'Content-Type': 'application/json' }, body: JSON.stringify(args) }, ms);
+      if (r.ok) return r.data && r.data.result !== undefined ? r.data.result : null;
+    } catch {}
+  }
+  return null;
+}
+const __instinctKey = (symbol, style) => 'instinct:v394:' + symbol + '|' + style;
+const __instinctHourBucket = (ms) => { const h = new Date((Number(ms) || Date.now()) + 7 * 3600000).getUTCHours(); return String(Math.floor(h / 3) * 3).padStart(2, '0') + '-' + String(Math.floor(h / 3) * 3 + 2).padStart(2, '0') + 'WIB'; };
+const __instinctVol = (v) => /TINGGI|HIGH|VOLATIL/i.test(String(v || '')) ? 'HIGH' : /RENDAH|LOW|SEMPIT/i.test(String(v || '')) ? 'LOW' : 'NORMAL';
+const __instinctSetup = (sig) => {
+  const k = String((sig && (sig.setup_kind || (sig.instinctContext && sig.instinctContext.setupKind))) || '').toUpperCase();
+  if (['ZONA_UTAMA', 'PANTULAN_LTF', 'NEWS_STRATEGY', 'FALLBACK'].includes(k)) return k;
+  const t = String((sig && sig.setup) || '');
+  return /news/i.test(t) ? 'NEWS_STRATEGY' : /pantulan/i.test(t) ? 'PANTULAN_LTF' : /fallback/i.test(t) ? 'FALLBACK' : 'ZONA_UTAMA';
+};
+function __instinctDims(sig, style) {
+  const c = (sig && sig.instinctContext) || {};
+  const created = Number(c.createdAt) || Number(sig && sig.generatedAt) || Number(sig && sig.createdAt) || Date.now();
+  return {
+    symbol: (sig && sig.symbol) || c.symbol || 'XAUUSD', style: style || (sig && sig.style) || c.style || 'Scalping',
+    setupKind: __instinctSetup(sig), direction: (sig && sig.signal) || c.direction || '-',
+    orderType: String((sig && sig.orderType) || c.orderType || 'LIMIT').toUpperCase() === 'MARKET' ? 'NOW' : 'LIMIT',
+    hourBucket: c.hourBucket || __instinctHourBucket(created), session: c.session || '-',
+    volatility: __instinctVol(c.volatility), newsPhase: String(c.newsPhase || 'NONE').toUpperCase(),
+    counterTrend: !!(sig && sig.counterTrend) || !!c.counterTrend, createdAt: created,
+  };
+}
+const __instinctBucket = () => ({ n: 0, w: 0, l: 0, be: 0, nofill: 0, rSum: 0, lastAt: 0 });
+function __instinctBump(mem, key, cls, r) {
+  const b = mem.buckets[key] || (mem.buckets[key] = __instinctBucket());
+  b.n += 1; b.rSum = Number((b.rSum + r).toFixed(3)); b.lastAt = Date.now();
+  if (cls === 'WIN') b.w += 1; else if (cls === 'LOSS') b.l += 1; else if (cls === 'BE') b.be += 1; else b.nofill += 1;
+}
+async function loadInstinctMemory(symbol, style) {
+  const key = __instinctKey(symbol, style);
+  const hit = __instinctCache.get(key);
+  if (hit && Date.now() - hit.at < 60000) return hit.mem;
+  let mem = null;
+  try {
+    const raw = await __instinctKv(['GET', key], 1500);
+    const j = raw == null ? null : (typeof raw === 'string' ? JSON.parse(raw) : raw);
+    if (j && typeof j === 'object' && j.buckets) mem = j;
+  } catch {}
+  if (!mem) mem = { v: 394, symbol, style, total: 0, buckets: {}, recent: [], seen: [], updatedAt: null };
+  __instinctCache.set(key, { at: Date.now(), mem });
+  return mem;
+}
+async function recordInstinctOutcome(prev, life, style) {
+  if (!prev || !life || !life.dead || prev.source === 'bot-algorithm') return null;
+  const dims = __instinctDims(prev, style);
+  const out = String(life.out || '').toUpperCase();
+  const maxHit = Number((life.patch && life.patch.maxTpHit) ?? prev.maxTpHit) || 0;
+  let cls = 'NOFILL', r = 0;
+  if (out.startsWith('TP')) { cls = 'WIN'; r = out === 'TP3' ? 2 : out === 'TP2' ? 1.5 : 1; }
+  else if (out.startsWith('SL')) { cls = 'LOSS'; r = -1; }
+  else if (out === 'BE') { cls = maxHit >= 1 ? 'WIN' : 'BE'; r = maxHit >= 2 ? 1.5 : maxHit >= 1 ? 1 : 0; }
+  else if (out === 'EXPIRED' && (Number(prev.filledAt) > 0 || maxHit >= 1)) { cls = maxHit >= 1 ? 'WIN' : 'BE'; r = maxHit >= 2 ? 1.5 : maxHit >= 1 ? 1 : 0; }
+  const id = [dims.symbol, dims.style, dims.direction, dims.createdAt, prev.entry, prev.sl].join('|');
+  const mem = await loadInstinctMemory(dims.symbol, dims.style);
+  if (Array.isArray(mem.seen) && mem.seen.includes(id)) return mem; // outcome sama tidak dihitung dobel
+  // Lupa perlahan: agregat sangat besar dihaluskan agar rezim lama tidak
+  // mengunci insting selamanya.
+  if ((Number(mem.total) || 0) >= 300) {
+    for (const b of Object.values(mem.buckets || {})) { b.n = Math.round(b.n / 2); b.w = Math.round(b.w / 2); b.l = Math.round(b.l / 2); b.be = Math.round(b.be / 2); b.nofill = Math.round(b.nofill / 2); b.rSum = Number((b.rSum / 2).toFixed(3)); }
+    mem.total = Math.round(mem.total / 2);
+  }
+  mem.total = (Number(mem.total) || 0) + 1;
+  mem.updatedAt = new Date().toISOString();
+  for (const k of ['ALL', 'setup:' + dims.setupKind, 'setupDir:' + dims.setupKind + ':' + dims.direction,
+    'hour:' + dims.hourBucket, 'vol:' + dims.volatility, 'news:' + dims.newsPhase,
+    'order:' + dims.orderType, 'ctx:' + dims.setupKind + '|' + dims.hourBucket + '|' + dims.volatility + '|' + dims.newsPhase,
+    dims.counterTrend ? 'counterTrend:1' : 'counterTrend:0']) __instinctBump(mem, k, cls, r);
+  mem.recent = [{ t: Date.now(), setupKind: dims.setupKind, direction: dims.direction, orderType: dims.orderType, hourBucket: dims.hourBucket, volatility: dims.volatility, newsPhase: dims.newsPhase, outcome: out, cls, r }, ...(Array.isArray(mem.recent) ? mem.recent : [])].slice(0, 30);
+  mem.seen = [id, ...(Array.isArray(mem.seen) ? mem.seen : [])].slice(0, 200);
+  __instinctCache.set(__instinctKey(dims.symbol, dims.style), { at: Date.now(), mem });
+  // Tulis ke semua KV yang terkonfigurasi (cadangan utama + lama cermin).
+  await Promise.all(__instinctKvPairs().map(async ([u, t]) => {
+    try { await httpJson(u, { method: 'POST', headers: { Authorization: 'Bearer ' + t, 'Content-Type': 'application/json' }, body: JSON.stringify(['SET', __instinctKey(dims.symbol, dims.style), JSON.stringify(mem), 'EX', String(180 * 86400)]) }, 2000); } catch {}
+  }));
+  return mem;
+}
+const __instinctStats = (b) => {
+  if (!b || !(Number(b.n) > 0)) return null;
+  const decided = (Number(b.w) || 0) + (Number(b.l) || 0);
+  return { n: Number(b.n) || 0, wins: Number(b.w) || 0, losses: Number(b.l) || 0, be: Number(b.be) || 0, nofill: Number(b.nofill) || 0,
+    winRate: decided ? Number(((Number(b.w) || 0) / decided).toFixed(3)) : null,
+    avgR: Number(((Number(b.rSum) || 0) / Math.max(1, decided + (Number(b.be) || 0))).toFixed(3)) };
+};
+function instinctSummary(mem) {
+  if (!mem || !(Number(mem.total) > 0)) return { available: false, note: 'Memori insting belum punya outcome tertutup untuk pair+style ini; analisa murni struktur saat ini.' };
+  const rank = Object.entries(mem.buckets || {}).filter(([k]) => k.startsWith('setup:'))
+    .map(([k, b]) => ({ setupKind: k.slice(6), ...__instinctStats(b) })).filter(x => x && x.n >= 3)
+    .sort((a, b) => (b.avgR - a.avgR) || ((b.winRate || 0) - (a.winRate || 0)));
+  return { available: true, totalClosed: Number(mem.total) || 0, overall: __instinctStats(mem.buckets.ALL),
+    setupRanking: rank, recent: (Array.isArray(mem.recent) ? mem.recent : []).slice(0, 8),
+    rule: 'Prior historis saja: prioritaskan setup berperingkat atas bila struktur saat ini sama kuat, turunkan keyakinan setup yang sering kalah pada jam/volatilitas/news serupa, jangan melawan struktur segar hanya karena memori, dan tetap beri satu sinyal (always-signal).' };
+}
+function instinctAdjustment(mem, dims) {
+  if (!mem || !dims) return { delta: 0, sample: 0, reasonId: 'memori insting belum cukup sampel', reasonEn: 'instinct memory sample too small' };
+  const setup = __instinctStats(mem.buckets && mem.buckets['setup:' + dims.setupKind]);
+  const ctx = __instinctStats(mem.buckets && mem.buckets['ctx:' + dims.setupKind + '|' + dims.hourBucket + '|' + dims.volatility + '|' + dims.newsPhase]);
+  let delta = 0; const parts = [], partsEn = [];
+  if (setup && setup.n >= 8 && setup.winRate != null) {
+    if (setup.winRate >= 0.6 && setup.avgR > 0.15) { delta += setup.n >= 20 ? 6 : 4; parts.push('setup historis menang'); partsEn.push('historically winning setup'); }
+    else if (setup.winRate <= 0.4 || setup.avgR < -0.25) { delta -= setup.n >= 20 ? 12 : 8; parts.push('setup historis sering kalah'); partsEn.push('historically losing setup'); }
+  }
+  if (ctx && ctx.n >= 5 && ctx.winRate != null) {
+    if (ctx.winRate >= 0.65 && ctx.avgR > 0.2) { delta += 3; parts.push('konteks jam/volatilitas/news mendukung'); partsEn.push('hour/volatility/news context supportive'); }
+    else if (ctx.winRate <= 0.35 || ctx.avgR < -0.3) { delta -= 5; parts.push('konteks jam/volatilitas/news sering kalah'); partsEn.push('hour/volatility/news context often loses'); }
+  }
+  delta = Math.max(-12, Math.min(6, delta));
+  const sample = setup ? setup.n : 0;
+  return { delta, sample, setup, context: ctx,
+    reasonId: parts.length ? ('insting ' + dims.setupKind + ' n=' + sample + ' WR ' + (setup && setup.winRate != null ? Math.round(setup.winRate * 100) + '%' : '-') + ' avgR ' + (setup ? setup.avgR : '-') + ': ' + parts.join(', ') + ' ' + (delta >= 0 ? '+' : '') + delta) : 'insting belum cukup sampel untuk mengubah conviction',
+    reasonEn: partsEn.length ? ('instinct ' + dims.setupKind + ' n=' + sample + ': ' + partsEn.join(', ') + ' ' + (delta >= 0 ? '+' : '') + delta) : 'instinct sample too small to move conviction' };
 }
 const pickPrev = (a, b) => {
   if (!isValidStoredSig(a)) return isValidStoredSig(b) ? b : null;
@@ -12892,7 +13028,8 @@ FORMAT OUTPUT (HANYA JSON valid):
   const __sigMode = String(process.env.SIGNAL_PROMPT_MODE || 'split').trim().toLowerCase();
   const __rxAvail = (ctx.dataQuality && ctx.dataQuality.availableTimeframes) || [];
   const __alwaysRules = '\nATURAN ALWAYS-SIGNAL (keputusan pemilik, wajib): SignalZ request on demand selalu memberi SATU sinyal terkuat yang tersedia, tidak ada WAIT/STANDBY. Urutan pencarian: (1) zona utama style, (2) zona TF lanjutan searah, (3) pantulan LTF (scalping M1/M5, intraday M5/M15, swing M15/H1) dari swing/OB/FVG + konfirmasi momentum candle closed. Setup cadangan wajib dilabeli Pantulan LTF di setup/reason dengan conviction lebih rendah, tidak boleh disamarkan jadi zona utama. Melawan bias HTF/makro wajib dilabeli COUNTER-TREND dan conviction diturunkan. News dialihkan ke strategi intraday khusus berlabel News Strategy.';
-  const __rxRules = __alwaysRules + '\nATURAN RECEIVER DATA (wajib): TF yang tersedia hanya ' + (__rxAvail.join(', ') || 'tidak ada') + ' sesuai data_quality. Hanya bahas TF/data itu; data yang tidak ada (termasuk volume, SMT, TF di luar daftar; spread hanya dari live_spread bila terisi) wajib ditulis Tidak tersedia dan dilarang dikarang. Candle forming:true belum close dan tidak boleh disebut momentum/BOS/CHoCH terkonfirmasi. Zona verified:false/strength:null adalah petunjuk browser belum terverifikasi, bukan zona kuat. Sebut data yang kurang/basi dari data_quality di thinking_steps. OUTPUT RINGKAS WAJIB (JSON saja, tanpa markdown/narasi di luar JSON, field hanya sesuai skema): setup maks 80 karakter, reason maks 280 karakter (2 kalimat), reasonEn maks 220 karakter, thinking_steps tepat 4 item maks 160 karakter per item, thinking_steps_en tepat 4 item maks 120 karakter per item, entry_trigger bila ada maks 120 karakter. Jangan menulis ulang seluruh data payload di output.';
+  const __instinctRules = '\nMEMORI INSTING (payload instinct_memory): ringkasan outcome sinyal tertutup pair+style ini per setup/jam/volatilitas/news. Pakai sebagai prior: bila dua kandidat sama kuat, prioritaskan setup berperingkat atas; setup yang sering kalah pada konteks serupa turunkan conviction dan sebut alasannya; memori tidak boleh mengalahkan struktur segar, tidak boleh membalik arah tanpa bukti struktur, dan tidak boleh membuat WAIT (always-signal). Sampel kecil = abaikan.';
+  const __rxRules = __alwaysRules + __instinctRules + '\nATURAN RECEIVER DATA (wajib): TF yang tersedia hanya ' + (__rxAvail.join(', ') || 'tidak ada') + ' sesuai data_quality. Hanya bahas TF/data itu; data yang tidak ada (termasuk volume, SMT, TF di luar daftar; spread hanya dari live_spread bila terisi) wajib ditulis Tidak tersedia dan dilarang dikarang. Candle forming:true belum close dan tidak boleh disebut momentum/BOS/CHoCH terkonfirmasi. Zona verified:false/strength:null adalah petunjuk browser belum terverifikasi, bukan zona kuat. Sebut data yang kurang/basi dari data_quality di thinking_steps. OUTPUT RINGKAS WAJIB (JSON saja, tanpa markdown/narasi di luar JSON, field hanya sesuai skema): setup maks 80 karakter, reason maks 280 karakter (2 kalimat), reasonEn maks 220 karakter, thinking_steps tepat 4 item maks 160 karakter per item, thinking_steps_en tepat 4 item maks 120 karakter per item, entry_trigger bila ada maks 120 karakter. Jangan menulis ulang seluruh data payload di output.';
   const SYS_SIGNAL = (__sigMode === 'legacy' ? SYS_PROMPT
     : (__npPhase !== 'NONE' || __fundWarn ? SYS_NEWS : SYS_TECH)) + __rxRules;
   const SIGNAL_PROMPT_KIND = __sigMode === 'legacy' ? 'legacy' : (SYS_SIGNAL === SYS_NEWS ? 'news' : 'tech');
@@ -13011,6 +13148,7 @@ FORMAT OUTPUT (HANYA JSON valid):
     macro_regime: macroRegimeNow || null,
     session_levels: computeAmdSessions(d.m15, ctx.symbol, Date.now()),
     news_phase: ctx.newsPhase || { phase: 'NONE' },
+    instinct_memory: ctx.instinctSummary || { available: false },
     news_auto_style: !!ctx.newsAutoStyle,
     structure: ctzBuildStructure(d, f(ctx.price)),
     live_candles_momentum: liveMomentum,
@@ -13941,6 +14079,14 @@ const _sharedKey = `sig_shared_v1:${ctx.symbol}:${style}:${_sharedBucket}${newsS
       _pen.push('lose beruntun arah sama ' + _slStreak + 'x SL <4 jam -' + _streakPen);
       aiRes.recentSlSameDir = true; aiRes.slStreakSameDir = _slStreak;
     }
+    // v394 insting: conviction disesuaikan outcome historis setup+konteks.
+    // Setup sering kalah turun (NOW bisa ikut turun LIMIT oleh v354),
+    // sering menang naik terbatas; arah/level/RR tidak diubah.
+    if (!aiRes.setup_kind) { aiRes.setup_kind = usedAi ? 'ZONA_UTAMA' : 'FALLBACK'; aiRes.setup_label = usedAi ? 'Zona Utama' : 'Fallback'; }
+    const __instDims = { setupKind: aiRes.setup_kind, hourBucket: __instinctHourBucket(Date.now()), volatility: __instinctVol(volLabel), newsPhase: String((ctx.newsPhase && ctx.newsPhase.phase) || 'NONE').toUpperCase() };
+    const __instAdj = instinctAdjustment(ctx.instinctMemory, __instDims);
+    aiRes.instinct = { ...__instAdj, dims: __instDims, totalClosed: Number(ctx.instinctMemory && ctx.instinctMemory.total) || 0 };
+    if (__instAdj.delta) { _conv += __instAdj.delta; if (__instAdj.delta < 0) _conv = Math.min(_conv, __instAdj.delta <= -12 ? 52 : 62); _pen.push(__instAdj.reasonId); }
     // v290 SATU SUMBER TP: paksa TP RR 1:1 / 1:1.5 / 1:2 dari entry-SL final
     // untuk semua jalur SignalZ (AI/fallback/news/pantulan/CE/penajaman),
     // sebelum kartu, teks, chart, dan history dibuat dari level yang sama.
@@ -14016,6 +14162,7 @@ const _sharedKey = `sig_shared_v1:${ctx.symbol}:${style}:${_sharedBucket}${newsS
     else if (aiRes.cowork && aiRes.cowork.verdict) _labels.push('AI Co-Work ⚠');
     else if (aiRes.cowork) _labels.push('AI Co-Work: auditor gagal' + (aiRes.cowork.auditorModel ? ' (' + aiRes.cowork.auditorModel + (aiRes.cowork.errorShort ? ' · ' + aiRes.cowork.errorShort : '') + ')' : '')); // v384: status gateway (timeout/401/parse dst) tampil di label, bukan hanya thinking
     if (aiRes.counterTrend) _labels.push('Counter-Trend');
+    if (aiRes.instinct && aiRes.instinct.delta) _labels.push(aiRes.instinct.delta > 0 ? 'Insting +' + aiRes.instinct.delta : 'Insting ' + aiRes.instinct.delta);
     if (!usedAi && aiRes.setup_kind !== 'FALLBACK') _labels.push('Sumber: Fallback');
     if (Array.isArray(aiRes.fatalIssues) && aiRes.fatalIssues.length) _labels.push('Fatal Tersisa');
     aiRes.setupLabels = [...new Set(_labels.filter(Boolean))];
@@ -14085,6 +14232,10 @@ const _sharedKey = `sig_shared_v1:${ctx.symbol}:${style}:${_sharedBucket}${newsS
       thinkingStepsIdSync.push('AI Co-Work: auditor kedua tidak menjawab; sinyal memakai AI utama saja.' + (__cw.attempts && __cw.attempts.length ? ' Percobaan: ' + __cw.attempts.join(' | ') : ''));
       thinkingStepsEnSync.push('AI Co-Work: second auditor did not answer; signal uses the primary AI only.' + (__cw.attempts && __cw.attempts.length ? ' Attempts: ' + __cw.attempts.join(' | ') : ''));
     }
+  }
+  if (aiRes.instinct) {
+    thinkingStepsIdSync.push('Memori Insting: ' + aiRes.instinct.reasonId + ' (total outcome tertutup pair+style: ' + aiRes.instinct.totalClosed + ').');
+    thinkingStepsEnSync.push('Instinct Memory: ' + aiRes.instinct.reasonEn + ' (closed outcomes for pair+style: ' + aiRes.instinct.totalClosed + ').');
   }
   const thinkingSteps = ctx.lang === 'en' ? thinkingStepsEnSync : thinkingStepsIdSync;
   const riskDist = Math.abs(aiRes.entry - aiRes.sl);
@@ -14184,6 +14335,8 @@ const _sharedKey = `sig_shared_v1:${ctx.symbol}:${style}:${_sharedBucket}${newsS
       cowork: aiRes.cowork ? { active: true, trialUntil: aiRes.cowork.trialUntil, primaryModel: aiRes.cowork.primaryModel, auditorModel: aiRes.cowork.auditorModel, verdict: aiRes.cowork.verdict, score: aiRes.cowork.score, status: aiRes.cowork.status, auditMs: aiRes.cowork.auditMs ?? null, attempts: aiRes.cowork.attempts || [], error: aiRes.cowork.error || null } : { active: coworkActive(), trialUntil: new Date(coworkTrialUntilMs()).toISOString(), primaryModel: LOCKED_MODEL, auditorModel: null, verdict: null, score: null, status: newsSetupOn ? 'dilewati-plan-news-terkunci' : usedAi ? 'tidak-jalan' : 'dilewati-fallback' },
     },
     cowork: aiRes.cowork || null,
+    instinct: aiRes.instinct || null,
+    instinctContext: { symbol: ctx.symbol, style, setupKind: aiRes.setup_kind || null, direction: aiRes.signal, orderType: aiRes.orderType, hourBucket: __instinctHourBucket(Date.now()), session: sess ? sess.key : 'GLOBAL', volatility: __instinctVol(volLabel), volatilityRatio: volRatio, newsPhase: String((ctx.newsPhase && ctx.newsPhase.phase) || 'NONE').toUpperCase(), counterTrend: !!aiRes.counterTrend, conviction: aiRes.conviction, createdAt: Date.now() },
     ai_models: { primary: usedAi ? LOCKED_MODEL : null, auditor: aiRes.cowork ? aiRes.cowork.auditorModel : null },
     fatalIssues: aiRes.fatalIssues || [],
     sharpenedFromFatal: aiRes.sharpenedFromFatal || [],
@@ -16307,6 +16460,7 @@ async function handleCandles(body, lang, res, isBot, email, genDeadlineMs) { // 
   if (life && life.prev) life.prev = norm3TP(repairTPs(life.prev, ctx.f, ctx.pip), { forceRr: !isBot }); // v378 sticky lama ber-RR rusak diperbaiki; Bot hit n run tidak dipaksa ladder
   if (life && life.dead) {
     await saveOutcome(key, { dir: life.prev.signal, out: life.out, t: Date.now() });
+    if (!isBot) { try { await Promise.race([recordInstinctOutcome(life.prev, life, style), new Promise(r => setTimeout(r, 2500))]); } catch {} } // v394 catat outcome tertutup ke memori insting
     await dropSignal(symbol, style);
   }
   if (!__npWinKey && life && life.dead && String(life.out).startsWith('TP') && life.patch && life.patch.finished) { // v291 plan news final tidak diganti sinyal selesai lama
@@ -16354,7 +16508,10 @@ async function handleCandles(body, lang, res, isBot, email, genDeadlineMs) { // 
     });
   }
   let out;
-  if (!isBot) { try { ctx.recentOutcome = await loadOutcome(key); } catch {} }
+  if (!isBot) {
+    try { ctx.recentOutcome = await loadOutcome(key); } catch {}
+    try { ctx.instinctMemory = await Promise.race([loadInstinctMemory(symbol, style), new Promise(r => setTimeout(() => r(null), 1800))]); ctx.instinctSummary = instinctSummary(ctx.instinctMemory); } catch { ctx.instinctMemory = null; ctx.instinctSummary = { available: false }; } // v394 dibaca AI sebelum analisa, dibatasi agar deadline aman
+  }
   const forceFresh = !!body.forceNew || !prev || (!isBot && !__stickyAllowed); // v288: fallback/tua -> AI segar, lewati shared cache
   try {
     if (!isBot) {
