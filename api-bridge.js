@@ -1207,7 +1207,8 @@
     // (1027 batas paket/429/502/503/504) dengan idempotencyKey yang sama;
     // timeout AI tidak diulang agar tidak dobel kuota/waktu.
     var maxAttempts = isAuthCall ? Math.min(2, n) : n; // v349: macro boleh failover
-    var timeoutMs = (isNewsCal || isMacroCall) ? 20000 : (isLiveOrCandle ? 3000 : (isGenerateCall ? 80000 : (isAiCall ? 95000 : (isAdminCall ? 20000 : (isAuthCall ? 25000 : 25000))))); // v391 generate maks 80 dtk (worker deadline 72 + jaringan); dulu 95 dtk + enrich + double-check 20 dtk menembus watchdog 115 dtk
+    var timeoutMs = (isNewsCal || isMacroCall) ? 20000 : (isLiveOrCandle ? 6000 : // v392: dulu 3000 membunuh respons live worker (Biquote s/d 2,5 dtk + failover) -> tick BASI
+         (isGenerateCall ? 80000 : (isAiCall ? 95000 : (isAdminCall ? 20000 : (isAuthCall ? 25000 : 25000))))); // v391 generate maks 80 dtk (worker deadline 72 + jaringan); dulu 95 dtk + enrich + double-check 20 dtk menembus watchdog 115 dtk
     var __attemptT0 = Date.now(); // v391
     var __workerLabel = idx === 0 ? 'utama' : ('cadangan' + idx);
     var __annotateWorker = function (r) {

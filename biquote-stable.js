@@ -22,7 +22,7 @@
     anyAt[s] = now;
     base({ channel: 'quote', symbol: s, bid: q.bid, ask: q.ask, price: q.bid });
     try { window.dispatchEvent(new CustomEvent('alu:tick', { detail: { symbol: s, price: q.bid, bid: q.bid, ask: q.ask } })); } catch (_) {}
-    if (gap && k === market) fetchSeries(k, getLiveMapTf(activeTrade()), true);
+    if (gap && (k === market || s === 'BTCUSD' || s === 'XAUUSD')) fetchSeries(k, getLiveMapTf(activeTrade()), true); // v392 candle pair inti ikut disegarkan sesudah celah tick
   }
   window.onQuote = function (m) { feed(m, false); };
 
@@ -35,13 +35,23 @@
       hub.on('ReceiveTick', function (t) { if (t && !t.stale) { wsMsg = Date.now(); feed(t, true); } });
       hub.onreconnected(function () { subscribe().catch(function () {}); });
     }
-    if (hub.state === 'Disconnected') hub.start().then(subscribe).catch(function () {});
+    if (hub.state === 'Disconnected') { wsMsg = Date.now(); hub.start().then(subscribe).catch(function () {}); }
   }
 
-  // cadangan terakhir: langsung ke biquote bila simbol aktif diam > 5 detik
+  // cadangan terakhir: langsung ke biquote bila simbol aktif diam > 5 detik.
+  // v392: yang diawasi bukan hanya simbol SignalZ (market) — pair Bot
+  // terpilih dan pair inti XAUUSD/BTCUSD ikut, karena user bisa manteng
+  // tab Bot BTCUSD sementara market SignalZ XAUUSD libur/diam dan tick
+  // Bot basi tanpa ada yang memicu backup.
   function backup() {
-    var cur = String(market || '').toUpperCase();
-    if (busy || document.hidden || Date.now() - (anyAt[cur] || 0) < 5000) return;
+    var botPair = '';
+    try { botPair = String(localStorage.getItem('aluBotPair_v2') || '').toUpperCase(); } catch (_) {}
+    var watch = [String(market || '').toUpperCase(), botPair, 'XAUUSD', 'BTCUSD'].filter(function (s, i, a) { return s && a.indexOf(s) === i; });
+    var staleWatch = watch.some(function (s) {
+      if (window.__aluMarketHoliday && window.__aluMarketHoliday(s)) return false;
+      return Date.now() - (anyAt[s] || 0) >= 5000;
+    });
+    if (busy || document.hidden || !staleWatch) return;
     busy = true;
     var c = new AbortController(), to = setTimeout(function () { c.abort(); }, 4000);
     var qs = syms().map(function (s) { return 'symbols=' + encodeURIComponent(s); }).join('&');
@@ -55,7 +65,9 @@
   start();
   setInterval(function () {
     start(); backup();
-    // socket tersambung tapi bisu > 60 detik: putus, nanti disambung ulang
-    if (hub && hub.state === 'Connected' && wsMsg && Date.now() - wsMsg > 60000) { wsMsg = 0; hub.stop(); }
+    // socket tersambung tapi bisu > 20 detik: putus, nanti disambung ulang
+    // (v392: dulu 60 dtk, tick BASI setengah menit sebelum reconnect;
+    // wsMsg diisi saat hub mulai agar bisu sejak awal ikut terdeteksi)
+    if (hub && hub.state === 'Connected' && wsMsg && Date.now() - wsMsg > 20000) { wsMsg = Date.now(); hub.stop().catch(function () {}); }
   }, 3000);
 })();

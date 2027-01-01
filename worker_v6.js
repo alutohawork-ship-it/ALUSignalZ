@@ -4266,7 +4266,7 @@ async function fetchBiquoteLive(syms) {
     if (/_X\d+$/i.test(x)) reqSyms.push(x.replace(/_X(\d+)$/i, '_x$1'));
   }
   const qs = [...new Set(reqSyms)].map(x => 'symbols=' + encodeURIComponent(x)).join('&');
-  const d = await fetchJsonSafe(`${BQ_BASE}/latest?${qs}`, bqHeaders(), 4000);
+  const d = await fetchJsonSafe(`${BQ_BASE}/latest?${qs}`, bqHeaders(), 2500); // v392: dulu 4000 > timeout bridge live 3000, respons dibunuh sebelum sampai -> tick BASI/freeze
   const entries = Array.isArray(d) ? d : (d && d.symbol ? [d] : Object.values(d || {}));
   const staleRows = [];
   for (const e of entries) {
@@ -4337,6 +4337,11 @@ async function liveFresh() {
       const fbRows = await fetchFallbackLiveSnapshot(LIVE_SYMS);
       if (fbRows.length) {
         liveSnap = { exp: Date.now() + LIVE_TTL_MS, rows: fbRows, at: Date.now(), source: 'fallback-live' };
+      } else {
+        // v392: Biquote kosong/lambat — tahan snapshot lama 2 dtk agar
+        // poll berikutnya tidak mengulang fetch 2,5 dtk terus-menerus
+        // (antre di belakang liveInflight = tick freeze berantai).
+        liveSnap = { exp: Date.now() + LIVE_TTL_MS, rows: liveSnap.rows, at: liveSnap.at, source: liveSnap.rows.length ? 'stale-live' : 'fallback-live' };
       }
       return liveSnap;
     })().finally(() => { liveInflight = null; });
@@ -6974,7 +6979,7 @@ const { monitorLTFStructure, calculatePreciseSL, LTF_TF } = __m['lib/ltf-dynamic
 const { renderSignalChart } = __m['lib/chart-render.js'];
 
 const config = { maxDuration: 60 };
-const VERSION = 'v391-signalz-timeout2';
+const VERSION = 'v392-bot-tick-freeze';
 const HYBRID = process.env.HYBRID_VISION !== '0';
 const TL_BASE = 'https://api.tickerlayer.com';
 
