@@ -461,6 +461,7 @@ button,a,[role="button"],select{touch-action:manipulation;}
       <button data-adm="bell" onclick="setAdminTab('bell')" class="text-[10px] font-bold py-2 rounded-lg text-gray-400">Notifikasi</button>
       <button data-adm="popup" onclick="setAdminTab('popup')" class="text-[10px] font-bold py-2 rounded-lg text-gray-400">Pop Up</button>
       <button data-adm="harga" onclick="setAdminTab('harga')" class="text-[10px] font-bold py-2 rounded-lg text-gray-400">Harga</button>
+      <button data-adm="insting" onclick="setAdminTab('insting');loadInstinctReport()" class="text-[10px] font-bold py-2 rounded-lg text-gray-400">Insting AI</button>
     </div>
 
     <!-- TAB: KLIEN -->
@@ -509,6 +510,21 @@ button,a,[role="button"],select{touch-action:manipulation;}
         </div>
         <input type="search" id="adminClientSearch" oninput="filterClientsList()" placeholder="🔍 Cari email klien..." class="w-full bg-darkbg border border-panelborder rounded-lg px-2.5 py-1.5 text-xs font-mono text-white focus:outline-none focus:border-accentblue">
         <div id="adminClientTableList" class="space-y-1.5 max-h-[300px] overflow-y-auto pr-1"></div>
+      </div>
+    </div>
+
+    <!-- TAB: RAPOT INSTING AI (v396, admin saja, internal) -->
+    <div id="admTab-insting" class="hidden space-y-4">
+      <div class="bg-cardbg border border-panelborder rounded-xl p-4 space-y-3 shadow-lg">
+        <h3 class="text-xs font-bold text-white flex items-center gap-1.5"><i class="fa-solid fa-brain text-fuchsia-400"></i> Rapot Insting AI — Ultra Instinct</h3>
+        <p class="text-[9px] text-gray-400">Catatan outcome apa adanya untuk evaluasi pemilik. Sampel kecil bukan bukti kualitas dan bukan klaim profit. Kemampuan ada di bucket setup/konteks; CSV bisa diekspor lalu diimpor lagi walau ganti model AI, kemampuan tidak hilang. Tag model hanya untuk menilai model mana yang menghasilkan outcome.</p>
+        <div class="flex flex-wrap gap-2">
+          <button onclick="loadInstinctReport()" class="bg-fuchsia-600 hover:bg-fuchsia-500 text-white font-bold px-3 py-2 rounded-lg text-[10px]">Muat Rapot</button>
+          <button onclick="exportInstinctCsv()" class="bg-emerald-600 hover:bg-emerald-500 text-white font-bold px-3 py-2 rounded-lg text-[10px]">Ekspor CSV Rapot</button>
+          <button onclick="document.getElementById('importInstinctCsvFile').click()" class="bg-yellow-500 hover:bg-yellow-400 text-darkbg font-bold px-3 py-2 rounded-lg text-[10px]">Impor CSV Kemampuan</button>
+          <input type="file" id="importInstinctCsvFile" accept=".csv,text/csv" class="hidden" onchange="importInstinctCsv(this)">
+        </div>
+        <div id="instinctReportBox" class="text-[10px] text-gray-300 space-y-2">Tekan Muat Rapot.</div>
       </div>
     </div>
 
@@ -2949,6 +2965,51 @@ function exportClientsCsv() {
 
 // v366: unduh CSV isi CADANGAN (Neon + KV) dari server apa adanya,
 // untuk membuktikan lifetime/saldo di cadangan sebelum/sesudah migrasi.
+
+// v396: rapot insting AI (admin saja). Jujur apa adanya.
+async function loadInstinctReport() {
+  const box = $('instinctReportBox'); if (!box) return;
+  box.textContent = 'Memuat rapot insting...';
+  try {
+    const r = await fetch('/api/instinct-report', { headers: adminH() });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || !j.ok) { box.textContent = 'Gagal memuat rapot: ' + (j.msg || ('HTTP ' + r.status)); return; }
+    const esc = s => String(s == null ? '-' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+    let h = '<div class="text-gray-400">' + esc(j.catatanJujur) + '<br>Model utama: <b class="text-white">' + esc(j.modelUtama) + '</b> · Auditor: ' + esc((j.auditor||[]).join(', ')) + ' · Total outcome: <b class="text-white">' + esc(j.totalOutcome) + '</b></div>';
+    for (const c of (j.combos || [])) {
+      if (!c.total) { h += '<div class="border border-panelborder rounded-lg p-2"><b class="text-white">' + esc(c.symbol) + ' ' + esc(c.style) + '</b> — ' + esc(c.verdict) + '</div>'; continue; }
+      const o = c.overall || {};
+      h += '<div class="border border-panelborder rounded-lg p-2 space-y-1"><div><b class="text-white">' + esc(c.symbol) + ' ' + esc(c.style) + '</b> · n=' + esc(o.n) + ' · W/L/BE/no-fill ' + esc(o.wins) + '/' + esc(o.losses) + '/' + esc(o.be) + '/' + esc(o.nofill) + ' · WR ' + (o.winRate == null ? '-' : Math.round(o.winRate*100)+'%') + ' · avgR ' + esc(o.avgR) + '</div><div class="text-yellow-300">' + esc(c.verdict) + '</div>';
+      const top = (c.buckets || []).filter(b => b.bucket !== 'ALL').slice(0, 14);
+      if (top.length) h += '<div class="font-mono text-[9px] leading-relaxed">' + top.map(b => esc(b.bucket) + ' · n=' + b.n + ' W' + b.wins + '/L' + b.losses + ' WR ' + (b.winRate == null ? '-' : Math.round(b.winRate*100)+'%') + ' avgR ' + (b.avgR == null ? '-' : b.avgR)).join('<br>') + '</div>';
+      h += '</div>';
+    }
+    box.innerHTML = h;
+  } catch (e) { box.textContent = 'Gagal memuat rapot: ' + (e && e.message || e); }
+}
+async function exportInstinctCsv() {
+  try {
+    const r = await fetch('/api/instinct-report?format=csv', { headers: adminH() });
+    if (!r.ok) { let m = 'HTTP ' + r.status; try { const j = await r.json(); m = j.msg || m; } catch {} return alert('Gagal ekspor CSV rapot insting: ' + m); }
+    const blob = await r.blob(); const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob); a.download = 'rapot-insting-alusignalz-' + new Date().toISOString().slice(0,10) + '.csv';
+    document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  } catch (e) { alert('Gagal ekspor CSV rapot insting: ' + (e && e.message || e)); }
+}
+async function importInstinctCsv(input) {
+  const f = input && input.files && input.files[0]; if (!f) return;
+  if (!confirm('Impor ' + f.name + ' sebagai kemampuan insting? Bucket digabung aditif, kemampuan lama tidak dihapus. Impor file yang sama dua kali menggandakan hitungan.')) { input.value=''; return; }
+  try {
+    const text = await f.text();
+    const r = await fetch('/api/instinct-report', { method:'POST', headers:{ ...adminH(), 'content-type':'text/csv' }, body:text });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || !j.ok) return alert('Gagal impor CSV insting: ' + (j.msg || ('HTTP ' + r.status)));
+    alert('Impor kemampuan insting selesai. Baris valid: ' + j.impor.barisValid + ', combo: ' + j.impor.combo + '.\n' + j.impor.catatan);
+    loadInstinctReport();
+  } catch (e) { alert('Gagal impor CSV insting: ' + (e && e.message || e)); }
+  finally { input.value=''; }
+}
+
 async function exportBackupCsv() {
   try {
     const r = await fetch('/api/backup-csv', { headers: adminH() });
