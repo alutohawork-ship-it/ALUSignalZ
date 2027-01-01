@@ -71,7 +71,7 @@ const envFirst = names => { for (const n of names) { const v = String(process.en
 let PRIMARY = { name: 'utama', conn: '', kind: 'neon' };
 let BACKUP = null;
 function refreshDbEnv() {
-  // v369-admin-delete-client (keputusan pemilik 2027-01-01 08:13 WIB:
+  // v370-admin-no-ai-timeout (keputusan pemilik 2027-01-01 08:13 WIB:
   // "yang cadangan saja jadi utama, set ulang Neon lama"). Penelusuran
   // rantai: kuota dulu di KV Upstash utama -> KV expired/kuota habis ->
   // kuota pindah ke tabel quota_kv Neon dan klien ke tabel clients Neon
@@ -451,7 +451,7 @@ async function insertAudit(target, rows) {
 // Tidak ada reset exact dan tidak ada penghapusan baris lagi.
 const RESET_MARKER = 'lifetime_merge_v367';
 async function resetOldNeonFromPrimary(info) {
-  // v369-admin-delete-client (keputusan pemilik 2027-01-01 08:48 WIB:
+  // v370-admin-no-ai-timeout (keputusan pemilik 2027-01-01 08:48 WIB:
   // cek database LAMA sebelum cadangan, lifetime yang belum masuk
   // cadangan migrasikan; gabung juga database terakhir dari CSV).
   // v366 me-reset Neon lama EXACT dari cadangan dan MENGHAPUS baris
@@ -464,7 +464,7 @@ async function resetOldNeonFromPrimary(info) {
   // admin POST /api/clients-import-csv dengan merge-max yang sama,
   // supaya email klien tidak perlu ditanam lagi ke repo publik.
   if (!BACKUP || PRIMARY.name !== 'utama(cadangan)') return false;
-  // v369-admin-delete-client (pemilik 2027-01-01 09:13 WIB: tidak bisa
+  // v370-admin-no-ai-timeout (pemilik 2027-01-01 09:13 WIB: tidak bisa
   // hapus client). Gabung union ini jalan SEBELUM penanganan tombstone
   // di rekonsiliasi: klien yang sudah dihapus di satu database tetapi
   // mirror hapusnya gagal di sisi lain dihidupkan lagi ke kedua sisi,
@@ -517,11 +517,11 @@ async function resetOldNeonFromPrimary(info) {
   return true;
 }
 let primaryDownUntil = 0, lastSource = 'utama', lastSync = 0;
-let needsReconcile = true, lastReconcileAt = 0, lastReconcileAttemptAt = 0, reconcilePromise = null, reconcileStartedAt = 0, lastReconcileInfo = null, primaryWasDown = false;
+let needsReconcile = true, lastReconcileAt = 0, lastReconcileAttemptAt = 0, reconcilePromise = null, reconcileStartedAt = 0, lastReconcileInfo = null, primaryWasDown = false, lastFullReconcileAt = 0;
 // Rekonsiliasi cadangan<->utama. Idempotent dan merge-safe: dijalankan
 // sebelum bacaan clients/kuota pertama sesudah utama pulih supaya lifetime
 // dan saldo yang diberikan selama utama mati langsung terlihat lagi.
-async function reconcileDbs() {
+async function reconcileDbs(full) {
   refreshDbEnv();
   if (!BACKUP || !PRIMARY.conn) {
     lastReconcileInfo = { at: Date.now(), clientsKeUtama: 0, quotaKeUtama: 0, error: !PRIMARY.conn ? 'DATABASE_URL_BACKUP kosong di worker ini: isi secret yang sama di worker utama+cadangan+cadangan2' : 'DATABASE_URL (Neon lama/cermin) kosong: sumber utama cadangan jalan tanpa cermin', errors: {} };
@@ -557,22 +557,37 @@ async function reconcileDbs() {
     // sendiri, clients+quota (inti) duluan, tg/audit menyusul; kegagalan
     // satu kelompok dicatat di info.errors dan tidak memblokir lainnya.
     try {
-      info.stage = 'gabung-neon-lama-cadangan';
-      // v367: lifetime Neon lama yang belum masuk cadangan digabung
-      // merge-max ke cadangan (dan sebaliknya) SEBELUM merge dua arah
-      // biasa; tidak ada baris dihapus, tidak ada status diturunkan.
-      try { await resetOldNeonFromPrimary(info); }
-      catch (e) { info.errors.reset = String((e && e.message) || e).slice(0, 200); }
+      // v370-admin-no-ai-timeout (screenshot pemilik 2027-01-01 09:36 WIB:
+      // simpan Lifetime di admin "Koneksi ke AI terlalu lama (timeout)").
+      // Admin tidak pernah lewat AI; yang lambat adalah jalur ini:
+      // resetOldNeonFromPrimary menggabung clients+quota, lalu blok di
+      // bawah membaca+menggabung clients+quota YANG SAMA sekali lagi,
+      // semua berurutan, ditambah tg_kv dan audit_log 2000 baris --
+      // dan bacaan /api/clients menunggu semuanya sebelum menjawab.
+      // Satu DB lambat (timeout Neon 5 dtk/query, belasan query
+      // berurutan) melewati timeout fetch frontend 25 dtk, lalu
+      // failover mengulang POST simpan ke worker berikutnya.
+      // Kini gabung clients+quota hanya SEKALI (tombstone otoritatif
+      // v369 tetap), bacaan/tulisan kedua DB paralel, tg/audit hanya
+      // rekonsiliasi penuh (cron/impor, maks 1x/jam), dan bacaan admin
+      // tidak menunggu rekonsiliasi >3 dtk (lihat db.query).
       info.stage = 'clients';
       // v365: clients (lifetime) dibaca+ditulis DULU dan berdiri sendiri.
       // v364 inti masih all-or-nothing: quota_kv gagal dibaca (tabel/
       // kolom/kuota) membatalkan migrasi clients sebelum upsert jalan.
-      const bcRows = await selectClients(runBackup);
-      const pcRows = await selectClients(runPrimary);
+      const [bcRows, pcRows] = await Promise.all([selectClients(runBackup), selectClients(runPrimary)]);
+      info.clientsCadangan = (pcRows || []).length;
+      info.clientsNeonLama = (bcRows || []).length;
+      info.lifetimeCadangan = (pcRows || []).filter(r => ['lifetime', 'admin'].includes(String(r.status || '').toLowerCase())).length;
+      info.lifetimeNeonLama = (bcRows || []).filter(r => ['lifetime', 'admin'].includes(String(r.status || '').toLowerCase())).length;
+      const __pMap0 = new Map((pcRows || []).map(r => [String(r.email).trim().toLowerCase(), r]));
+      info.lifetimeLamaBelumMasukCadangan = (bcRows || []).filter(r => ['lifetime', 'admin'].includes(String(r.status || '').toLowerCase()) && (!__pMap0.get(String(r.email).trim().toLowerCase()) || statusRank(__pMap0.get(String(r.email).trim().toLowerCase()).status) < statusRank(r.status))).length;
       let bq = { rows: [] }, pq = { rows: [] }, quotaOk = true;
       try {
-        bq = await runBackup('select k, v, exp from quota_kv where exp = 0 or exp > $1 limit 10000', [now]);
-        pq = await runPrimary('select k, v, exp from quota_kv where exp = 0 or exp > $1 limit 10000', [now]);
+        [bq, pq] = await Promise.all([
+          runBackup('select k, v, exp from quota_kv where exp = 0 or exp > $1 limit 10000', [now]),
+          runPrimary('select k, v, exp from quota_kv where exp = 0 or exp > $1 limit 10000', [now]),
+        ]);
       } catch (e) { quotaOk = false; info.errors.quota = String((e && e.message) || e).slice(0, 160); }
       // Tombstone hapus klien (ditulis saat DELETE admin) OTORITATIF
       // (v369): klien bertombstone dihapus dari KEDUA database dan tidak
@@ -585,45 +600,62 @@ async function reconcileDbs() {
       if (tomb.size) {
         const dead = [...tomb];
         const ph = dead.map((_, i) => '$' + (i + 1)).join(',');
-        await runPrimary('delete from clients where lower(email) in (' + ph + ')', dead).catch(() => {});
-        await runBackup('delete from clients where lower(email) in (' + ph + ')', dead).catch(() => {});
+        await Promise.all([
+          runPrimary('delete from clients where lower(email) in (' + ph + ')', dead).catch(() => {}),
+          runBackup('delete from clients where lower(email) in (' + ph + ')', dead).catch(() => {}),
+        ]);
         info.tombstoneDiterapkan += dead.length;
         pClients = pClients.filter(r => !tomb.has(String(r.email).trim().toLowerCase()));
         bClients = bClients.filter(r => !tomb.has(String(r.email).trim().toLowerCase()));
       }
       const cm = mergeClientRows(pClients, bClients);
-      info.clientsKeUtama = await upsertClients(PRIMARY, cm.toPrimary);
-      info.clientsKeCadangan = await upsertClients(BACKUP, cm.toBackup);
+      [info.clientsKeUtama, info.clientsKeCadangan] = await Promise.all([
+        upsertClients(PRIMARY, cm.toPrimary), upsertClients(BACKUP, cm.toBackup),
+      ]);
       intiOk = true; // clients sudah migrasi; quota menyusul terpisah
       if (quotaOk) {
         try {
           const qm = mergeQuotaRows(pq.rows, bq.rows, now);
-          info.quotaKeUtama = await upsertKv(PRIMARY, 'quota_kv', qm.toPrimary);
-          info.quotaKeCadangan = await upsertKv(BACKUP, 'quota_kv', qm.toBackup);
+          [info.quotaKeUtama, info.quotaKeCadangan] = await Promise.all([
+            upsertKv(PRIMARY, 'quota_kv', qm.toPrimary), upsertKv(BACKUP, 'quota_kv', qm.toBackup),
+          ]);
         } catch (e) { info.errors.quota = String((e && e.message) || e).slice(0, 160); }
       }
     } catch (e) {
       info.errors.inti = String((e && e.message) || e).slice(0, 160);
       console.warn('rekonsiliasi DB inti gagal:', info.errors.inti);
     }
+    // v370: tg/audit bukan jalur admin; jangan menahan simpan/daftar
+    // klien. Hanya rekonsiliasi penuh (cron/impor) dan maks 1x/jam.
+    const doFull = !!full && Date.now() - lastFullReconcileAt > 3600000;
+    if (doFull) lastFullReconcileAt = Date.now();
     try {
+      if (!doFull) throw Object.assign(new Error('tg dilewati (bukan rekonsiliasi penuh)'), { skip: true });
       info.stage = 'tg';
-      const bt = await runBackup('select k, v, exp from tg_kv where exp > $1 limit 5000', [now]);
-      const pt = await runPrimary('select k, v, exp from tg_kv where exp > $1 limit 5000', [now]);
+      const [bt, pt] = await Promise.all([
+        runBackup('select k, v, exp from tg_kv where exp > $1 limit 5000', [now]),
+        runPrimary('select k, v, exp from tg_kv where exp > $1 limit 5000', [now]),
+      ]);
       const tm = mergeTgRows(pt.rows, bt.rows, now);
-      info.tgKeUtama = await upsertKv(PRIMARY, 'tg_kv', tm.toPrimary);
-      info.tgKeCadangan = await upsertKv(BACKUP, 'tg_kv', tm.toBackup);
-    } catch (e) { info.errors.tg = String((e && e.message) || e).slice(0, 160); }
+      [info.tgKeUtama, info.tgKeCadangan] = await Promise.all([
+        upsertKv(PRIMARY, 'tg_kv', tm.toPrimary), upsertKv(BACKUP, 'tg_kv', tm.toBackup),
+      ]);
+    } catch (e) { if (!e.skip) info.errors.tg = String((e && e.message) || e).slice(0, 160); }
     try {
+      if (!doFull) throw Object.assign(new Error('audit dilewati (bukan rekonsiliasi penuh)'), { skip: true });
       info.stage = 'audit';
-      const ba = await runBackup('select at, admin_id, kategori, email, quota_val, harga_rp, metode, catatan from audit_log order by at desc limit 2000', []);
-      const pa = await runPrimary('select at, admin_id, kategori, email, quota_val, harga_rp, metode, catatan from audit_log order by at desc limit 2000', []);
+      const [ba, pa] = await Promise.all([
+        runBackup('select at, admin_id, kategori, email, quota_val, harga_rp, metode, catatan from audit_log order by at desc limit 2000', []),
+        runPrimary('select at, admin_id, kategori, email, quota_val, harga_rp, metode, catatan from audit_log order by at desc limit 2000', []),
+      ]);
       const pKeys = new Set((pa.rows || []).map(auditKey));
       const bKeys = new Set((ba.rows || []).map(auditKey));
       const minAt = rows => (rows && rows.length) ? Math.min(...rows.map(r => new Date(r.at).getTime())) : 0;
-      info.auditKeUtama = await insertAudit(PRIMARY, (ba.rows || []).filter(r => new Date(r.at).getTime() >= minAt(pa.rows) && !pKeys.has(auditKey(r))));
-      info.auditKeCadangan = await insertAudit(BACKUP, (pa.rows || []).filter(r => new Date(r.at).getTime() >= minAt(ba.rows) && !bKeys.has(auditKey(r))));
-    } catch (e) { info.errors.audit = String((e && e.message) || e).slice(0, 160); }
+      [info.auditKeUtama, info.auditKeCadangan] = await Promise.all([
+        insertAudit(PRIMARY, (ba.rows || []).filter(r => new Date(r.at).getTime() >= minAt(pa.rows) && !pKeys.has(auditKey(r)))),
+        insertAudit(BACKUP, (pa.rows || []).filter(r => new Date(r.at).getTime() >= minAt(ba.rows) && !bKeys.has(auditKey(r)))),
+      ]);
+    } catch (e) { if (!e.skip) info.errors.audit = String((e && e.message) || e).slice(0, 160); }
     if (intiOk) {
       lastReconcileAt = Date.now();
       needsReconcile = false;
@@ -658,7 +690,7 @@ const db = {
     if (now < primaryDownUntil) return null;
     if (!needsReconcile && now - lastReconcileAt < (maxAgeMs || 600000)) return null;
     if (!primaryWasDown && now - lastReconcileAttemptAt < 55000) return null;
-    return reconcileDbs();
+    return reconcileDbs(true); // v370: cron = rekonsiliasi penuh (tg/audit maks 1x/jam)
   },
   // Salin daftar klien yang baru dibaca dari DB utama ke cadangan (maks tiap
   // 10 menit, best effort). Merge-safe: tidak menurunkan lifetime cadangan.
@@ -685,16 +717,38 @@ const db = {
     // menulis ke kedua DB dalam request yang sama = migrasi otomatis);
     // bacaan pun tidak boleh gagal karena rekonsiliasi/promise yatim.
     if (!isWrite(text) && mirrorable(text) && Date.now() >= primaryDownUntil && (needsReconcile || Date.now() - lastReconcileAt > 900000) && (primaryWasDown || Date.now() - lastReconcileAttemptAt >= 15000)) {
-      try { await reconcileDbs(); } catch (e) { needsReconcile = true; console.warn('rekonsiliasi sebelum baca gagal, lanjut baca utama:', String((e && e.message) || e).slice(0, 120)); }
+      // v370: bacaan (daftar klien admin/login) menunggu rekonsiliasi
+      // MAKS 3 dtk. Sumber utama = cadangan yang sudah memuat update
+      // terbaru; rekonsiliasi yang belum selesai tidak boleh membuat
+      // admin timeout -- ia lanjut/join lagi di request berikutnya
+      // (promise yatim dijaga timeout join v368) dan cron penuh.
+      try { await Promise.race([reconcileDbs(), new Promise(r => setTimeout(r, 3000))]); }
+      catch (e) { needsReconcile = true; console.warn('rekonsiliasi sebelum baca gagal, lanjut baca utama:', String((e && e.message) || e).slice(0, 120)); }
     }
     const skipPrimary = Date.now() < primaryDownUntil;   // utama baru gagal → langsung cadangan selama 60 detik
     if (!skipPrimary) {
+      // v370: tulisan mirrorable ditulis ke KEDUA database PARALEL
+      // (dulu berurutan: simpan admin = audit+insert+quota+tombstone,
+      // masing-masing 2 query Neon berurutan). Selesai = sisi terlambat,
+      // bukan jumlah keduanya. Satu sisi gagal -> needsReconcile,
+      // sisi yang berhasil tetap jadi jawaban (migrasi otomatis).
+      if (isWrite(text) && mirrorable(text)) {
+        const [rp, rb] = await Promise.allSettled([runOn(PRIMARY, text, params), runBackup(text, params)]);
+        if (rp.status === 'fulfilled') {
+          lastSource = 'utama';
+          if (rb.status !== 'fulfilled') { needsReconcile = true; console.warn('mirror ke cadangan gagal:', String((rb.reason && rb.reason.message) || rb.reason).slice(0, 120)); }
+          return rp.value;
+        }
+        if (rb.status === 'fulfilled') {
+          primaryDownUntil = Date.now() + 60000; needsReconcile = true; primaryWasDown = true; lastSource = 'cadangan';
+          console.warn('DB utama gagal, tulisan masuk cadangan:', String((rp.reason && rp.reason.message) || rp.reason).slice(0, 120));
+          return rb.value;
+        }
+        throw rp.reason;
+      }
       try {
         const res = await runOn(PRIMARY, text, params);
         lastSource = 'utama';
-        if (isWrite(text) && mirrorable(text)) {         // jaga cadangan tetap sinkron (best effort)
-          try { await runBackup(text, params); } catch (e) { needsReconcile = true; console.warn('mirror ke cadangan gagal:', e.message); }
-        }
         return res;
       } catch (e) {
         if (!shouldFailover(e)) throw e;
@@ -709,7 +763,7 @@ const db = {
     try { lastSource = 'cadangan'; needsReconcile = true; primaryWasDown = true; return await runBackup(text, params); }
     catch (e2) { primaryDownUntil = 0; lastSource = 'utama'; return runOn(PRIMARY, text, params); }   // cadangan juga gagal → coba utama lagi
   },
-  // v369-admin-delete-client (permintaan pemilik 2027-01-01 07:56 WIB:
+  // v370-admin-no-ai-timeout (permintaan pemilik 2027-01-01 07:56 WIB:
   // cek bagian cadangan, buatkan CSV-nya di server). Baca Neon CADANGAN
   // apa adanya -- TANPA rekonsiliasi dan TANPA auto-seed -- supaya CSV
   // membuktikan isi cadangan sebenarnya (mis. lifetime tanggal 31 ada
@@ -733,23 +787,28 @@ const db = {
     const uniq = [...byEmail.values()];
     const out = { barisCsv: (rows || []).length, barisValid: uniq.length, lifetimeCsv: uniq.filter(r => ['lifetime', 'admin'].includes(r.status)).length, keCadangan: 0, keNeonLama: 0, errors: {} };
     if (!PRIMARY.conn) { out.errors.cadangan = 'DATABASE_URL_BACKUP kosong di worker ini'; return out; }
-    try { out.keCadangan = await upsertClients(PRIMARY, uniq); } catch (e) { out.errors.cadangan = String((e && e.message) || e).slice(0, 200); }
-    if (BACKUP) { try { out.keNeonLama = await upsertClients(BACKUP, uniq); } catch (e) { out.errors.neonLama = String((e && e.message) || e).slice(0, 200); } }
-    else out.errors.neonLama = 'DATABASE_URL (Neon lama) kosong di worker ini';
+    const [impP, impB] = await Promise.allSettled([
+      upsertClients(PRIMARY, uniq),
+      BACKUP ? upsertClients(BACKUP, uniq) : Promise.reject(new Error('DATABASE_URL (Neon lama) kosong di worker ini')),
+    ]);
+    if (impP.status === 'fulfilled') out.keCadangan = impP.value; else out.errors.cadangan = String((impP.reason && impP.reason.message) || impP.reason).slice(0, 200);
+    if (impB.status === 'fulfilled') out.keNeonLama = impB.value; else out.errors.neonLama = String((impB.reason && impB.reason.message) || impB.reason).slice(0, 200);
     // v369: impor/daftar ulang membatalkan tombstone hapus lama, kalau
     // tidak rekonsiliasi berikutnya menghapus lagi klien yang baru diimpor.
     if (uniq.length) {
       const keys = uniq.map(r => 'client_tombstone:' + r.email);
       const ph = keys.map((_, i) => '$' + (i + 1)).join(',');
-      await runPrimary('delete from quota_kv where k in (' + ph + ')', keys).catch(() => {});
-      if (BACKUP) await runBackup('delete from quota_kv where k in (' + ph + ')', keys).catch(() => {});
+      await Promise.all([
+        runPrimary('delete from quota_kv where k in (' + ph + ')', keys).catch(() => {}),
+        BACKUP ? runBackup('delete from quota_kv where k in (' + ph + ')', keys).catch(() => {}) : Promise.resolve(),
+      ]);
     }
     // v368: kedua DB sudah ditulis merge-max di request ini; rekonsiliasi
     // penuh hanya perlu bila ada sisi yang gagal.
     needsReconcile = Object.keys(out.errors).length > 0;
     return out;
   },
-  // v369-admin-delete-client: hapus klien admin yang benar-benar lengket.
+  // v370-admin-no-ai-timeout: hapus klien admin yang benar-benar lengket.
   // Urutan: tombstone ditulis DULU ke kedua database, lalu baris dihapus
   // eksplisit dari keduanya (lower(email) agar varian huruf besar/kecil
   // ikut terhapus -- handler lama menghapus email persis sesudah
@@ -6866,7 +6925,7 @@ const { monitorLTFStructure, calculatePreciseSL, LTF_TF } = __m['lib/ltf-dynamic
 const { renderSignalChart } = __m['lib/chart-render.js'];
 
 const config = { maxDuration: 60 };
-const VERSION = 'v369-admin-delete-client';
+const VERSION = 'v370-admin-no-ai-timeout';
 const HYBRID = process.env.HYBRID_VISION !== '0';
 const TL_BASE = 'https://api.tickerlayer.com';
 
@@ -16600,15 +16659,23 @@ async function auditAppend(e) {
   }
 }
 // Harga Rp diambil dari tabel harga (settings:pricing, bagian bank), bukan dari ketikan admin.
+let __pricingCache = { at: 0, val: null };
 async function readPricing() {
+  // v370: harga hanya untuk catatan audit, tidak boleh menahan simpan
+  // klien. Dulu membaca KV UTAMA lama (yang expired/kuota habis) dengan
+  // timeout 4 dtk di SETIAP simpan. Kini KV cadangan dulu (sama seperti
+  // settings), timeout 1,5 dtk, hasil di-cache 60 dtk per isolate.
+  if (Date.now() - __pricingCache.at < 60000) return __pricingCache.val;
   try {
-    const u = (process.env.KV_REST_API_URL || process.env.UPSTASH_REDIS_REST_URL || '').replace(/\/+$/, '');
-    const t = process.env.KV_REST_API_TOKEN || process.env.UPSTASH_REDIS_REST_TOKEN || '';
+    const u = (process.env.KV_REST_API_URL_BACKUP || process.env.UPSTASH_REDIS_REST_URL_BACKUP || process.env.KV_REST_API_URL || process.env.UPSTASH_REDIS_REST_URL || '').replace(/\/+$/, '');
+    const t = process.env.KV_REST_API_TOKEN_BACKUP || process.env.UPSTASH_REDIS_REST_TOKEN_BACKUP || process.env.KV_REST_API_TOKEN || process.env.UPSTASH_REDIS_REST_TOKEN || '';
     if (!u || !t) return null;
-    const r = await fetch(u, { method: 'POST', headers: { Authorization: 'Bearer ' + t, 'Content-Type': 'application/json' }, body: JSON.stringify(['GET', 'settings:pricing']), signal: AbortSignal.timeout(4000) });
+    const r = await fetch(u, { method: 'POST', headers: { Authorization: 'Bearer ' + t, 'Content-Type': 'application/json' }, body: JSON.stringify(['GET', 'settings:pricing']), signal: AbortSignal.timeout(1500) });
     const j = await r.json();
-    return j && j.result ? JSON.parse(j.result) : null;
-  } catch { return null; }
+    const val = j && j.result ? JSON.parse(j.result) : null;
+    __pricingCache = { at: Date.now(), val };
+    return val;
+  } catch { __pricingCache = { at: Date.now(), val: null }; return null; }
 }
 const rupiahOf = v => { const n = Number(String(v == null ? '' : v).replace(/[^0-9]/g, '')); return n > 0 ? n : 0; };
 // Kategori -> harga Rp. Top-up & daftar regular dihitung proporsional per token (harga per step token).
@@ -16655,7 +16722,9 @@ __exp.default = async function handler(req, res) {
         res.setHeader('x-db-reconcile', ri ? ('at=' + ri.at + ' clientsKeUtama=' + ri.clientsKeUtama + ' quotaKeUtama=' + ri.quotaKeUtama + (ri.error ? ' error=' + String(ri.error).slice(0, 120) : '') + (ri.errors && Object.keys(ri.errors).length ? ' errors=' + Object.keys(ri.errors).join(',') + ':' + String(Object.values(ri.errors)[0]).slice(0, 80) : '')) : 'belum');
       } catch {}
       const rows = r.rows || [];
-      try { await db.syncClients(rows); } catch {}
+      // v370: syncClients (upsert 500 baris ke cermin) tidak lagi
+      // ditunggu di GET daftar klien -- rekonsiliasi/cron yang menjaga
+      // cermin; menunggu sync membuat daftar admin lambat/timeout.
       try {
         const qMap = await batchQuotaStatus(rows);
         for (const row of rows) {
@@ -18569,7 +18638,7 @@ const __AUTO_SNAPSHOT_EVERY_MS = 10 * 60 * 1000;
 let __autoKvNeedsReconcile = true;
 let __autoKvState = { source: 'utama', primaryOk: null, backupOk: null, backupConfigured: false, primaryError: null, backupError: null, migratedHomeAt: null, snapshotAt: null, checkedAt: null };
 function __autoKvEndpoints() {
-  // v369-admin-delete-client: KV cadangan (yang diisi pemilik sesudah
+  // v370-admin-no-ai-timeout: KV cadangan (yang diisi pemilik sesudah
   // KV utama expired/kuota habis) jadi sumber utama; KV lama hanya
   // cermin/failover. Nama 'utama'/'cadangan' dipertahankan untuk
   // logika status, isinya ditukar. Tanpa env cadangan: perilaku lama.
@@ -18947,7 +19016,7 @@ async function __autoBotKvSnapshotHandler(req, res) {
   }
 }
 
-// v369-admin-delete-client: GET /api/backup-csv (admin, header x-admin-code)
+// v370-admin-no-ai-timeout: GET /api/backup-csv (admin, header x-admin-code)
 // mengunduh CSV isi CADANGAN apa adanya: diagnosa secret (nama env +
 // terisi/kosong saja), clients/quota_kv/tg_kv/audit_log Neon cadangan,
 // perbedaan clients utama vs cadangan, dan semua kunci KV cadangan
@@ -19010,12 +19079,12 @@ async function __backupCsvHandler(req, res) {
     res.setHeader('x-backup-belum-migrasi', String(diag.counts.belumMigrasi || 0));
     res.setHeader('x-kv-backup-keys', String(diag.counts.kvCadangan == null ? '' : diag.counts.kvCadangan));
     if (req.query && String(req.query.diagnosa || '') === '1') {
-      return res.status(200).json({ ok: true, version: 'v369-admin-delete-client', diagnosa: diag });
+      return res.status(200).json({ ok: true, version: 'v370-admin-no-ai-timeout', diagnosa: diag });
     }
     const lines = [['sumber', 'bagian', 'email_atau_kunci', 'status_atau_nilai', 'expires_at_atau_exp', 'trial_bot_used_atau_detail', 'detail'].join(',')];
     const push = (sumber, bagian, kunci, nilai, exp, extra, detail) =>
       lines.push([sumber, bagian, kunci, nilai, exp, extra, detail].map(__csvCell366).join(','));
-    push('diagnosa', 'dibuat_pada', diag.at, 'v369-admin-delete-client', '', '', 'CSV isi cadangan apa adanya, tanpa rekonsiliasi');
+    push('diagnosa', 'dibuat_pada', diag.at, 'v370-admin-no-ai-timeout', '', '', 'CSV isi cadangan apa adanya, tanpa rekonsiliasi');
     push('diagnosa', 'sumber_utama', diag.sumberUtama || '', 'cadangan jadi utama (v366)', '', diag.cermin || '', 'Neon lama hanya cermin/failover, di-reset dari cadangan');
     push('diagnosa', 'neon_utama_terkonfigurasi', 'DATABASE_URL', diag.primaryConfigured ? 'terisi' : 'kosong', '', '', '');
     push('diagnosa', 'neon_cadangan_terkonfigurasi', diag.backupEnvNames, diag.backupConfigured ? 'terisi' : 'kosong', '', diag.backupKind || '', diag.errors.cadangan || '');
@@ -19039,7 +19108,7 @@ async function __backupCsvHandler(req, res) {
 }
 
 
-// v369-admin-delete-client: POST /api/clients-import-csv (admin)
+// v370-admin-no-ai-timeout: POST /api/clients-import-csv (admin)
 // Body CSV mentah (email,status,expires_at,trial_bot_used) database
 // terakhir pemilik. Merge-max ke cadangan + Neon lama, tidak pernah
 // menurunkan status/expiry. Balasan hitungan saja, tanpa email.
@@ -19066,8 +19135,8 @@ async function __clientsImportCsvHandler(req, res) {
     const out = await __m['lib/db.js'].db.importClientsRows(rows);
     // sesudah impor, rekonsiliasi penuh Neon lama <-> cadangan
     let rec = null;
-    try { rec = await __m['lib/db.js'].db.reconcile(); } catch {}
-    return res.status(200).json({ ok: !out.errors.cadangan, version: 'v369-admin-delete-client', impor: out, lifetimeLamaBelumMasukCadangan: rec ? (rec.lifetimeLamaBelumMasukCadangan ?? null) : null });
+    try { rec = await __m['lib/db.js'].db.reconcile(true); } catch {}
+    return res.status(200).json({ ok: !out.errors.cadangan, version: 'v370-admin-no-ai-timeout', impor: out, lifetimeLamaBelumMasukCadangan: rec ? (rec.lifetimeLamaBelumMasukCadangan ?? null) : null });
   } catch (e) { return res.status(500).json({ ok: false, msg: String((e && e.message) || e).slice(0, 200) }); }
 }
 
@@ -19902,7 +19971,7 @@ async function __autoSendExternalPush(title, body, data, emails) {
 async function __autoPushConfigHandler(req, res) {
   const appId = (process.env.ONESIGNAL_APP_ID || '').trim();
   const restReady = !!(process.env.ONESIGNAL_REST_KEY || '').trim();
-  return res.status(200).json({ ok: true, oneSignalAppId: appId || null, pushReady: !!(appId && restReady), version: 'v369-admin-delete-client' });
+  return res.status(200).json({ ok: true, oneSignalAppId: appId || null, pushReady: !!(appId && restReady), version: 'v370-admin-no-ai-timeout' });
 }
 async function __autoSignalTestPushHandler(req, res) {
   if (req.method !== 'POST') return res.status(405).json({ ok: false, msg: 'Method not allowed' });
@@ -20083,7 +20152,7 @@ async function __autoBotScheduled(env, only) {
   // (screenshot pemilik 13:07 WIB scan terakhir 56 dtk). Pertahankan
   // perPair status sebelumnya sampai pair itu selesai di-scan ulang.
   const __prevSt = await __autoKvGet(__AUTO_STATUS_KEY).catch(() => null);
-  __st = { lastRunAt: nowMs, updatedAt: nowMs, running: true, cfgEnabled: cfg.enabled !== false, kvOk: true, published: [], skipped: [], perPair: { ...((__prevSt && __prevSt.perPair) || {}) }, error: null, version: 'v369-admin-delete-client', oneServer: true, ea: __eaInfo() };
+  __st = { lastRunAt: nowMs, updatedAt: nowMs, running: true, cfgEnabled: cfg.enabled !== false, kvOk: true, published: [], skipped: [], perPair: { ...((__prevSt && __prevSt.perPair) || {}) }, error: null, version: 'v370-admin-no-ai-timeout', oneServer: true, ea: __eaInfo() };
   let __lastSave358 = 0;
   const __saveStatus = async (force358) => {
     const __now358 = Date.now();
@@ -20899,7 +20968,7 @@ async function __autoBotSignalsHandler(req, res) {
       req.ctx.waitUntil(__scanP358);
       scanAttempt = { ran: false, background: true, reason: 'scan server berjalan >6 dtk, dilanjutkan di latar; status segar tampil pada poll berikut' };
       status = { ...(status || { perPair: {}, skipped: [] }), scanAttemptAt: Date.now(), scanBackground: true, reason: scanAttempt.reason };
-      try { await __autoKvSet(__AUTO_STATUS_KEY, { ...status, version: 'v369-admin-delete-client' }, 7 * 86400); } catch {}
+      try { await __autoKvSet(__AUTO_STATUS_KEY, { ...status, version: 'v370-admin-no-ai-timeout' }, 7 * 86400); } catch {}
     } else {
       scanAttempt = await __scanP358;
       try {
@@ -20965,7 +21034,7 @@ async function __autoBotSignalsHandler(req, res) {
   // v323: status pair+style terpilih tidak pernah kosong diam-diam. Bila
   // heartbeat lama belum punya perPair untuk pilihan ini, sintesis jujur
   // dari isi feed + alasan scan, sama untuk semua user.
-  status = { ...status, version: 'v369-admin-delete-client', oneServer: true, ea: __eaInfo(), closeCheck: __autoLastCloseCheck, perPair: { ...(status.perPair || {}) } };
+  status = { ...status, version: 'v370-admin-no-ai-timeout', oneServer: true, ea: __eaInfo(), closeCheck: __autoLastCloseCheck, perPair: { ...(status.perPair || {}) } };
   if (__AUTO_SYMBOLS.includes(qSym) && (qMode === 'scalping' || qMode === 'intraday')) {
     const pk = qSym + '/' + qMode;
     const actSel = signals.find(s => s && s.symbol === qSym && s.mode === qMode && ['PENDING', 'RUNNING'].includes(s.status)) || null;
