@@ -2435,7 +2435,10 @@ async function api(path, opts) {
     return { ok: res.ok, status: res.status, data };
   } catch (e) {
     const isAbort = e && (e.name === 'AbortError' || /abort|timeout/i.test(String(e.message || '')));
-    return { ok: false, status: isAbort ? 408 : 0, network: true, data: { msg: isAbort ? 'Koneksi ke AI terlalu lama (timeout). Coba ulangi.' : 'Koneksi terputus.' } };
+    // v370: pesan timeout sesuai jalur -- admin tidak lewat AI.
+    const __isAdminPath = typeof path === 'string' && (path.indexOf('/api/clients') === 0 || path.indexOf('/api/settings') === 0 || path.indexOf('/api/backup-csv') === 0);
+    const __isAiPath = typeof path === 'string' && (path.indexOf('/api/generate') === 0 || path.indexOf('/api/chart-indicator-ai') === 0);
+    return { ok: false, status: isAbort ? 408 : 0, network: true, data: { msg: isAbort ? (__isAdminPath ? 'Koneksi ke server admin terlalu lama (timeout). Cek daftar klien dulu sebelum ulangi agar tidak dobel.' : (__isAiPath ? 'Koneksi ke AI terlalu lama (timeout). Coba ulangi.' : 'Koneksi ke server terlalu lama (timeout). Coba ulangi.')) : 'Koneksi terputus.' } };
   }
 }
 const post = (path, body, extra) => api(path, { method: 'POST', headers: Object.assign({}, JSON_H, extra || {}), body: JSON.stringify(body) });
@@ -2627,8 +2630,12 @@ async function registerClient() {
   const email = $('newClientEmail').value.trim().toLowerCase();
   if (!email) return alert('Masukkan email klien.');
   const st = $('newClientStatus').value;
-  const cur = await api('/api/clients', { headers: adminH() });
-  const existing = cur.ok && Array.isArray(cur.data) ? cur.data.find(d => String(d.email).toLowerCase() === email) : null;
+  // v370: cek klien lama dari daftar yang SUDAH termuat, bukan GET
+  // /api/clients baru sebelum simpan (GET itu yang memicu
+  // rekonsiliasi+sync+kuota dan timeout "AI" di screenshot pemilik).
+  // Server tetap memeriksa duplikat/upgrade secara otoritatif.
+  const __loaded = Array.isArray(window.__adminClientsList) ? window.__adminClientsList : [];
+  const existing = __loaded.find(d => String(d.email).toLowerCase() === email) || null;
   if (existing) {
     // v368: klien lama + paket lebih tinggi (mis. Lifetime) = upgrade
     // langsung di server ke kedua database, tidak perlu hapus dulu.
@@ -2779,7 +2786,7 @@ if (!window.__aluLiveQuotaSync) {
     if (app && !app.classList.contains('hidden') && localStorage.getItem(K.email)) {
       fetchUserStatus();
     }
-  }, 10000);
+  }, 30000); // v370: refresh admin 10->30 dtk, jangan membebani DB/worker
 }
 async function delClient(id) {
   if (!confirm('Hapus klien ini?')) return;

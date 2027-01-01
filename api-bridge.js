@@ -1183,6 +1183,15 @@
     // /api/generate & Chart-Z AI menunggu AI (model baru lebih lambat): beri waktu lebih panjang dari Worker
     var isAiCall = typeof u === 'string' && (u.indexOf('/api/generate') === 0 || u.indexOf('/api/chart-indicator-ai') === 0);
     var isAuthCall = typeof u === 'string' && (u.indexOf('/api/login') === 0 || u.indexOf('/api/user-info') === 0);
+    // v370-admin-no-ai-timeout: admin (clients/settings/backup-csv)
+    // TIDAK lewat AI. Dulu timeout 25 dtk lalu failover MENGULANG POST
+    // simpan ke worker berikutnya (sampai 3x25 dtk) dan pesan akhirnya
+    // "Koneksi ke AI terlalu lama". Kini: timeout admin 20 dtk, dan
+    // tulisan admin yang timeout TIDAK diulang (mungkin sudah
+    // tersimpan di kedua database; ulangi = audit dobel). Failover
+    // tetap jalan bila worker menolak di pintu (429/502/503/504/1027).
+    var isAdminCall = typeof u === 'string' && (u.indexOf('/api/clients') === 0 || u.indexOf('/api/settings') === 0 || u.indexOf('/api/backup-csv') === 0);
+    var isAdminWrite = isAdminCall && o && o.method && String(o.method).toUpperCase() !== 'GET';
     // v349: macro TIDAK lagi dipin ke worker utama. Pin v310 membuat
     // /api/macro mati total saat utama kena 429/1027 walau cadangan sehat
     // (feed berita kosong + Dashboard basi live v348), padahal cadangan
@@ -1193,7 +1202,7 @@
     // (1027 batas paket/429/502/503/504) dengan idempotencyKey yang sama;
     // timeout AI tidak diulang agar tidak dobel kuota/waktu.
     var maxAttempts = isAuthCall ? Math.min(2, n) : n; // v349: macro boleh failover
-    var timeoutMs = (isNewsCal || isMacroCall) ? 20000 : (isLiveOrCandle ? 3000 : (isAiCall ? 95000 : (isAuthCall ? 25000 : 25000))); // v286: selaras budget worker (fetch+AI VISION 45dtk+audit 18dtk), jangan abort sebelum AI menjawab
+    var timeoutMs = (isNewsCal || isMacroCall) ? 20000 : (isLiveOrCandle ? 3000 : (isAiCall ? 95000 : (isAdminCall ? 20000 : (isAuthCall ? 25000 : 25000)))); // v286 AI; v370 admin 20dtk tanpa AI
     var __workerLabel = idx === 0 ? 'utama' : ('cadangan' + idx);
     var __annotateWorker = function (r) {
       if (!isGenerateCall || !r || !r.ok) return Promise.resolve(r);
@@ -1243,6 +1252,7 @@
       // v314: generate yang timeout/abort tidak diulang ke cadangan.
       var __isTimeout = err && (err.name === 'AbortError' || /timeout|aborted/i.test(String(err.message || err)));
       if (isGenerateCall && __isTimeout) throw err;
+      if (isAdminWrite && __isTimeout) throw err; // v370: jangan ulang simpan admin sesudah timeout
       if (maxAttempts > 1 && attempt + 1 < maxAttempts) {
         workerCooldownUntil[API_BASE] = Date.now() + 15000;
         var nextIdx = pickHealthyBaseIdx((idx + 1) % n);
