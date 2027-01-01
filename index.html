@@ -290,6 +290,18 @@ button,a,[role="button"],select{touch-action:manipulation;}
   body.signalz-desktop-mode #aluColRecap>*{min-width:320px;max-width:460px;flex:1 1 0;min-height:0 !important;overflow-y:auto;}
   body.signalz-desktop-mode #aluColRecap>div:first-child{min-width:150px;max-width:170px;align-items:flex-start;flex-direction:column;justify-content:center;overflow:hidden;}
   body.signalz-desktop-mode #szBottomHistoryWrap,body.signalz-desktop-mode #userActivityWrap,body.signalz-desktop-mode #visionHistoryWrap{display:none !important;}
+  /* v399 Home desktop padat + widget Biquote: grid utama menyusut agar
+     widget pasar + aktivitas terlihat tanpa scroll panjang; widget hanya
+     desktop (loader dimuat malas saat Home desktop pertama tampil). */
+  body.home-desktop-mode #aluMainGrid{height:calc(100dvh - 230px);min-height:500px;grid-template-rows:minmax(0,1fr) 190px;}
+  body.home-desktop-mode #aluColRecap{height:190px;}
+  body.home-desktop-mode #userActivityStrip{max-height:118px;overflow-y:hidden;}
+  body.home-desktop-mode #homeApkDownloadWrap>div{padding:8px 12px;}
+  #homeWidgetWrap{display:none;}
+  body.home-desktop-mode #homeWidgetWrap{display:block;}
+  #homeWidgetWrap .bq-cell{height:248px;overflow:auto;background:#0a0f1a;border:1px solid rgba(56,189,248,.22);border-radius:12px;padding:6px;}
+  #homeWidgetWrap .bq-cell-sm{height:190px;}
+  #homeWidgetWrap .bq-ticker{height:40px;overflow:hidden;background:#0a0f1a;border:1px solid rgba(56,189,248,.22);border-radius:12px;padding:2px 6px;}
 }
 </style>
 <script src="https://cdn.onesignal.com/sdks/web/v16/OneSignalSDK.page.js" defer></script>
@@ -1486,6 +1498,26 @@ function setAdminTab(t) {
       </div>
     </div>
   </div>
+
+  <!-- v399 WIDGET BIQUOTE HOME DESKTOP (loader malas, hanya Home >=1024px):
+       dipilih ticker + watchlist pair inti + heatmap + movers + calendar
+       high-impact + breadth. Chart/pricecard/overview/news/converter/
+       crossrates tidak dipasang: sudah ada chart SMC, ticker internal,
+       tab News/Macro, dan bukan kebutuhan pair inti XAU/BTC/ETH. -->
+  <section id="homeWidgetWrap" class="hidden max-w-[1700px] mx-auto w-full px-2 lg:px-4 mt-3 mb-2">
+    <div class="flex items-center justify-between mb-1.5">
+      <span class="text-[11px] font-black tracking-wide text-white uppercase">Market Widgets</span>
+      <span class="text-[8px] font-mono text-gray-500">Biquote live · desktop</span>
+    </div>
+    <div class="bq-ticker mb-2"><div data-biquote-widget="ticker" data-symbols="XAUUSD,BTCUSD,ETHUSD,EURUSD,GBPUSD,USDJPY,USTEC,US30" data-theme="dark" data-attribution="false"></div></div>
+    <div class="grid grid-cols-12 gap-2">
+      <div class="bq-cell col-span-5"><div data-biquote-widget="watchlist" data-symbols="XAUUSD,BTCUSD,ETHUSD,EURUSD,GBPUSD,USDJPY,XAGUSD,USTEC,US30" data-theme="dark" data-attribution="false"></div></div>
+      <div class="bq-cell col-span-4"><div data-biquote-widget="heatmap" data-theme="dark" data-attribution="false"></div></div>
+      <div class="bq-cell col-span-3"><div data-biquote-widget="movers" data-theme="dark" data-attribution="false"></div></div>
+      <div class="bq-cell bq-cell-sm col-span-8"><div data-biquote-widget="calendar" data-countries="US,EU,GB" data-theme="dark" data-attribution="false"></div></div>
+      <div class="bq-cell bq-cell-sm col-span-4"><div data-biquote-widget="breadth" data-theme="dark" data-attribution="false"></div></div>
+    </div>
+  </section>
 
   <!-- LIVE USER ACTIVITY (PALING BAWAH HOME) -->
   <section id="userActivityWrap" class="max-w-[1700px] mx-auto w-full px-2 lg:px-4 mt-4 mb-2">
@@ -10364,12 +10396,13 @@ mountAluSignalZLogo('#aluHeaderLogo', { showText: false, width: 42 });
 
   function syncUaVisibility() {
     const wrap = document.getElementById('userActivityWrap');
+    const widgetWrap = document.getElementById('homeWidgetWrap');
     const apkWrap = document.getElementById('homeApkDownloadWrap');
     const tgWrap = document.getElementById('homeTgVipWrap');
     const mainApp = document.getElementById('mainApp');
     if (!wrap || !mainApp) return;
     const appVisible = !mainApp.classList.contains('hidden');
-    if (!appVisible) { wrap.classList.add('hidden'); if (apkWrap) apkWrap.classList.add('hidden'); if (tgWrap) tgWrap.classList.add('hidden'); return; }
+    if (!appVisible) { wrap.classList.add('hidden'); if (widgetWrap) widgetWrap.classList.add('hidden'); document.body.classList.remove('home-desktop-mode'); if (apkWrap) apkWrap.classList.add('hidden'); if (tgWrap) tgWrap.classList.add('hidden'); return; }
     const sigBtn = document.getElementById('signalBtn');
     const visPanel = document.getElementById('visionPanel');
     const szHist = document.getElementById('szBottomHistoryWrap');
@@ -10393,6 +10426,20 @@ mountAluSignalZLogo('#aluHeaderLogo', { showText: false, width: 42 });
       || (typeof isBotView === 'function' && isBotView())
       || (typeof isChatBotView === 'function' && isChatBotView());
     wrap.classList.toggle('hidden', !!hide);
+    const homeDesktop = !hide && window.innerWidth >= 1024;
+    document.body.classList.toggle('home-desktop-mode', homeDesktop);
+    if (widgetWrap) {
+      widgetWrap.classList.toggle('hidden', !homeDesktop);
+      // v399: loader Biquote hanya dimuat sekali saat Home desktop tampil,
+      // tidak membebani HP/tab lain; widget mount sendiri dari data-attr.
+      if (homeDesktop && !window.__bqWidgetLoader) {
+        window.__bqWidgetLoader = true;
+        const sc = document.createElement('script');
+        sc.src = 'https://widgets.biquote.io/v1/loader.js';
+        sc.async = true;
+        document.body.appendChild(sc);
+      }
+    }
     if (apkWrap) apkWrap.classList.toggle('hidden', !!hide);
     if (tgWrap) tgWrap.classList.add('hidden'); // Telegram VIP UI disembunyikan
   }
@@ -16915,6 +16962,56 @@ function evaluateScalpEaLtfLocal({ symbol = 'XAUUSD', candles = {}, price, pip =
     var m = histClearedMarker();
     return !!(m && m.at && ts && ts <= m.at && jakartaDay(ts) === m.day);
   }
+  // v399 sinkron History: sinyal Bot server yang sudah CLOSED dicerminkan
+  // ke array trades (sumber tab History ALL/SIGNAL Z/BOT Z + kalender),
+  // id bot_srv_<id server> sama dengan yang sudah diantisipasi tombol
+  // hapus riwayat. Hanya CLOSED: sinyal aktif tetap satu record kanonis
+  // server di tab Bot dan tidak dievaluasi lokal (akar syncBotServer lama
+  // dimatikan). SignalZ sudah masuk trades saat generate, jadi tab
+  // History kini memuat keduanya dari sumber yang sama. Penanda hapus
+  // riwayat hari ini + daftar deleted dihormati agar tidak hidup lagi.
+  function syncBotHistoryToTab(list) {
+    try {
+      if (!Array.isArray(list) || typeof trades === 'undefined') return;
+      var deleted = (typeof getDeletedTradeIds === 'function') ? getDeletedTradeIds() : new Set();
+      var changed = false;
+      list.forEach(function (x) {
+        if (!x || !x.id || x.status !== 'CLOSED' || !x.symbol || !isFinite(Number(x.entry))) return;
+        var mid = 'bot_srv_' + x.id;
+        if (deleted.has(mid) || isClearedToday(Number(x.ts) || 0)) return;
+        var reason = String(x.reason || x.closeLabel || '');
+        var cancel = /CANCEL|EXPIRED|DIGANTI|BATAL|REPLACED|DUPLICATE|LOKAL/.test(reason);
+        var pips = cancel ? 0 : (Number(x.pips) || 0);
+        var pip = (typeof MARKETS !== 'undefined' && MARKETS[x.symbol] && MARKETS[x.symbol].pip) || (x.symbol === 'BTCUSD' ? 1 : 0.1);
+        var dir = x.signal === 'BUY' ? 1 : -1;
+        var hits = { tp1: null, tp2: null, tp3: null, sl: null };
+        var stage = Number(x.tpStage) || 0;
+        ['tp1', 'tp2', 'tp3'].forEach(function (k, i) { if (stage > i) hits[k] = { at: Number(x.closedAt || x.closedTs) || Date.now(), price: Number(x[k]) }; });
+        if (reason === 'SL') hits.sl = { at: Number(x.closedAt || x.closedTs) || Date.now(), price: Number(x.sl) };
+        var result = cancel ? 'CANCEL' : reason === 'SL' ? 'SL' : (reason === 'TRAILING SL+' || reason.indexOf('BE') === 0) ? 'BE' : 'TP';
+        var rec = {
+          id: mid, src: 'bot', key: x.symbol,
+          style: (x.mode === 'intraday' || /intra/i.test(String(x.style || ''))) ? 'Intraday' : 'Scalping',
+          signal: x.signal, dir: dir, mode: x.execution === 'NOW' ? 'NOW' : 'LIMIT',
+          entry: Number(x.entry), sl: Number(x.origSl != null ? x.origSl : x.sl),
+          tp1: Number(x.tp1), tp2: Number(x.tp2), tp3: Number(x.tp3),
+          status: 'CLOSED', result: result, cancelReason: cancel ? reason : null,
+          createdAt: Number(x.ts) || Date.now(), closedAt: Number(x.closedAt || x.closedTs) || Date.now(),
+          exitPrice: Number(x.entry) + dir * pips * pip, pips: pips, pip: pip, hits: hits,
+          trailSL: reason === 'TRAILING SL+' ? Number(x.sl) : null,
+          setup: x.setupLabel || x.basePatternLabel || x.scenarioLabel || 'Bot Server',
+          card: { reason: 'Signal Botz ' + x.symbol + ' ' + reason, reasons: {}, reasonLang: 'id' }
+        };
+        var ix = trades.findIndex(function (t) { return t && t.id === mid; });
+        if (ix < 0) { rec.no = (typeof nextNo === 'function') ? nextNo() : trades.length + 1; trades.push(rec); changed = true; }
+        else if (trades[ix].result !== rec.result || trades[ix].pips !== rec.pips || trades[ix].closedAt !== rec.closedAt) {
+          rec.no = trades[ix].no; trades[ix] = rec; changed = true;
+        }
+      });
+      if (changed) { if (typeof saveTrades === 'function') saveTrades(); if (typeof window.renderAll === 'function') window.renderAll(); }
+    } catch (_) {}
+  }
+  window.__syncBotHistoryToTab = syncBotHistoryToTab;
   window.clearBotHistoryToday = function () {
     var journal = jLoad();
     var journalToday = journal.filter(function (r) { return isTodayJakarta(Number(r.ts) || Number(r.closedTs) || 0); });
@@ -17718,7 +17815,7 @@ function evaluateScalpEaLtfLocal({ symbol = 'XAUUSD', candles = {}, price, pip =
         }
         if (!sr.data.status && ibSrvLastGood && ibSrvLastGood.status) sr.data.status = ibSrvLastGood.status;
         if (sr.data.status) ibSrvStatus = sr.data.status;
-        srvDiff(ibSrvSignals); renderAll();
+        srvDiff(ibSrvSignals); syncBotHistoryToTab(ibSrvSignals); renderAll(); // v399 History BOT Z sinkron record server tertutup
       }
       if (sr && sr.ok && sr.data && sr.data.botQuota) renderBotQuota(sr.data.botQuota);
       if (sr && sr.ok && sr.data && Array.isArray(sr.data.signals)) {
