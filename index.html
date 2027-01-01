@@ -18058,35 +18058,52 @@ function evaluateScalpEaLtfLocal({ symbol = 'XAUUSD', candles = {}, price, pip =
 
 <script>
 /* v371-market-holiday-blur + v372-signalz-market-libur +
-   v374-chartz-clear-holiday: market libur -> chart Bot MT5 dan
-   Auto Bot Live Map buram + label libur, scan pause. Keputusan
-   pemilik 2027-01-01 12:39 WIB: chart SignalZ (live entry + SMC)
-   tetap JERNIH, status libur hanya keluar saat generate (kartu
-   MARKET LIBUR, lihat showMarketHolidayCard). Keputusan pemilik
-   2027-01-01 12:53 WIB: Chart-Z JANGAN dibuat market close/buram
-   karena client suka bikin planning di chart / edukasi — Chart-Z
-   tetap JERNIH dan bisa digambar saat libur, hanya label kecil
-   MARKET LIBUR/MARKET CLOSED di pojok (pointer-events none, tidak
-   menghalangi tool gambar). Simbol mengikuti yang tampil di tiap
-   chart: XAUUSD libur, BTCUSD/ETHUSD tetap jernih dan jalan.
-   Blur/label lepas sendiri saat market buka / ganti pair crypto. */
+   v374-chartz-clear-holiday + v393-chart-holiday-drawing:
+   market libur -> chart Bot MT5 dan Auto Bot Live Map redup +
+   label libur, scan pause. Keputusan pemilik 2027-01-01 12:39 WIB:
+   chart SignalZ (live entry + SMC) tetap JERNIH, status libur hanya
+   keluar saat generate (kartu MARKET LIBUR, lihat
+   showMarketHolidayCard). Keputusan pemilik 2027-01-01 12:53 WIB:
+   Chart-Z JANGAN dibuat market close/buram karena client suka bikin
+   planning di chart / edukasi — Chart-Z tetap JERNIH dan bisa
+   digambar saat libur, hanya label kecil MARKET LIBUR/MARKET CLOSED
+   di pojok (pointer-events none, tidak menghalangi tool gambar).
+   Simbol mengikuti yang tampil di tiap chart: XAUUSD libur,
+   BTCUSD/ETHUSD tetap jernih dan jalan.
+   Blur/label lepas sendiri saat market buka / ganti pair crypto.
+
+   v393 (keluhan pemilik 2027-01-01 17:51 WIB: semua candle gagal
+   drawing semenjak chart libur diberlakukan). Akar regresi v371:
+   (1) filter:blur() CSS dipasang di canvas yang digambar ulang tiap
+   tick/detik — browser/Android WebView mengomposit ulang seluruh
+   canvas berfilter tiap frame (pelajaran yang sama dengan
+   backdrop-blur yang dimatikan di v353), candle freeze/gagal
+   drawing dan menyeret chart lain lewat main thread/GPU yang sama;
+   (2) apply() tiap 2 detik menulis ulang textContent overlay/badge
+   dan menyentuh canvas SignalZ/Chart-Z walau state tidak berubah —
+   mutasi DOM berulang memicu MutationObserver bahasa dan repaint.
+   Perbaikan: TIDAK ada filter di canvas sama sekali, efek redup
+   murni overlay semi-transparan di atas candle yang tetap digambar
+   normal; apply idempoten (state sama = nol tulis DOM); canvas
+   SignalZ dibersihkan sekali saja; autoMap hanya disentuh saat
+   modalnya terbuka; state berubah -> paksa redraw chart Bot agar
+   candle langsung tampil, pair aktif (BTC/ETH) tidak pernah redup. */
 (function () {
   if (window.__ALU_HOLIDAY_BLUR_V371__) return;
   window.__ALU_HOLIDAY_BLUR_V371__ = true;
   var style = document.createElement('style');
   style.textContent =
-    '.alu-holiday-blur{filter:blur(6px) saturate(.55) brightness(.72)!important;transition:filter .4s ease}' +
-    '.alu-holiday-overlay{position:absolute;inset:0;z-index:30;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;text-align:center;pointer-events:none;background:rgba(5,8,13,.38);padding:12px}' +
+    /* v393: filter:none eksplisit — kelas lama dari sesi sebelumnya
+       tidak boleh menyisakan blur di canvas mana pun. */
+    '.alu-holiday-blur{filter:none!important}' +
+    '.alu-holiday-overlay{position:absolute;inset:0;z-index:30;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;text-align:center;pointer-events:none;background:rgba(5,8,13,.58);padding:12px}' +
     '.alu-holiday-overlay .alu-hol-title{font:900 20px/1.15 system-ui,sans-serif;letter-spacing:.14em;color:#fbbf24;text-shadow:0 2px 14px rgba(0,0,0,.9)}' +
     '.alu-holiday-overlay .alu-hol-sub{font:700 11px/1.45 system-ui,sans-serif;color:#e5e7eb;text-shadow:0 1px 8px rgba(0,0,0,.95);max-width:92%}' +
     '.alu-holiday-overlay .alu-hol-note{font:600 9.5px/1.4 system-ui,sans-serif;color:#9ca3af;text-shadow:0 1px 8px rgba(0,0,0,.95)}' +
     '.alu-holiday-badge{position:absolute;top:8px;left:8px;z-index:30;pointer-events:none;font:800 9.5px/1.35 system-ui,sans-serif;letter-spacing:.06em;color:#fbbf24;background:rgba(5,8,13,.72);border:1px solid rgba(251,191,36,.45);border-radius:999px;padding:3px 8px;text-shadow:0 1px 6px rgba(0,0,0,.9);max-width:92%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}';
   document.head.appendChild(style);
-  function szSym() {
-    var e = document.getElementById('sigChartSymbol');
-    if (e && e.textContent.trim()) return e.textContent.trim();
-    try { return market; } catch (_) { return 'XAUUSD'; }
-  }
+  var lastKey = {};      // v393: state terakhir per canvas, apply idempoten
+  var sigCleaned = false;
   function botSym() {
     // v377-bot-btc-clear (keluhan pemilik 2027-01-01 13:23 WIB: chart
     // BTCUSD di Bot buram padahal BTC jalan saat XAU libur): simbol
@@ -18108,21 +18125,29 @@ function evaluateScalpEaLtfLocal({ symbol = 'XAUUSD', candles = {}, price, pip =
   function chartZSym() {
     return window.__aluChartZBridge && window.__aluChartZBridge.getSym ? window.__aluChartZBridge.getSym() : 'XAUUSD';
   }
+  function holInfo(sym) {
+    // v377/v393: BTCUSD/ETHUSD 24/7 tidak pernah redup saat XAU libur.
+    if (!sym || /^(BTC|ETH)/.test(sym) || !window.__aluMarketHoliday) return null;
+    try { return window.__aluMarketHoliday(sym); } catch (_) { return null; }
+  }
+  function stateKey(sym, info) {
+    return sym + '|' + (info ? info.label + '|' + info.reopenLabel : '-') + '|' + (window.__aluLang373 === 'en' ? 'en' : 'id');
+  }
   // v374: Chart-Z tetap jernih untuk planning/edukasi saat libur —
-  // bersihkan blur/overlay penuh v371 bila sesi lama belum reload,
-  // tampilkan label kecil saja (bilingual ENG/Indonesia).
+  // label kecil saja (bilingual ENG/Indonesia), tanpa menyentuh canvas.
   function applyChartZ() {
     var cv = document.querySelector('#pane-chart canvas');
-    if (!cv || !cv.parentElement) return;
+    if (!cv || !cv.parentElement) { lastKey.chartz = null; return; }
+    var sym = String(chartZSym() || '').toUpperCase();
+    var info = holInfo(sym);
+    var key = stateKey(sym, info);
+    if (lastKey.chartz === key) return; // v393: tidak berubah, nol tulis DOM
+    lastKey.chartz = key;
     cv.classList.remove('alu-holiday-blur');
     var parent = cv.parentElement;
     var ov = parent.querySelector(':scope > .alu-holiday-overlay');
     if (ov) ov.remove();
     var badge = parent.querySelector(':scope > .alu-holiday-badge');
-    var info = null;
-    if (window.__aluMarketHoliday) {
-      try { info = window.__aluMarketHoliday(chartZSym()); } catch (_) {}
-    }
     if (!info) { if (badge) badge.remove(); return; }
     if (!badge) {
       badge = document.createElement('div');
@@ -18137,41 +18162,18 @@ function evaluateScalpEaLtfLocal({ symbol = 'XAUUSD', candles = {}, price, pip =
       ? 'Last price before the holiday. Chart stays clear for planning/education.'
       : 'Harga terakhir sebelum libur. Chart tetap jernih untuk planning/edukasi.';
   }
-  function targets() {
-    // v374: Chart-Z sengaja TIDAK di daftar blur (lihat applyChartZ).
-    return [
-      { cv: document.getElementById('botCanvas'), sym: botSym },
-      { cv: document.getElementById('autoMapCanvas'), sym: function () { return 'XAUUSD'; } }
-    ];
-  }
-  function apply() {
-    try { applyChartZ(); } catch (_) {} // v374 Chart-Z jernih; v377 error Chart-Z tidak boleh memblokir update blur Bot
-    // v372: SignalZ tetap jernih — bersihkan sisa blur/overlay v371
-    // pada canvas SignalZ bila sesi lama belum reload penuh.
-    ['smcCanvas', 'priceChart', 'xCandleCanvas', 'xSmcCanvas'].forEach(function (id) {
-      var c = document.getElementById(id);
-      if (!c) return;
-      c.classList.remove('alu-holiday-blur');
-      var p = c.parentElement, o = p && p.querySelector(':scope > .alu-holiday-overlay');
-      if (o) o.remove();
-    });
-    if (!window.__aluMarketHoliday) return;
-    var seenParent = [];
-    targets().forEach(function (t) {
-      if (!t.cv || !t.cv.parentElement) return;
-      var sym377 = '';
-      try { sym377 = String(t.sym() || '').toUpperCase(); } catch (_) {}
-      var info = null;
-      // v377: BTCUSD/ETHUSD 24/7 tidak pernah buram saat XAU libur.
-      if (!/^(BTC|ETH)/.test(sym377)) {
-        try { info = window.__aluMarketHoliday(sym377); } catch (_) {}
-      }
-      t.cv.classList.toggle('alu-holiday-blur', !!info);
-      var parent = t.cv.parentElement;
-      if (seenParent.indexOf(parent) > -1) return;
-      seenParent.push(parent);
-      var ov = parent.querySelector(':scope > .alu-holiday-overlay');
-      if (!info) { if (ov) ov.remove(); return; }
+  function applyTarget(cv, sym, isBot) {
+    if (!cv || !cv.parentElement) return;
+    var info = holInfo(sym);
+    var key = stateKey(sym, info);
+    if (lastKey[cv.id] === key) return; // v393: idempoten
+    lastKey[cv.id] = key;
+    cv.classList.remove('alu-holiday-blur'); // v393: canvas tidak pernah berfilter
+    var parent = cv.parentElement;
+    var ov = parent.querySelector(':scope > .alu-holiday-overlay');
+    if (!info) {
+      if (ov) ov.remove();
+    } else {
       if (!ov) {
         ov = document.createElement('div');
         ov.className = 'alu-holiday-overlay';
@@ -18179,19 +18181,53 @@ function evaluateScalpEaLtfLocal({ symbol = 'XAUUSD', candles = {}, price, pip =
         if (getComputedStyle(parent).position === 'static') parent.style.position = 'relative';
         parent.appendChild(ov);
       }
-      var en374 = window.__aluLang373 === 'en';
-      ov.children[0].textContent = en374 ? 'MARKET CLOSED' : 'MARKET LIBUR';
-      ov.children[1].textContent = info.symbol + ' · ' + info.label + (en374 ? ' — reopens ' : ' — buka lagi ') + info.reopenLabel;
-      ov.children[2].textContent = en374
+      var en = window.__aluLang373 === 'en';
+      ov.children[0].textContent = en ? 'MARKET CLOSED' : 'MARKET LIBUR';
+      ov.children[1].textContent = info.symbol + ' · ' + info.label + (en ? ' — reopens ' : ' — buka lagi ') + info.reopenLabel;
+      ov.children[2].textContent = en
         ? 'Last price before the holiday · ' + info.symbol + ' scan paused · BTCUSD keeps running'
         : 'Harga terakhir sebelum libur · scan ' + info.symbol + ' pause · BTCUSD tetap jalan';
-    });
+    }
+    // v393: state libur berubah (pair diganti/market buka) -> gambar
+    // ulang candle saat itu juga, jangan menunggu tick/poll berikut.
+    if (isBot) {
+      cv.__rect351 = null;
+      if (typeof window.__drawInlineSmcBotChart === 'function') {
+        try { window.__drawInlineSmcBotChart(); } catch (_) {}
+      }
+    }
+  }
+  function apply() {
+    if (document.hidden) return; // v393: tab tersembunyi tidak disentuh
+    try { applyChartZ(); } catch (_) {} // v374 Chart-Z jernih; v377 error Chart-Z tidak boleh memblokir update Bot
+    // v372/v393: SignalZ tetap jernih — sisa blur/overlay v371
+    // dibersihkan SEKALI, bukan disentuh tiap 2 detik.
+    if (!sigCleaned) {
+      sigCleaned = true;
+      ['smcCanvas', 'priceChart', 'xCandleCanvas', 'xSmcCanvas'].forEach(function (id) {
+        var c = document.getElementById(id);
+        if (!c) return;
+        c.classList.remove('alu-holiday-blur');
+        var p = c.parentElement, o = p && p.querySelector(':scope > .alu-holiday-overlay');
+        if (o) o.remove();
+      });
+    }
+    if (!window.__aluMarketHoliday) return;
+    applyTarget(document.getElementById('botCanvas'), botSym(), true);
+    // v393: autoMap hanya disentuh saat modalnya benar-benar terbuka;
+    // modal tertutup state direset agar saat dibuka label langsung benar.
+    var modal = document.getElementById('autoMapModal');
+    if (modal && !modal.classList.contains('hidden')) {
+      applyTarget(document.getElementById('autoMapCanvas'), 'XAUUSD', false);
+    } else {
+      lastKey.autoMapCanvas = null;
+    }
   }
   window.__aluHolidayBlurRefresh = apply;
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', apply);
   else apply();
-  // v377: ganti pair Bot langsung jernih/buram seketika, tidak menunggu
-  // interval 2 detik (BTC jernih saat XAU libur, XAU tetap buram pause).
+  // v377: ganti pair Bot langsung jernih/redup seketika, tidak menunggu
+  // interval 2 detik (BTC jernih saat XAU libur, XAU tetap redup pause).
   document.addEventListener('click', function (ev) {
     var id = ev.target && ev.target.id;
     if (id === 'botPairBtc' || id === 'botPairXau') setTimeout(apply, 0);
