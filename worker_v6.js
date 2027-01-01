@@ -6974,7 +6974,7 @@ const { monitorLTFStructure, calculatePreciseSL, LTF_TF } = __m['lib/ltf-dynamic
 const { renderSignalChart } = __m['lib/chart-render.js'];
 
 const config = { maxDuration: 60 };
-const VERSION = 'v372-signalz-market-libur';
+const VERSION = 'v373-language-consistency';
 const HYBRID = process.env.HYBRID_VISION !== '0';
 const TL_BASE = 'https://api.tickerlayer.com';
 
@@ -8953,7 +8953,7 @@ function guardVision(v, ctx, style, b, live, sess) {
     zoneLow: zone ? zone.lo : (isNum(v.zoneLow) ? Number(v.zoneLow) : null),
     zoneHigh: zone ? zone.hi : (isNum(v.zoneHigh) ? Number(v.zoneHigh) : null),
     perPanel: Array.isArray(v.perPanel) ? v.perPanel.map(String).slice(0, 3) : [],
-    reason: String(v.reason || ''), reasonEn: String(v.reasonEn || v.reason || ''),
+    reason: String(v.reason || ''), reasonEn: String(v.reasonEn || ''), // v373 jangan salin ID ke EN
   };
 }
 
@@ -10158,7 +10158,7 @@ function guardManualAI_v255(raw, ctx, style, smcMap, marketMapPayload = null, ex
     entrySnapped,
     setup: String(raw.setup || raw.zone || 'SMC Structure Setup').slice(0, 80),
     reason: (String(raw.reason || raw.reasonId || '').trim() + slReasonNote).trim(),
-    reasonEn: String(raw.reasonEn || raw.reason || '').trim(),
+    reasonEn: String(raw.reasonEn || '').trim(), // v373 jangan salin ID ke EN
     thinking_steps: Array.isArray(raw.thinking_steps) ? raw.thinking_steps.map(String) : null,
     thinking_steps_en: Array.isArray(raw.thinking_steps_en) ? raw.thinking_steps_en.map(String) : null,
   };
@@ -11598,6 +11598,19 @@ function syncSignalReasonLevels(s) {
   }
   return s;
 }
+
+// v373: konsistensi bahasa — teks EN tidak boleh diam-diam berisi Bahasa
+// Indonesia (fallback reasonEn = reason ID) dan sebaliknya. Bila AI hanya
+// mengisi satu bahasa, bahasa lain diisi template jujur dari level/setup,
+// bukan salinan bahasa sebelah.
+const __ID_WORDS373 = /\b(harga|zona|struktur|searah|menunggu|berdasarkan|dengan|untuk|tidak|sudah|belum|karena|menuju|pantulan|likuiditas|keputusan|kesimpulan|skenario|eksekusi|analisa|memeriksa|mencari|menghitung|validasi|sesi|arah|garis besar|ketelitian|tanpa penalti|kunci gagal|tidak menjawab|sinyal fallback|diterbitkan)\b/i;
+function __looksId373(t) { return __ID_WORDS373.test(String(t || '')); }
+function __enSummary373(sig, orderType, entry, sl, tp1, setup) {
+  return `${setup || 'SMC setup'}: execute ${sig} ${orderType} @ ${entry} with structural invalidation SL ${sl} and TP1 ${tp1}. Levels follow the live SMC/ICT structure, liquidity and zone reaction; manage risk accordingly.`;
+}
+function __idSummary373(sig, orderType, entry, sl, tp1, setup) {
+  return `${setup || 'Setup SMC'}: eksekusi ${sig} ${orderType} @ ${entry} dengan SL invalidasi struktural ${sl} dan TP1 ${tp1}. Level mengikuti struktur SMC/ICT live, likuiditas dan reaksi zona; tetap jaga manajemen risiko.`;
+}
 function formatReasoningCard({ symbol = '', signal, orderType = 'LIMIT', entry, sl, tp1, tp2, tp3, dec, style = 'Intraday', sessName = 'GLOBAL', fundCtx = null, summaryText = '', lang = 'id' }) {
   const sig = String(signal || 'BUY').toUpperCase();
   const ot = String(orderType || 'LIMIT').toUpperCase();
@@ -12539,7 +12552,7 @@ KOSA KATA (pakai istilah ini dengan arti yang sama; jangan membuat definisi lain
 - MSS (Market Structure Shift): break swing terakhir disertai displacement, tanda awal perubahan arah. Lebih kuat dari break biasa.
 - CHoCH: break struktur pertama yang melawan trend.
 
-BAHASA OUTPUT: reason dan thinking_steps dalam Bahasa Indonesia; reasonEn dan thinking_steps_en dalam English. Keduanya WAJIB terisi lengkap (reason 2 kalimat, thinking_steps 4 item). Istilah konsep (OB, FVG, BOS, CHoCH, MSS, CISD, CE, QM) tetap sama di kedua bahasa.
+BAHASA OUTPUT: reason dan thinking_steps WAJIB Bahasa Indonesia murni; reasonEn dan thinking_steps_en WAJIB English murni (dilarang menyalin kalimat Indonesia ke field English atau sebaliknya). Keduanya WAJIB terisi lengkap (reason 2 kalimat, thinking_steps 4 item). Istilah konsep (OB, FVG, BOS, CHoCH, MSS, CISD, CE, QM) tetap sama di kedua bahasa.
 
 FORMAT OUTPUT (HANYA JSON valid):
 {
@@ -12609,7 +12622,7 @@ KOSA KATA (pakai istilah ini dengan arti yang sama; jangan membuat definisi lain
 - MSS (Market Structure Shift): break swing terakhir disertai displacement, tanda awal perubahan arah. Lebih kuat dari break biasa.
 - CHoCH: break struktur pertama yang melawan trend.
 
-BAHASA OUTPUT: reason dan thinking_steps dalam Bahasa Indonesia; reasonEn dan thinking_steps_en dalam English. Keduanya WAJIB terisi lengkap (reason 2 kalimat, thinking_steps 4 item). Istilah konsep (OB, FVG, BOS, CHoCH, MSS, CISD, CE, QM) tetap sama di kedua bahasa.
+BAHASA OUTPUT: reason dan thinking_steps WAJIB Bahasa Indonesia murni; reasonEn dan thinking_steps_en WAJIB English murni (dilarang menyalin kalimat Indonesia ke field English atau sebaliknya). Keduanya WAJIB terisi lengkap (reason 2 kalimat, thinking_steps 4 item). Istilah konsep (OB, FVG, BOS, CHoCH, MSS, CISD, CE, QM) tetap sama di kedua bahasa.
 
 FORMAT OUTPUT (HANYA JSON valid):
 {
@@ -13666,12 +13679,12 @@ const _sharedKey = `sig_shared_v1:${ctx.symbol}:${style}:${_sharedBucket}${newsS
       aiRes.reasonEn = String(aiRes.reasonEn) + ` [PRECISION] ${aiRes.setupLabels.join(' · ')} · conviction ${aiRes.conviction}/100 (${_penTxt}).`;
     }
   }
-  const thinkingStepsId = (Array.isArray(aiRes.thinking_steps) && aiRes.thinking_steps.length >= 4)
+  const thinkingStepsId = (Array.isArray(aiRes.thinking_steps) && aiRes.thinking_steps.length >= 4 && aiRes.thinking_steps.some(x => __looksId373(x)))
     ? aiRes.thinking_steps
     : buildFallbackSteps();
-  const thinkingStepsEn = (Array.isArray(aiRes.thinking_steps_en) && aiRes.thinking_steps_en.length >= 4)
+  const thinkingStepsEn = (Array.isArray(aiRes.thinking_steps_en) && aiRes.thinking_steps_en.length >= 4 && !aiRes.thinking_steps_en.some(x => __looksId373(x)))
     ? aiRes.thinking_steps_en
-    : buildFallbackStepsEn();
+    : buildFallbackStepsEn(); // v373 langkah EN berbahasa Indonesia diganti template EN
   const _chartZSource = (reqBody && reqBody.chartSource === 'CHARTZ_LIVE_SMC') ? 'CHARTZ_LIVE_SMC' : ((reqBody && reqBody.chartZDirect) ? 'CHARTZ_LIVE_BRIDGE' : 'WORKER_FEED');
   const _scanTf = String((reqBody && reqBody.scanTf) || '');
   const __lvlFinal = { entry: aiRes.entry, sl: aiRes.sl, tp1: aiRes.tp1, tp2: aiRes.tp2, tp3: aiRes.tp3, dec: ctx.dec };
@@ -13682,8 +13695,10 @@ const _sharedKey = `sig_shared_v1:${ctx.symbol}:${style}:${_sharedBucket}${newsS
   const riskPips = Math.max(1, Math.round((riskDist / ctx.pip) * ctx.pipScale));
   const prob = estimateProbability(aiRes.conviction);
   const lvl = aiRes.conviction >= 75 ? 'HIGH' : aiRes.conviction >= 55 ? 'MEDIUM' : 'LOW';
-  const rawReasonId = aiRes.reason || `${aiRes.setup || 'SMC Setup'} di area likuiditas kunci dengan SL struktural di ${aiRes.sl}.`;
-  const rawReasonEn = aiRes.reasonEn || rawReasonId;
+  const rawReasonId = (aiRes.reason && __looksId373(aiRes.reason)) ? aiRes.reason
+    : __idSummary373(aiRes.signal, aiRes.orderType, aiRes.entry, aiRes.sl, aiRes.tp1, aiRes.setup);
+  const rawReasonEn = (aiRes.reasonEn && !__looksId373(aiRes.reasonEn)) ? aiRes.reasonEn
+    : __enSummary373(aiRes.signal, aiRes.orderType, aiRes.entry, aiRes.sl, aiRes.tp1, aiRes.setup); // v373
   const sessCardName = sess ? `${sess.key} (${sess.wib} WIB)` : 'GLOBAL';
   const reasonId = formatReasoningCard({
     signal: aiRes.signal, orderType: aiRes.orderType, entry: aiRes.entry, sl: aiRes.sl,
@@ -13707,6 +13722,7 @@ const _sharedKey = `sig_shared_v1:${ctx.symbol}:${style}:${_sharedBucket}${newsS
     base: (aiErr && aiErr.base) || AI_BASE,
   };
   const __aiDiag = usedAi ? '' : ('\n[AI-DIAGNOSA] ' + [__aiDiagnosis.stage, __aiDiagnosis.status, __aiDiagnosis.message, 'model ' + __aiDiagnosis.model, __aiDiagnosis.aiMs != null ? 'aiMs ' + __aiDiagnosis.aiMs : null, __aiDiagnosis.payloadChars != null ? 'payload ' + __aiDiagnosis.payloadChars + ' char' : null, __aiDiagnosis.keyAttempts && __aiDiagnosis.keyAttempts.length ? 'kunci gagal: ' + __aiDiagnosis.keyAttempts.join(', ') : null].filter(Boolean).join(' · '));
+  const __aiDiagEn = usedAi ? '' : ('\n[AI-DIAGNOSIS] ' + [__aiDiagnosis.stage, __aiDiagnosis.status, 'AI did not answer; rule-based fallback signal issued (always-signal).', 'model ' + __aiDiagnosis.model, __aiDiagnosis.aiMs != null ? 'aiMs ' + __aiDiagnosis.aiMs : null, __aiDiagnosis.payloadChars != null ? 'payload ' + __aiDiagnosis.payloadChars + ' chars' : null, __aiDiagnosis.keyAttempts && __aiDiagnosis.keyAttempts.length ? 'failed keys: ' + __aiDiagnosis.keyAttempts.join(', ') : null].filter(Boolean).join(' · ')); // v373
   const reasonEn = formatReasoningCard({
     signal: aiRes.signal, orderType: aiRes.orderType, entry: aiRes.entry, sl: aiRes.sl,
     tp1: aiRes.tp1, tp2: aiRes.tp2, tp3: aiRes.tp3, style,
@@ -13759,7 +13775,7 @@ const _sharedKey = `sig_shared_v1:${ctx.symbol}:${style}:${_sharedBucket}${newsS
     riskMultiplier: riskMult(aiRes.conviction),
     setup: aiRes.setup,
     zoneLabel: aiRes.setup,
-    zoneNote: reasonId.slice(0, 140),
+    zoneNote: (ctx.lang === 'en' ? reasonEn : reasonId).slice(0, 140), // v373
     scenarioName: aiRes.orderType === 'LIMIT' ? 'SMC Zone Pullback' : 'SMC Structure Execution',
     tpHits: [],
     tpHitCount: 0,
@@ -13767,9 +13783,9 @@ const _sharedKey = `sig_shared_v1:${ctx.symbol}:${style}:${_sharedBucket}${newsS
     be: false,
     slBe: null,
     zone: null,
-    reason: reasonId + __aiDiag,
-    reasonEn,
-    reasons: { id: reasonId + __aiDiag, en: reasonEn + __aiDiag },
+    reason: ctx.lang === 'en' ? reasonEn + __aiDiagEn : reasonId + __aiDiag, // v373 alasan utama ikut bahasa pilihan
+    reasonEn: reasonEn + __aiDiagEn,
+    reasons: { id: reasonId + __aiDiag, en: reasonEn + __aiDiagEn },
     thinking_steps: thinkingSteps,
     thinking_steps_i18n: { id: thinkingStepsIdSync, en: thinkingStepsEnSync },
     data_source: _chartZSource,
@@ -15472,7 +15488,7 @@ Balas HANYA JSON valid; tiap teks maks 1 kalimat:
   const pe = Array.isArray(j.perImageAnalysesEn) ? j.perImageAnalysesEn.map(String) : pi;
   const buktiTxt = Array.isArray(j.bukti) && j.bukti.length ? (' Bukti: ' + j.bukti.slice(0, 2).join('; ') + '.') : '';
   const rawVisId = ((j.reason || `${(j.peta_area && j.peta_area.poi_utama && j.peta_area.poi_utama.jenis) || j.zone || 'SMC Setup'} dari pembacaan chart.`) + buktiTxt).trim();
-  const rawVisEn = ((j.reasonEn || j.reason || `${j.zone || 'SMC Setup'} from chart structure.`) + buktiTxt).trim();
+  const rawVisEn = (((j.reasonEn && !__looksId373(j.reasonEn)) ? j.reasonEn : `${j.zone || 'SMC Setup'} from chart structure.`) + buktiTxt).trim(); // v373
   const visSessObj = sessionOf(Date.now(), sym);
   const visSessName = visSessObj ? `${visSessObj.key} (${visSessObj.wib} WIB)` : 'GLOBAL';
   const rid = formatReasoningCard({
@@ -16136,9 +16152,9 @@ __exp.default = async function handler(req, res) {
         const __hol372 = __marketHoliday(__holSym372);
         if (__hol372) {
           const __holStyle372 = normStyle(body.style || body.mode);
-          const __holReason372 = lang === 'en'
-            ? `[MARKET CLOSED] ${__holSym372} is closed (${__hol372.label}). Reopens ${__hol372.reopenLabel}. Generate was not run and quota was not consumed. BTCUSD/ETHUSD remain available.`
-            : `[MARKET LIBUR] ${__holSym372} sedang libur (${__hol372.label}). Buka lagi ${__hol372.reopenLabel}. Generate tidak dijalankan dan kuota tidak dipotong. BTCUSD/ETHUSD tetap bisa generate.`;
+          const __holReasonEn373 = `[MARKET CLOSED] ${__holSym372} is closed (${__hol372.label}). Reopens ${__hol372.reopenLabel}. Generate was not run and quota was not consumed. BTCUSD/ETHUSD remain available.`;
+          const __holReasonId373 = `[MARKET LIBUR] ${__holSym372} sedang libur (${__hol372.label}). Buka lagi ${__hol372.reopenLabel}. Generate tidak dijalankan dan kuota tidak dipotong. BTCUSD/ETHUSD tetap bisa generate.`;
+          const __holReason372 = lang === 'en' ? __holReasonEn373 : __holReasonId373;
           return res.status(200).json({
             ok: true, mode: 'candles', status: 'MARKET_LIBUR',
             symbol: __holSym372, pair: __holSym372, style: __holStyle372,
@@ -16149,7 +16165,7 @@ __exp.default = async function handler(req, res) {
               ai_used: false, generatedAt: Date.now(), createdAt: Date.now(),
               sourceLabel: 'MARKET LIBUR', setup: 'Market Libur', setup_label: 'Market Libur',
               marketHoliday: __hol372, reason: __holReason372,
-              reasons: { id: __holReason372, en: __holReason372 },
+              reasons: { id: __holReasonId373, en: __holReasonEn373 },
             },
             diag: { version: VERSION, status: 'MARKET_LIBUR', marketHoliday: __hol372, quotaConsumed: false },
           });
@@ -19162,7 +19178,7 @@ async function __backupCsvHandler(req, res) {
     res.setHeader('x-backup-belum-migrasi', String(diag.counts.belumMigrasi || 0));
     res.setHeader('x-kv-backup-keys', String(diag.counts.kvCadangan == null ? '' : diag.counts.kvCadangan));
     if (req.query && String(req.query.diagnosa || '') === '1') {
-      return res.status(200).json({ ok: true, version: 'v372-signalz-market-libur', diagnosa: diag });
+      return res.status(200).json({ ok: true, version: 'v373-language-consistency', diagnosa: diag });
     }
     const lines = [['sumber', 'bagian', 'email_atau_kunci', 'status_atau_nilai', 'expires_at_atau_exp', 'trial_bot_used_atau_detail', 'detail'].join(',')];
     const push = (sumber, bagian, kunci, nilai, exp, extra, detail) =>
@@ -19219,7 +19235,7 @@ async function __clientsImportCsvHandler(req, res) {
     // sesudah impor, rekonsiliasi penuh Neon lama <-> cadangan
     let rec = null;
     try { rec = await __m['lib/db.js'].db.reconcile(true); } catch {}
-    return res.status(200).json({ ok: !out.errors.cadangan, version: 'v372-signalz-market-libur', impor: out, lifetimeLamaBelumMasukCadangan: rec ? (rec.lifetimeLamaBelumMasukCadangan ?? null) : null });
+    return res.status(200).json({ ok: !out.errors.cadangan, version: 'v373-language-consistency', impor: out, lifetimeLamaBelumMasukCadangan: rec ? (rec.lifetimeLamaBelumMasukCadangan ?? null) : null });
   } catch (e) { return res.status(500).json({ ok: false, msg: String((e && e.message) || e).slice(0, 200) }); }
 }
 
@@ -20054,7 +20070,7 @@ async function __autoSendExternalPush(title, body, data, emails) {
 async function __autoPushConfigHandler(req, res) {
   const appId = (process.env.ONESIGNAL_APP_ID || '').trim();
   const restReady = !!(process.env.ONESIGNAL_REST_KEY || '').trim();
-  return res.status(200).json({ ok: true, oneSignalAppId: appId || null, pushReady: !!(appId && restReady), version: 'v372-signalz-market-libur' });
+  return res.status(200).json({ ok: true, oneSignalAppId: appId || null, pushReady: !!(appId && restReady), version: 'v373-language-consistency' });
 }
 async function __autoSignalTestPushHandler(req, res) {
   if (req.method !== 'POST') return res.status(405).json({ ok: false, msg: 'Method not allowed' });
@@ -20235,7 +20251,7 @@ async function __autoBotScheduled(env, only) {
   // (screenshot pemilik 13:07 WIB scan terakhir 56 dtk). Pertahankan
   // perPair status sebelumnya sampai pair itu selesai di-scan ulang.
   const __prevSt = await __autoKvGet(__AUTO_STATUS_KEY).catch(() => null);
-  __st = { lastRunAt: nowMs, updatedAt: nowMs, running: true, cfgEnabled: cfg.enabled !== false, kvOk: true, published: [], skipped: [], perPair: { ...((__prevSt && __prevSt.perPair) || {}) }, error: null, version: 'v372-signalz-market-libur', oneServer: true, ea: __eaInfo() };
+  __st = { lastRunAt: nowMs, updatedAt: nowMs, running: true, cfgEnabled: cfg.enabled !== false, kvOk: true, published: [], skipped: [], perPair: { ...((__prevSt && __prevSt.perPair) || {}) }, error: null, version: 'v373-language-consistency', oneServer: true, ea: __eaInfo() };
   let __lastSave358 = 0;
   const __saveStatus = async (force358) => {
     const __now358 = Date.now();
@@ -21075,7 +21091,7 @@ async function __autoBotSignalsHandler(req, res) {
       req.ctx.waitUntil(__scanP358);
       scanAttempt = { ran: false, background: true, reason: 'scan server berjalan >6 dtk, dilanjutkan di latar; status segar tampil pada poll berikut' };
       status = { ...(status || { perPair: {}, skipped: [] }), scanAttemptAt: Date.now(), scanBackground: true, reason: scanAttempt.reason };
-      try { await __autoKvSet(__AUTO_STATUS_KEY, { ...status, version: 'v372-signalz-market-libur' }, 7 * 86400); } catch {}
+      try { await __autoKvSet(__AUTO_STATUS_KEY, { ...status, version: 'v373-language-consistency' }, 7 * 86400); } catch {}
     } else {
       scanAttempt = await __scanP358;
       try {
@@ -21141,7 +21157,7 @@ async function __autoBotSignalsHandler(req, res) {
   // v323: status pair+style terpilih tidak pernah kosong diam-diam. Bila
   // heartbeat lama belum punya perPair untuk pilihan ini, sintesis jujur
   // dari isi feed + alasan scan, sama untuk semua user.
-  status = { ...status, version: 'v372-signalz-market-libur', oneServer: true, ea: __eaInfo(), closeCheck: __autoLastCloseCheck, perPair: { ...(status.perPair || {}) } };
+  status = { ...status, version: 'v373-language-consistency', oneServer: true, ea: __eaInfo(), closeCheck: __autoLastCloseCheck, perPair: { ...(status.perPair || {}) } };
   if (__AUTO_SYMBOLS.includes(qSym) && (qMode === 'scalping' || qMode === 'intraday')) {
     const pk = qSym + '/' + qMode;
     const actSel = signals.find(s => s && s.symbol === qSym && s.mode === qMode && ['PENDING', 'RUNNING'].includes(s.status)) || null;
