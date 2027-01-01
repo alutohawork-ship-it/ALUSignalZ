@@ -8301,7 +8301,7 @@ function saveBotState() {
     localStorage.setItem(BOT_STATE_KEY, JSON.stringify({
       running: botRunning,
       style: 'Scalping',
-      pair: botPair(),
+      pair: (function () { try { return localStorage.getItem('aluBotPair_v2') === 'BTCUSD' ? 'BTCUSD' : botPair(); } catch (_) { return botPair(); } })(), // v377 pair terpilih user (select #botPair tersembunyi hanya berisi XAUUSD)
       execMode: $('botExecMode') ? $('botExecMode').value : 'NOW',
       rr: $('botRR') ? $('botRR').value : 'AUTO',
       mode: $('botMode') ? $('botMode').value : 'loop',
@@ -8315,7 +8315,10 @@ function resumeBotIfNeeded() {
   try { s = JSON.parse(localStorage.getItem(BOT_STATE_KEY) || 'null'); } catch (e) {}
   if (!s) return;
   if ($('botPair') && s.pair && ['XAUUSD', 'BTCUSD'].includes(s.pair)) $('botPair').value = s.pair;
-  if ($('botPairTitle')) $('botPairTitle').textContent = botPair();
+  // v377: judul pair dari pair terpilih user, BUKAN botPair() — select
+  // #botPair tersembunyi hanya berisi XAUUSD sehingga judul BTC tertimpa
+  // XAUUSD dan chart BTCUSD Bot ikut buram saat XAU libur.
+  if ($('botPairTitle')) $('botPairTitle').textContent = (s.pair === 'BTCUSD' || (function () { try { return localStorage.getItem('aluBotPair_v2') === 'BTCUSD'; } catch (_) { return false; } })()) ? 'BTCUSD' : 'XAUUSD';
   if ($('botExecMode')) $('botExecMode').value = 'NOW';
   if ($('botRR') && s.rr) $('botRR').value = String(s.rr);
   if ($('botMode') && s.mode) $('botMode').value = s.mode;
@@ -8381,7 +8384,9 @@ async function toggleBot(resume = false) {
   const sym = botPair();
   const execMode = 'NOW';
   const rr = $('botRR') ? $('botRR').value : '2';
-  if ($('botPairTitle')) $('botPairTitle').textContent = sym;
+  // v377: judul pair ikut pair terpilih user (BTCUSD tetap BTCUSD),
+  // jangan ditimpa sym dari select tersembunyi yang selalu XAUUSD.
+  if ($('botPairTitle')) $('botPairTitle').textContent = (function () { try { return localStorage.getItem('aluBotPair_v2') === 'BTCUSD' ? 'BTCUSD' : sym; } catch (_) { return sym; } })();
   if ($('botMsg')) $('botMsg').textContent = lang === 'en' ? `EA Dynamic Pending M1 active [${sym} · ${execMode} · RR 1:${rr}].` : `EA Dynamic Pending M1 aktif [${sym} · ${execMode} · RR 1:${rr}].`;
 
   await runBotCycle();
@@ -17992,8 +17997,22 @@ function evaluateScalpEaLtfLocal({ symbol = 'XAUUSD', candles = {}, price, pip =
     try { return market; } catch (_) { return 'XAUUSD'; }
   }
   function botSym() {
-    var e = document.getElementById('botPairTitle');
-    return e && e.textContent.trim() ? e.textContent.trim() : 'XAUUSD';
+    // v377-bot-btc-clear (keluhan pemilik 2027-01-01 13:23 WIB: chart
+    // BTCUSD di Bot buram padahal BTC jalan saat XAU libur): simbol
+    // otoritatif = pair terpilih user (aluBotPair_v2, sumber ibPair yang
+    // menggambar chart Bot), bukan teks judul yang bisa ditimpa jalur
+    // lama menjadi XAUUSD. Judul chart/panel hanya cadangan.
+    try {
+      var ls = localStorage.getItem('aluBotPair_v2');
+      if (ls === 'BTCUSD' || ls === 'XAUUSD') return ls;
+    } catch (_) {}
+    var ids = ['botMapTitle', 'botPairTitle'];
+    for (var i = 0; i < ids.length; i++) {
+      var e = document.getElementById(ids[i]);
+      var m = e && e.textContent.toUpperCase().match(/BTCUSD|ETHUSD|XAUUSD/);
+      if (m) return m[0];
+    }
+    return 'XAUUSD';
   }
   function chartZSym() {
     return window.__aluChartZBridge && window.__aluChartZBridge.getSym ? window.__aluChartZBridge.getSym() : 'XAUUSD';
@@ -18035,7 +18054,7 @@ function evaluateScalpEaLtfLocal({ symbol = 'XAUUSD', candles = {}, price, pip =
     ];
   }
   function apply() {
-    applyChartZ(); // v374: Chart-Z jernih + label kecil saja
+    try { applyChartZ(); } catch (_) {} // v374 Chart-Z jernih; v377 error Chart-Z tidak boleh memblokir update blur Bot
     // v372: SignalZ tetap jernih — bersihkan sisa blur/overlay v371
     // pada canvas SignalZ bila sesi lama belum reload penuh.
     ['smcCanvas', 'priceChart', 'xCandleCanvas', 'xSmcCanvas'].forEach(function (id) {
@@ -18049,8 +18068,13 @@ function evaluateScalpEaLtfLocal({ symbol = 'XAUUSD', candles = {}, price, pip =
     var seenParent = [];
     targets().forEach(function (t) {
       if (!t.cv || !t.cv.parentElement) return;
+      var sym377 = '';
+      try { sym377 = String(t.sym() || '').toUpperCase(); } catch (_) {}
       var info = null;
-      try { info = window.__aluMarketHoliday(t.sym()); } catch (_) {}
+      // v377: BTCUSD/ETHUSD 24/7 tidak pernah buram saat XAU libur.
+      if (!/^(BTC|ETH)/.test(sym377)) {
+        try { info = window.__aluMarketHoliday(sym377); } catch (_) {}
+      }
       t.cv.classList.toggle('alu-holiday-blur', !!info);
       var parent = t.cv.parentElement;
       if (seenParent.indexOf(parent) > -1) return;
@@ -18075,6 +18099,12 @@ function evaluateScalpEaLtfLocal({ symbol = 'XAUUSD', candles = {}, price, pip =
   window.__aluHolidayBlurRefresh = apply;
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', apply);
   else apply();
+  // v377: ganti pair Bot langsung jernih/buram seketika, tidak menunggu
+  // interval 2 detik (BTC jernih saat XAU libur, XAU tetap buram pause).
+  document.addEventListener('click', function (ev) {
+    var id = ev.target && ev.target.id;
+    if (id === 'botPairBtc' || id === 'botPairXau') setTimeout(apply, 0);
+  }, true);
   setInterval(apply, 2000);
   document.addEventListener('visibilitychange', function () { if (!document.hidden) apply(); });
 })();
