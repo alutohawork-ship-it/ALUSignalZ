@@ -7665,6 +7665,37 @@ function showNewsWaiting(data) {
   }, waitMs);
 }
 
+// v372-signalz-market-libur (keputusan pemilik 2027-01-01 12:39 WIB:
+// "untuk signalz saat generate saja, nanti keluar market libur
+// statusnya"). Chart SignalZ tetap jernih; kartu status ini hanya
+// keluar saat user menekan generate pair yang libur. Generate tidak
+// dijalankan (tanpa AI, tanpa request ke server bila terdeteksi lokal)
+// dan kuota tidak dipotong. BTCUSD/ETHUSD tetap generate seperti biasa.
+function showMarketHolidayCard(info, sym) {
+  const hol = info || {};
+  const symbol = sym || hol.symbol || market;
+  const reopenAt = Number(hol.reopenAt) || 0;
+  const leftMs = reopenAt ? Math.max(0, reopenAt - Date.now()) : 0;
+  const leftH = Math.floor(leftMs / 3600000), leftM = Math.floor((leftMs % 3600000) / 60000);
+  const leftTxt = reopenAt ? (leftH > 0 ? ` · ±${leftH} jam ${leftM} menit lagi` : ` · ±${leftM} menit lagi`) : '';
+  const text = `MARKET LIBUR · ${symbol} (${hol.label || 'libur'})\nBuka lagi ${hol.reopenLabel || '-'}${leftTxt}.\nGenerate tidak dijalankan dan kuota tidak dipotong. BTCUSD/ETHUSD tetap bisa generate.`;
+  const __atHol = activeTrade();
+  standbyNote = (__atHol && __atHol.status !== 'CLOSED')
+    ? 'MARKET LIBUR · sinyal aktif tetap berjalan\n' + text
+    : null;
+  const sv = $('standbyView'), ac = $('activeCard');
+  if (ac && !activeId) ac.classList.add('hidden');
+  if (sv) {
+    sv.classList.remove('hidden');
+    sv.innerHTML = `<div class="text-left bg-darkbg border border-yellow-500/40 rounded-lg p-3 max-h-[60vh] overflow-y-auto">
+      <p class="text-[11px] font-black text-yellow-400 mb-1">🌙 MARKET LIBUR · ${esc(symbol)}</p>
+      <p class="text-[13px] font-black text-white leading-snug my-1">${esc(hol.label || 'Market libur')} — buka lagi ${esc(hol.reopenLabel || '-')}${esc(leftTxt)}</p>
+      <p class="text-[10px] font-mono text-gray-300 leading-relaxed">Status generate: <b class="text-yellow-300">MARKET LIBUR</b>. Harga terakhir sebelum libur tidak dianalisa, generate tidak dijalankan, dan kuota tidak dipotong. Tekan Analisa Signal lagi sesudah market buka, atau generate BTCUSD/ETHUSD yang tetap jalan 24/7.</p>
+    </div>`;
+  }
+  return text;
+}
+
 async function generateSignal() {
   if (market === 'VISION') {
     if (!visionImages.length) return alert('Silakan upload gambar chart terlebih dahulu.');
@@ -7725,6 +7756,11 @@ async function generateSignal() {
   }
   const email = localStorage.getItem(K.email);
   if (!email) return alert('Sesi berakhir.');
+
+  // v372: pair libur -> kartu status MARKET LIBUR saja, tanpa request
+  // generate/AI dan tanpa potong kuota. BTC/ETH tidak pernah libur.
+  const __hol372 = (typeof marketHolidayInfo === 'function') ? marketHolidayInfo(market) : null;
+  if (__hol372) { stopThinkingInline(); showMarketHolidayCard(__hol372, market); return; }
 
   const btn = $('signalBtn');
   const btnText = $('btnText');
@@ -7821,6 +7857,13 @@ async function generateSignal() {
       return;
     }
     if (data.dataQuality) window.__szDataQuality = data.dataQuality;
+    if (data.status === 'MARKET_LIBUR') {
+      // v372: server otoritatif libur (frontend lama/jam beda): kartu
+      // status saja, kuota tidak dipotong server (quotaConsumed false).
+      stopThinkingInline();
+      showMarketHolidayCard(data.marketHoliday || (data.signal && data.signal.marketHoliday) || {}, data.symbol || market);
+      return;
+    }
     if (data.status === 'WAITING_NEWS' || data.status === 'WAITING_NEWS_PLAN') {
       stopThinkingInline();
       if (data.status === 'WAITING_NEWS_PLAN') {
@@ -17728,12 +17771,15 @@ function evaluateScalpEaLtfLocal({ symbol = 'XAUUSD', candles = {}, price, pip =
 
 
 <script>
-/* v371-market-holiday-blur: market libur -> chart buram + label libur.
-   Berlaku Chart-Z, Bot MT5, SignalZ (live entry + SMC), Auto Bot Live
-   Map. Simbol mengikuti yang tampil di tiap chart: XAUUSD libur
-   diburamkan, BTCUSD/ETHUSD tetap jernih dan jalan. Overlay tidak
-   menghalangi sentuhan (pointer-events none), hanya penanda visual;
-   blur lepas sendiri saat market buka / ganti pair crypto. */
+/* v371-market-holiday-blur + v372-signalz-market-libur: market libur
+   -> chart buram + label libur di Chart-Z, Bot MT5, dan Auto Bot Live
+   Map. Keputusan pemilik 2027-01-01 12:39 WIB: chart SignalZ (live
+   entry + SMC) tetap JERNIH, status libur hanya keluar saat generate
+   (kartu MARKET LIBUR, lihat showMarketHolidayCard). Simbol mengikuti
+   yang tampil di tiap chart: XAUUSD libur diburamkan, BTCUSD/ETHUSD
+   tetap jernih dan jalan. Overlay tidak menghalangi sentuhan
+   (pointer-events none), hanya penanda visual; blur lepas sendiri
+   saat market buka / ganti pair crypto. */
 (function () {
   if (window.__ALU_HOLIDAY_BLUR_V371__) return;
   window.__ALU_HOLIDAY_BLUR_V371__ = true;
@@ -17758,14 +17804,19 @@ function evaluateScalpEaLtfLocal({ symbol = 'XAUUSD', candles = {}, price, pip =
     return [
       { cv: document.querySelector('#pane-chart canvas'), sym: function () { return window.__aluChartZBridge && window.__aluChartZBridge.getSym ? window.__aluChartZBridge.getSym() : 'XAUUSD'; } },
       { cv: document.getElementById('botCanvas'), sym: botSym },
-      { cv: document.getElementById('smcCanvas'), sym: szSym },
-      { cv: document.getElementById('priceChart'), sym: szSym },
-      { cv: document.getElementById('xCandleCanvas'), sym: szSym },
-      { cv: document.getElementById('xSmcCanvas'), sym: szSym },
       { cv: document.getElementById('autoMapCanvas'), sym: function () { return 'XAUUSD'; } }
     ];
   }
   function apply() {
+    // v372: SignalZ tetap jernih — bersihkan sisa blur/overlay v371
+    // pada canvas SignalZ bila sesi lama belum reload penuh.
+    ['smcCanvas', 'priceChart', 'xCandleCanvas', 'xSmcCanvas'].forEach(function (id) {
+      var c = document.getElementById(id);
+      if (!c) return;
+      c.classList.remove('alu-holiday-blur');
+      var p = c.parentElement, o = p && p.querySelector(':scope > .alu-holiday-overlay');
+      if (o) o.remove();
+    });
     if (!window.__aluMarketHoliday) return;
     var seenParent = [];
     targets().forEach(function (t) {

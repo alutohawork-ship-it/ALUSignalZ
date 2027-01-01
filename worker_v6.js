@@ -6974,7 +6974,7 @@ const { monitorLTFStructure, calculatePreciseSL, LTF_TF } = __m['lib/ltf-dynamic
 const { renderSignalChart } = __m['lib/chart-render.js'];
 
 const config = { maxDuration: 60 };
-const VERSION = 'v371-market-holiday-blur';
+const VERSION = 'v372-signalz-market-libur';
 const HYBRID = process.env.HYBRID_VISION !== '0';
 const TL_BASE = 'https://api.tickerlayer.com';
 
@@ -16121,6 +16121,40 @@ __exp.default = async function handler(req, res) {
       // Saldo bot hanya berkurang saat trigger entry (LIMIT terisi /
       // BUY-SELL NOW), dicatat idempotent oleh botChargeOnce. Saldo habis
       // menghentikan trigger baru, bukan memblokir scan/kandidat.
+      if (!isBot && !isVis && !body.audit) {
+        // v372-signalz-market-libur (keputusan pemilik 2027-01-01 12:39
+        // WIB: "untuk signalz saat generate saja, nanti keluar market
+        // libur statusnya"). Chart SignalZ tetap jernih (tidak diburamkan
+        // seperti Chart-Z/Bot); status libur hanya keluar saat user
+        // menekan generate pair yang libur. Dicek SEBELUM cek/potong
+        // kuota dan sebelum AI/candle: kartu status MARKET LIBUR +
+        // jam buka lagi, kuota tidak dipotong, tidak ada sinyal harga
+        // basi. BTCUSD/ETHUSD 24/7 tidak pernah libur (__marketHoliday
+        // mengembalikan null) sehingga tetap generate seperti biasa.
+        // Bot/internal cron dan Vision tidak diubah jalurnya.
+        const __holSym372 = normSymbol(rawSym || 'XAUUSD');
+        const __hol372 = __marketHoliday(__holSym372);
+        if (__hol372) {
+          const __holStyle372 = normStyle(body.style || body.mode);
+          const __holReason372 = lang === 'en'
+            ? `[MARKET CLOSED] ${__holSym372} is closed (${__hol372.label}). Reopens ${__hol372.reopenLabel}. Generate was not run and quota was not consumed. BTCUSD/ETHUSD remain available.`
+            : `[MARKET LIBUR] ${__holSym372} sedang libur (${__hol372.label}). Buka lagi ${__hol372.reopenLabel}. Generate tidak dijalankan dan kuota tidak dipotong. BTCUSD/ETHUSD tetap bisa generate.`;
+          return res.status(200).json({
+            ok: true, mode: 'candles', status: 'MARKET_LIBUR',
+            symbol: __holSym372, pair: __holSym372, style: __holStyle372,
+            marketHoliday: __hol372, reason: __holReason372,
+            signal: {
+              status: 'MARKET_LIBUR', signal: 'NONE', symbol: __holSym372, pair: __holSym372,
+              style: __holStyle372, entry: null, sl: null, tp1: null, tp2: null, tp3: null,
+              ai_used: false, generatedAt: Date.now(), createdAt: Date.now(),
+              sourceLabel: 'MARKET LIBUR', setup: 'Market Libur', setup_label: 'Market Libur',
+              marketHoliday: __hol372, reason: __holReason372,
+              reasons: { id: __holReason372, en: __holReason372 },
+            },
+            diag: { version: VERSION, status: 'MARKET_LIBUR', marketHoliday: __hol372, quotaConsumed: false },
+          });
+        }
+      }
       if (!isBot) {
         const qCl = await getClient(email);
         const qk = await __m['lib/quota.js'].quotaCheckMemo(qCl, email, body.lang === 'en' ? 'en' : 'id');
@@ -19128,7 +19162,7 @@ async function __backupCsvHandler(req, res) {
     res.setHeader('x-backup-belum-migrasi', String(diag.counts.belumMigrasi || 0));
     res.setHeader('x-kv-backup-keys', String(diag.counts.kvCadangan == null ? '' : diag.counts.kvCadangan));
     if (req.query && String(req.query.diagnosa || '') === '1') {
-      return res.status(200).json({ ok: true, version: 'v371-market-holiday-blur', diagnosa: diag });
+      return res.status(200).json({ ok: true, version: 'v372-signalz-market-libur', diagnosa: diag });
     }
     const lines = [['sumber', 'bagian', 'email_atau_kunci', 'status_atau_nilai', 'expires_at_atau_exp', 'trial_bot_used_atau_detail', 'detail'].join(',')];
     const push = (sumber, bagian, kunci, nilai, exp, extra, detail) =>
@@ -19185,7 +19219,7 @@ async function __clientsImportCsvHandler(req, res) {
     // sesudah impor, rekonsiliasi penuh Neon lama <-> cadangan
     let rec = null;
     try { rec = await __m['lib/db.js'].db.reconcile(true); } catch {}
-    return res.status(200).json({ ok: !out.errors.cadangan, version: 'v371-market-holiday-blur', impor: out, lifetimeLamaBelumMasukCadangan: rec ? (rec.lifetimeLamaBelumMasukCadangan ?? null) : null });
+    return res.status(200).json({ ok: !out.errors.cadangan, version: 'v372-signalz-market-libur', impor: out, lifetimeLamaBelumMasukCadangan: rec ? (rec.lifetimeLamaBelumMasukCadangan ?? null) : null });
   } catch (e) { return res.status(500).json({ ok: false, msg: String((e && e.message) || e).slice(0, 200) }); }
 }
 
@@ -20020,7 +20054,7 @@ async function __autoSendExternalPush(title, body, data, emails) {
 async function __autoPushConfigHandler(req, res) {
   const appId = (process.env.ONESIGNAL_APP_ID || '').trim();
   const restReady = !!(process.env.ONESIGNAL_REST_KEY || '').trim();
-  return res.status(200).json({ ok: true, oneSignalAppId: appId || null, pushReady: !!(appId && restReady), version: 'v371-market-holiday-blur' });
+  return res.status(200).json({ ok: true, oneSignalAppId: appId || null, pushReady: !!(appId && restReady), version: 'v372-signalz-market-libur' });
 }
 async function __autoSignalTestPushHandler(req, res) {
   if (req.method !== 'POST') return res.status(405).json({ ok: false, msg: 'Method not allowed' });
@@ -20201,7 +20235,7 @@ async function __autoBotScheduled(env, only) {
   // (screenshot pemilik 13:07 WIB scan terakhir 56 dtk). Pertahankan
   // perPair status sebelumnya sampai pair itu selesai di-scan ulang.
   const __prevSt = await __autoKvGet(__AUTO_STATUS_KEY).catch(() => null);
-  __st = { lastRunAt: nowMs, updatedAt: nowMs, running: true, cfgEnabled: cfg.enabled !== false, kvOk: true, published: [], skipped: [], perPair: { ...((__prevSt && __prevSt.perPair) || {}) }, error: null, version: 'v371-market-holiday-blur', oneServer: true, ea: __eaInfo() };
+  __st = { lastRunAt: nowMs, updatedAt: nowMs, running: true, cfgEnabled: cfg.enabled !== false, kvOk: true, published: [], skipped: [], perPair: { ...((__prevSt && __prevSt.perPair) || {}) }, error: null, version: 'v372-signalz-market-libur', oneServer: true, ea: __eaInfo() };
   let __lastSave358 = 0;
   const __saveStatus = async (force358) => {
     const __now358 = Date.now();
@@ -21041,7 +21075,7 @@ async function __autoBotSignalsHandler(req, res) {
       req.ctx.waitUntil(__scanP358);
       scanAttempt = { ran: false, background: true, reason: 'scan server berjalan >6 dtk, dilanjutkan di latar; status segar tampil pada poll berikut' };
       status = { ...(status || { perPair: {}, skipped: [] }), scanAttemptAt: Date.now(), scanBackground: true, reason: scanAttempt.reason };
-      try { await __autoKvSet(__AUTO_STATUS_KEY, { ...status, version: 'v371-market-holiday-blur' }, 7 * 86400); } catch {}
+      try { await __autoKvSet(__AUTO_STATUS_KEY, { ...status, version: 'v372-signalz-market-libur' }, 7 * 86400); } catch {}
     } else {
       scanAttempt = await __scanP358;
       try {
@@ -21107,7 +21141,7 @@ async function __autoBotSignalsHandler(req, res) {
   // v323: status pair+style terpilih tidak pernah kosong diam-diam. Bila
   // heartbeat lama belum punya perPair untuk pilihan ini, sintesis jujur
   // dari isi feed + alasan scan, sama untuk semua user.
-  status = { ...status, version: 'v371-market-holiday-blur', oneServer: true, ea: __eaInfo(), closeCheck: __autoLastCloseCheck, perPair: { ...(status.perPair || {}) } };
+  status = { ...status, version: 'v372-signalz-market-libur', oneServer: true, ea: __eaInfo(), closeCheck: __autoLastCloseCheck, perPair: { ...(status.perPair || {}) } };
   if (__AUTO_SYMBOLS.includes(qSym) && (qMode === 'scalping' || qMode === 'intraday')) {
     const pk = qSym + '/' + qMode;
     const actSel = signals.find(s => s && s.symbol === qSym && s.mode === qMode && ['PENDING', 'RUNNING'].includes(s.status)) || null;
