@@ -2783,8 +2783,16 @@ if (!window.__aluLiveQuotaSync) {
 }
 async function delClient(id) {
   if (!confirm('Hapus klien ini?')) return;
-  const r = await api('/api/clients?id=' + encodeURIComponent(id), { method: 'DELETE', headers: adminH() });
-  if (!r.ok) alert(errOf(r, 'Gagal menghapus klien.'));
+  // v369: server menjawab HTTP 200 dengan ok:false bila hapus gagal
+  // (audit/sisa di database lain); cek data.ok juga, kalau tidak
+  // kegagalan diam-diam dan klien muncul lagi seperti tidak bisa hapus.
+  let r = await api('/api/clients?id=' + encodeURIComponent(id), { method: 'DELETE', headers: adminH() });
+  if ((!r.ok || !r.data || !r.data.ok) && /promise|request that has since ended/i.test(errOf(r, ''))) {
+    await new Promise(res => setTimeout(res, 1500));
+    r = await api('/api/clients?id=' + encodeURIComponent(id), { method: 'DELETE', headers: adminH() });
+  }
+  if (!r.ok || !r.data || !r.data.ok) alert((r.data && r.data.msg) || errOf(r, 'Gagal menghapus klien.'));
+  else alert('Klien terhapus: ' + id);
   loadClients();
 }
 

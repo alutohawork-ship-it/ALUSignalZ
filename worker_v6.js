@@ -71,7 +71,7 @@ const envFirst = names => { for (const n of names) { const v = String(process.en
 let PRIMARY = { name: 'utama', conn: '', kind: 'neon' };
 let BACKUP = null;
 function refreshDbEnv() {
-  // v368-admin-promise-fix (keputusan pemilik 2027-01-01 08:13 WIB:
+  // v369-admin-delete-client (keputusan pemilik 2027-01-01 08:13 WIB:
   // "yang cadangan saja jadi utama, set ulang Neon lama"). Penelusuran
   // rantai: kuota dulu di KV Upstash utama -> KV expired/kuota habis ->
   // kuota pindah ke tabel quota_kv Neon dan klien ke tabel clients Neon
@@ -451,7 +451,7 @@ async function insertAudit(target, rows) {
 // Tidak ada reset exact dan tidak ada penghapusan baris lagi.
 const RESET_MARKER = 'lifetime_merge_v367';
 async function resetOldNeonFromPrimary(info) {
-  // v368-admin-promise-fix (keputusan pemilik 2027-01-01 08:48 WIB:
+  // v369-admin-delete-client (keputusan pemilik 2027-01-01 08:48 WIB:
   // cek database LAMA sebelum cadangan, lifetime yang belum masuk
   // cadangan migrasikan; gabung juga database terakhir dari CSV).
   // v366 me-reset Neon lama EXACT dari cadangan dan MENGHAPUS baris
@@ -464,8 +464,33 @@ async function resetOldNeonFromPrimary(info) {
   // admin POST /api/clients-import-csv dengan merge-max yang sama,
   // supaya email klien tidak perlu ditanam lagi ke repo publik.
   if (!BACKUP || PRIMARY.name !== 'utama(cadangan)') return false;
-  const pClients = await selectClients(runPrimary);
-  const bClients = await selectClients(runBackup);
+  // v369-admin-delete-client (pemilik 2027-01-01 09:13 WIB: tidak bisa
+  // hapus client). Gabung union ini jalan SEBELUM penanganan tombstone
+  // di rekonsiliasi: klien yang sudah dihapus di satu database tetapi
+  // mirror hapusnya gagal di sisi lain dihidupkan lagi ke kedua sisi,
+  // lalu tombstone-nya dibersihkan karena "ada di kedua sisi" -- hapus
+  // tidak pernah lengket. Kini tombstone dibaca dulu: klien bertombstone
+  // dihapus dari kedua database dan dikeluarkan dari gabungan.
+  // Daftar ulang/impor CSV membatalkan tombstone secara eksplisit.
+  let tombSet = new Set();
+  try {
+    const tq = await Promise.all([
+      runPrimary("select k from quota_kv where k like 'client_tombstone:%'", []).catch(() => ({ rows: [] })),
+      runBackup("select k from quota_kv where k like 'client_tombstone:%'", []).catch(() => ({ rows: [] })),
+    ]);
+    tombSet = new Set(tq.flatMap(r => (r.rows || []).map(x => String(x.k).slice(17).trim().toLowerCase())));
+  } catch {}
+  let pClients = await selectClients(runPrimary);
+  let bClients = await selectClients(runBackup);
+  if (tombSet.size) {
+    const dead = [...tombSet];
+    const ph = dead.map((_, i) => '$' + (i + 1)).join(',');
+    await runPrimary('delete from clients where lower(email) in (' + ph + ')', dead).catch(() => {});
+    await runBackup('delete from clients where lower(email) in (' + ph + ')', dead).catch(() => {});
+    pClients = (pClients || []).filter(r => !tombSet.has(String(r.email).trim().toLowerCase()));
+    bClients = (bClients || []).filter(r => !tombSet.has(String(r.email).trim().toLowerCase()));
+    info.tombstoneDiterapkan = (info.tombstoneDiterapkan || 0) + dead.length;
+  }
   if ((!pClients || pClients.length < 10) && (!bClients || bClients.length < 10)) {
     info.errors.reset = 'gabung dibatalkan: klien cadangan ' + ((pClients && pClients.length) || 0) + ' baris, Neon lama ' + ((bClients && bClients.length) || 0) + ' baris (keduanya <10), cek secret DATABASE_URL_BACKUP';
     return false;
@@ -549,30 +574,22 @@ async function reconcileDbs() {
         bq = await runBackup('select k, v, exp from quota_kv where exp = 0 or exp > $1 limit 10000', [now]);
         pq = await runPrimary('select k, v, exp from quota_kv where exp = 0 or exp > $1 limit 10000', [now]);
       } catch (e) { quotaOk = false; info.errors.quota = String((e && e.message) || e).slice(0, 160); }
-      // Tombstone hapus klien (ditulis saat DELETE admin): klien yang
-      // hanya ada di satu sisi dan punya tombstone berarti sudah dihapus
-      // di sisi lain saat peralihan -> hapus juga di sisi ini, jangan
-      // dihidupkan lagi oleh merge. Klien ada di kedua sisi = daftar
-      // ulang sesudah hapus -> tombstone dibersihkan.
-      const tomb = new Set([...(pq.rows || []), ...(bq.rows || [])].filter(r => String(r.k).startsWith('client_tombstone:')).map(r => String(r.k).slice(17)));
+      // Tombstone hapus klien (ditulis saat DELETE admin) OTORITATIF
+      // (v369): klien bertombstone dihapus dari KEDUA database dan tidak
+      // dihidupkan lagi oleh merge. Aturan lama "ada di kedua sisi =
+      // daftar ulang, tombstone dibersihkan" membuat hapus yang mirror-nya
+      // gagal satu sisi hidup lagi permanen sesudah gabung union.
+      // Daftar ulang/upgrade/impor CSV membatalkan tombstone eksplisit.
+      const tomb = new Set([...(pq.rows || []), ...(bq.rows || [])].filter(r => String(r.k).startsWith('client_tombstone:')).map(r => String(r.k).slice(17).trim().toLowerCase()));
       let pClients = pcRows, bClients = bcRows;
       if (tomb.size) {
-        const pSet = new Set(pClients.map(r => String(r.email).trim().toLowerCase()));
-        const bSet = new Set(bClients.map(r => String(r.email).trim().toLowerCase()));
-        for (const email of tomb) {
-          const inP = pSet.has(email), inB = bSet.has(email);
-          if (inP && inB) {
-            await runPrimary('delete from quota_kv where k = $1', ['client_tombstone:' + email]).catch(() => {});
-            await runBackup('delete from quota_kv where k = $1', ['client_tombstone:' + email]).catch(() => {});
-          } else if (inP || inB) {
-            if (inP) await runPrimary('delete from clients where email = $1', [email]);
-            if (inB) await runBackup('delete from clients where email = $1', [email]);
-            info.tombstoneDiterapkan++;
-          }
-        }
-        const dead = new Set([...tomb].filter(e => !(pSet.has(e) && bSet.has(e))));
-        pClients = pClients.filter(r => !dead.has(String(r.email).trim().toLowerCase()));
-        bClients = bClients.filter(r => !dead.has(String(r.email).trim().toLowerCase()));
+        const dead = [...tomb];
+        const ph = dead.map((_, i) => '$' + (i + 1)).join(',');
+        await runPrimary('delete from clients where lower(email) in (' + ph + ')', dead).catch(() => {});
+        await runBackup('delete from clients where lower(email) in (' + ph + ')', dead).catch(() => {});
+        info.tombstoneDiterapkan += dead.length;
+        pClients = pClients.filter(r => !tomb.has(String(r.email).trim().toLowerCase()));
+        bClients = bClients.filter(r => !tomb.has(String(r.email).trim().toLowerCase()));
       }
       const cm = mergeClientRows(pClients, bClients);
       info.clientsKeUtama = await upsertClients(PRIMARY, cm.toPrimary);
@@ -692,7 +709,7 @@ const db = {
     try { lastSource = 'cadangan'; needsReconcile = true; primaryWasDown = true; return await runBackup(text, params); }
     catch (e2) { primaryDownUntil = 0; lastSource = 'utama'; return runOn(PRIMARY, text, params); }   // cadangan juga gagal → coba utama lagi
   },
-  // v368-admin-promise-fix (permintaan pemilik 2027-01-01 07:56 WIB:
+  // v369-admin-delete-client (permintaan pemilik 2027-01-01 07:56 WIB:
   // cek bagian cadangan, buatkan CSV-nya di server). Baca Neon CADANGAN
   // apa adanya -- TANPA rekonsiliasi dan TANPA auto-seed -- supaya CSV
   // membuktikan isi cadangan sebenarnya (mis. lifetime tanggal 31 ada
@@ -719,8 +736,39 @@ const db = {
     try { out.keCadangan = await upsertClients(PRIMARY, uniq); } catch (e) { out.errors.cadangan = String((e && e.message) || e).slice(0, 200); }
     if (BACKUP) { try { out.keNeonLama = await upsertClients(BACKUP, uniq); } catch (e) { out.errors.neonLama = String((e && e.message) || e).slice(0, 200); } }
     else out.errors.neonLama = 'DATABASE_URL (Neon lama) kosong di worker ini';
+    // v369: impor/daftar ulang membatalkan tombstone hapus lama, kalau
+    // tidak rekonsiliasi berikutnya menghapus lagi klien yang baru diimpor.
+    if (uniq.length) {
+      const keys = uniq.map(r => 'client_tombstone:' + r.email);
+      const ph = keys.map((_, i) => '$' + (i + 1)).join(',');
+      await runPrimary('delete from quota_kv where k in (' + ph + ')', keys).catch(() => {});
+      if (BACKUP) await runBackup('delete from quota_kv where k in (' + ph + ')', keys).catch(() => {});
+    }
     // v368: kedua DB sudah ditulis merge-max di request ini; rekonsiliasi
     // penuh hanya perlu bila ada sisi yang gagal.
+    needsReconcile = Object.keys(out.errors).length > 0;
+    return out;
+  },
+  // v369-admin-delete-client: hapus klien admin yang benar-benar lengket.
+  // Urutan: tombstone ditulis DULU ke kedua database, lalu baris dihapus
+  // eksplisit dari keduanya (lower(email) agar varian huruf besar/kecil
+  // ikut terhapus -- handler lama menghapus email persis sesudah
+  // di-lowercase, jadi baris huruf campuran tidak pernah kena), terakhir
+  // diverifikasi sisa barisnya. Mirror best-effort lama tidak cukup:
+  // satu sisi gagal = gabung union menghidupkan lagi.
+  async deleteClient(emailRaw) {
+    refreshDbEnv();
+    const email = String(emailRaw || '').trim().toLowerCase();
+    const out = { email, tombstoneUtama: false, tombstoneCadangan: false, hapusUtama: null, hapusCadangan: null, sisaUtama: null, sisaCadangan: null, errors: {} };
+    if (!PRIMARY.conn) { out.errors.utama = 'DATABASE_URL_BACKUP kosong di worker ini'; return out; }
+    const tombSql = 'insert into quota_kv (k, v, exp) values ($1, $2, $3) on conflict (k) do update set v = excluded.v, exp = excluded.exp';
+    const tombParams = ['client_tombstone:' + email, String(Date.now()), Date.now() + 90 * 86400000];
+    try { await runPrimary(tombSql, tombParams); out.tombstoneUtama = true; } catch (e) { out.errors.tombstoneUtama = String((e && e.message) || e).slice(0, 160); }
+    if (BACKUP) { try { await runBackup(tombSql, tombParams); out.tombstoneCadangan = true; } catch (e) { out.errors.tombstoneCadangan = String((e && e.message) || e).slice(0, 160); } }
+    try { const r = await runPrimary('delete from clients where lower(email) = $1', [email]); out.hapusUtama = (r && r.rowCount != null) ? Number(r.rowCount) : null; } catch (e) { out.errors.hapusUtama = String((e && e.message) || e).slice(0, 160); }
+    if (BACKUP) { try { const r = await runBackup('delete from clients where lower(email) = $1', [email]); out.hapusCadangan = (r && r.rowCount != null) ? Number(r.rowCount) : null; } catch (e) { out.errors.hapusCadangan = String((e && e.message) || e).slice(0, 160); } }
+    try { const r = await runPrimary('select count(*)::int as n from clients where lower(email) = $1', [email]); out.sisaUtama = Number((r.rows && r.rows[0] && r.rows[0].n) || 0); } catch (e) { out.errors.cekUtama = String((e && e.message) || e).slice(0, 160); }
+    if (BACKUP) { try { const r = await runBackup('select count(*)::int as n from clients where lower(email) = $1', [email]); out.sisaCadangan = Number((r.rows && r.rows[0] && r.rows[0].n) || 0); } catch (e) { out.errors.cekCadangan = String((e && e.message) || e).slice(0, 160); } }
     needsReconcile = Object.keys(out.errors).length > 0;
     return out;
   },
@@ -6818,7 +6866,7 @@ const { monitorLTFStructure, calculatePreciseSL, LTF_TF } = __m['lib/ltf-dynamic
 const { renderSignalChart } = __m['lib/chart-render.js'];
 
 const config = { maxDuration: 60 };
-const VERSION = 'v368-admin-promise-fix';
+const VERSION = 'v369-admin-delete-client';
 const HYBRID = process.env.HYBRID_VISION !== '0';
 const TL_BASE = 'https://api.tickerlayer.com';
 
@@ -16689,12 +16737,17 @@ __exp.default = async function handler(req, res) {
       if (!id) return res.status(200).json({ ok: false, msg: 'ID tidak ada.' });
       const audOk = await auditAppend({ admin_id: adminNameOf(req), kategori: 'hapus_klien', email: id, catatan: txtOf(req.query && req.query.catatan, 200) });
       if (!audOk) return res.status(200).json({ ok: false, msg: 'Catatan audit gagal disimpan. Hapus dibatalkan, coba lagi.' });
-      await db.query('delete from clients where email = $1', [id]);
-      // v364: tombstone agar hapus saat di cadangan tidak dihidupkan lagi
-      // oleh rekonsiliasi dari salinan utama yang basi (dan sebaliknya).
-      try { await db.query('insert into quota_kv (k, v, exp) values ($1, $2, $3) on conflict (k) do update set v = excluded.v, exp = excluded.exp', ['client_tombstone:' + id, String(Date.now()), Date.now() + 90 * 86400000]); } catch {}
+      // v369: tombstone dulu + hapus eksplisit kedua database +
+      // verifikasi sisa (lihat db.deleteClient). Bila masih tersisa di
+      // salah satu database, jawab ok:false berdiagnosa, bukan sukses
+      // palsu yang membuat klien muncul lagi di daftar.
+      const del = await db.deleteClient(id);
       await delQuotaCfg(id);
-      return res.status(200).json({ ok: true });
+      const sisa = (del.sisaUtama || 0) + (del.sisaCadangan || 0);
+      if (sisa > 0 || del.errors.utama) {
+        return res.status(200).json({ ok: false, msg: 'Klien belum terhapus dari semua database (sisa utama ' + del.sisaUtama + ', cadangan ' + del.sisaCadangan + '). ' + JSON.stringify(del.errors), hapus: del });
+      }
+      return res.status(200).json({ ok: true, hapus: del });
     }
     return res.status(405).json({ ok: false, msg: 'Method not allowed' });
   } catch (err) {
@@ -18516,7 +18569,7 @@ const __AUTO_SNAPSHOT_EVERY_MS = 10 * 60 * 1000;
 let __autoKvNeedsReconcile = true;
 let __autoKvState = { source: 'utama', primaryOk: null, backupOk: null, backupConfigured: false, primaryError: null, backupError: null, migratedHomeAt: null, snapshotAt: null, checkedAt: null };
 function __autoKvEndpoints() {
-  // v368-admin-promise-fix: KV cadangan (yang diisi pemilik sesudah
+  // v369-admin-delete-client: KV cadangan (yang diisi pemilik sesudah
   // KV utama expired/kuota habis) jadi sumber utama; KV lama hanya
   // cermin/failover. Nama 'utama'/'cadangan' dipertahankan untuk
   // logika status, isinya ditukar. Tanpa env cadangan: perilaku lama.
@@ -18894,7 +18947,7 @@ async function __autoBotKvSnapshotHandler(req, res) {
   }
 }
 
-// v368-admin-promise-fix: GET /api/backup-csv (admin, header x-admin-code)
+// v369-admin-delete-client: GET /api/backup-csv (admin, header x-admin-code)
 // mengunduh CSV isi CADANGAN apa adanya: diagnosa secret (nama env +
 // terisi/kosong saja), clients/quota_kv/tg_kv/audit_log Neon cadangan,
 // perbedaan clients utama vs cadangan, dan semua kunci KV cadangan
@@ -18957,12 +19010,12 @@ async function __backupCsvHandler(req, res) {
     res.setHeader('x-backup-belum-migrasi', String(diag.counts.belumMigrasi || 0));
     res.setHeader('x-kv-backup-keys', String(diag.counts.kvCadangan == null ? '' : diag.counts.kvCadangan));
     if (req.query && String(req.query.diagnosa || '') === '1') {
-      return res.status(200).json({ ok: true, version: 'v368-admin-promise-fix', diagnosa: diag });
+      return res.status(200).json({ ok: true, version: 'v369-admin-delete-client', diagnosa: diag });
     }
     const lines = [['sumber', 'bagian', 'email_atau_kunci', 'status_atau_nilai', 'expires_at_atau_exp', 'trial_bot_used_atau_detail', 'detail'].join(',')];
     const push = (sumber, bagian, kunci, nilai, exp, extra, detail) =>
       lines.push([sumber, bagian, kunci, nilai, exp, extra, detail].map(__csvCell366).join(','));
-    push('diagnosa', 'dibuat_pada', diag.at, 'v368-admin-promise-fix', '', '', 'CSV isi cadangan apa adanya, tanpa rekonsiliasi');
+    push('diagnosa', 'dibuat_pada', diag.at, 'v369-admin-delete-client', '', '', 'CSV isi cadangan apa adanya, tanpa rekonsiliasi');
     push('diagnosa', 'sumber_utama', diag.sumberUtama || '', 'cadangan jadi utama (v366)', '', diag.cermin || '', 'Neon lama hanya cermin/failover, di-reset dari cadangan');
     push('diagnosa', 'neon_utama_terkonfigurasi', 'DATABASE_URL', diag.primaryConfigured ? 'terisi' : 'kosong', '', '', '');
     push('diagnosa', 'neon_cadangan_terkonfigurasi', diag.backupEnvNames, diag.backupConfigured ? 'terisi' : 'kosong', '', diag.backupKind || '', diag.errors.cadangan || '');
@@ -18986,7 +19039,7 @@ async function __backupCsvHandler(req, res) {
 }
 
 
-// v368-admin-promise-fix: POST /api/clients-import-csv (admin)
+// v369-admin-delete-client: POST /api/clients-import-csv (admin)
 // Body CSV mentah (email,status,expires_at,trial_bot_used) database
 // terakhir pemilik. Merge-max ke cadangan + Neon lama, tidak pernah
 // menurunkan status/expiry. Balasan hitungan saja, tanpa email.
@@ -19014,7 +19067,7 @@ async function __clientsImportCsvHandler(req, res) {
     // sesudah impor, rekonsiliasi penuh Neon lama <-> cadangan
     let rec = null;
     try { rec = await __m['lib/db.js'].db.reconcile(); } catch {}
-    return res.status(200).json({ ok: !out.errors.cadangan, version: 'v368-admin-promise-fix', impor: out, lifetimeLamaBelumMasukCadangan: rec ? (rec.lifetimeLamaBelumMasukCadangan ?? null) : null });
+    return res.status(200).json({ ok: !out.errors.cadangan, version: 'v369-admin-delete-client', impor: out, lifetimeLamaBelumMasukCadangan: rec ? (rec.lifetimeLamaBelumMasukCadangan ?? null) : null });
   } catch (e) { return res.status(500).json({ ok: false, msg: String((e && e.message) || e).slice(0, 200) }); }
 }
 
@@ -19849,7 +19902,7 @@ async function __autoSendExternalPush(title, body, data, emails) {
 async function __autoPushConfigHandler(req, res) {
   const appId = (process.env.ONESIGNAL_APP_ID || '').trim();
   const restReady = !!(process.env.ONESIGNAL_REST_KEY || '').trim();
-  return res.status(200).json({ ok: true, oneSignalAppId: appId || null, pushReady: !!(appId && restReady), version: 'v368-admin-promise-fix' });
+  return res.status(200).json({ ok: true, oneSignalAppId: appId || null, pushReady: !!(appId && restReady), version: 'v369-admin-delete-client' });
 }
 async function __autoSignalTestPushHandler(req, res) {
   if (req.method !== 'POST') return res.status(405).json({ ok: false, msg: 'Method not allowed' });
@@ -20030,7 +20083,7 @@ async function __autoBotScheduled(env, only) {
   // (screenshot pemilik 13:07 WIB scan terakhir 56 dtk). Pertahankan
   // perPair status sebelumnya sampai pair itu selesai di-scan ulang.
   const __prevSt = await __autoKvGet(__AUTO_STATUS_KEY).catch(() => null);
-  __st = { lastRunAt: nowMs, updatedAt: nowMs, running: true, cfgEnabled: cfg.enabled !== false, kvOk: true, published: [], skipped: [], perPair: { ...((__prevSt && __prevSt.perPair) || {}) }, error: null, version: 'v368-admin-promise-fix', oneServer: true, ea: __eaInfo() };
+  __st = { lastRunAt: nowMs, updatedAt: nowMs, running: true, cfgEnabled: cfg.enabled !== false, kvOk: true, published: [], skipped: [], perPair: { ...((__prevSt && __prevSt.perPair) || {}) }, error: null, version: 'v369-admin-delete-client', oneServer: true, ea: __eaInfo() };
   let __lastSave358 = 0;
   const __saveStatus = async (force358) => {
     const __now358 = Date.now();
@@ -20846,7 +20899,7 @@ async function __autoBotSignalsHandler(req, res) {
       req.ctx.waitUntil(__scanP358);
       scanAttempt = { ran: false, background: true, reason: 'scan server berjalan >6 dtk, dilanjutkan di latar; status segar tampil pada poll berikut' };
       status = { ...(status || { perPair: {}, skipped: [] }), scanAttemptAt: Date.now(), scanBackground: true, reason: scanAttempt.reason };
-      try { await __autoKvSet(__AUTO_STATUS_KEY, { ...status, version: 'v368-admin-promise-fix' }, 7 * 86400); } catch {}
+      try { await __autoKvSet(__AUTO_STATUS_KEY, { ...status, version: 'v369-admin-delete-client' }, 7 * 86400); } catch {}
     } else {
       scanAttempt = await __scanP358;
       try {
@@ -20912,7 +20965,7 @@ async function __autoBotSignalsHandler(req, res) {
   // v323: status pair+style terpilih tidak pernah kosong diam-diam. Bila
   // heartbeat lama belum punya perPair untuk pilihan ini, sintesis jujur
   // dari isi feed + alasan scan, sama untuk semua user.
-  status = { ...status, version: 'v368-admin-promise-fix', oneServer: true, ea: __eaInfo(), closeCheck: __autoLastCloseCheck, perPair: { ...(status.perPair || {}) } };
+  status = { ...status, version: 'v369-admin-delete-client', oneServer: true, ea: __eaInfo(), closeCheck: __autoLastCloseCheck, perPair: { ...(status.perPair || {}) } };
   if (__AUTO_SYMBOLS.includes(qSym) && (qMode === 'scalping' || qMode === 'intraday')) {
     const pk = qSym + '/' + qMode;
     const actSel = signals.find(s => s && s.symbol === qSym && s.mode === qMode && ['PENDING', 'RUNNING'].includes(s.status)) || null;
