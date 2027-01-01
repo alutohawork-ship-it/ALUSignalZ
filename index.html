@@ -15999,11 +15999,11 @@ function evaluateScalpEaLtfLocal({ symbol = 'XAUUSD', candles = {}, price, pip =
       label: 'Urutan v329: watch MSS5 struktur berjalan di luar range entry-TP utama; LIMIT utama hanya terbit saat harga masuk range entry-TP. Belum ada yang valid → tidak ada sinyal.',
       buy: { valid: false, missing }, sell: { valid: false, missing } },
     reason: 'Menunggu internal structure scalping dinamis (M15 struktur besar > ' + dynLabel + ' berjalan): ' + missing.join('; ')
-      + '. LIMIT utama tidak terbit di awal: hanya saat harga masuk range entry-TP utama (TP hit n run maks 35 pip); sebelum itu MSS5 struktur berjalan searah zona (buy/sell simetris) yang terkonfirmasi duluan jadi entry.',
+      + '. LIMIT utama tidak terbit di awal: hanya saat harga masuk range entry-TP utama (' + (isBtcScalp ? 'TP RR 1:1' : 'TP hit n run maks 35 pip') + '); sebelum itu MSS5 struktur berjalan searah zona (buy/sell simetris) yang terkonfirmasi duluan jadi entry.',
   });
   const buffer = Math.max(0.15 * atrM1, 2 * pip);
   const TP_R = 1.0; // v337 hit n run: TP 1,0R maks 35 pip, SL invalidasi zona 12-40 pip (pemilik 2026-12-31 13:45 WIB: scalping tidak harus SL TP jauh, range sesuai invalidasi zona saja)
-  const tpDistFor = risk => Math.min(Math.max(TP_R * risk, 12 * pip), 35 * pip); // v341: dulu tpDistFor(risk) memanggil diri sendiri -> Maximum call stack tiap scan scalping berzona base
+  const tpDistFor = risk => isBtcScalp ? TP_R * risk : Math.min(Math.max(TP_R * risk, 12 * pip), 35 * pip); // v388 (pemilik 2027-01-01 16:37 WIB): BTC scalping RR 1:1 persis, TP=1R tanpa cap 35 pip (cap lama membuat TP 0,94R saat risiko 37,2 pip di screenshot); XAU scalping hit n run tetap 1,0R dibatasi 12-35 pip // v341: dulu tpDistFor(risk) memanggil diri sendiri -> Maximum call stack tiap scan scalping berzona base
   // v329: tiap zona base first-return dihitung level utamanya dulu.
   // LIMIT hanya kandidat bila harga SUDAH masuk range entry-TP utama
   // (0 < jarak dari proximal <= 1,2R, simetris buy/sell); di luar range
@@ -16336,7 +16336,7 @@ function evaluateScalpEaLtfLocal({ symbol = 'XAUUSD', candles = {}, price, pip =
       + (isMss ? (chosen.internal ? '. Entry market kontinuitas/MSS internal terkonfirmasi candle ' + trigTfLabel + ' tertutup' : '. Entry market sesudah MSS5, watch base ' + Math.max(0, Math.round((chosen.mss.at - (chosen.touchAt || chosen.mss.at)) / 60000)) + ' menit sejak sentuhan proximal')
                : '. Entry proximal ' + Math.round(entry * 100) / 100)
       + ', SL ' + (chosen.internal || chosen.preRange ? 'balik swing/area internal struktur berjalan' : 'balik distal + buffer max(0,15x ATR ' + trigTfLabel + ', 2 pip)') + ', risiko '
-      + Math.round(chosen.riskPips * 10) / 10 + ' pip (batas 12-40), TP hit n run ' + Math.round(tpDistFor(risk) / pip * 10) / 10 + ' pip exit penuh (TP1=TP2=MAX TP), '
+      + Math.round(chosen.riskPips * 10) / 10 + ' pip (batas 12-40), TP ' + (isBtcScalp ? 'RR 1:1 ' : 'hit n run ') + Math.round(tpDistFor(risk) / pip * 10) / 10 + ' pip exit penuh (TP1=TP2=MAX TP), '
       + (chosen.internal ? 'area internal dinamis re-scan tiap scan server, pending internal kedaluwarsa 30 menit.' : isMss ? 'satu zona satu sinyal, zona first-return umur maks 24 jam.' : 'pending kedaluwarsa 60 menit, zona first-return umur maks 24 jam.'),
   };
 }
@@ -16375,7 +16375,7 @@ function evaluateScalpEaLtfLocal({ symbol = 'XAUUSD', candles = {}, price, pip =
       strategy: setup ? setup.strategy : null, strategyLabel: setup ? setup.strategyLabel : null,
       stats: { swings: 0, obs: 0, fvgs: 0, sweeps: 0, bos: !!(ev && ev.type === 'BOS'), choch: !!(ev && ev.type === 'CHoCH'),
         lastEvent: ev ? ev.type : 'NONE', lastBreakPrice: ev ? ev.level : null,
-        atr: v.ltf ? v.ltf.atrM1 : null, rr: 0.75 },
+        atr: v.ltf ? v.ltf.atrM1 : null, rr: setup && setup.tpExitR ? setup.tpExitR : (pair === 'BTCUSD' ? 1 : 0.75) }, // v388 BTC scalping RR 1:1
       events: ev ? [{ type: ev.type, dir: ev.dir > 0 ? 'BUY' : 'SELL', t: ev.at, p: ev.level,
         label: ev.type + (ev.dir > 0 ? ' ↑ ' : ' ↓ ') + fmtPx(ev.level) }] : [],
       zones: setup ? [{ tf: 'M5', kind: setup.area.kind, dir: setup.signal, low: setup.zoneLow, high: setup.zoneHigh, time: 0 }] : [],
@@ -16713,10 +16713,10 @@ function evaluateScalpEaLtfLocal({ symbol = 'XAUUSD', candles = {}, price, pip =
         execution: 'NOW', momentum: validNowL.momentum, nowCheck: nowCheckL,
         orderLabel: validNowL.signal + ' NOW ' + vz.kind + ' (' + (vz.tf || areaTf.toUpperCase()) + ')',
         zoneLow: vz.low, zoneHigh: vz.high, zoneLabel: (vz.tf || areaTf.toUpperCase()) + ' ' + vz.kind,
-        entry: price, sl: validNowL.sl, tp1: price + vsg * validNowL.risk, tp2: price + vsg * validNowL.risk * 1.5, tp3: price + vsg * validNowL.risk * RR,
+        entry: price, sl: validNowL.sl, tp1: price + vsg * validNowL.risk * RR, tp2: price + vsg * validNowL.risk * RR, tp3: price + vsg * validNowL.risk * RR, tpExitR: RR, tpFullExit: true, // v388 intraday RR 1:2 exit penuh
         distPips: 0, distAtr: 0, atrStruct: atrStructCap, maxDistAtr: maxDistAtr, price: price, score: validNowL.score, biasDir: biasDir, structDir: structDir, structEvent: botStructEventOf(structRows), ts: Date.now(),
         area: (planZone && vz === planZone) ? waitArea : scoreZone(vz), candidate: false, setupLabel: 'Area Kuat', conviction: Math.min(92, validNowL.score),
-        reason: nowLabelL + ' Entry harga sekarang, SL di balik impulse terakhir · RR 1:' + RR
+        reason: nowLabelL + ' Entry harga sekarang, SL di balik impulse terakhir · TP RR 1:' + RR + ' exit penuh (TP1=TP2=MAX TP)'
       };
     }
     if (planZone && !setup) {
@@ -16747,7 +16747,7 @@ function evaluateScalpEaLtfLocal({ symbol = 'XAUUSD', candles = {}, price, pip =
             execution: 'NOW', momentum: momentum,
             orderLabel: dir + ' NOW ' + planZone.kind + ' (' + planZone.tf + ')',
             zoneLow: planZone.low, zoneHigh: planZone.high, zoneLabel: planZone.tf + ' ' + planZone.kind,
-            entry: price, sl: nowSl, tp1: price + sg * nowRisk, tp2: price + sg * nowRisk * 1.5, tp3: price + sg * nowRisk * RR,
+            entry: price, sl: nowSl, tp1: price + sg * nowRisk * RR, tp2: price + sg * nowRisk * RR, tp3: price + sg * nowRisk * RR, tpExitR: RR, tpFullExit: true, // v388 intraday RR 1:2 exit penuh
             distPips: 0, distAtr: 0, atrStruct: atrStructCap, maxDistAtr: maxDistAtr, price: price, score: waitArea ? waitArea.score : 0, biasDir: biasDir, structDir: structDir, structEvent: botStructEventOf(structRows), ts: Date.now(),
             area: waitArea, candidate: false, setupLabel: 'Area Kuat', conviction: waitArea ? Math.min(92, waitArea.score) : 0,
             reason: dir + ' NOW: momentum kuat (displacement body ' + momentum.bodyAtr + 'x ATR + BOS trigger), harga sudah ' + pastLimitAtr.toFixed(2) + 'x ATR melewati entry limit area ' + planZone.kind + ' skor ' + (waitArea ? waitArea.score : 0) + '/100 sehingga limit tidak realistis; entry harga sekarang, SL di balik impulse terakhir · RR 1:' + RR
@@ -16771,11 +16771,11 @@ function evaluateScalpEaLtfLocal({ symbol = 'XAUUSD', candles = {}, price, pip =
           setupLabel: candFlag ? (trigger28.confirmed ? 'Kandidat Pantulan Terkonfirmasi 28Des' : 'Kandidat Pantulan Terdekat') : 'Area Kuat', trigger28: trigger28,
           orderLabel: (candFlag ? (trigger28.confirmed ? 'Kandidat Terkonfirmasi 28Des · ' : 'Kandidat Pantulan Terdekat · ') : '') + dir + ' LIMIT ' + planZone.kind + ' (' + planZone.tf + ')',
           zoneLow: planZone.low, zoneHigh: planZone.high, zoneLabel: planZone.tf + ' ' + planZone.kind,
-          entry: entry, sl: sl, tp1: entry + sg * risk, tp2: entry + sg * risk * 1.5, tp3: entry + sg * risk * RR,
+          entry: entry, sl: sl, tp1: entry + sg * risk * RR, tp2: entry + sg * risk * RR, tp3: entry + sg * risk * RR, tpExitR: RR, tpFullExit: true, // v388 intraday RR 1:2 exit penuh
           distPips: Math.round(Math.abs(price - entry) / pip * 10) / 10, distAtr: atrStructCap > 0 ? Math.round(Math.abs(price - entry) / atrStructCap * 100) / 100 : null,
           atrStruct: atrStructCap, maxDistAtr: maxDistAtr, price: price, score: waitArea ? waitArea.score : 0, biasDir: biasDir, structDir: structDir, structEvent: botStructEventOf(structRows), ts: Date.now(),
           area: waitArea, conviction: waitArea ? (candFlag ? Math.min(69, waitArea.score) : Math.min(92, waitArea.score)) : 0,
-          reason: nowLabelL + ' ' + (candFlag ? 'Kandidat Pantulan Terdekat (bukan area kuat): ' + candWhy.join('; ') + '. ' : '') + 'LIMIT SMC_ICT_EA [' + scenario + '] · ' + planZone.tf + ' ' + planZone.kind + ' (' + fmtPx(planZone.low) + '–' + fmtPx(planZone.high) + ') · ' + (inZone ? 'harga sudah di zona' : 'menunggu harga retest ke zona') + ' · jarak entry ' + (Math.round(Math.abs(price - entry) / pip * 10) / 10) + ' pip (batas ' + maxDistAtr + 'x ATR) · RR 1:' + RR + (momentum.strong ? ' · Momentum kuat, tetapi harga masih dekat area sehingga limit tetap realistis.' : '')
+          reason: nowLabelL + ' ' + (candFlag ? 'Kandidat Pantulan Terdekat (bukan area kuat): ' + candWhy.join('; ') + '. ' : '') + 'LIMIT SMC_ICT_EA [' + scenario + '] · ' + planZone.tf + ' ' + planZone.kind + ' (' + fmtPx(planZone.low) + '–' + fmtPx(planZone.high) + ') · ' + (inZone ? 'harga sudah di zona' : 'menunggu harga retest ke zona') + ' · jarak entry ' + (Math.round(Math.abs(price - entry) / pip * 10) / 10) + ' pip (batas ' + maxDistAtr + 'x ATR) · TP RR 1:' + RR + ' exit penuh (TP1=TP2=MAX TP)' + (momentum.strong ? ' · Momentum kuat, tetapi harga masih dekat area sehingga limit tetap realistis.' : '')
         };
       }
     }
@@ -16922,7 +16922,7 @@ function evaluateScalpEaLtfLocal({ symbol = 'XAUUSD', candles = {}, price, pip =
     if (__srvAct && __srvAct.id !== r.id) return; // v318: toast hanya sinyal kanonis yang diikuti
     var rr = rrOf(r);
     notifyEvent('NEW', r.id, ((r.dynamicFrom && r.dynamicFrom.label) ? '🔄 ' + r.dynamicFrom.label + ' · ' : r.reversalFrom ? '↩️ CANCEL-REVERSAL pindah arah · ' : r.setupLabel ? '🔔 ' + r.setupLabel.toUpperCase() + ' · ' : r.candidate ? '🔔 KANDIDAT PANTULAN TERDEKAT · ' : '🔔 SIGNAL TERSEDIA · ') + r.symbol + ' ' + r.signal + ' ' + (r.execution === 'NOW' ? 'NOW' : 'LIMIT') + ' [' + r.style + ']',
-      (strategyLabelOf(r) ? strategyLabelOf(r) + '\n' : '') + (basePatternLabelOf(r) ? basePatternLabelOf(r) + '\n' : '') + (scenarioLabelOf(r) ? scenarioLabelOf(r) + '\n' : '') + 'Entry ' + fmtPx(r.entry) + '\nSL ' + fmtPx(r.sl) + (r.basePattern ? ' · TP ' + tpRLabel(r) + ' exit penuh ' + fmtPx(r.tp1) + '\nRisiko ' + rr.riskPips.toFixed(1) + ' pip' : ' · TP1 ' + fmtPx(r.tp1) + ' · TP2 ' + fmtPx(r.tp2) + ' · MAX ' + fmtPx(r.tp3) + '\nRR 1:' + rr.r3.toFixed(1) + ' · Risiko ' + rr.riskPips.toFixed(1) + ' pip'),
+      (strategyLabelOf(r) ? strategyLabelOf(r) + '\n' : '') + (basePatternLabelOf(r) ? basePatternLabelOf(r) + '\n' : '') + (scenarioLabelOf(r) ? scenarioLabelOf(r) + '\n' : '') + 'Entry ' + fmtPx(r.entry) + '\nSL ' + fmtPx(r.sl) + ((r.basePattern || r.tpFullExit) ? ' · TP ' + tpRLabel(r) + ' exit penuh ' + fmtPx(r.tp1) + '\nRisiko ' + rr.riskPips.toFixed(1) + ' pip' : ' · TP1 ' + fmtPx(r.tp1) + ' · TP2 ' + fmtPx(r.tp2) + ' · MAX ' + fmtPx(r.tp3) + '\nRR 1:' + rr.r3.toFixed(1) + ' · Risiko ' + rr.riskPips.toFixed(1) + ' pip'),
       r.signal === 'BUY' ? 'New buy signal available' : 'New sell signal available');
   }
   function announceEntry(r) {
@@ -17164,7 +17164,7 @@ function evaluateScalpEaLtfLocal({ symbol = 'XAUUSD', candles = {}, price, pip =
     var text = r.symbol + '\n' + selModeLabel(r.mode) + ' · Bot ' + (r.setupLabel || (r.candidate ? 'Kandidat Pantulan Terdekat' : 'Area Kuat')) + (basePatternLabelOf(r) ? '\n' + basePatternLabelOf(r) : '') + (scenarioLabelOf(r) ? '\n' + scenarioLabelOf(r) : '') + (heldRunningNote(r) ? '\n' + heldRunningNote(r) : '') + '\n'
       + r.signal + ' ' + (r.execution === 'NOW' ? 'NOW' : 'LIMIT') + ' · ' + r.status + '\n'
       + 'Entry: ' + fmtPx(r.entry) + '\nSL: ' + fmtPx(r.sl) + ((r.trailingSl && r.trailingSl.active) ? ' (🔒 TRAILING SL+ +' + r.trailingSl.lockPips + ' pip)' : '')
-      + (r.basePattern
+      + ((r.basePattern || r.tpFullExit)
         ? '\nTP ' + tpRLabel(r) + ' exit penuh (TP1=TP2=MAX TP): ' + fmtPx(r.tp1) + '\nRisiko ' + q.riskPips.toFixed(1) + ' pip'
         : '\nTP1: ' + fmtPx(r.tp1) + '\nTP2: ' + fmtPx(r.tp2) + '\nTP3: ' + fmtPx(r.tp3)
           + '\nRR 1:' + q.r1.toFixed(1) + ' / 1:' + q.r2.toFixed(1) + ' / 1:' + q.r3.toFixed(1)
@@ -17285,7 +17285,7 @@ function evaluateScalpEaLtfLocal({ symbol = 'XAUUSD', candles = {}, price, pip =
         '<div class="grid grid-cols-3 gap-1 mt-0.5 text-center"><div class="bg-emerald-500/10 border border-emerald-500/30 rounded py-0.5">TP1<br><b class="text-emerald-300">1:' + q.r1.toFixed(1) + '</b><br><span class="text-[8px] text-gray-400">+' + (q.r1 * q.riskPips).toFixed(1) + 'p</span></div>' +
         '<div class="bg-emerald-500/10 border border-emerald-500/30 rounded py-0.5">TP2<br><b class="text-emerald-300">1:' + q.r2.toFixed(1) + '</b><br><span class="text-[8px] text-gray-400">+' + (q.r2 * q.riskPips).toFixed(1) + 'p</span></div>' +
         '<div class="bg-yellow-500/10 border border-yellow-500/30 rounded py-0.5">MAX TP<br><b class="text-yellow-200">1:' + q.r3.toFixed(1) + '</b><br><span class="text-[8px] text-gray-400">+' + (q.r3 * q.riskPips).toFixed(1) + 'p</span></div></div>' +
-        '<div class="text-[8px] text-gray-500 mt-0.5">' + (plan.basePattern ? 'TP ' + tpRLabel(plan) + ' exit penuh: TP1=TP2=MAX TP di level yang sama, tidak ada runner/BE bertahap.' : 'Setelah TP1 → SL geser ke BE+3 pip · setelah TP2 → SL ke TP1.') + '</div>';
+        '<div class="text-[8px] text-gray-500 mt-0.5">' + ((plan.basePattern || plan.tpFullExit) ? 'TP ' + tpRLabel(plan) + ' exit penuh: TP1=TP2=MAX TP di level yang sama, tidak ada runner/BE bertahap.' : 'Setelah TP1 → SL geser ke BE+3 pip · setelah TP2 → SL ke TP1.') + '</div>';
     }
     $('bzOrderTag').textContent = (botLabelsOf(plan).length ? botLabelsOf(plan) + ' · ' : '') + plan.orderLabel;
     $('bzEntryVal').textContent = 'ENTRY ' + fmtPx(plan.entry);
@@ -17305,7 +17305,7 @@ function evaluateScalpEaLtfLocal({ symbol = 'XAUUSD', candles = {}, price, pip =
     var lastEv = s.lastEvent && s.lastEvent !== 'NONE' ? s.lastEvent + (s.lastBreakPrice != null ? ' @ ' + fmtPx(s.lastBreakPrice) : '') : 'belum ada break';
     var isEa = ibMode === 'scalping'; var isBase = isEa;
     var verdict = plan
-      ? (plan.status === 'RUNNING' ? (plan.execution === 'NOW' ? plan.signal + ' NOW sudah entry di harga sekarang — pantau SL/TP di chart.' : 'Posisi sudah berjalan — pantau SL/TP di chart.') : plan.status === 'PENDING' || plan.status === 'PLAN' ? (isEa ? 'Zona base terbentuk. Pasang LIMIT di proximal Entry, TP hit n run exit penuh.' : 'Semua syarat zona terpenuhi. Pasang LIMIT di Entry, tunggu harga retest.') : 'Semua syarat terpenuhi. Entry sekarang di area zona.')
+      ? (plan.status === 'RUNNING' ? (plan.execution === 'NOW' ? plan.signal + ' NOW sudah entry di harga sekarang — pantau SL/TP di chart.' : 'Posisi sudah berjalan — pantau SL/TP di chart.') : plan.status === 'PENDING' || plan.status === 'PLAN' ? (isEa ? 'Zona base terbentuk. Pasang LIMIT di proximal Entry, TP ' + (ibPair === 'BTCUSD' ? 'RR 1:1' : 'hit n run') + ' exit penuh.' : 'Semua syarat zona terpenuhi. Pasang LIMIT di Entry, tunggu harga retest.') : 'Semua syarat terpenuhi. Entry sekarang di area zona.')
       : isEa ? 'Belum ada sinyal scalping — bot menunggu zona base RBD/DBD/DBR first-return valid (' + (ibPair === 'BTCUSD' ? 'M15>M5' : 'M15>M5>M1') + ').'
       : 'Belum ada sinyal intraday dari server — panel menunggu status server berikutnya (sama untuk semua user).';
     el.classList.remove('hidden');
@@ -17322,7 +17322,7 @@ function evaluateScalpEaLtfLocal({ symbol = 'XAUUSD', candles = {}, price, pip =
         ? chkRow(!!biasDirC, 'Bias M15 (server)', biasDirC === 1 ? 'BULLISH' : biasDirC === -1 ? 'BEARISH' : 'belum jelas')
           + chkRow(!!(plan && plan.basePattern), 'Scalping dinamis: Base Final/MSS5 atau Internal Structure ' + (ibPair === 'BTCUSD' ? 'M5' : 'M5/M1') + ' (bias M15 struktur besar)', plan && plan.basePattern ? botLabelsOf(plan) : 'belum ada setup base/internal valid')
           + chkRow(!!plan, 'MSS5 duluan di luar range / LIMIT saat harga masuk range entry-TP utama', plan ? 'entry ' + fmtPx(plan.entry) + ' · TP ' + fmtPx(plan.tp1) : 'limit belum terbit di awal; watch MSS5 struktur berjalan')
-          + chkRow(!!plan, 'LIMIT proximal · SL distal+buffer · risiko 12-40 pip · TP hit n run exit penuh', plan ? plan.signal + ' LIMIT @ ' + fmtPx(plan.entry) + ' · TP ' + fmtPx(plan.tp1) : 'belum, tidak ada sinyal')
+          + chkRow(!!plan, 'LIMIT proximal · SL distal+buffer · risiko 12-40 pip · TP ' + (ibPair === 'BTCUSD' ? 'RR 1:1' : 'hit n run') + ' exit penuh', plan ? plan.signal + ' LIMIT @ ' + fmtPx(plan.entry) + ' · TP ' + fmtPx(plan.tp1) : 'belum, tidak ada sinyal')
           + chkRow(!!plan && !(plan.htfWall && plan.htfWall.blocked), 'Filter dinding HTF OB/FVG/Supply/Demand M15+H1', plan && plan.htfWall ? plan.htfWall.label : (d.htfWall ? d.htfWall.label : 'di luar area HTF: kontinuitas struktur'))
           + chkRow(!!(plan && plan.trailingSl && plan.trailingSl.active), 'Trailing SL+ 70% entry→TP geser SL ke BE+10 scalping, tetap RUNNING', plan && plan.trailingSl && plan.trailingSl.active ? '🔒 aktif @ ' + fmtPx(plan.sl) : 'belum 70% menuju TP')
         : chkRow(!!biasDirC, 'Bias H4 (server)', biasDirC === 1 ? 'BULLISH' : biasDirC === -1 ? 'BEARISH' : 'belum jelas') +
@@ -17331,7 +17331,7 @@ function evaluateScalpEaLtfLocal({ symbol = 'XAUUSD', candles = {}, price, pip =
       chkRow(inZone, 'Harga di zona / limit aktif', inZone ? 'ya' : (plan ? 'menunggu retest' : 'belum')) +
       chkRow(!!plan, 'Entry · SL · TP terbentuk (server)', plan ? plan.signal + ' @ ' + fmtPx(plan.entry) : 'belum') +
       chkRow(!!plan && !(plan.htfWall && plan.htfWall.blocked), 'Filter dinding HTF OB/FVG/Supply/Demand H4+H1', plan && plan.htfWall ? plan.htfWall.label : (d.htfWall ? d.htfWall.label : 'di luar area HTF: kontinuitas struktur')) +
-      chkRow(!!(plan && plan.trailingSl && plan.trailingSl.active), 'Trailing SL+ 70% entry→TP1 geser SL ke BE+20 intraday, tetap RUNNING', plan && plan.trailingSl && plan.trailingSl.active ? '🔒 aktif @ ' + fmtPx(plan.sl) : 'belum 70% menuju TP1')) +
+      chkRow(!!(plan && plan.trailingSl && plan.trailingSl.active), 'Trailing SL+ 70% entry→TP (RR 1:2) geser SL ke BE+20 intraday, tetap RUNNING', plan && plan.trailingSl && plan.trailingSl.active ? '🔒 aktif @ ' + fmtPx(plan.sl) : 'belum 70% menuju TP 2R')) +
       '<p class="mt-1 pt-1 border-t border-panelborder/60 text-[9px] ' + (plan ? 'text-emerald-300' : 'text-amber-300') + '">' + verdict + '</p>';
   }
   function renderBotScenarios(d, plan) {
@@ -17348,9 +17348,9 @@ function evaluateScalpEaLtfLocal({ symbol = 'XAUUSD', candles = {}, price, pip =
       var biasTfTxt = d.biasTf || (ibMode === 'intraday' ? 'H4' : 'M15');
       var biasTxt = 'Bias ' + biasTfTxt + ': <b>' + (d.biasDir === 1 ? 'BULLISH (cari BUY)' : d.biasDir === -1 ? 'BEARISH (cari SELL)' : 'belum jelas') + '</b>' + (d.structTf ? ' · Struktur ' + d.structTf + ': ' + (d.structDir === 1 ? 'BULLISH' : d.structDir === -1 ? 'BEARISH' : 'netral') : '');
       var cst = d.candidateSetup || d.setup || null;
-      var candLevels = cst ? '<div class="text-[9px] text-gray-200 mb-1"><b>' + (cst.setupLabel || (cst.candidate ? 'Kandidat Pantulan Terdekat' : 'Area Kuat')) + ' · ' + cst.signal + ' ' + (cst.execution || 'LIMIT') + '</b> · Entry <b>' + fmtPx(cst.entry) + '</b> · SL <b>' + fmtPx(cst.sl) + '</b> · TP1 <b>' + fmtPx(cst.tp1) + '</b> · TP2 <b>' + fmtPx(cst.tp2) + '</b> · TP3 <b>' + fmtPx(cst.tp3) + '</b> · RR 1:1/1:1.5/1:2</div>' : '';
+      var candLevels = cst ? '<div class="text-[9px] text-gray-200 mb-1"><b>' + (cst.setupLabel || (cst.candidate ? 'Kandidat Pantulan Terdekat' : 'Area Kuat')) + ' · ' + cst.signal + ' ' + (cst.execution || 'LIMIT') + '</b> · Entry <b>' + fmtPx(cst.entry) + '</b> · SL <b>' + fmtPx(cst.sl) + '</b> · TP1 <b>' + fmtPx(cst.tp1) + '</b> · TP2 <b>' + fmtPx(cst.tp2) + '</b> · TP3 <b>' + fmtPx(cst.tp3) + '</b> · ' + (cst.tpFullExit ? 'TP ' + tpRLabel(cst) + ' exit penuh RR 1:' + String(cst.tpExitR || 2).replace('.', ',') : 'RR 1:1/1:1.5/1:2') + '</div>' : '';
       var waitTxt = (st === 'WAIT_STRUCTURE' || st === 'WAIT_HTF')
-        ? '<div class="text-[9px] text-amber-300 mb-1">' + (d.waitReason || 'Menunggu urutan scalping: MSS5 struktur berjalan di luar range entry-TP utama, atau LIMIT utama saat harga masuk range entry-TP (TP hit n run maks 35 pip).') + '</div>'
+        ? '<div class="text-[9px] text-amber-300 mb-1">' + (d.waitReason || 'Menunggu urutan scalping: MSS5 struktur berjalan di luar range entry-TP utama, atau LIMIT utama saat harga masuk range entry-TP (' + (ibPair === 'BTCUSD' ? 'TP RR 1:1' : 'TP hit n run maks 35 pip') + ').') + '</div>'
           + (biasTxt ? '<div class="text-[9px] text-gray-300 mb-1">' + biasTxt + '</div>' : '')
           + ((d.nowCheck && d.nowCheck.label) ? '<div class="text-[9px] text-sky-200 mb-1">' + d.nowCheck.label + '</div>' : '')
         : st === 'SETUP'
@@ -17896,7 +17896,7 @@ function evaluateScalpEaLtfLocal({ symbol = 'XAUUSD', candles = {}, price, pip =
       cx.fillStyle = 'rgba(52,211,153,.09)'; cx.fillRect(xs, Math.min(yE, yT), plotR - xs, Math.abs(yT - yE));
       cx.fillStyle = 'rgba(248,113,113,.11)'; cx.fillRect(xs, Math.min(yE, yS), plotR - xs, Math.abs(yS - yE));
       var planHits = plan.hits || {};
-      var lv = plan.basePattern
+      var lv = (plan.basePattern || plan.tpFullExit)
         ? [['ENTRY', plan.entry, '#93c5fd', [], 1.6, false],
            [(plan.trailingSl && plan.trailingSl.active) ? '🔒 TRAILING SL+' : 'SL', plan.sl, '#f87171', [5, 3], 1.2, !!planHits.sl],
            ['TP ' + tpRLabel(plan), plan.tp1, '#facc15', [5, 3], 1.2, !!planHits.tp1 || (plan.tpStage || 0) >= 1]]

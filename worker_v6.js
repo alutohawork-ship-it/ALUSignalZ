@@ -6974,7 +6974,7 @@ const { monitorLTFStructure, calculatePreciseSL, LTF_TF } = __m['lib/ltf-dynamic
 const { renderSignalChart } = __m['lib/chart-render.js'];
 
 const config = { maxDuration: 60 };
-const VERSION = 'v387-bot-btc-m5-clean';
+const VERSION = 'v388-bot-rr';
 const HYBRID = process.env.HYBRID_VISION !== '0';
 const TL_BASE = 'https://api.tickerlayer.com';
 
@@ -14900,11 +14900,11 @@ function evaluateScalpEaLtf({ symbol = 'XAUUSD', candles = {}, price, pip = 0.1 
       label: 'Urutan v329: watch MSS5 struktur berjalan di luar range entry-TP utama; LIMIT utama hanya terbit saat harga masuk range entry-TP. Belum ada yang valid → tidak ada sinyal.',
       buy: { valid: false, missing }, sell: { valid: false, missing } },
     reason: 'Menunggu internal structure scalping dinamis (M15 struktur besar > ' + dynLabel + ' berjalan): ' + missing.join('; ')
-      + '. LIMIT utama tidak terbit di awal: hanya saat harga masuk range entry-TP utama (TP hit n run maks 35 pip); sebelum itu MSS5 struktur berjalan searah zona (buy/sell simetris) yang terkonfirmasi duluan jadi entry.',
+      + '. LIMIT utama tidak terbit di awal: hanya saat harga masuk range entry-TP utama (' + (isBtcScalp ? 'TP RR 1:1' : 'TP hit n run maks 35 pip') + '); sebelum itu MSS5 struktur berjalan searah zona (buy/sell simetris) yang terkonfirmasi duluan jadi entry.',
   });
   const buffer = Math.max(0.15 * atrM1, 2 * pip);
   const TP_R = 1.0; // v337 hit n run: TP 1,0R maks 35 pip, SL invalidasi zona 12-40 pip (pemilik 2026-12-31 13:45 WIB: scalping tidak harus SL TP jauh, range sesuai invalidasi zona saja)
-  const tpDistFor = risk => Math.min(Math.max(TP_R * risk, 12 * pip), 35 * pip); // v341: dulu tpDistFor(risk) memanggil diri sendiri -> Maximum call stack tiap scan scalping berzona base
+  const tpDistFor = risk => isBtcScalp ? TP_R * risk : Math.min(Math.max(TP_R * risk, 12 * pip), 35 * pip); // v388 (pemilik 2027-01-01 16:37 WIB): BTC scalping RR 1:1 persis, TP=1R tanpa cap 35 pip (cap lama membuat TP 0,94R saat risiko 37,2 pip di screenshot); XAU scalping hit n run tetap 1,0R dibatasi 12-35 pip // v341: dulu tpDistFor(risk) memanggil diri sendiri -> Maximum call stack tiap scan scalping berzona base
   // v329: tiap zona base first-return dihitung level utamanya dulu.
   // LIMIT hanya kandidat bila harga SUDAH masuk range entry-TP utama
   // (0 < jarak dari proximal <= 1,2R, simetris buy/sell); di luar range
@@ -15237,7 +15237,7 @@ function evaluateScalpEaLtf({ symbol = 'XAUUSD', candles = {}, price, pip = 0.1 
       + (isMss ? (chosen.internal ? '. Entry market kontinuitas/MSS internal terkonfirmasi candle ' + trigTfLabel + ' tertutup' : '. Entry market sesudah MSS5, watch base ' + Math.max(0, Math.round((chosen.mss.at - (chosen.touchAt || chosen.mss.at)) / 60000)) + ' menit sejak sentuhan proximal')
                : '. Entry proximal ' + Math.round(entry * 100) / 100)
       + ', SL ' + (chosen.internal || chosen.preRange ? 'balik swing/area internal struktur berjalan' : 'balik distal + buffer max(0,15x ATR ' + trigTfLabel + ', 2 pip)') + ', risiko '
-      + Math.round(chosen.riskPips * 10) / 10 + ' pip (batas 12-40), TP hit n run ' + Math.round(tpDistFor(risk) / pip * 10) / 10 + ' pip exit penuh (TP1=TP2=MAX TP), '
+      + Math.round(chosen.riskPips * 10) / 10 + ' pip (batas 12-40), TP ' + (isBtcScalp ? 'RR 1:1 ' : 'hit n run ') + Math.round(tpDistFor(risk) / pip * 10) / 10 + ' pip exit penuh (TP1=TP2=MAX TP), '
       + (chosen.internal ? 'area internal dinamis re-scan tiap scan server, pending internal kedaluwarsa 30 menit.' : isMss ? 'satu zona satu sinyal, zona first-return umur maks 24 jam.' : 'pending kedaluwarsa 60 menit, zona first-return umur maks 24 jam.'),
   };
 }
@@ -15465,28 +15465,35 @@ function evaluateBotAlgo({ style = 'Scalping', symbol = 'XAUUSD', candles = {}, 
     const areaN = isPrimary ? areaInfo : { kind: oppBest.kind, lo: oppBest.lo, hi: oppBest.hi, score: oppBest.score,
       label: oppBest.kind + ' ' + cfg.zoneTf.toUpperCase() + ' ' + style + ' skor ' + oppBest.score, reasons: oppBest.reasons, candidate: false, setupLabel: 'Area Kuat',
       distPips: 0, distAtr: 0, maxDistAtr };
+    // v388 (pemilik 2027-01-01 16:37 WIB): intraday BTC/XAU RR 1:2,
+    // TP=2R exit penuh (TP1=TP2=MAX TP), bukan ladder 1/1,5/2R.
+    // Dinding HTF tetap memotong TP sebelum dinding (aturan v333),
+    // tpExitR mencatat R aktual jujur bila terpotong.
+    const tpNow = validNow.tpCap == null ? validNow.entry + d * validNow.risk * 2 : (d > 0 ? Math.min(validNow.entry + d * validNow.risk * 2, validNow.tpCap) : Math.max(validNow.entry + d * validNow.risk * 2, validNow.tpCap));
+    const tpExitRNow = Math.round(Math.abs(tpNow - validNow.entry) / validNow.risk * 100) / 100;
     return {
       ok: true, status: 'SIGNAL', style, candidate: false, setupLabel: 'Area Kuat', price, atrStruct: a, maxDistAtr, biasDir: bias, structDir: struct, structEvent, biasTf: cfg.biasTf.toUpperCase(), structTf: cfg.structTf.toUpperCase(), triggerTf: cfg.triggerTf.toUpperCase(), tfHierarchy: style === 'Intraday' ? 'H4>H1>M15' : (String(symbol||'').toUpperCase()==='BTCUSD' ? 'M15>M5' : 'M15>M5>M1'), score: validNow.score, scenario: null, scenarioLabel: null,
       signal: validNow.signal, execution: 'NOW', orderType: 'MARKET',
       entry: validNow.entry, sl: validNow.sl,
-      tp1: (validNow.tpCap == null ? validNow.entry + d * validNow.risk : (d > 0 ? Math.min(validNow.entry + d * validNow.risk, validNow.tpCap) : Math.max(validNow.entry + d * validNow.risk, validNow.tpCap))),
-      tp2: (validNow.tpCap == null ? validNow.entry + d * validNow.risk * 1.5 : (d > 0 ? Math.min(validNow.entry + d * validNow.risk * 1.5, validNow.tpCap) : Math.max(validNow.entry + d * validNow.risk * 1.5, validNow.tpCap))),
-      tp3: (validNow.tpCap == null ? validNow.entry + d * validNow.risk * 2 : (d > 0 ? Math.min(validNow.entry + d * validNow.risk * 2, validNow.tpCap) : Math.max(validNow.entry + d * validNow.risk * 2, validNow.tpCap))),
+      tp1: tpNow, tp2: tpNow, tp3: tpNow, tpExitR: tpExitRNow, tpFullExit: true,
       conviction: Math.min(92, validNow.score), area: areaN, momentum: validNow.momentum, nowCheck, trigger28, htfWall: validNow.htfWall || null,
-      reason: nowLabel + (htfReaction ? ' ' + htfReaction.label + '.' : '') + ' Entry harga sekarang, SL di balik impulse terakhir, TP RR 1:1/1:1.5/1:2' + (validNow.tpCap != null ? ' dipotong sebelum dinding HTF' : '') + '.',
+      reason: nowLabel + (htfReaction ? ' ' + htfReaction.label + '.' : '') + ' Entry harga sekarang, SL di balik impulse terakhir, TP RR 1:2 exit penuh (TP1=TP2=MAX TP)' + (validNow.tpCap != null ? ' dipotong sebelum dinding HTF menjadi ' + String(tpExitRNow).replace('.', ',') + 'R' : '') + '.',
     };
   }
   const { entry, sl, risk } = lp;
   const why = candidate
     ? 'Kandidat Pantulan Terdekat (bukan area kuat): ' + (biasNeutral ? 'bias HTF netral, pantulan LTF; ' : '') + (structAgainst ? 'struktur melawan bias HTF; ' : '') + 'zona ' + areaInfo.label + ' skor ' + best.score + '/100 (< ' + BOT_ALGO_CFG.minZoneScore + '), jarak entry ' + areaInfo.distPips + ' pip (' + areaInfo.distAtr + 'x ATR, batas ' + maxDistAtr + 'x ATR) dari harga. ' + best.reasons.join(', ') + '.'
     : 'LIMIT di area kuat ' + areaInfo.label + ': ' + best.reasons.join(', ') + '.' + (momentum.strong ? ' Momentum kuat, tetapi harga masih dekat area sehingga limit tetap realistis.' : '');
+  // v388 intraday RR 1:2 exit penuh (lihat catatan NOW di atas).
+  const tpIntra = capTp(entry + dir * risk * 2);
+  const tpExitRIntra = Math.round(Math.abs(tpIntra - entry) / risk * 100) / 100;
   return {
     ok: true, status: 'SIGNAL', style, candidate: finalCandidate, setupLabel: finalSetupLabel, price, atrStruct: a, maxDistAtr, biasDir: bias, structDir: struct, structEvent, biasTf: cfg.biasTf.toUpperCase(), structTf: cfg.structTf.toUpperCase(), triggerTf: cfg.triggerTf.toUpperCase(), tfHierarchy: style === 'Intraday' ? 'H4>H1>M15' : (String(symbol||'').toUpperCase()==='BTCUSD' ? 'M15>M5' : 'M15>M5>M1'), score: best.score, scenario: null, scenarioLabel: null,
     signal: dir > 0 ? 'BUY' : 'SELL', execution: 'LIMIT', orderType: 'LIMIT',
     entry, sl,
-    tp1: capTp(entry + dir * risk), tp2: capTp(entry + dir * risk * 1.5), tp3: capTp(entry + dir * risk * 2),
+    tp1: tpIntra, tp2: tpIntra, tp3: tpIntra, tpExitR: tpExitRIntra, tpFullExit: true,
     conviction: finalConviction, area: areaInfo, momentum, nowCheck, trigger28, htfWall: wc,
-    reason: nowLabel + ' ' + why + (htfReaction ? ' ' + htfReaction.label + '.' : ' Di luar area HTF: mode kontinuitas/pergerakan struktur.') + ' ' + wc.label + '. Konfirmasi 28Des: ' + trigger28.label + '. Entry LIMIT di zona, SL di luar zona + buffer ATR, TP RR 1:1/1:1.5/1:2' + (tpCap != null ? ' dipotong sebelum dinding HTF' : '') + '.',
+    reason: nowLabel + ' ' + why + (htfReaction ? ' ' + htfReaction.label + '.' : ' Di luar area HTF: mode kontinuitas/pergerakan struktur.') + ' ' + wc.label + '. Konfirmasi 28Des: ' + trigger28.label + '. Entry LIMIT di zona, SL di luar zona + buffer ATR, TP RR 1:2 exit penuh (TP1=TP2=MAX TP)' + (tpCap != null ? ' dipotong sebelum dinding HTF menjadi ' + String(tpExitRIntra).replace('.', ',') + 'R' : '') + '.',
   };
 }
 
@@ -15542,6 +15549,7 @@ function runBot(ctx, d, botStyle = 'Scalping') {
   s.source = 'bot-algorithm';
   s.expiresAt = Date.now() + (verdict.expireMs || (style === 'Intraday' ? 480 * 6e4 : 50 * 6e4));
   s.ltf = verdict.ltf || null; s.expireMs = verdict.expireMs || null;
+  s.tpExitR = verdict.tpExitR || null; s.tpFullExit = !!verdict.tpFullExit; // v388 intraday 2R exit penuh ikut record
   const f = {
     symbol: ctx.symbol, style: 'scalperbot', botStyle: style, status: s.status, signal: s.signal,
     orderType: s.orderType, execution: s.execution, momentum: verdict.momentum || null, entry: s.entry, sl: s.sl, tp1: s.tp1, tp2: s.tp2, tp3: s.tp3, tp4: null, tp5: null,
@@ -19602,7 +19610,7 @@ async function __backupCsvHandler(req, res) {
     res.setHeader('x-backup-belum-migrasi', String(diag.counts.belumMigrasi || 0));
     res.setHeader('x-kv-backup-keys', String(diag.counts.kvCadangan == null ? '' : diag.counts.kvCadangan));
     if (req.query && String(req.query.diagnosa || '') === '1') {
-      return res.status(200).json({ ok: true, version: 'v387-bot-btc-m5-clean', diagnosa: diag });
+      return res.status(200).json({ ok: true, version: 'v388-bot-rr', diagnosa: diag });
     }
     const lines = [['sumber', 'bagian', 'email_atau_kunci', 'status_atau_nilai', 'expires_at_atau_exp', 'trial_bot_used_atau_detail', 'detail'].join(',')];
     const push = (sumber, bagian, kunci, nilai, exp, extra, detail) =>
@@ -19659,7 +19667,7 @@ async function __clientsImportCsvHandler(req, res) {
     // sesudah impor, rekonsiliasi penuh Neon lama <-> cadangan
     let rec = null;
     try { rec = await __m['lib/db.js'].db.reconcile(true); } catch {}
-    return res.status(200).json({ ok: !out.errors.cadangan, version: 'v387-bot-btc-m5-clean', impor: out, lifetimeLamaBelumMasukCadangan: rec ? (rec.lifetimeLamaBelumMasukCadangan ?? null) : null });
+    return res.status(200).json({ ok: !out.errors.cadangan, version: 'v388-bot-rr', impor: out, lifetimeLamaBelumMasukCadangan: rec ? (rec.lifetimeLamaBelumMasukCadangan ?? null) : null });
   } catch (e) { return res.status(500).json({ ok: false, msg: String((e && e.message) || e).slice(0, 200) }); }
 }
 
@@ -20510,7 +20518,7 @@ async function __autoSendExternalPush(title, body, data, emails) {
 async function __autoPushConfigHandler(req, res) {
   const appId = (process.env.ONESIGNAL_APP_ID || '').trim();
   const restReady = !!(process.env.ONESIGNAL_REST_KEY || '').trim();
-  return res.status(200).json({ ok: true, oneSignalAppId: appId || null, pushReady: !!(appId && restReady), version: 'v387-bot-btc-m5-clean' });
+  return res.status(200).json({ ok: true, oneSignalAppId: appId || null, pushReady: !!(appId && restReady), version: 'v388-bot-rr' });
 }
 async function __autoSignalTestPushHandler(req, res) {
   if (req.method !== 'POST') return res.status(405).json({ ok: false, msg: 'Method not allowed' });
@@ -20692,7 +20700,7 @@ async function __autoBotScheduled(env, only) {
   // (screenshot pemilik 13:07 WIB scan terakhir 56 dtk). Pertahankan
   // perPair status sebelumnya sampai pair itu selesai di-scan ulang.
   const __prevSt = await __autoKvGet(__AUTO_STATUS_KEY).catch(() => null);
-  __st = { lastRunAt: nowMs, updatedAt: nowMs, running: true, cfgEnabled: cfg.enabled !== false, kvOk: true, published: [], skipped: [], perPair: { ...((__prevSt && __prevSt.perPair) || {}) }, error: null, version: 'v387-bot-btc-m5-clean', oneServer: true, ea: __eaInfo() };
+  __st = { lastRunAt: nowMs, updatedAt: nowMs, running: true, cfgEnabled: cfg.enabled !== false, kvOk: true, published: [], skipped: [], perPair: { ...((__prevSt && __prevSt.perPair) || {}) }, error: null, version: 'v388-bot-rr', oneServer: true, ea: __eaInfo() };
   let __lastSave358 = 0;
   const __saveStatus = async (force358) => {
     const __now358 = Date.now();
@@ -21287,7 +21295,7 @@ async function __autoBotScheduled(env, only) {
     const __chgNow = sig.execution === 'NOW' ? await __autoChargeTrigger(sig) : { exhausted: [] };
     await __autoPushNotice(
       `${dynamic ? '🔄 ' + dynamic.label + ' · ' : sig.setupLabel ? sig.setupLabel + ' · ' : sig.candidate ? 'Kandidat Pantulan Terdekat · ' : ''}${sig.execution === 'NOW' ? (sig.signal + ' NOW') : (sig.signal + ' LIMIT')} ${sig.symbol} [${sig.style}]`,
-      `${sig.orderLabel} (${sig.zoneTf} → ${sig.confirmTf})${sig.strategyLabel ? '\n' + sig.strategyLabel : ''}${sig.basePatternLabel ? '\n' + sig.basePatternLabel : ''}${sig.scenarioLabel ? '\n' + sig.scenarioLabel : ''}\nEntry: ${__autoFmtPrice(sig.entry, sig.symbol)}\nSL: ${__autoFmtPrice(sig.sl, sig.symbol)}\n${sig.basePattern ? 'TP ' + String(sig.tpExitR || 1.2).replace('.', ',') + 'R exit penuh (TP1=TP2=MAX TP): ' + __autoFmtPrice(sig.tp1, sig.symbol) : 'TP1: ' + __autoFmtPrice(sig.tp1, sig.symbol) + ' | TP2: ' + __autoFmtPrice(sig.tp2, sig.symbol) + ' | Max TP: ' + __autoFmtPrice(sig.tp3, sig.symbol)}\n${sig.reason}`,
+      `${sig.orderLabel} (${sig.zoneTf} → ${sig.confirmTf})${sig.strategyLabel ? '\n' + sig.strategyLabel : ''}${sig.basePatternLabel ? '\n' + sig.basePatternLabel : ''}${sig.scenarioLabel ? '\n' + sig.scenarioLabel : ''}\nEntry: ${__autoFmtPrice(sig.entry, sig.symbol)}\nSL: ${__autoFmtPrice(sig.sl, sig.symbol)}\n${(sig.basePattern || sig.tpFullExit) ? 'TP ' + String(sig.tpExitR || 1.2).replace('.', ',') + 'R exit penuh (TP1=TP2=MAX TP): ' + __autoFmtPrice(sig.tp1, sig.symbol) : 'TP1: ' + __autoFmtPrice(sig.tp1, sig.symbol) + ' | TP2: ' + __autoFmtPrice(sig.tp2, sig.symbol) + ' | Max TP: ' + __autoFmtPrice(sig.tp3, sig.symbol)}\n${sig.reason}`,
       { type: 'NEW_SIGNAL', signalId: sig.id, symbol: sig.symbol, mode: sig.mode, signal: sig, excludeEmails: __chgNow.exhausted }
     );
       } catch (e) {
@@ -21560,7 +21568,7 @@ async function __autoBotSignalsHandler(req, res) {
       req.ctx.waitUntil(__scanP358);
       scanAttempt = { ran: false, background: true, reason: 'scan server berjalan >6 dtk, dilanjutkan di latar; status segar tampil pada poll berikut' };
       status = { ...(status || { perPair: {}, skipped: [] }), scanAttemptAt: Date.now(), scanBackground: true, reason: scanAttempt.reason };
-      try { await __autoKvSet(__AUTO_STATUS_KEY, { ...status, version: 'v387-bot-btc-m5-clean' }, 7 * 86400); } catch {}
+      try { await __autoKvSet(__AUTO_STATUS_KEY, { ...status, version: 'v388-bot-rr' }, 7 * 86400); } catch {}
     } else {
       scanAttempt = await __scanP358;
       try {
@@ -21626,7 +21634,7 @@ async function __autoBotSignalsHandler(req, res) {
   // v323: status pair+style terpilih tidak pernah kosong diam-diam. Bila
   // heartbeat lama belum punya perPair untuk pilihan ini, sintesis jujur
   // dari isi feed + alasan scan, sama untuk semua user.
-  status = { ...status, version: 'v387-bot-btc-m5-clean', oneServer: true, ea: __eaInfo(), closeCheck: __autoLastCloseCheck, perPair: { ...(status.perPair || {}) } };
+  status = { ...status, version: 'v388-bot-rr', oneServer: true, ea: __eaInfo(), closeCheck: __autoLastCloseCheck, perPair: { ...(status.perPair || {}) } };
   if (__AUTO_SYMBOLS.includes(qSym) && (qMode === 'scalping' || qMode === 'intraday')) {
     const pk = qSym + '/' + qMode;
     const actSel = signals.find(s => s && s.symbol === qSym && s.mode === qMode && ['PENDING', 'RUNNING'].includes(s.status)) || null;
