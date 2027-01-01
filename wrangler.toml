@@ -23,6 +23,10 @@ QWEN_MANUAL_MODEL = "gpt-6.2-sol"
 QWEN_MODEL = "gpt-6.2-sol"
 AI_MODEL = "gpt-6.2-sol"
 MODEL_LOCK = "on"
+# v380: model AI kedua (auditor co-work SignalZ). Ini nama model, bukan
+# kunci API, jadi aman sebagai variable biasa. Cara pasang manual di
+# dashboard Cloudflare: VISION-AI-MODEL-COWORK.md
+VISION_AI_MODEL_COWORK = "deepseek-v4.1-flash"
 
 [env.cadangan]
 name = "alusignalz-cadangan"
@@ -41,6 +45,7 @@ QWEN_MANUAL_MODEL = "gpt-6.2-sol"
 QWEN_MODEL = "gpt-6.2-sol"
 AI_MODEL = "gpt-6.2-sol"
 MODEL_LOCK = "on"
+VISION_AI_MODEL_COWORK = "deepseek-v4.1-flash"
 
 [env.cadangan2]
 name = "alusignalz-cadangan2"
@@ -58,3 +63,4 @@ QWEN_MANUAL_MODEL = "gpt-6.2-sol"
 QWEN_MODEL = "gpt-6.2-sol"
 AI_MODEL = "gpt-6.2-sol"
 MODEL_LOCK = "on"
+VISION_AI_MODEL_COWORK = "deepseek-v4.1-flash"

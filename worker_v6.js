@@ -6974,7 +6974,7 @@ const { monitorLTFStructure, calculatePreciseSL, LTF_TF } = __m['lib/ltf-dynamic
 const { renderSignalChart } = __m['lib/chart-render.js'];
 
 const config = { maxDuration: 60 };
-const VERSION = 'v379-signalz-ai-cowork';
+const VERSION = 'v380-signalz-cowork-env';
 const HYBRID = process.env.HYBRID_VISION !== '0';
 const TL_BASE = 'https://api.tickerlayer.com';
 
@@ -6997,7 +6997,7 @@ const AI_TOTAL_MS = _numEnv(process.env.AI_TOTAL_MS, AI_WAIT_MS + 25000); // tot
 // VIS_SPEED: "fast" (default) = Vision pakai prompt SIMPEL (arah BUY/SELL dari TF & Style, jawaban pendek -> jauh lebih cepat); diulang sekali bila gagal.
 //            "full" = prompt lengkap Playbook 7 tahap dulu (lebih rinci, lebih lambat). Ubah lewat env tanpa edit kode.
 const VIS_FAST_FIRST = String(process.env.VIS_SPEED || 'fast').trim().toLowerCase() !== 'full';
-const modelInfo = () => ({ visSpeed: VIS_FAST_FIRST ? 'fast' : 'full', aiWaitMs: AI_WAIT_MS, aiTotalMs: AI_TOTAL_MS, modelLock: MODEL_LOCK_ON, lockedModel: LOCKED_MODEL, aiModels: AI_MODELS, modelEnvMismatch: MODEL_ENV_MISMATCH, cowork: { active: typeof coworkActive === 'function' ? coworkActive() : false, trialUntil: new Date(COWORK_TRIAL_UNTIL_MS).toISOString(), auditorModels: COWORK_AUDITOR_MODELS, auditMs: COWORK_AUDIT_MS } });
+const modelInfo = () => ({ visSpeed: VIS_FAST_FIRST ? 'fast' : 'full', aiWaitMs: AI_WAIT_MS, aiTotalMs: AI_TOTAL_MS, modelLock: MODEL_LOCK_ON, lockedModel: LOCKED_MODEL, aiModels: AI_MODELS, modelEnvMismatch: MODEL_ENV_MISMATCH, cowork: { active: typeof coworkActive === 'function' ? coworkActive() : false, trialUntil: new Date(coworkTrialUntilMs()).toISOString(), auditorModelEnv: 'VISION_AI_MODEL_COWORK', auditorModelConfigured: !!String(process.env.VISION_AI_MODEL_COWORK || '').trim(), auditorModels: coworkAuditorModels(), auditMs: coworkAuditMs() } });
 
 // v285: tiap kunci dipasangkan dengan base URL env-nya sendiri, bukan semua kunci
 // ditembakkan ke satu base. OPENAI_BASE_URL tidak lagi membajak base kunci lain:
@@ -7069,17 +7069,27 @@ const VIS_KEYS = VIS_KEY_ENTRIES.map(e => e.key);
 // dibatasi, jadi tambahan biaya per generate jauh di bawah AI utama.
 // Trial berakhir 2027-01-08 23:59 WIB; sesudah itu otomatis kembali satu AI
 // sampai pemilik memutuskan lanjut. Matikan/ubah tanpa edit kode:
-// AI_COWORK=off, AI_COWORK_UNTIL=<ISO>, AI_AUDITOR_MODEL=<model>,
-// AI_COWORK_MS=<4000..20000>. Model auditor sengaja TIDAK lewat lockModel:
+// VISION_AI_MODEL_COWORK=<model auditor> (env resmi sejak v380, terpasang
+// di wrangler.toml [vars] worker utama + cadangan + cadangan2; cara pasang
+// manual di dashboard Cloudflare ada di VISION-AI-MODEL-COWORK.md).
+// Kosong/tidak terpasang = default deepseek-v4.1-flash. AI_AUDITOR_MODEL
+// nama lama v379, tetap dibaca sebagai cadangan sesudah env resmi.
+// AI_COWORK=off, AI_COWORK_UNTIL=<ISO>, AI_COWORK_MS=<4000..20000>.
+// Semua env co-work dibaca DINAMIS per request (bukan konstanta module
+// load) dan disalin dari binding di fetch, jadi mengubah variable di
+// Cloudflare lalu deploy langsung terbaca tanpa edit kode.
+// Model auditor sengaja TIDAK lewat lockModel:
 // lock itu untuk AI utama, auditor harus model berbeda agar tidak bias sama.
-const COWORK_TRIAL_UNTIL_MS = (() => {
+const coworkTrialUntilMs = () => {
   const t = Date.parse(String(process.env.AI_COWORK_UNTIL || '2027-01-08T16:59:59Z'));
   return Number.isFinite(t) ? t : Date.parse('2027-01-08T16:59:59Z');
-})();
-const coworkActive = () => String(process.env.AI_COWORK || 'on').trim().toLowerCase() !== 'off' && Date.now() <= COWORK_TRIAL_UNTIL_MS;
-const COWORK_AUDITOR_MODELS = [process.env.AI_AUDITOR_MODEL, 'deepseek-v4.1-flash', 'qwen3.8-flash']
+};
+const coworkActive = () => String(process.env.AI_COWORK || 'on').trim().toLowerCase() !== 'off' && Date.now() <= coworkTrialUntilMs();
+// Urutan model auditor: env resmi VISION_AI_MODEL_COWORK -> nama lama
+// AI_AUDITOR_MODEL -> default deepseek-v4.1-flash -> cadangan qwen3.8-flash.
+const coworkAuditorModels = () => [process.env.VISION_AI_MODEL_COWORK, process.env.AI_AUDITOR_MODEL, 'deepseek-v4.1-flash', 'qwen3.8-flash']
   .map(m => String(m || '').trim()).filter((v, i, a) => v && a.indexOf(v) === i);
-const COWORK_AUDIT_MS = Math.max(4000, Math.min(20000, Number(process.env.AI_COWORK_MS) || 12000));
+const coworkAuditMs = () => Math.max(4000, Math.min(20000, Number(process.env.AI_COWORK_MS) || 12000));
 
 const TL_KEYS = ['TICKERLAYER_API_KEY', ...Array.from({ length: 19 }, (_, i) => 'TICKERLAYER_API_KEY_' + (i + 1))].map(n => process.env[n] || '').filter(Boolean);
 
@@ -8830,9 +8840,10 @@ async function aiAuditorJson(sys, obj, ms) {
   const attempts = [];
   if (!AI_KEYS.length) return { json: null, model: null, ms: 0, attempts, error: 'no-key' };
   const entries = _orderedKeyEntries(AI_KEY_ENTRIES).slice(0, 2);
-  for (let mi = 0; mi < COWORK_AUDITOR_MODELS.length; mi++) {
-    const model = COWORK_AUDITOR_MODELS[mi];
-    const modelEnd = mi === 0 && COWORK_AUDITOR_MODELS.length > 1
+  const auditorModels = coworkAuditorModels();
+  for (let mi = 0; mi < auditorModels.length; mi++) {
+    const model = auditorModels[mi];
+    const modelEnd = mi === 0 && auditorModels.length > 1
       ? Math.min(end, t0 + Math.floor(ms * 0.6)) : end;
     for (const entry of entries) {
       const variants = [
@@ -8926,12 +8937,13 @@ async function runCoworkAudit({ ctx, style, aiRes, smcMap, fundamentalCtx, atrRe
     news_phase: ctx.newsPhase ? { phase: ctx.newsPhase.phase || 'NONE', title: ctx.newsPhase.title || null, minutesToNews: ctx.newsPhase.minutesToNews ?? null } : { phase: 'NONE' },
     primary_reason: String(aiRes.reason || '').slice(0, 350),
   };
-  const out = await aiAuditorJson(SYS_COWORK_AUDITOR, payload, COWORK_AUDIT_MS).catch(() => null);
+  const out = await aiAuditorJson(SYS_COWORK_AUDITOR, payload, coworkAuditMs()).catch(() => null);
   const base = {
     enabled: true,
-    trialUntil: new Date(COWORK_TRIAL_UNTIL_MS).toISOString(),
+    trialUntil: new Date(coworkTrialUntilMs()).toISOString(),
     primaryModel: LOCKED_MODEL,
-    auditorModels: COWORK_AUDITOR_MODELS,
+    auditorModelEnv: 'VISION_AI_MODEL_COWORK',
+    auditorModels: coworkAuditorModels(),
   };
   if (!out || !out.json) {
     return { ...base, status: 'auditor-gagal-fallback-satu-ai', auditorModel: null, verdict: null, score: null, issues: [], noteId: 'Auditor AI kedua tidak menjawab; sinyal memakai AI utama saja.', noteEn: 'Second AI auditor did not answer; signal uses the primary AI only.', auditMs: out ? out.ms : null, attempts: out ? out.attempts : [] };
@@ -14112,7 +14124,7 @@ const _sharedKey = `sig_shared_v1:${ctx.symbol}:${style}:${_sharedBucket}${newsS
       ce50Audit: aiRes.ce50Audit || null,
       dataSource: 'biquote-server+browser-merge',
       mt5Mcp: { configured: !!String(process.env.MT5_MCP_URL || '').trim(), connected: false, mode: 'belum-terhubung-shadow-plan' },
-      cowork: aiRes.cowork ? { active: true, trialUntil: aiRes.cowork.trialUntil, primaryModel: aiRes.cowork.primaryModel, auditorModel: aiRes.cowork.auditorModel, verdict: aiRes.cowork.verdict, score: aiRes.cowork.score, status: aiRes.cowork.status } : { active: coworkActive(), trialUntil: new Date(COWORK_TRIAL_UNTIL_MS).toISOString(), primaryModel: LOCKED_MODEL, auditorModel: null, verdict: null, score: null, status: newsSetupOn ? 'dilewati-plan-news-terkunci' : usedAi ? 'tidak-jalan' : 'dilewati-fallback' },
+      cowork: aiRes.cowork ? { active: true, trialUntil: aiRes.cowork.trialUntil, primaryModel: aiRes.cowork.primaryModel, auditorModel: aiRes.cowork.auditorModel, verdict: aiRes.cowork.verdict, score: aiRes.cowork.score, status: aiRes.cowork.status } : { active: coworkActive(), trialUntil: new Date(coworkTrialUntilMs()).toISOString(), primaryModel: LOCKED_MODEL, auditorModel: null, verdict: null, score: null, status: newsSetupOn ? 'dilewati-plan-news-terkunci' : usedAi ? 'tidak-jalan' : 'dilewati-fallback' },
     },
     cowork: aiRes.cowork || null,
     ai_models: { primary: usedAi ? LOCKED_MODEL : null, auditor: aiRes.cowork ? aiRes.cowork.auditorModel : null },
@@ -19553,7 +19565,7 @@ async function __backupCsvHandler(req, res) {
     res.setHeader('x-backup-belum-migrasi', String(diag.counts.belumMigrasi || 0));
     res.setHeader('x-kv-backup-keys', String(diag.counts.kvCadangan == null ? '' : diag.counts.kvCadangan));
     if (req.query && String(req.query.diagnosa || '') === '1') {
-      return res.status(200).json({ ok: true, version: 'v379-signalz-ai-cowork', diagnosa: diag });
+      return res.status(200).json({ ok: true, version: 'v380-signalz-cowork-env', diagnosa: diag });
     }
     const lines = [['sumber', 'bagian', 'email_atau_kunci', 'status_atau_nilai', 'expires_at_atau_exp', 'trial_bot_used_atau_detail', 'detail'].join(',')];
     const push = (sumber, bagian, kunci, nilai, exp, extra, detail) =>
@@ -19610,7 +19622,7 @@ async function __clientsImportCsvHandler(req, res) {
     // sesudah impor, rekonsiliasi penuh Neon lama <-> cadangan
     let rec = null;
     try { rec = await __m['lib/db.js'].db.reconcile(true); } catch {}
-    return res.status(200).json({ ok: !out.errors.cadangan, version: 'v379-signalz-ai-cowork', impor: out, lifetimeLamaBelumMasukCadangan: rec ? (rec.lifetimeLamaBelumMasukCadangan ?? null) : null });
+    return res.status(200).json({ ok: !out.errors.cadangan, version: 'v380-signalz-cowork-env', impor: out, lifetimeLamaBelumMasukCadangan: rec ? (rec.lifetimeLamaBelumMasukCadangan ?? null) : null });
   } catch (e) { return res.status(500).json({ ok: false, msg: String((e && e.message) || e).slice(0, 200) }); }
 }
 
@@ -20445,7 +20457,7 @@ async function __autoSendExternalPush(title, body, data, emails) {
 async function __autoPushConfigHandler(req, res) {
   const appId = (process.env.ONESIGNAL_APP_ID || '').trim();
   const restReady = !!(process.env.ONESIGNAL_REST_KEY || '').trim();
-  return res.status(200).json({ ok: true, oneSignalAppId: appId || null, pushReady: !!(appId && restReady), version: 'v379-signalz-ai-cowork' });
+  return res.status(200).json({ ok: true, oneSignalAppId: appId || null, pushReady: !!(appId && restReady), version: 'v380-signalz-cowork-env' });
 }
 async function __autoSignalTestPushHandler(req, res) {
   if (req.method !== 'POST') return res.status(405).json({ ok: false, msg: 'Method not allowed' });
@@ -20626,7 +20638,7 @@ async function __autoBotScheduled(env, only) {
   // (screenshot pemilik 13:07 WIB scan terakhir 56 dtk). Pertahankan
   // perPair status sebelumnya sampai pair itu selesai di-scan ulang.
   const __prevSt = await __autoKvGet(__AUTO_STATUS_KEY).catch(() => null);
-  __st = { lastRunAt: nowMs, updatedAt: nowMs, running: true, cfgEnabled: cfg.enabled !== false, kvOk: true, published: [], skipped: [], perPair: { ...((__prevSt && __prevSt.perPair) || {}) }, error: null, version: 'v379-signalz-ai-cowork', oneServer: true, ea: __eaInfo() };
+  __st = { lastRunAt: nowMs, updatedAt: nowMs, running: true, cfgEnabled: cfg.enabled !== false, kvOk: true, published: [], skipped: [], perPair: { ...((__prevSt && __prevSt.perPair) || {}) }, error: null, version: 'v380-signalz-cowork-env', oneServer: true, ea: __eaInfo() };
   let __lastSave358 = 0;
   const __saveStatus = async (force358) => {
     const __now358 = Date.now();
@@ -21466,7 +21478,7 @@ async function __autoBotSignalsHandler(req, res) {
       req.ctx.waitUntil(__scanP358);
       scanAttempt = { ran: false, background: true, reason: 'scan server berjalan >6 dtk, dilanjutkan di latar; status segar tampil pada poll berikut' };
       status = { ...(status || { perPair: {}, skipped: [] }), scanAttemptAt: Date.now(), scanBackground: true, reason: scanAttempt.reason };
-      try { await __autoKvSet(__AUTO_STATUS_KEY, { ...status, version: 'v379-signalz-ai-cowork' }, 7 * 86400); } catch {}
+      try { await __autoKvSet(__AUTO_STATUS_KEY, { ...status, version: 'v380-signalz-cowork-env' }, 7 * 86400); } catch {}
     } else {
       scanAttempt = await __scanP358;
       try {
@@ -21532,7 +21544,7 @@ async function __autoBotSignalsHandler(req, res) {
   // v323: status pair+style terpilih tidak pernah kosong diam-diam. Bila
   // heartbeat lama belum punya perPair untuk pilihan ini, sintesis jujur
   // dari isi feed + alasan scan, sama untuk semua user.
-  status = { ...status, version: 'v379-signalz-ai-cowork', oneServer: true, ea: __eaInfo(), closeCheck: __autoLastCloseCheck, perPair: { ...(status.perPair || {}) } };
+  status = { ...status, version: 'v380-signalz-cowork-env', oneServer: true, ea: __eaInfo(), closeCheck: __autoLastCloseCheck, perPair: { ...(status.perPair || {}) } };
   if (__AUTO_SYMBOLS.includes(qSym) && (qMode === 'scalping' || qMode === 'intraday')) {
     const pk = qSym + '/' + qMode;
     const actSel = signals.find(s => s && s.symbol === qSym && s.mode === qMode && ['PENDING', 'RUNNING'].includes(s.status)) || null;
@@ -21727,7 +21739,7 @@ function makeRes(out) {
 __exp.default = {
   async fetch(request, env, ctx) {
     if (env && typeof env === 'object') {
-      for (const k of ['ONESIGNAL_APP_ID', 'ONESIGNAL_REST_KEY', 'KV_REST_API_URL', 'KV_REST_API_TOKEN', 'UPSTASH_REDIS_REST_URL', 'UPSTASH_REDIS_REST_TOKEN', 'KV_REST_API_URL_BACKUP', 'KV_REST_API_TOKEN_BACKUP', 'UPSTASH_REDIS_REST_URL_BACKUP', 'UPSTASH_REDIS_REST_TOKEN_BACKUP', 'ADMIN_CODE', 'DATABASE_URL', 'POSTGRES_URL', 'NEON_DATABASE_URL', 'DATABASE_URL_BACKUP', 'POSTGRES_URL_BACKUP', 'DATABASE_BACKUP_URL', 'BACKUP_DATABASE_URL', 'NEON_DATABASE_URL_BACKUP', 'DB_PROVIDER', 'DB_PROVIDER_BACKUP', 'SUPABASE_URL', 'SUPABASE_SERVICE_ROLE_KEY', 'SUPABASE_KEY']) {
+      for (const k of ['ONESIGNAL_APP_ID', 'ONESIGNAL_REST_KEY', 'KV_REST_API_URL', 'KV_REST_API_TOKEN', 'UPSTASH_REDIS_REST_URL', 'UPSTASH_REDIS_REST_TOKEN', 'KV_REST_API_URL_BACKUP', 'KV_REST_API_TOKEN_BACKUP', 'UPSTASH_REDIS_REST_URL_BACKUP', 'UPSTASH_REDIS_REST_TOKEN_BACKUP', 'ADMIN_CODE', 'DATABASE_URL', 'POSTGRES_URL', 'NEON_DATABASE_URL', 'DATABASE_URL_BACKUP', 'POSTGRES_URL_BACKUP', 'DATABASE_BACKUP_URL', 'BACKUP_DATABASE_URL', 'NEON_DATABASE_URL_BACKUP', 'DB_PROVIDER', 'DB_PROVIDER_BACKUP', 'SUPABASE_URL', 'SUPABASE_SERVICE_ROLE_KEY', 'SUPABASE_KEY', 'VISION_AI_MODEL_COWORK', 'AI_AUDITOR_MODEL', 'AI_COWORK', 'AI_COWORK_UNTIL', 'AI_COWORK_MS']) {
         if (typeof env[k] === 'string' && env[k]) process.env[k] = env[k];
       }
     }
