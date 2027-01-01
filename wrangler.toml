@@ -28,6 +28,7 @@ MODEL_LOCK = "on"
 # kunci API, jadi aman sebagai variable biasa. Cara pasang manual di
 # dashboard Cloudflare: VISION-AI-MODEL-COWORK.md
 VISION_AI_MODEL_COWORK = "glm-5.3-flash"
+AI_COWORK = "off" # v400 SignalZ 1 AI; auditor co-work mati
 
 [env.cadangan]
 name = "alusignalz-cadangan"
@@ -47,6 +48,7 @@ QWEN_MODEL = "gpt-6.2-sol"
 AI_MODEL = "gpt-6.2-sol"
 MODEL_LOCK = "on"
 VISION_AI_MODEL_COWORK = "glm-5.3-flash"
+AI_COWORK = "off" # v400 SignalZ 1 AI; auditor co-work mati
 
 [env.cadangan2]
 name = "alusignalz-cadangan2"
@@ -65,3 +67,4 @@ QWEN_MODEL = "gpt-6.2-sol"
 AI_MODEL = "gpt-6.2-sol"
 MODEL_LOCK = "on"
 VISION_AI_MODEL_COWORK = "glm-5.3-flash"
+AI_COWORK = "off" # v400 SignalZ 1 AI; auditor co-work mati

@@ -1088,8 +1088,13 @@
       var isInvalidCounter = cons && (cons.dir === 'BUY' || cons.dir === 'SELL') && dir !== cons.dir && !hasValidChoch && (cons.momDir === cons.dir || Math.abs(cons.score) >= 2.5);
 
       if (isInvalidCounter && livePx > 0) {
-        // AI yang mengaudit ulang analisanya sendiri. Guard tidak lagi membalik arah / entry / SL.
-        return auditWithAI(j, reqBody, { consDir: cons.dir, score: cons.score }, budgetMs); // v391
+        // v400 pemilik: SignalZ 1 AI. Guard counter-trend tidak lagi memanggil
+        // generate audit kedua; cukup penalti deterministik + label jujur,
+        // arah/entry/SL/TP AI utama tidak diubah (always-signal utuh).
+        penalizeAuditFail(sg, 'Guard: sinyal ' + sg.signal + ' melawan arus ' + cons.dir + ' (skor ' + cons.score + ') tanpa CHoCH valid. Audit AI kedua dimatikan (1 AI); conviction diturunkan, level tidak diubah.');
+        sg.doubleCheck = { ok: false, fatal: ['counter-trend tanpa CHoCH valid'], warnings: warnsId, livePx: livePx || null, checkTf: checkTf, checkedAt: Date.now() };
+        syncSignalTextLevels(sg, dec);
+        return j;
       } else if (minBreathingSl > 0 && risk > 0 && risk < minBreathingSl) {
         // v278 satu sumber angka: bridge tidak menimpa SL/TP worker.
         // SL sempit = peringatan fatal + penalti conviction di bawah.

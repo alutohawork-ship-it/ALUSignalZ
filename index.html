@@ -102,7 +102,7 @@
   };
 })();
 </script>
-<script src="./api-bridge.js?v=103"></script>
+<script src="./api-bridge.js?v=104"></script>
 
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover, interactive-widget=resizes-content">
@@ -224,7 +224,10 @@ button,a,[role="button"],select{touch-action:manipulation;}
   body:not(.bot-desktop-mode) #chartPanel:not(.hidden){order:1;min-height:0;display:flex;flex-direction:column;overflow:hidden;}
   body:not(.bot-desktop-mode) #smcPanel:not(.hidden){order:2;min-height:0;height:100%;}
   body:not(.bot-desktop-mode) #szLiveAreaBadge{order:3;grid-column:span 2;max-height:168px;overflow-y:auto;}
-  body:not(.bot-desktop-mode) #homeUnifiedTickerWrap,body:not(.bot-desktop-mode) #sessionPanel{display:none !important;}
+  body:not(.bot-desktop-mode) #homeUnifiedTickerWrap{display:none !important;}
+  /* v400: sessionPanel dipindah ui-luxury ke pane-home; aturan lama menyembunyikannya di semua desktop non-Bot sehingga session card Home hilang. */
+  body:not([data-alu-tab="home"]) #sessionPanel{display:none !important;}
+  body[data-alu-tab="home"] #pane-home #sessionPanel{display:block !important;}
   body:not(.bot-desktop-mode) #chartPanel>div.relative{flex:1 1 auto;height:auto !important;min-height:150px;}
   body:not(.bot-desktop-mode) #xMapBox{flex:1 1 auto;min-height:0;display:flex;flex-direction:column;}
   body:not(.bot-desktop-mode) #xMapBox .relative{flex:1 1 auto;height:auto !important;min-height:130px;}
@@ -293,15 +296,22 @@ button,a,[role="button"],select{touch-action:manipulation;}
   /* v399 Home desktop padat + widget Biquote: grid utama menyusut agar
      widget pasar + aktivitas terlihat tanpa scroll panjang; widget hanya
      desktop (loader dimuat malas saat Home desktop pertama tampil). */
-  body.home-desktop-mode #aluMainGrid{height:calc(100dvh - 230px);min-height:500px;grid-template-rows:minmax(0,1fr) 190px;}
-  body.home-desktop-mode #aluColRecap{height:190px;}
   body.home-desktop-mode #userActivityStrip{max-height:118px;overflow-y:hidden;}
   body.home-desktop-mode #homeApkDownloadWrap>div{padding:8px 12px;}
-  #homeWidgetWrap{display:none;}
-  body.home-desktop-mode #homeWidgetWrap{display:block;}
-  #homeWidgetWrap .bq-cell{height:248px;overflow:auto;background:#0a0f1a;border:1px solid rgba(56,189,248,.22);border-radius:12px;padding:6px;}
-  #homeWidgetWrap .bq-cell-sm{height:190px;}
-  #homeWidgetWrap .bq-ticker{height:40px;overflow:hidden;background:#0a0f1a;border:1px solid rgba(56,189,248,.22);border-radius:12px;padding:2px 6px;}
+  /* v400 Home padat: widget di dalam pane-home (bukan section luar yang
+     ditebak visibilitasnya), tampil di Home semua lebar, grid rapat. */
+  #homeWidgetWrap{display:block;width:100%;}
+  #pane-home #homeWidgetWrap,#pane-home #userActivityWrap,#pane-home #homeApkDownloadWrap{grid-column:1 / -1;max-width:none;margin:0;padding:0;}
+  #homeWidgetWrap .bq-grid{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));gap:8px;}
+  #homeWidgetWrap .bq-cell{height:212px;overflow:auto;background:#0a0f1a;border:1px solid rgba(56,189,248,.22);border-radius:12px;padding:6px;min-width:0;}
+  #homeWidgetWrap .bq-cell-sm{height:168px;}
+  #homeWidgetWrap .bq-ticker{height:38px;overflow:hidden;background:#0a0f1a;border:1px solid rgba(56,189,248,.22);border-radius:12px;padding:2px 6px;margin-bottom:8px;}
+  #homeWidgetWrap .bq-c5{grid-column:span 5;} #homeWidgetWrap .bq-c4{grid-column:span 4;}
+  #homeWidgetWrap .bq-c3{grid-column:span 3;} #homeWidgetWrap .bq-c8{grid-column:span 8;}
+  @media (max-width:1023px){
+    #homeWidgetWrap .bq-c5,#homeWidgetWrap .bq-c4,#homeWidgetWrap .bq-c3,#homeWidgetWrap .bq-c8{grid-column:span 12;}
+    #homeWidgetWrap .bq-cell{height:196px;} #homeWidgetWrap .bq-cell-sm{height:160px;}
+  }
 }
 </style>
 <script src="https://cdn.onesignal.com/sdks/web/v16/OneSignalSDK.page.js" defer></script>
@@ -1504,18 +1514,21 @@ function setAdminTab(t) {
        high-impact + breadth. Chart/pricecard/overview/news/converter/
        crossrates tidak dipasang: sudah ada chart SMC, ticker internal,
        tab News/Macro, dan bukan kebutuhan pair inti XAU/BTC/ETH. -->
-  <section id="homeWidgetWrap" class="hidden max-w-[1700px] mx-auto w-full px-2 lg:px-4 mt-3 mb-2">
+  <section id="homeWidgetWrap" class="w-full">
     <div class="flex items-center justify-between mb-1.5">
       <span class="text-[11px] font-black tracking-wide text-white uppercase">Market Widgets</span>
-      <span class="text-[8px] font-mono text-gray-500">Biquote live · desktop</span>
+      <span class="text-[8px] font-mono text-gray-500">Biquote live</span>
     </div>
-    <div class="bq-ticker mb-2"><div data-biquote-widget="ticker" data-symbols="XAUUSD,BTCUSD,ETHUSD,EURUSD,GBPUSD,USDJPY,USTEC,US30" data-theme="dark" data-attribution="false"></div></div>
-    <div class="grid grid-cols-12 gap-2">
-      <div class="bq-cell col-span-5"><div data-biquote-widget="watchlist" data-symbols="XAUUSD,BTCUSD,ETHUSD,EURUSD,GBPUSD,USDJPY,XAGUSD,USTEC,US30" data-theme="dark" data-attribution="false"></div></div>
-      <div class="bq-cell col-span-4"><div data-biquote-widget="heatmap" data-theme="dark" data-attribution="false"></div></div>
-      <div class="bq-cell col-span-3"><div data-biquote-widget="movers" data-theme="dark" data-attribution="false"></div></div>
-      <div class="bq-cell bq-cell-sm col-span-8"><div data-biquote-widget="calendar" data-countries="US,EU,GB" data-theme="dark" data-attribution="false"></div></div>
-      <div class="bq-cell bq-cell-sm col-span-4"><div data-biquote-widget="breadth" data-theme="dark" data-attribution="false"></div></div>
+    <div class="bq-ticker"><div data-biquote-widget="ticker" data-symbols="XAUUSD,BTCUSD,ETHUSD,EURUSD,GBPUSD,USDJPY,USTEC,US30" data-theme="dark" data-attribution="false"></div></div>
+    <div class="bq-grid">
+      <div class="bq-cell bq-c5"><div data-biquote-widget="watchlist" data-symbols="XAUUSD,BTCUSD,ETHUSD,EURUSD,GBPUSD,USDJPY,XAGUSD,USTEC,US30" data-theme="dark" data-attribution="false"></div></div>
+      <div class="bq-cell bq-c4"><div data-biquote-widget="heatmap" data-theme="dark" data-attribution="false"></div></div>
+      <div class="bq-cell bq-c3"><div data-biquote-widget="movers" data-theme="dark" data-attribution="false"></div></div>
+      <div class="bq-cell bq-cell-sm bq-c3"><div data-biquote-widget="pricecard" data-symbol="XAUUSD" data-theme="dark" data-attribution="false"></div></div>
+      <div class="bq-cell bq-cell-sm bq-c5"><div data-biquote-widget="overview" data-theme="dark" data-attribution="false"></div></div>
+      <div class="bq-cell bq-cell-sm bq-c4"><div data-biquote-widget="breadth" data-theme="dark" data-attribution="false"></div></div>
+      <div class="bq-cell bq-cell-sm bq-c8"><div data-biquote-widget="calendar" data-countries="US,EU,GB" data-theme="dark" data-attribution="false"></div></div>
+      <div class="bq-cell bq-cell-sm bq-c4"><div data-biquote-widget="news" data-theme="dark" data-attribution="false"></div></div>
     </div>
   </section>
 
@@ -9443,7 +9456,7 @@ setInterval(window.hideVisionDrawings, 3500);
 <script src="./chart-indicators-ai.js"></script>
 <script src="./live-map-smc-fix.js"></script>
 <script src="./signalz-engine-fix.js"></script>
-<script src="./ui-luxury-fix.js"></script>
+<script src="./ui-luxury-fix.js?v=400"></script>
 <script src="./upgrade-fix.js"></script>
 <script src="./register-fix.js"></script>
 <script src="./popup-ticker.js"></script>
@@ -10421,16 +10434,18 @@ mountAluSignalZLogo('#aluHeaderLogo', { showText: false, width: 42 });
         }
       });
     } catch (_) {}
-    const hide = navNotHome
-      || isSignalOrVision
-      || (typeof isBotView === 'function' && isBotView())
-      || (typeof isChatBotView === 'function' && isChatBotView());
+    // v400: tab aktif otoritatif dari ui-luxury (data-alu-tab/pane-home.active);
+    // tebakan lama (offsetParent/nav) menyembunyikan widget+aktivitas Home desktop.
+    const __paneHome = document.getElementById('pane-home');
+    const __onHome = document.body.dataset.aluTab ? document.body.dataset.aluTab === 'home'
+      : (__paneHome ? __paneHome.classList.contains('active') : !(navNotHome || isSignalOrVision));
+    const hide = !__onHome;
     wrap.classList.toggle('hidden', !!hide);
-    const homeDesktop = !hide && window.innerWidth >= 1024;
+    const homeDesktop = !hide; // v400 widget Home semua lebar, loader malas saat Home tampil
     document.body.classList.toggle('home-desktop-mode', homeDesktop);
     if (widgetWrap) {
       widgetWrap.classList.toggle('hidden', !homeDesktop);
-      // v399: loader Biquote hanya dimuat sekali saat Home desktop tampil,
+      // v400: loader Biquote hanya dimuat sekali saat Home tampil,
       // tidak membebani HP/tab lain; widget mount sendiri dari data-attr.
       if (homeDesktop && !window.__bqWidgetLoader) {
         window.__bqWidgetLoader = true;
