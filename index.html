@@ -1810,8 +1810,134 @@ window.__aluTranslateText = function (text, targetLang) {
     ['Area Supply', 'Supply Zone'],
     ['Netral', 'Neutral']
   ];
+
+  // v373: kamus diperluas untuk UI dinamis/status/bot/news/libur yang
+  // sebelumnya tetap Bahasa Indonesia saat ENG dipilih.
+  const pairs373 = [
+    ['MARKET LIBUR', 'MARKET CLOSED'], ['Market Libur', 'Market Closed'], ['market libur', 'market closed'],
+    ['buka lagi', 'reopens'], ['Harga terakhir sebelum libur', 'Last price before the holiday'],
+    ['scan XAUUSD pause', 'XAUUSD scan paused'], ['tetap jalan', 'keeps running'],
+    ['Tahun Baru', "New Year's Day"], ['Senin', 'Monday'], ['Selasa', 'Tuesday'], ['Rabu', 'Wednesday'],
+    ['Kamis', 'Thursday'], ['Jumat', 'Friday'], ['Sabtu', 'Saturday'], ['Minggu', 'Sunday'],
+    ['Saldo Bot', 'Bot Balance'], ['Saldo', 'Balance'], ['Sisa Saldo', 'Remaining Balance'], ['Sisa', 'Remaining'],
+    ['Kuota tidak dipotong', 'Quota is not charged'], ['Kuota', 'Quota'], ['kuota', 'quota'],
+    ['Menunggu sinkronisasi kuota server', 'Syncing server quota'],
+    ['Sesi berakhir.', 'Session expired.'], ['Silakan login terlebih dahulu.', 'Please log in first.'],
+    ['Koneksi terputus.', 'Connection lost.'], ['Koneksi gagal. Coba lagi.', 'Connection failed. Try again.'],
+    ['Menganalisa...', 'Analyzing...'], ['Menyiapkan data...', 'Preparing data...'],
+    ['AI menganalisa...', 'AI analyzing...'], ['Pemeriksaan akhir...', 'Final check...'],
+    ['Koneksi terputus, mencoba lagi...', 'Connection lost, retrying...'],
+    ['Belum ada sinyal', 'No signal yet'], ['Belum ada setup valid.', 'No valid setup yet.'],
+    ['Belum ada riwayat', 'No history yet'], ['Belum ada notifikasi.', 'No notifications yet.'],
+    ['Signal Berjalan', 'Running Signal'], ['Sinyal Berjalan', 'Running Signal'],
+    ['sinyal aktif tetap berjalan', 'active signal keeps running'],
+    ['sinyal sebelumnya sudah tertutup', 'previous signal already closed'],
+    ['MENYIAPKAN PLAN…', 'PREPARING PLAN…'],
+    ['Plan news final sedang dibuat dan dikunci server. Level yang sama akan diterima semua user.',
+     'The final news plan is being created and locked by the server. Every user receives the same levels.'],
+    ['Kuota tidak dipotong untuk waiting', 'Quota is not charged for waiting'],
+    ['Sesi tersimpan di server: keluar-masuk browser kartu ini tampil lagi tanpa generate ulang, plan BUY/SELL NOW keluar otomatis sesudah release + actual.',
+     'Session saved on the server: this card reappears after leaving and returning to the browser without regenerating; the BUY/SELL NOW plan is released automatically after the release + actual data.'],
+    ['belum tersedia', 'not yet available'], ['revisi', 'revised'],
+    ['Spread terukur', 'Measured spread'], ['Data kurang/basi', 'Missing/stale data'],
+    ['Umur candle', 'Candle age'], ['Kurang/basi', 'Missing/stale'],
+    ['Generate belum menghasilkan sinyal.', 'Generate did not produce a signal yet.'],
+    ['Diagnosa:', 'Diagnosis:'], ['Data tidak cukup.', 'Insufficient data.'],
+    ['Plan news belum selesai dibuat server. Coba generate lagi.', 'The server has not finished the news plan yet. Please generate again.'],
+    ['Harga live sudah melewati SL setup. Menunggu setup baru.', 'Live price already passed the setup SL. Waiting for a fresh setup.'],
+    ['Batas 3 sinyal Scalping aktif. Tunggu expired / SL / TP max, atau hapus salah satu sinyal.',
+     'Limit of 3 active Scalping signals. Wait for expiry / SL / max TP, or delete one signal.'],
+    ['Silakan upload gambar chart terlebih dahulu.', 'Please upload a chart image first.'],
+    ['Maksimal 3 gambar.', 'Maximum 3 images.'], ['Gagal copy signal.', 'Failed to copy signal.'],
+    ['Sinyal bot tersalin.', 'Bot signal copied.'], ['Tersalin', 'Copied'],
+    ['Memuat percakapan Trader Room...', 'Loading Trader Room conversation...'],
+    ['Tulis pesan di Trader Room...', 'Write a message in Trader Room...'],
+    ['Profil & Avatar', 'Profile & Avatar'], ['Profil', 'Profile'],
+    ['Galeri Gambar', 'Image Gallery'], ['Dokumen', 'Document'],
+    ['Kirim Gambar / Dokumen', 'Send Image / Document'], ['Gas Buy', 'Go Buy'],
+    ['Tekan Sell', 'Press Sell'], ['Cuan Cair', 'Profit Taken'], ['KENA SL', 'SL HIT'],
+    ['Tetap Disiplin', 'Stay Disciplined'], ['Jangan FOMO', 'No FOMO'],
+    ['Daftar Klien Terdaftar', 'Registered Clients'], ['Daftarkan Email Klien Baru', 'Register New Client Email'],
+    ['Cari email klien...', 'Search client email...'], ['Impor CSV Terakhir', 'Import Latest CSV'],
+    ['CSV Cadangan', 'Backup CSV'], ['Aktivitas', 'Activity'],
+    ['Posisi Pembelian', 'Buy Position'], ['Posisi Penjualan', 'Sell Position'], ['Garis Tren', 'Trend Line'],
+    ['Aktif', 'Active'], ['Nonaktif', 'Inactive'], ['nonaktif', 'inactive'],
+    ['Menunggu scan server', 'Waiting for server scan'], ['menunggu scan server', 'waiting for server scan'],
+    ['sinyal yang sama akan tampil untuk semua user', 'the same signal is shown to every user'],
+    ['style-nonaktif', 'style inactive'], ['belum-scan', 'not scanned yet'],
+    ['scan terakhir', 'last scan'], ['cek tutup', 'close check'], ['belum jalan', 'not running yet'],
+    ['Menunggu zona', 'Waiting for zone'], ['menunggu zona', 'waiting for zone'],
+    ['Menunggu struktur', 'Waiting for structure'], ['menunggu struktur', 'waiting for structure'],
+    ['struktur belum terbentuk', 'structure not formed yet'],
+    ['Harga keluar range', 'Price left the range'], ['keluar range', 'left the range'],
+    ['re-scan struktur baru', 're-scanning new structure'],
+    ['diganti area baru', 'replaced by a new area'], ['diganti zona dekat', 'replaced by a nearer zone'],
+    ['jarak entry', 'entry distance'], ['jarak', 'distance'],
+    ['detik lalu', 'seconds ago'], ['detik', 'seconds'], ['menit', 'minutes'],
+    ['jam lalu', 'hours ago'], ['hari lalu', 'days ago'],
+    ['s/d', 'until'], ['S/D', 'UNTIL'],
+    ['Hapus sinyal aktif', 'Delete active signal'], ['Hapus riwayat', 'Delete history'],
+    ['Riwayat', 'History'], ['riwayat', 'history'],
+    ['Kembali', 'Back'], ['Tutup', 'Close'], ['Batal', 'Cancel'], ['Simpan', 'Save'],
+    ['Kirim', 'Send'], ['Cari', 'Search'], ['Memuat data...', 'Loading data...'],
+    ['Memuat...', 'Loading...'], ['Memuat', 'Loading'],
+    ['Gagal', 'Failed'], ['gagal', 'failed'], ['Berhasil', 'Success'], ['berhasil', 'successful'],
+    ['Coba lagi', 'Try again'], ['coba lagi', 'try again'],
+    ['Tidak ada', 'None'], ['tidak ada', 'none'],
+    ['Pilih Pair', 'Select Pair'], ['Pilih Style', 'Select Style'],
+    ['berdasarkan konfluensi struktur SMC/ICT', 'based on SMC/ICT structure confluence'],
+    ['Setup valid terdeteksi', 'Valid setup detected'],
+    ['AI SEDANG BERPIKIR', 'AI THINKING'], ['Full AI aktif', 'Full AI active'],
+    ['AI tidak jalan / Fallback (ketuk untuk detail)', 'AI unavailable / Fallback (tap for details)'],
+    ['Menunggu status AI', 'Waiting for AI status'],
+    ['ANALISA LIVE CHART-Z · AI THINKING', 'LIVE CHART-Z · AI THINKING'],
+    ['AI CHECKING DATA · TEKNIKAL & MAKRO', 'AI CHECKING DATA · TECHNICAL & MACRO'],
+    ['--- PENJABARAN AI ---', '--- AI BREAKDOWN ---'],
+    ['Skenario:', 'Scenario:'], ['Keputusan Entry', 'Entry Decision'],
+    ['Garis Besar', 'Overview'], ['Arah Macro', 'Macro Bias'], ['Sesi :', 'Session :'],
+    ['Ketelitian', 'Precision'], ['tanpa penalti', 'no penalty'],
+    ['kunci gagal', 'failed keys'], ['AI-DIAGNOSA', 'AI-DIAGNOSIS'],
+    ['AI tidak menjawab; sinyal fallback rule-based diterbitkan (always-signal).',
+     'AI did not answer; rule-based fallback signal issued (always-signal).'],
+    ['Harga bereaksi di area struktur SMC & likuiditas utama.',
+     'Price reacting at key SMC structure & liquidity zone.'],
+    ['di area likuiditas kunci dengan SL struktural di', 'at a key liquidity area with structural SL at'],
+    ['Netral', 'Neutral'], ['Searah', 'Aligned'], ['Waspada', 'Caution'],
+    ['Berita & Kalender', 'News & Calendar'], ['Dashboard Makro', 'Macro Dashboard'],
+    ['Geopolitik', 'Geopolitics'], ['Kalender', 'Calendar'],
+    ['Dampak', 'Impact'], ['Jadwal', 'Schedule'],
+    ['Notifikasi', 'Notifications'], ['Pengumuman', 'Announcement'],
+    ['Harga Akses', 'Access Pricing'], ['Paket', 'Package'], ['Status', 'Status'],
+    ['Masa aktif', 'Active period'], ['berakhir', 'expired'], ['Berakhir', 'Expired'],
+    ['Hubungi admin', 'Contact admin'], ['hubungi admin', 'contact admin'],
+    ['belum terdaftar', 'not registered yet'], ['tidak ditemukan', 'not found'],
+    ['Email tidak ditemukan', 'Email not found'],
+    ['Akses ditolak', 'Access denied'], ['Login ditolak', 'Login denied'],
+    ['Database sedang sibuk, coba lagi sebentar.', 'Database is busy, please try again shortly.'],
+    ['Saldo kuota signal habis', 'Signal quota balance exhausted'],
+    ['Silakan top up token atau upgrade paket.', 'Please top up tokens or upgrade your package.'],
+    ['Batas trial habis.', 'Trial limit exhausted.'],
+    ['Masa akses sudah berakhir.', 'Access period has ended.'],
+    ['Akses tidak bisa diverifikasi. Coba lagi.', 'Access could not be verified. Try again.'],
+    ['Email ini belum terdaftar sebagai klien.', 'This email is not registered as a client yet.'],
+    ['Email tidak ditemukan. Silakan login ulang.', 'Email not found. Please log in again.'],
+    ['untuk', 'for'], ['dengan', 'with'], ['dari', 'from'], ['pada', 'at'], ['yang', 'that'],
+    ['ini', 'this'], ['itu', 'that'], ['sudah', 'already'], ['belum', 'not yet'],
+    ['akan', 'will'], ['bisa', 'can'], ['harus', 'must'], ['agar', 'so that'],
+    ['karena', 'because'], ['saat', 'when'], ['setelah', 'after'], ['sebelum', 'before'],
+    ['sesudah', 'after'], ['hanya', 'only'], ['juga', 'also'], ['atau', 'or'],
+    ['jika', 'if'], ['bila', 'if'], ['maka', 'then'], ['oleh', 'by'],
+    ['tidak', 'not'], ['jangan', 'do not'], ['tetap', 'stay'], ['lagi', 'again'],
+    ['sekarang', 'now'], ['searah', 'aligned'], ['sibuk', 'busy'], ['sebentar', 'shortly'],
+    ['sedang', 'currently'], ['menunggu', 'waiting'], ['berjalan', 'running'],
+    ['terbentuk', 'formed'], ['keluar', 'released'], ['masuk', 'enter'],
+    ['naik', 'up'], ['turun', 'down'], ['atas', 'above'], ['bawah', 'below'],
+    ['dekat', 'near'], ['jauh', 'far'], ['baru', 'new'], ['lama', 'old'],
+    ['semua', 'all'], ['setiap', 'every'], ['tanpa', 'without'], ['antara', 'between']
+  ];
   let out = text;
-  for (const [idStr, enStr] of [...pairs, ...extraPairs]) {
+  const __allPairs373 = [...pairs373, ...pairs, ...extraPairs].sort((a, b) => (toEn ? b[0].length - a[0].length : b[1].length - a[1].length)); // v373 frasa panjang dulu
+  for (const [idStr, enStr] of __allPairs373) {
     const src = toEn ? idStr : enStr;
     const dst = toEn ? enStr : idStr;
     if (!src || !out.includes(src)) continue;
@@ -1826,7 +1952,10 @@ window.__aluTranslateText = function (text, targetLang) {
     out = out
       .replace(/\bskor\s*([+-]?\d+)/gi, 'score $1')
       .replace(/\bCooldown pasca-(SL|TP): menunggu (\d+) dtk agar tidak FOMO\.\.\./gi, 'Post-$1 cooldown: waiting $2s to avoid FOMO...')
-      .replace(/\bBot menahan entry selama (\d+) detik setelah posisi sebelumnya ditutup/gi, 'Bot holds entry for $1 seconds after previous position closed');
+      .replace(/\bBot menahan entry selama (\d+) detik setelah posisi sebelumnya ditutup/gi, 'Bot holds entry for $1 seconds after previous position closed')
+      .replace(/\b(\d+)\s*dtk\b/gi, '$1s')
+      .replace(/\bSisa\s+(\d+)\/(\d+)\b/g, 'Remaining $1/$2')
+      .replace(/\bSaldo\s+([\d∞/.-]+)/g, 'Balance $1');
   } else {
     out = out
       .replace(/\bscore\s*([+-]?\d+)/gi, 'skor $1')
@@ -1837,9 +1966,15 @@ window.__aluTranslateText = function (text, targetLang) {
 };
 
 window.__aluOrigTextMap = new WeakMap();
+window.__aluOrigAttrMap = new WeakMap();
+// v373: konten dinamis (poll bot/feed/kartu/status) dirender ulang terus;
+// dulu terjemahan hanya jalan sekali saat toggle bahasa sehingga teks baru
+// kembali Bahasa Indonesia. Sekarang node baru diterjemahkan otomatis,
+// atribut placeholder/title/aria-label ikut, dan isi pesan Trader Room
+// (tulisan user) tidak diubah.
 window.__aluTranslateDom = function (root, targetLang) {
   if (!root) return;
-  const skipSel = '#userStatusBadge, #dynPlan, #dynQuotaPill, #selectedPairBadge, #aluHeaderLogo, #aluLoginLogo, .alu-logo-svg, #wsStatus, script, style, svg, canvas, input, textarea, select, option, [data-i18n], [data-sz-id]';
+  const skipSel = '#userStatusBadge, #dynPlan, #dynQuotaPill, #selectedPairBadge, #aluHeaderLogo, #aluLoginLogo, .alu-logo-svg, #wsStatus, #trMessagesBox, #trReplyText, script, style, svg, canvas, [data-i18n], [data-sz-id]';
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
     acceptNode(node) {
       if (!node.nodeValue || !node.nodeValue.trim()) return NodeFilter.FILTER_REJECT;
@@ -1853,15 +1988,44 @@ window.__aluTranslateDom = function (root, targetLang) {
   let n;
   while ((n = walker.nextNode())) nodes.push(n);
   for (const tn of nodes) {
-    let orig = window.__aluOrigTextMap.get(tn);
-    if (orig === undefined) {
-      orig = tn.nodeValue;
-      window.__aluOrigTextMap.set(tn, orig);
+    let rec = window.__aluOrigTextMap.get(tn);
+    if (!rec || (tn.nodeValue !== rec.orig && tn.nodeValue !== rec.last)) {
+      rec = { orig: tn.nodeValue, last: tn.nodeValue };
+      window.__aluOrigTextMap.set(tn, rec);
     }
-    const translated = window.__aluTranslateText(orig, targetLang);
+    const translated = window.__aluTranslateText(rec.orig, targetLang);
+    rec.last = translated;
     if (tn.nodeValue !== translated) tn.nodeValue = translated;
   }
+  const attrEls = root.querySelectorAll ? root.querySelectorAll('[placeholder],[title],[aria-label]') : [];
+  attrEls.forEach(el => {
+    if (el.closest && el.closest('#trMessagesBox')) return;
+    ['placeholder', 'title', 'aria-label'].forEach(attr => {
+      const cur = el.getAttribute(attr);
+      if (!cur) return;
+      let rec = window.__aluOrigAttrMap.get(el);
+      if (!rec) { rec = {}; window.__aluOrigAttrMap.set(el, rec); }
+      if (!rec[attr] || (cur !== rec[attr].orig && cur !== rec[attr].last)) rec[attr] = { orig: cur, last: cur };
+      const tr = window.__aluTranslateText(rec[attr].orig, targetLang);
+      rec[attr].last = tr;
+      if (cur !== tr) el.setAttribute(attr, tr);
+    });
+  });
 };
+window.__aluLang373 = 'id';
+(function () {
+  let timer = null;
+  const run = () => {
+    timer = null;
+    if (window.__aluLang373 !== 'en' || !document.body) return;
+    try { window.__aluTranslateDom(document.body, 'en'); } catch (_) {}
+  };
+  try {
+    const mo = new MutationObserver(() => { if (!timer) timer = setTimeout(run, 150); });
+    const start = () => { if (document.body) mo.observe(document.body, { childList: true, subtree: true, characterData: true }); };
+    if (document.body) start(); else document.addEventListener('DOMContentLoaded', start);
+  } catch (_) {}
+})();
 
 const $ = id => document.getElementById(id);
 const setTxt = (id, v) => { const e = $(id); if (e) e.textContent = v; };
@@ -2093,9 +2257,9 @@ function szDataQualityHtml(dq) {
   const ok = dq.ok !== false && !bad.length;
   const head = dq.verified ? '✅ Data terverifikasi server' : (ok ? '🟡 Data cukup, belum terverifikasi penuh' : '⚠️ Data kurang/basi');
   const lines = [head + (avail ? ' · TF: ' + avail : '')];
-  if (ages.length) lines.push('Umur candle: ' + ages.join(' · '));
+  if (ages.length) lines.push((lang === 'en' ? 'Candle age: ' : 'Umur candle: ') + ages.join(' · ')); // v373
   if (sources) lines.push('Sumber: ' + sources);
-  if (bad.length) lines.push('Kurang/basi: ' + [...new Set(bad)].join(', '));
+  if (bad.length) lines.push((lang === 'en' ? 'Missing/stale: ' : 'Kurang/basi: ') + [...new Set(bad)].join(', '));
   return lines.map(esc).join('<br>');
 }
 // v283: diagnosa AI wajib tampil di kartu bila sumber Fallback (field terstruktur,
@@ -2198,7 +2362,11 @@ function pickReasons(s, curLang) {
     const v = obj[l] || s['reason_' + l] || s['reason' + cap];
     if (v) out[l] = cleanReason(v);
   });
-  if (!out[curLang] && s.reason) out[curLang] = cleanReason(s.reason);
+  if (!out[curLang] && s.reason) {
+    // v373: reason server bisa bahasa sebelah; terjemahkan, jangan dilabeli apa adanya
+    out[curLang] = cleanReason(typeof window.__aluTranslateText === 'function'
+      ? window.__aluTranslateText(s.reason, curLang) : s.reason);
+  }
   return out;
 }
 function reasonFor(t) {
@@ -2296,18 +2464,18 @@ function renderQuotaBadge(used, limit) {
   // Guard: respons yang sesaat 0 / tidak lengkap tidak menimpa saldo valid terakhir
   const prevLimit = window.__lastQuota && window.__lastQuota.limit;
   if (!unlimited && prevLimit > 0 && (limit === 0 || (limit == null && used != null))) { updateDynamicTicker(window.__lastTimerText || ''); return; }
-  let text = 'Saldo -/-';
+  let text = (lang === 'en' ? 'Balance -/-' : 'Saldo -/-'); // v373
   let cls = 'text-[9px] font-mono font-extrabold px-2 py-0.5 rounded-md border shrink-0 ';
   if (unlimited) {
     window.__lastQuota = { used: 0, limit: null };
-    text = 'Saldo ∞';
+    text = (lang === 'en' ? 'Balance ∞' : 'Saldo ∞');
     cls += 'border-yellow-500/40 bg-yellow-500/10 text-yellow-300';
   } else if (used != null && limit != null) {
     const u = Number(used) || 0;
     const l = Number(limit) || 0;
     const rem = Math.max(0, l - u);
     window.__lastQuota = { used: u, limit: l };
-    text = `Saldo ${rem}/${l}`;
+    text = `${lang === 'en' ? 'Balance' : 'Saldo'} ${rem}/${l}`;
     cls += rem <= 0
       ? 'border-red-500/50 bg-red-500/15 text-red-400'
       : 'border-emerald-500/40 bg-emerald-500/10 text-emerald-400';
@@ -2516,7 +2684,7 @@ async function checkSession() {
   const r = await post('/api/login', { value: cred || '' });
   if (r.network) return alert(r.data.msg);
   const role = r.data && r.data.role;
-  if (type === 'admin_reg' ? role !== 'admin' : role !== 'client') { clearSession(); return alert('Sesi berakhir.'); }
+  if (type === 'admin_reg' ? role !== 'admin' : role !== 'client') { clearSession(); return alert(lang === 'en' ? 'Session expired.' : 'Sesi berakhir.'); }
   if (type === 'admin_reg') showAdmin(); else showApp();
 }
 
@@ -3132,6 +3300,7 @@ function applyLang() {
     if (typeof v === 'string' && v.length) el.textContent = v;
   });
   document.documentElement.lang = lang;
+  window.__aluLang373 = lang; // v373 observer konten dinamis
   try {
     localStorage.setItem('alu_lang_mode', langMode);
     localStorage.setItem('alu_lang', lang);
@@ -7539,10 +7708,13 @@ function extractThinkingSteps(data) {
   }
   const s = data.signal;
   if (s && (s.signal === 'BUY' || s.signal === 'SELL')) {
-    const out = ['Hallo Boss ayo kita cari profit.'];
-    if (s.scenarioName) out.push('Skenario: ' + s.scenarioName + (s.scenarioWhy ? ' — ' + s.scenarioWhy : ''));
-    if (s.orderReason) out.push('Entry: ' + s.signal + ' ' + (s.orderType === 'MARKET' ? 'NOW' : 'LIMIT') + ' @ ' + s.entry + ' — ' + s.orderReason);
-    if (s.reason) out.push(cleanReason(s.reason));
+    const isEn373 = curL === 'en';
+    const tr373 = x => window.__aluTranslateText(String(x || ''), curL);
+    const out = [isEn373 ? "Hello Boss, let's find profit." : 'Hallo Boss ayo kita cari profit.'];
+    if (s.scenarioName) out.push((isEn373 ? 'Scenario: ' : 'Skenario: ') + tr373(s.scenarioName + (s.scenarioWhy ? ' — ' + s.scenarioWhy : '')));
+    if (s.orderReason) out.push('Entry: ' + s.signal + ' ' + (s.orderType === 'MARKET' ? 'NOW' : 'LIMIT') + ' @ ' + s.entry + ' — ' + tr373(s.orderReason));
+    const r373 = (isEn373 && s.reasonEn) ? s.reasonEn : (s.reasons && s.reasons[curL]) || s.reason;
+    if (r373) out.push(cleanReason(tr373(r373))); // v373
     return out;
   }
   return [];
@@ -7553,7 +7725,8 @@ async function runValidationSteps() {
 }
 
 function showManualStandby(sig) {
-  const text = cleanReason(sig?.reason || sig?.reasons?.[lang] || 'Belum ada setup valid.');
+  const __rawSb373 = sig?.reasons?.[lang] || (lang === 'en' && sig?.reasonEn) || sig?.reason || (lang === 'en' ? 'No valid setup yet.' : 'Belum ada setup valid.');
+  const text = cleanReason(window.__aluTranslateText(__rawSb373, lang)); // v373
   const sv = $('standbyView');
   const ac = $('activeCard');
   if (ac && !activeId) ac.classList.add('hidden');
@@ -7563,8 +7736,8 @@ function showManualStandby(sig) {
   // v354: trade CLOSED (mis. TRAIL +59 pip) bukan sinyal aktif; label
   // STANDBY sinyal aktif tetap berjalan di atas kartu CLOSED membingungkan.
   standbyNote = (__atSb && __atSb.status !== 'CLOSED')
-    ? 'STANDBY · sinyal aktif tetap berjalan\n' + text
-    : (__atSb ? 'CLOSED · sinyal sebelumnya sudah tertutup\n' + text : null);
+    ? 'STANDBY · ' + (lang === 'en' ? 'active signal keeps running' : 'sinyal aktif tetap berjalan') + '\n' + text
+    : (__atSb ? 'CLOSED · ' + (lang === 'en' ? 'previous signal already closed' : 'sinyal sebelumnya sudah tertutup') + '\n' + text : null); // v373
   if (sv) {
     sv.classList.remove('hidden');
     sv.innerHTML = `<div class="text-left bg-darkbg border border-panelborder rounded-lg p-2.5 max-h-[60vh] overflow-y-auto">
@@ -7609,7 +7782,7 @@ async function __szRestoreNewsWait() {
     if (!saved || !saved.releaseAtMs || Date.now() > saved.releaseAtMs + 3600000) { __szClearSavedNewsWait(); return; }
     if (saved.email && localStorage.getItem(K.email) && saved.email !== localStorage.getItem(K.email)) return;
     const sym = saved.symbol || market;
-    const r = await fetch('/api/news-waiting?symbol=' + encodeURIComponent(sym) + '&releaseAtMs=' + encodeURIComponent(saved.releaseAtMs), { cache: 'no-store' });
+    const r = await fetch('/api/news-waiting?symbol=' + encodeURIComponent(sym) + '&releaseAtMs=' + encodeURIComponent(saved.releaseAtMs) + '&lang=' + encodeURIComponent(lang), { cache: 'no-store' } /* v373 */);
     const data = await r.json().catch(() => null);
     if (!data || data.status === 'NONE') return;
     if (data.status === 'WAITING_NEWS' || data.status === 'WAITING_NEWS_PLAN') { market = sym; showNewsWaiting(data); return; }
@@ -7636,7 +7809,10 @@ function showNewsWaiting(data) {
     ? Math.max(3000, retrySec * 1000)
     : Math.max(1000, planAt - Date.now() + 600);
   const waitSymbol = market;
-  const steps = Array.isArray(sig.thinking_steps) ? sig.thinking_steps : [];
+  const __nwI18n373 = sig.thinking_steps_i18n || data.thinking_steps_i18n;
+  const steps = (__nwI18n373 && Array.isArray(__nwI18n373[lang]) && __nwI18n373[lang].length)
+    ? __nwI18n373[lang]
+    : (Array.isArray(sig.thinking_steps) ? sig.thinking_steps.map(x => window.__aluTranslateText(String(x || ''), lang)) : []); // v373
   const render = () => {
     const left = Math.max(0, Math.ceil((planAt - Date.now()) / 1000));
     const mm = String(Math.floor(left / 60)).padStart(2, '0'), ss = String(left % 60).padStart(2, '0');
@@ -7646,8 +7822,12 @@ function showNewsWaiting(data) {
       sv.classList.remove('hidden');
       sv.innerHTML = `<div class="text-left bg-darkbg border border-yellow-500/40 rounded-lg p-3 max-h-[60vh] overflow-y-auto">
         <p class="text-[11px] font-black text-yellow-400 mb-1">⏳ WAITING NEWS · ${esc(nw.currency || 'USD')} ${esc(nw.title || '')}</p>
-        <p class="text-[22px] font-black font-mono text-white leading-none my-2">${data.status === 'WAITING_NEWS_PLAN' ? 'MENYIAPKAN PLAN…' : mm + ':' + ss}</p>
-        <p class="text-[10px] font-mono text-gray-300 leading-relaxed">${data.status === 'WAITING_NEWS_PLAN' ? 'Plan news final sedang dibuat dan dikunci server. Level yang sama akan diterima semua user.' : 'Plan entry/SL/TP keluar otomatis sesudah release (jam ' + esc(nw.localTime || '--:--') + ') dan actual tersedia, settle 2 menit agar tidak kena spike. Eksekusi BUY NOW/SELL NOW sesudah AI menilai actual vs forecast, geopolitik, katalis, korelasi makro, dan struktur.'}</p>
+        <p class="text-[22px] font-black font-mono text-white leading-none my-2">${data.status === 'WAITING_NEWS_PLAN' ? (lang === 'en' ? 'PREPARING PLAN…' : 'MENYIAPKAN PLAN…') : mm + ':' + ss}</p>
+        <p class="text-[10px] font-mono text-gray-300 leading-relaxed">${data.status === 'WAITING_NEWS_PLAN'
+          ? (lang === 'en' ? 'The final news plan is being created and locked by the server. Every user receives the same levels.' : 'Plan news final sedang dibuat dan dikunci server. Level yang sama akan diterima semua user.')
+          : (lang === 'en'
+            ? 'The entry/SL/TP plan is released automatically after the release (' + esc(nw.localTime || '--:--') + ') and actual data are available, with a 2-minute settle to avoid the spike. BUY NOW/SELL NOW execution follows after AI weighs actual vs forecast, geopolitics, catalysts, macro correlation, and structure.'
+            : 'Plan entry/SL/TP keluar otomatis sesudah release (jam ' + esc(nw.localTime || '--:--') + ') dan actual tersedia, settle 2 menit agar tidak kena spike. Eksekusi BUY NOW/SELL NOW sesudah AI menilai actual vs forecast, geopolitik, katalis, korelasi makro, dan struktur.')} // v373</p>
         <p class="text-[10px] font-mono text-gray-400 whitespace-pre-line leading-relaxed mt-2">${esc(steps.join('\n'))}</p>
         <p class="text-[9px] font-mono text-gray-500 mt-2">${esc((Array.isArray(nw.events) && nw.events.length ? nw.events.map(e => e.title + ': forecast ' + e.forecast + ' vs previous ' + e.previous + (e.previousRevised ? ' (revisi ' + e.previousRevised + ')' : '') + ' vs actual ' + (e.actualAvailable ? e.actual : 'belum tersedia')).join('; ') : 'Forecast ' + String(nw.forecast ?? '-') + ' vs previous ' + String(nw.previous ?? '-') + ' vs actual ' + (nw.actualAvailable ? nw.actual : 'belum tersedia')))}${nw.spread && nw.spread.spreadPips != null ? ' · Spread terukur ' + esc(String(nw.spread.spreadPips)) + ' pip' : ''} · Kuota tidak dipotong untuk waiting · Sesi tersimpan di server: keluar-masuk browser kartu ini tampil lagi tanpa generate ulang, plan BUY/SELL NOW keluar otomatis sesudah release + actual.</p>
       </div>`;
@@ -7677,20 +7857,28 @@ function showMarketHolidayCard(info, sym) {
   const reopenAt = Number(hol.reopenAt) || 0;
   const leftMs = reopenAt ? Math.max(0, reopenAt - Date.now()) : 0;
   const leftH = Math.floor(leftMs / 3600000), leftM = Math.floor((leftMs % 3600000) / 60000);
-  const leftTxt = reopenAt ? (leftH > 0 ? ` · ±${leftH} jam ${leftM} menit lagi` : ` · ±${leftM} menit lagi`) : '';
-  const text = `MARKET LIBUR · ${symbol} (${hol.label || 'libur'})\nBuka lagi ${hol.reopenLabel || '-'}${leftTxt}.\nGenerate tidak dijalankan dan kuota tidak dipotong. BTCUSD/ETHUSD tetap bisa generate.`;
+  const __enHol = (typeof lang !== 'undefined' && lang === 'en');
+  const leftTxt = reopenAt ? (leftH > 0
+    ? (__enHol ? ` · ±${leftH}h ${leftM}m left` : ` · ±${leftH} jam ${leftM} menit lagi`)
+    : (__enHol ? ` · ±${leftM}m left` : ` · ±${leftM} menit lagi`)) : '';
+  const __holLabel = hol.label || (__enHol ? 'holiday' : 'libur');
+  const text = __enHol
+    ? `MARKET CLOSED · ${symbol} (${__holLabel})\nReopens ${hol.reopenLabel || '-'}${leftTxt}.\nGenerate was not run and quota is not charged. BTCUSD/ETHUSD can still generate.`
+    : `MARKET LIBUR · ${symbol} (${__holLabel})\nBuka lagi ${hol.reopenLabel || '-'}${leftTxt}.\nGenerate tidak dijalankan dan kuota tidak dipotong. BTCUSD/ETHUSD tetap bisa generate.`;
   const __atHol = activeTrade();
   standbyNote = (__atHol && __atHol.status !== 'CLOSED')
-    ? 'MARKET LIBUR · sinyal aktif tetap berjalan\n' + text
+    ? (__enHol ? 'MARKET CLOSED · active signal keeps running\n' : 'MARKET LIBUR · sinyal aktif tetap berjalan\n') + text
     : null;
   const sv = $('standbyView'), ac = $('activeCard');
   if (ac && !activeId) ac.classList.add('hidden');
   if (sv) {
     sv.classList.remove('hidden');
     sv.innerHTML = `<div class="text-left bg-darkbg border border-yellow-500/40 rounded-lg p-3 max-h-[60vh] overflow-y-auto">
-      <p class="text-[11px] font-black text-yellow-400 mb-1">🌙 MARKET LIBUR · ${esc(symbol)}</p>
-      <p class="text-[13px] font-black text-white leading-snug my-1">${esc(hol.label || 'Market libur')} — buka lagi ${esc(hol.reopenLabel || '-')}${esc(leftTxt)}</p>
-      <p class="text-[10px] font-mono text-gray-300 leading-relaxed">Status generate: <b class="text-yellow-300">MARKET LIBUR</b>. Harga terakhir sebelum libur tidak dianalisa, generate tidak dijalankan, dan kuota tidak dipotong. Tekan Analisa Signal lagi sesudah market buka, atau generate BTCUSD/ETHUSD yang tetap jalan 24/7.</p>
+      <p class="text-[11px] font-black text-yellow-400 mb-1">🌙 ${__enHol ? 'MARKET CLOSED' : 'MARKET LIBUR'} · ${esc(symbol)}</p>
+      <p class="text-[13px] font-black text-white leading-snug my-1">${esc(__holLabel)} — ${__enHol ? 'reopens' : 'buka lagi'} ${esc(hol.reopenLabel || '-')}${esc(leftTxt)}</p>
+      <p class="text-[10px] font-mono text-gray-300 leading-relaxed">${__enHol
+        ? 'Generate status: <b class="text-yellow-300">MARKET CLOSED</b>. The last price before the holiday is not analysed, generate was not run, and quota is not charged. Press Analyse Signal again after the market reopens, or generate BTCUSD/ETHUSD which keep running 24/7.'
+        : 'Status generate: <b class="text-yellow-300">MARKET LIBUR</b>. Harga terakhir sebelum libur tidak dianalisa, generate tidak dijalankan, dan kuota tidak dipotong. Tekan Analisa Signal lagi sesudah market buka, atau generate BTCUSD/ETHUSD yang tetap jalan 24/7.'}</p>
     </div>`;
   }
   return text;
@@ -7700,7 +7888,7 @@ async function generateSignal() {
   if (market === 'VISION') {
     if (!visionImages.length) return alert('Silakan upload gambar chart terlebih dahulu.');
     const email = localStorage.getItem(K.email);
-    if (!email) return alert('Sesi berakhir.');
+    if (!email) return alert(lang === 'en' ? 'Session expired.' : 'Sesi berakhir.');
     const btn = $('signalBtn');
     btn.disabled = true;
     setTxt('btnText', T('btnGenBusy'));
@@ -7755,7 +7943,7 @@ async function generateSignal() {
     market = selMkt;
   }
   const email = localStorage.getItem(K.email);
-  if (!email) return alert('Sesi berakhir.');
+  if (!email) return alert(lang === 'en' ? 'Session expired.' : 'Sesi berakhir.');
 
   // v372: pair libur -> kartu status MARKET LIBUR saja, tanpa request
   // generate/AI dan tanpa potong kuota. BTC/ETH tidak pernah libur.
@@ -7772,12 +7960,12 @@ async function generateSignal() {
   const originalText = btnText.textContent;
 
 
-  btnText.textContent = 'Menganalisa...';
+  btnText.textContent = lang === 'en' ? 'Analyzing...' : 'Menganalisa...'; // v373
   btn.disabled = true;
   const __szT0 = Date.now();
   const __szTick = setInterval(() => {
     const __s = Math.round((Date.now() - __szT0) / 1000);
-    btnText.textContent = (__s < 4 ? 'Menyiapkan data...' : __s < 22 ? 'AI menganalisa...' : 'Pemeriksaan akhir...') + ' ' + __s + ' dtk';
+    btnText.textContent = (lang === 'en' ? (__s < 4 ? 'Preparing data...' : __s < 22 ? 'AI analyzing...' : 'Final check...') : (__s < 4 ? 'Menyiapkan data...' : __s < 22 ? 'AI menganalisa...' : 'Pemeriksaan akhir...')) + ' ' + __s + (lang === 'en' ? 's' : ' dtk'); // v373
   }, 1000);
 
   try {
@@ -7838,7 +8026,7 @@ async function generateSignal() {
     // diulang SEKALI idempotencyKey sama; server replay hasil 30 dtk
     // sehingga kuota tidak dobel bila request pertama sebenarnya sampai.
     if (res && res.status === 0 && Date.now() - __szT0 < 30000) {
-      btnText.textContent = 'Koneksi terputus, mencoba lagi...';
+      btnText.textContent = lang === 'en' ? 'Connection lost, retrying...' : 'Koneksi terputus, mencoba lagi...'; // v373
       await new Promise(r => setTimeout(r, 1500));
       res = await post('/api/generate', payload);
     }
@@ -7853,7 +8041,7 @@ async function generateSignal() {
         ? '\nData kurang/basi: ' + [...(_dq.missingCore || []), ...(_dq.staleCore || [])].join(', ').toUpperCase()
         : '';
       if (data && data.status === 'DATA_TIDAK_CUKUP') { showManualStandby({ reason: (data.reason || 'Data tidak cukup.') + _dqTxt }); return; }
-      showManualStandby({ reason: '⚠️ Generate belum menghasilkan sinyal.\n' + (data?.reason || data?.error || data?.msg || 'Belum ada setup valid.') + _dqTxt + '\nDiagnosa: HTTP ' + (res.status || 0) + (data && data.status ? ' · ' + data.status : '') + ' · ' + Math.round((Date.now() - __szT0) / 1000) + ' dtk' });
+      showManualStandby({ reason: (lang === 'en' ? '⚠️ Generate did not produce a signal yet.\n' : '⚠️ Generate belum menghasilkan sinyal.\n') + window.__aluTranslateText(data?.reason || data?.error || data?.msg || (lang === 'en' ? 'No valid setup yet.' : 'Belum ada setup valid.'), lang) + _dqTxt + (lang === 'en' ? '\nDiagnosis: HTTP ' : '\nDiagnosa: HTTP ') + (res.status || 0) + (data && data.status ? ' · ' + data.status : '') + ' · ' + Math.round((Date.now() - __szT0) / 1000) + (lang === 'en' ? 's' : ' dtk') }); // v373
       return;
     }
     if (data.dataQuality) window.__szDataQuality = data.dataQuality;
@@ -9013,6 +9201,8 @@ window.addEventListener('load', async () => {
     if (!data || typeof data !== 'object') return [];
     const curLang = (typeof lang === 'string' ? lang : 'id');
     const tr = txt => (typeof window.__aluTranslateText === 'function' ? window.__aluTranslateText(txt, curLang) : txt);
+    const i18n373 = (data.signal && data.signal.thinking_steps_i18n) || (data.facts && data.facts.thinking_steps_i18n);
+    if (i18n373 && Array.isArray(i18n373[curLang]) && i18n373[curLang].length) return i18n373[curLang].map(tr); // v373
     if (data.signal && Array.isArray(data.signal.thinking_steps) && data.signal.thinking_steps.length) {
       return data.signal.thinking_steps.map(tr);
     }
