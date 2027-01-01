@@ -1195,7 +1195,7 @@
     // tulisan admin yang timeout TIDAK diulang (mungkin sudah
     // tersimpan di kedua database; ulangi = audit dobel). Failover
     // tetap jalan bila worker menolak di pintu (429/502/503/504/1027).
-    var isAdminCall = typeof u === 'string' && (u.indexOf('/api/clients') === 0 || u.indexOf('/api/settings') === 0 || u.indexOf('/api/backup-csv') === 0);
+    var isAdminCall = typeof u === 'string' && (u.indexOf('/api/clients') === 0 || u.indexOf('/api/settings') === 0 || u.indexOf('/api/backup-csv') === 0 || u.indexOf('/api/instinct-report') === 0); // v397 rapot insting admin: timeout 20 dtk, impor CSV POST yang timeout tidak diulang (aditif, ulangi = hitungan dobel)
     var isAdminWrite = isAdminCall && o && o.method && String(o.method).toUpperCase() !== 'GET';
     // v349: macro TIDAK lagi dipin ke worker utama. Pin v310 membuat
     // /api/macro mati total saat utama kena 429/1027 walau cadangan sehat
