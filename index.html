@@ -495,6 +495,7 @@ button,a,[role="button"],select{touch-action:manipulation;}
           <span class="text-xs font-bold text-gray-300">Daftar Klien Terdaftar</span>
           <div class="flex items-center gap-3">
             <button onclick="exportClientsCsv()" class="text-[9px] text-emerald-400 hover:underline"><i class="fa-solid fa-file-csv"></i> CSV</button>
+            <button onclick="exportBackupCsv()" class="text-[9px] text-yellow-300 hover:underline"><i class="fa-solid fa-database"></i> CSV Cadangan</button>
             <button onclick="loadClients()" class="text-[9px] text-accentblue hover:underline"><i class="fa-solid fa-rotate"></i> Refresh</button>
           </div>
         </div>
@@ -2713,6 +2714,26 @@ function exportClientsCsv() {
   a.download = 'klien-' + now.slice(0, 10) + '.csv';
   document.body.appendChild(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+}
+
+// v366: unduh CSV isi CADANGAN (Neon + KV) dari server apa adanya,
+// untuk membuktikan lifetime/saldo di cadangan sebelum/sesudah migrasi.
+async function exportBackupCsv() {
+  try {
+    const r = await fetch('/api/backup-csv', { headers: adminH() });
+    if (!r.ok) { let m = 'HTTP ' + r.status; try { const j = await r.json(); m = j.msg || m; } catch {} return alert('Gagal ekspor CSV cadangan: ' + m); }
+    const blob = await r.blob();
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'cadangan-alusignalz-' + new Date().toISOString().slice(0, 10) + '.csv';
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+    alert('CSV cadangan terunduh.\nNeon cadangan: ' + (r.headers.get('x-db-backup') || '-') +
+      '\nKlien di cadangan: ' + (r.headers.get('x-backup-clients') || '-') +
+      ' (lifetime ' + (r.headers.get('x-backup-lifetime') || '0') + ')' +
+      '\nBelum migrasi ke utama: ' + (r.headers.get('x-backup-belum-migrasi') || '0') +
+      '\nKunci KV cadangan: ' + (r.headers.get('x-kv-backup-keys') || '-'));
+  } catch (e) { alert('Gagal ekspor CSV cadangan: ' + (e && e.message || e)); }
 }
 if (!window.__aluLiveQuotaSync) {
   window.__aluLiveQuotaSync = true;
