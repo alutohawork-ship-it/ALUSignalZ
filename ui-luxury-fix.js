@@ -1,4 +1,4 @@
-// ui-luxury-fix.js — Branding Logo Z Biru, Responsive Landscape/Desktop Layout, 7-Tab Nav & Running Signal
+// ui-luxury-fix.js v400 — Branding Logo Z Biru, Responsive Landscape/Desktop Layout, 7-Tab Nav & Running Signal
 (function () {
   if (window.__UI_LUXURY_INIT__) return;
   window.__UI_LUXURY_INIT__ = true;
@@ -152,6 +152,18 @@
       .lux-tab-pane.active {
         display: flex;
       }
+      /* v400 widget Home semua lebar (CSS index hanya desktop) */
+      #homeWidgetWrap { width: 100%; }
+      #homeWidgetWrap .bq-grid { display: grid; grid-template-columns: repeat(12, minmax(0,1fr)); gap: 8px; }
+      #homeWidgetWrap .bq-cell { height: 200px; overflow: auto; background: #0a0f1a; border: 1px solid rgba(56,189,248,.22); border-radius: 12px; padding: 6px; min-width: 0; }
+      #homeWidgetWrap .bq-cell-sm { height: 164px; }
+      #homeWidgetWrap .bq-ticker { height: 38px; overflow: hidden; background: #0a0f1a; border: 1px solid rgba(56,189,248,.22); border-radius: 12px; padding: 2px 6px; margin-bottom: 8px; }
+      #homeWidgetWrap .bq-c5 { grid-column: span 5; } #homeWidgetWrap .bq-c4 { grid-column: span 4; }
+      #homeWidgetWrap .bq-c3 { grid-column: span 3; } #homeWidgetWrap .bq-c8 { grid-column: span 8; }
+      @media (max-width: 767px) {
+        #homeWidgetWrap .bq-c5, #homeWidgetWrap .bq-c4, #homeWidgetWrap .bq-c3, #homeWidgetWrap .bq-c8 { grid-column: span 12; }
+        #homeWidgetWrap .bq-cell { height: 192px; } #homeWidgetWrap .bq-cell-sm { height: 156px; }
+      }
       .lux-cd-badge {
         background: rgba(56, 189, 248, 0.12);
         border: 1px solid rgba(56, 189, 248, 0.35);
@@ -217,9 +229,17 @@
         /* HOME: Grid lebar 2 kolom utama + banner penuh di atas & session di bawah */
         #pane-home.active {
           display: grid !important;
-          grid-template-columns: 1fr 1fr;
+          grid-template-columns: repeat(12, minmax(0, 1fr));
           align-items: start;
-          gap: 12px;
+          gap: 8px;
+        }
+        #luxHomeSparkGrid { grid-column: span 5; }
+        #luxExtraPairsStreamList { grid-column: span 7; }
+        #pane-home > #sessionPanel { grid-column: span 5 !important; display: block !important; }
+        #pane-home > #szHomeActiveSessionCard { grid-column: span 7; }
+        @media (max-width: 1023px) {
+          #luxHomeSparkGrid, #luxExtraPairsStreamList,
+          #pane-home > #sessionPanel, #pane-home > #szHomeActiveSessionCard { grid-column: 1 / -1 !important; }
         }
         #homeAccessBannerWrap {
           grid-column: 1 / -1;
@@ -233,9 +253,7 @@
         #luxExtraPairsStreamList > div {
           margin-top: 0 !important;
         }
-        #pane-home > #sessionPanel {
-          grid-column: 1 / -1;
-        }
+
 
         /* CHART-Z: Full Layar Penuh */
         #pane-chart.active {
@@ -524,7 +542,13 @@
 
     panes.home.appendChild(homeSparkGrid);
     panes.home.appendChild(extraPairsRowsBox);
-    if (sessionPanel) panes.home.appendChild(sessionPanel);
+    if (sessionPanel) { sessionPanel.classList.remove('hidden'); panes.home.appendChild(sessionPanel); }
+    // v400: widget Biquote + aktivitas + APK masuk pane-home agar tata letak
+    // Home satu grid padat dan visibilitas mengikuti tab, bukan tebakan.
+    ['homeWidgetWrap', 'userActivityWrap', 'homeApkDownloadWrap'].forEach(id => {
+      const el = document.getElementById(id);
+      if (el) { el.classList.remove('hidden'); panes.home.appendChild(el); }
+    });
 
     // --- TAB 2: NEWS ---
     const newsWrapper = document.createElement('div');
@@ -761,6 +785,8 @@
 
   function switchTab(tab) {
     currentTab = tab;
+    document.body.dataset.aluTab = tab; // v400 sumber tab aktif untuk CSS/session/widget Home
+    try { window.dispatchEvent(new CustomEvent('alu:tabchange', { detail: { tab } })); } catch (_) {}
     if (tab !== 'chart') {
       document.body.classList.remove('alu-chart-fullscreen');
     }

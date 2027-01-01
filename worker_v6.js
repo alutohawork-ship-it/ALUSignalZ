@@ -6979,7 +6979,7 @@ const { monitorLTFStructure, calculatePreciseSL, LTF_TF } = __m['lib/ltf-dynamic
 const { renderSignalChart } = __m['lib/chart-render.js'];
 
 const config = { maxDuration: 60 };
-const VERSION = 'v399-home-widget-history';
+const VERSION = 'v400-home-widgets-1ai';
 const HYBRID = process.env.HYBRID_VISION !== '0';
 const TL_BASE = 'https://api.tickerlayer.com';
 
@@ -7092,7 +7092,7 @@ const coworkTrialUntilMs = () => {
   const t = Date.parse(String(process.env.AI_COWORK_UNTIL || '2027-01-08T16:59:59Z'));
   return Number.isFinite(t) ? t : Date.parse('2027-01-08T16:59:59Z');
 };
-const coworkActive = () => String(process.env.AI_COWORK || 'on').trim().toLowerCase() !== 'off' && Date.now() <= coworkTrialUntilMs();
+const coworkActive = () => String(process.env.AI_COWORK || 'off').trim().toLowerCase() === 'on' && Date.now() <= coworkTrialUntilMs(); // v400 pemilik: 2 AI berat, pulihkan 1 AI (auditor hanya bila AI_COWORK=on eksplisit)
 // Urutan model auditor: env resmi VISION_AI_MODEL_COWORK -> nama lama
 // AI_AUDITOR_MODEL -> default glm-5.3-flash -> cadangan qwen3.8-flash.
 // v382: nilai env lama deepseek-v4.1-flash (keep_vars Cloudflare bisa
