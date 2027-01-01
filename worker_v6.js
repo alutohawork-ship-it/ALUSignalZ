@@ -6974,7 +6974,7 @@ const { monitorLTFStructure, calculatePreciseSL, LTF_TF } = __m['lib/ltf-dynamic
 const { renderSignalChart } = __m['lib/chart-render.js'];
 
 const config = { maxDuration: 60 };
-const VERSION = 'v374-chartz-clear-holiday';
+const VERSION = 'v376-signalz-mcp-audit';
 const HYBRID = process.env.HYBRID_VISION !== '0';
 const TL_BASE = 'https://api.tickerlayer.com';
 
@@ -7546,8 +7546,8 @@ function newsActualBias(events, symbol) {
 // ── V269: UNIFIED STYLE CONFIG, TOP-DOWN HTF REGIME, CE 50% SINGLE-SOURCE ZONE & SHARED NEWS ENGINE ──
 const V269_STYLE_CFG = {
   // v278: buffer/SL/jarak entry berbasis ATR per style (berlaku XAU/BTC/ETH), bukan pip warisan gold.
-  Scalping: { primaryTf: 'M5',  nextTf: 'M15', allowedTfs: ['M5', 'M15', 'H1'], htfRef: ['M15', 'H1'], bufPips: 10, atrBuf: 0.18, slMinAtr: 0.9, slMaxAtr: 2.2, entryMinAtr: 0.15, entryMaxAtr: 1.2, ltfTfs: ['M1', 'M5'], bounceTfs: ['M1', 'M5', 'M15', 'H1'], rr: [1, 1.5, 2] },
-  Intraday: { primaryTf: 'M15', nextTf: 'H1',  allowedTfs: ['M15', 'H1', 'H4'], htfRef: ['H4', 'D1'],  bufPips: 20, atrBuf: 0.25, slMinAtr: 1.15, slMaxAtr: 3.5, entryMinAtr: 0.2, entryMaxAtr: 2.5, ltfTfs: ['M5', 'M15'], bounceTfs: ['M5', 'M15', 'H1', 'H4'], rr: [1, 1.5, 2] },
+  Scalping: { primaryTf: 'M5',  nextTf: 'M15', allowedTfs: ['M5', 'M15'], htfRef: ['M15', 'H1'], bufPips: 10, atrBuf: 0.18, slMinAtr: 0.9, slMaxAtr: 2.2, entryMinAtr: 0.15, entryMaxAtr: 1.2, ltfTfs: ['M1', 'M5'], bounceTfs: ['M1', 'M5', 'M15'], rr: [1, 1.5, 2] }, // v376 H1 bias konteks saja, zona entry M5/M15
+  Intraday: { primaryTf: 'M15', nextTf: 'H1',  allowedTfs: ['M15', 'H1'], htfRef: ['H4', 'D1'],  bufPips: 20, atrBuf: 0.25, slMinAtr: 1.15, slMaxAtr: 3.5, entryMinAtr: 0.2, entryMaxAtr: 2.5, ltfTfs: ['M5', 'M15'], bounceTfs: ['M15', 'H1'], rr: [1, 1.5, 2] }, // v376 H4 bias, M5 trigger saja; zona entry M15/H1
   Swing:    { primaryTf: 'H4',  nextTf: 'D1',  allowedTfs: ['H4', 'D1', 'H1'],  htfRef: ['D1'],        bufPips: 40, atrBuf: 0.35, slMinAtr: 1.35, slMaxAtr: 5.0, entryMinAtr: 0.3, entryMaxAtr: 3.5, ltfTfs: ['M15', 'H1'], bounceTfs: ['M15', 'H1', 'H4', 'D1'], rr: [1, 1.5, 2] },
 };
 
@@ -7944,17 +7944,17 @@ function v269ResolveSingleSourceZone({ liveZones, fallbackZones = [], bounceZone
   const minW = Math.max(pip * 2, 1e-9);
 
   // Strict TF whitelist per style (e.g. Intraday ONLY M15/H1/H4 — NEVER M5/M1!)
-  const filterPool = (arr, sourceTag, skipTfCheck = false) => (Array.isArray(arr) ? arr : [])
+  const filterPool = (arr, sourceTag, tfList = allowed) => (Array.isArray(arr) ? arr : [])
     .filter(z =>
       z && z.side === wantSide &&
-      (skipTfCheck || !z.tf || allowed.includes(z.tf)) &&
+      (!z.tf || tfList.includes(z.tf)) && // v376 pantulan pun wajib TF style
       Number.isFinite(Number(z.lo)) && Number.isFinite(Number(z.hi)) &&
       Number(z.hi) > Number(z.lo) && (Number(z.hi) - Number(z.lo)) >= minW
     )
     .map(z => ({ ...z, source: z.source || sourceTag }));
   const livePool = filterPool(liveZones, 'CHARTZ_LIVE');
   const mmPool = filterPool(fallbackZones, 'MARKET_MAP');
-  const bouncePool = filterPool(bounceZones, 'BOUNCE_AREA', true);
+  const bouncePool = filterPool(bounceZones, 'BOUNCE_AREA', cfg.bounceTfs || allowed); // v376
   const validSide = (z) => {
     const mid = v269ZoneMid(z);
     return dir === 1 ? mid < price : mid > price;
@@ -8003,7 +8003,16 @@ function v269ResolveSingleSourceZone({ liveZones, fallbackZones = [], bounceZone
 
   let picked = null, escalated = false, ruleId = 'STANDARD', behindLiquidity = false;
 
-  if (unsweptLiq) {
+  // v376: entry yang dianalisa AI (teks+gambar chart) jangan ditimpa zona
+  // lain yang kebetulan lebih dekat. Bila entry AI berada di dalam zona
+  // valid searah & se-TF style, zona itu yang dipakai (CE 50% di dalamnya).
+  if (Number.isFinite(preferredEntry)) {
+    const _aiZonePool = [...primList, ...nextList, ...anyList, ...bounceValid];
+    const _aiZone = _aiZonePool.find(z => preferredEntry >= Number(z.lo) && preferredEntry <= Number(z.hi));
+    if (_aiZone) { picked = _aiZone; ruleId = 'AI_ZONE_CE50'; behindLiquidity = behindLiq(_aiZone); }
+  }
+
+  if (!picked && unsweptLiq) {
     const liqPrim = primList.filter(behindLiq);
     const liqNext = nextList.filter(behindLiq);
     const liqAny = anyList.filter(behindLiq);
@@ -8688,12 +8697,19 @@ async function aiJson(sys, obj, ms, opts = {}) {
       try {
         // v282: model gateway baru bisa menolak max_tokens/temperature (400)
         // seperti jalur vision; coba varian body sebelum menyerah ke fallback.
+        // v375: AI utama menerima gambar chart real (render server dari
+        // candle Biquote, 3 panel HTF/MTF/LTF seperti chart MT5) + payload
+        // angka. Bila gateway/model menolak gambar (400/422), varian
+        // berikutnya teks saja dengan kunci yang sama.
+        const _img = (opts && typeof opts.imageDataUrl === 'string' && opts.imageDataUrl.startsWith('data:image/')) ? opts.imageDataUrl : null;
         const _msgs = [{ role: 'system', content: _sysUse }, { role: 'user', content: JSON.stringify(obj) }];
+        const _msgsImg = _img ? [{ role: 'system', content: _sysUse }, { role: 'user', content: [{ type: 'text', text: JSON.stringify(obj) }, { type: 'image_url', image_url: { url: _img } }] }] : null;
         // v289: reasoning rendah agar model reasoning menjawab sebelum timeout.
         // Bila gateway menolak parameter (400/422), varian berikutnya tanpa
         // parameter itu memakai kunci yang sama sebelum pindah kunci/fallback.
         const _effort = opts.reasoningEffort === undefined ? 'low' : opts.reasoningEffort;
         const _variants = [
+          ...(_msgsImg ? [{ model: lockModel(m), max_completion_tokens: _maxTokens, ...(_effort ? { reasoning_effort: _effort, __effort: _effort } : {}), messages: _msgsImg, __img: true }] : []),
           ...(_effort ? [{ model: lockModel(m), max_completion_tokens: _maxTokens, reasoning_effort: _effort, messages: _msgs, __effort: _effort }] : []),
           { model: lockModel(m), max_completion_tokens: _maxTokens, messages: _msgs },
           { model: lockModel(m), max_tokens: _maxTokens, temperature: 0, messages: _msgs },
@@ -8701,7 +8717,7 @@ async function aiJson(sys, obj, ms, opts = {}) {
         ];
         let r = null;
         for (const _vb0 of _variants) {
-          const { __effort, ..._vb } = _vb0;
+          const { __effort, __img, ..._vb } = _vb0;
           const _left2 = Math.min(end, _attemptEnd) - Date.now();
           if (_left2 < 2500) break;
           r = await httpJson(_ke.base + '/chat/completions', {
@@ -8709,7 +8725,7 @@ async function aiJson(sys, obj, ms, opts = {}) {
             headers: { Authorization: 'Bearer ' + k, 'Content-Type': 'application/json' },
             body: JSON.stringify(_vb),
           }, _left2);
-          if (r.ok) { r.__effort = __effort || null; break; }
+          if (r.ok) { r.__effort = __effort || null; r.__img = !!__img; break; }
           if (__effort && [400, 422].includes(Number(r.status))) _keyAttempts.push(_ke.env + '@' + _ke.host + ':reasoning-' + __effort + '-ditolak-' + r.status);
           lastAiErr = { status: r.status, stage: 'ai-gateway', model: m, base: _ke.base, keyEnv: _ke.env, reasoningEffort: __effort || null, msg: String(r.data?.error?.message || r.data?.message || r.text || '').slice(0, 160) };
           // 401/403 = kunci ini ditolak di base pasangannya; varian body dengan
@@ -8731,7 +8747,7 @@ async function aiJson(sys, obj, ms, opts = {}) {
         if (!txt && typeof _msg.reasoning_content === 'string' && _msg.reasoning_content.includes('{')) txt = _msg.reasoning_content;
         // v316: ekstrak + perbaiki JSON dari teks/markdown sebelum menyerah.
         const _j = parseAiJsonTolerant(txt);
-        if (_j) { _j.__finishReason = _ch.finish_reason || null; _j.__reasoningEffort = r.__effort || null; _lastGoodKeyEnv = _ke.env; return _j; }
+        if (_j) { _j.__finishReason = _ch.finish_reason || null; _j.__reasoningEffort = r.__effort || null; _j.__chartImageUsed = !!r.__img; _lastGoodKeyEnv = _ke.env; return _j; }
         const _trunc = _ch.finish_reason === 'length';
         if (_retry === 0 && Math.min(end, _attemptEnd) - Date.now() > 6000) {
           // Parse gagal / terpotong: retry SEKALI kunci yang sama, minta
@@ -12406,7 +12422,7 @@ async function runManual(ctx, d, style, forceFresh = false, reqBody = null) {
   const sessDesc = sess ? `${sess.key} (${sess.wib} WIB, mode ${sess.mode}, likuiditas ${sess.liq}x — ${sess.note})` : 'GLOBAL';
 
   const STYLE_GUIDE = style === 'Intraday'
-    ? 'SETUP INTRADAY (Bias H4 · Area Entry M15 + H1 · Invalidasi M15): Fokus pada H4, H1, dan M15 (tanpa D1/M5/M1). Bias arah dari H4. Area entry WAJIB dari POI M15 atau H1 (M15 untuk trigger, H1 untuk area utama): Supply/Demand, Order Block, Breaker Block, dan FVG/IFVG pada M15 (zona fresh, kekuatan >= 60). Konfirmasi entry di M15/M5 (CHoCH/CISD). SL invalidasi di tepi jauh zona M15 + buffer ATR; setup batal jika M15 close menembus zona. H1 hanya konteks, bukan sumber entry. Awali field setup dengan "Intraday M15 · ".'
+    ? 'SETUP INTRADAY (Bias H4 · Area Entry M15 + H1 · Invalidasi M15): Fokus pada H4, H1, dan M15 (tanpa D1/M5/M1). Bias arah dari H4. Area entry WAJIB dari POI M15 atau H1 (M15 untuk trigger, H1 untuk area utama): Supply/Demand, Order Block, Breaker Block, dan FVG/IFVG pada M15 (zona fresh, kekuatan >= 60). Konfirmasi entry di M15/M5 (CHoCH/CISD). SL invalidasi di tepi jauh zona entry + buffer ATR; setup batal jika M15 close menembus zona. H4 hanya bias konteks, bukan sumber entry; M5 hanya konfirmasi trigger, bukan zona entry intraday. v376 Awali field setup dengan "Intraday M15 · ".'
     : style === 'Swing'
       ? 'SETUP SWING (Structure H1+H4 · Entry H1 · Invalidasi H1): Fokus pada H4 dan H1 (TANPA D1 sebagai sumber entry, TANPA M15/M5/M1). Struktur dibaca dari H4 (bias) + H1 (konfirmasi). Entry WAJIB dari POI H1: Supply/Demand, Order Block, Breaker Block, dan FVG/IFVG pada H1. SL invalidasi di tepi jauh zona H1 + buffer ATR; setup batal jika H1 close menembus zona. Beri ruang SL struktur H1 yang memadai. Awali field setup dengan "Swing H1 · ".'
       : 'SETUP SCALPING (H1+M15+M5 · Area M5): Zona utama M5, lanjutan M15/H1 searah. Bila tidak ada zona bagus, cari pantulan LTF M1/M5 (swing/OB/FVG + momentum candle closed) dan labeli Pantulan LTF dengan conviction rendah. Bias dari H1/M15, SL invalidasi struktur + buffer ATR. Di luar news eksekusi scalping dicek NOW dulu: konfirmasi kuat (struktur M15 searah + event/displacement M5 tertutup + konfirmasi M1) menjadi BUY/SELL NOW di harga live oleh sistem; bila belum kuat, LIMIT pantulan LTF/zona terdekat. Intraday tidak memakai aturan ini. Awali field setup dengan "Scalping M5 · " atau "Pantulan LTF · ".';
@@ -13198,7 +13214,7 @@ const _sharedKey = `sig_shared_v1:${ctx.symbol}:${style}:${_sharedBucket}${newsS
         const _drifted = Math.abs(_px - Number(_cAi.entry)) > atrRef * 1.5;
         const _sharedAgeMs = Date.now() - (Number(_cachedSig.ts) || 0);
         const _sharedFreshMs = style === 'Swing' ? 900000 : style === 'Intraday' ? 300000 : 120000;
-        if (!_slHit && !_tpHit && !_drifted && _cachedSig.usedAi && _sharedAgeMs >= 0 && _sharedAgeMs <= _sharedFreshMs) { aiRes = _cAi; usedAi = true; } // v288: shared cache hanya AI sangat baru
+        if (!_slHit && !_tpHit && !_drifted && _cachedSig.usedAi && _sharedAgeMs >= 0 && _sharedAgeMs <= _sharedFreshMs) { aiRes = JSON.parse(JSON.stringify(_cAi)); usedAi = true; } // v376 clone: mutasi request ini tidak mencemari cache bersama
       }
     } catch {}
   }
@@ -13222,7 +13238,27 @@ const _sharedKey = `sig_shared_v1:${ctx.symbol}:${style}:${_sharedBucket}${newsS
       aiRaw = await aiToolLoop(SYS_SIGNAL + AI_TOOL_SUFFIX, payloadAI, aiToolDefs(), makeAiToolExec(ctx, d, smcMap, f), Math.floor(SCAN_BUDGET_MS * 0.7)).catch(() => null);
       if (aiRaw) delete aiRaw.__toolCalls;
     }
-    if (!aiRaw) aiRaw = await aiJson(__audit ? SYS_SIGNAL + SYS_AUDIT_SUFFIX : SYS_SIGNAL, payloadAI, Math.max(4000, SCAN_BUDGET_MS - (Date.now() - __t0)), { maxTokens: __audit ? 3500 : 6000, reasoningEffort: 'low' }); // v287: ruang reasoning+JSON, 1400 terpotong live
+    // v375: render chart real 3 panel dari candle server Biquote (panel
+    // HTF/MTF/LTF hierarki style) agar AI utama menganalisa chart seperti
+    // di MT5, bukan hanya angka payload. Ini bukan chart MT5 broker:
+    // feed-nya Biquote, sama dengan candle/tick terminal. Gagal render =
+    // teks saja, generate tetap jalan.
+    let __chartImg = null;
+    try {
+      const __panels375 = style === 'Scalping'
+        ? [['M15', 'm15', 90], ['M5', 'm5', 90], ['M1', 'm1', 70]]
+        : style === 'Swing'
+          ? [['D1', 'd1', 90], ['H4', 'h4', 90], ['H1', 'h1', 70]]
+          : [['H4', 'h4', 90], ['H1', 'h1', 90], ['M15', 'm15', 70]];
+      const __panels = __panels375
+        .map(([label, tf, n]) => ({ label: label + (label === __panels375[0][0] ? ' HTF' : label === __panels375[1][0] ? ' MTF' : ' LTF'), rows: (Array.isArray(d[tf]) ? d[tf] : []).slice(-n), zones: [], pools: [] }))
+        .filter(p => p.rows.length >= 10);
+      if (__panels.length >= 2) __chartImg = renderSignalChart({ dec: ctx.dec, live: ctx.price, panels: __panels });
+      if (__chartImg) payloadAI.chart_image = 'Gambar terlampir: chart real 3 panel (' + __panels.map(p => p.label).join(', ') + ') render server dari candle Biquote yang sama dengan data angka; garis harga live tertera. Baca struktur/wick/displacement dari gambar DAN angka; bila bertentangan, angka candle closed yang menang.';
+    } catch (e) { __chartImg = null; }
+    __timing.chartImageRendered = !!__chartImg;
+    if (!aiRaw) aiRaw = await aiJson(__audit ? SYS_SIGNAL + SYS_AUDIT_SUFFIX : SYS_SIGNAL, payloadAI, Math.max(4000, SCAN_BUDGET_MS - (Date.now() - __t0)), { maxTokens: __audit ? 3500 : 6000, reasoningEffort: 'low', imageDataUrl: __chartImg }); // v287: ruang reasoning+JSON, 1400 terpotong live
+    __timing.chartImageUsed = !!(aiRaw && aiRaw.__chartImageUsed);
     __timing.aiMs = Date.now() - __t0;
     aiErr = aiRaw ? null : lastAiErr;
     aiRes = guardManualAI_v255(aiRaw, mCtx, style, smcMap, marketMapPayload, { pdh, pdl, pivot_levels, poolsSummary, proTrendConsensus: ctx.receiverVerified ? (reqBody && reqBody.proTrendConsensus) : null });
@@ -13235,7 +13271,7 @@ const _sharedKey = `sig_shared_v1:${ctx.symbol}:${style}:${_sharedBucket}${newsS
     try {
       if (ctx.receiverVerified && usedAi) { // v281: hanya hasil AI yang masuk shared cache
         if (__sharedMem.size > 500) { for (const [k, v] of __sharedMem) if (Date.now() > v.exp) __sharedMem.delete(k); }
-        __sharedMem.set(_sharedKey, { val: { aiRes, usedAi, ts: Date.now() }, exp: Date.now() + _sharedTtlSec * 1000 });
+        __sharedMem.set(_sharedKey, { val: { aiRes: JSON.parse(JSON.stringify(aiRes)), usedAi, ts: Date.now() }, exp: Date.now() + _sharedTtlSec * 1000 }); // v376 clone saat simpan
       }
     } catch {}
     try { console.log(JSON.stringify({ tag: 'signalz-receiver', symbol: ctx.symbol, style, model: usedAi ? LOCKED_MODEL : null, timing: __timing, fallback: !usedAi, verified: !!ctx.receiverVerified, dataQuality: ctx.dataQuality || null })); } catch {}
@@ -13255,8 +13291,8 @@ const _sharedKey = `sig_shared_v1:${ctx.symbol}:${style}:${_sharedBucket}${newsS
     const nd = v269DecideNewsReleaseSetup({
       symbol: ctx.symbol, price: ctx.price, pip: ctx.pip, dec: ctx.dec, pipScale: ctx.pipScale,
       atrRef, macroBias: newsBiasTxt, liveZones: ctx.liveZones || [],
-      fallbackZones: v269CollectFallbackZones(marketMapPayload, ['M15', 'H1', 'H4']),
-      bounceZones: v269CollectBounceAreas({ marketMapPayload, smcMap, extraLevels, dir: forcedNewsDir || 1, price: ctx.price, allowedTfs: ['M5', 'M15', 'H1', 'H4'], pip: ctx.pip, atrRef }),
+      fallbackZones: v269CollectFallbackZones(marketMapPayload, ['M15', 'H1']), // v376 H4 bias saja
+      bounceZones: v269CollectBounceAreas({ marketMapPayload, smcMap, extraLevels, dir: forcedNewsDir || 1, price: ctx.price, allowedTfs: ['M15', 'H1'], pip: ctx.pip, atrRef }), // v376
       liveLiq: ctx.serverLiq || buildServerLiq(d, ctx.price),
       smcMap, newsPhase: npx, d
     });
@@ -13396,6 +13432,15 @@ const _sharedKey = `sig_shared_v1:${ctx.symbol}:${style}:${_sharedBucket}${newsS
       const __zRes = v269ResolveSingleSourceZone({ liveZones: ctx.liveZones || [], fallbackZones: __fbCE, bounceZones: __bounceCE, liveLiq: ctx.liveLiq || [], dir: __dirCE, price: Number(ctx.price), style, pip: ctx.pip, atrRef, preferredEntry: Number(aiRes.entry) });
       const __planCE = __zRes.zone ? v269ComputeTradePlan({ dir: __dirCE, orderType: 'LIMIT', entry: __zRes.entry, zone: __zRes.zone, slBufferPx: atrRef * __cfgCE.atrBuf, rr: __cfgCE.rr, dec: ctx.dec, pip: ctx.pip, pipScale: ctx.pipScale, atrRef, style }) : null;
       if (!__planCE) throw new Error('no verified zone candidate');
+      // v376: AI sudah menganalisa chart (angka+gambar v375). Bila plan AI
+      // lolos cek fatal dan resolver mau menggeser entry >0,75 ATR dari
+      // entry AI, plan AI dipertahankan apa adanya (koherensi analisa).
+      const __fatalAi376 = v279FatalIssues({ dir: __dirCE, entry: aiRes.entry, sl: aiRes.sl, tp1: aiRes.tp1, price: Number(ctx.price), style, atrRef, pip: ctx.pip, orderType: aiRes.orderType });
+      if (!__fatalAi376.length && Math.abs(__planCE.entry - Number(aiRes.entry)) > atrRef * 0.75) {
+        aiRes = { ...aiRes, ce50Audit: { skipped: true, reason: 'plan AI sehat, entry resolver terlalu jauh', aiEntry: Number(aiRes.entry), resolverEntry: __planCE.entry, resolverZoneTf: __zRes.zone.tf || null } };
+        _syncAudit = { single_source: 'AI_PLAN_KEPT', zone_id: __zRes.zone_id, inside_zone: false, htf_regime: _htfRegimeInfo.regime, rule_id: 'AI_PLAN_KEPT' };
+        throw new Error('CE50_SKIPPED_AI_PLAN_HEALTHY');
+      }
       const __finalRule = _activeRuleId === 'NEXT_ZONE' ? 'NEXT_ZONE' : __zRes.rule_id;
       const __zSrcTxt = __zRes.source === 'BOUNCE_AREA'
         ? `Area Pantulan Struktural ${__zRes.zone.kind} (${__zRes.zone.tf})`
@@ -13429,7 +13474,7 @@ const _sharedKey = `sig_shared_v1:${ctx.symbol}:${style}:${_sharedBucket}${newsS
       _activeRuleId = __finalRule;
       _activeZoneId = __zRes.zone_id;
       _syncAudit = { single_source: __zRes.source === 'BOUNCE_AREA' ? 'bounce_area_real' : (__zRes.source === 'MARKET_MAP' ? 'market_map' : 'smc_live_zones'), zone_id: __zRes.zone_id, inside_zone: (__planCE.entry > __zRes.lo && __planCE.entry < __zRes.hi), htf_regime: _htfRegimeInfo.regime, rule_id: __finalRule };
-    } catch (e) { console.error('[CE50-v269] gagal', e && e.message); }
+    } catch (e) { if (!e || e.message !== 'CE50_SKIPPED_AI_PLAN_HEALTHY') console.error('[CE50-v269] gagal', e && e.message); }
   }
   // ===== v350 SIGNALZ SCALPING DI LUAR NEWS: NOW vs LIMIT (keputusan pemilik) =====
   // Hanya scalping, hanya di luar jendela news. Cek BUY/SELL NOW terkonfirmasi
@@ -13466,12 +13511,31 @@ const _sharedKey = `sig_shared_v1:${ctx.symbol}:${style}:${_sharedBucket}${newsS
       const _distN = Math.abs(_pxN - Number(aiRes.entry));
       // Zona pantulan sangat dekat (<0.35 ATR): LIMIT lebih baik RR-nya, jangan kejar NOW.
       // Harga sudah terlalu jauh dari zona (>1.2 ATR): jangan chasing, tetap LIMIT.
-      const _nowOk = _scoreN >= 4 && _dispM5 && _m15Dir !== -_dirN && _distN >= 0.35 * _atrN && _distN <= 1.2 * _atrN;
-      aiRes.executionCheck = { mode: _nowOk ? 'NOW' : 'LIMIT', score: _scoreN, checks: _checks.map(c => c[0] + (c[1] ? ' ✓' : ' ✗')), distAtr: Math.round((_distN / _atrN) * 100) / 100 };
+      // v375 audit SL: menjelang high-impact (WARN_2H 30-120 mnt) atau
+      // headline dadakan, NOW dilarang — sinyal NOW scalping yang masih
+      // berjalan saat rilis kena spike. LIMIT pantulan tetap terbit
+      // (always-signal), berlabel risiko news di thinking.
+      const _npPhase375 = (ctx.newsPhase && ctx.newsPhase.phase) || 'NONE';
+      const _newsSoon375 = _npPhase375 === 'WARN_2H' || _npPhase375 === 'HEADLINE';
+      // v375 audit SL: SL NOW wajib di balik invalidasi struktur
+      // (ekstrem candle M5 tertutup terakhir + buffer), bukan jarak
+      // risiko LIMIT yang ditransplantasi ke harga live — SL transplantasi
+      // duduk di tengah range sehingga pullback normal menyentuhnya.
+      // Invalidasi terlalu jauh (> slMaxAtr) = jangan kejar NOW, LIMIT
+      // pantulan tetap dipakai.
+      const _inv375 = _m5c.length
+        ? (_dirN === 1 ? Math.min(..._m5c.map(r => Number(r.l))) : Math.max(..._m5c.map(r => Number(r.h))))
+        : NaN;
+      const _buf375 = Math.max(_atrN * 0.18, ctx.pip * 3);
+      const _riskStruct375 = Number.isFinite(_inv375) ? Math.abs(_pxN - (_inv375 - _dirN * _buf375)) : NaN;
+      const _cfgN = v269StyleCfg('Scalping');
+      const _riskMax375 = Math.max(v279SlSafeMin('Scalping', _atrN, ctx.pip), _atrN * _cfgN.slMaxAtr);
+      const _structOk375 = Number.isFinite(_riskStruct375) && _riskStruct375 <= _riskMax375;
+      const _nowOk = !_newsSoon375 && _structOk375 && _scoreN >= 4 && _dispM5 && _m15Dir !== -_dirN && _distN >= 0.35 * _atrN && _distN <= 1.2 * _atrN;
+      aiRes.executionCheck = { mode: _nowOk ? 'NOW' : 'LIMIT', score: _scoreN, checks: _checks.map(c => c[0] + (c[1] ? ' ✓' : ' ✗')), distAtr: Math.round((_distN / _atrN) * 100) / 100, newsSoon: _newsSoon375, slStructRiskPip: Number.isFinite(_riskStruct375) ? Math.round(_riskStruct375 / ctx.pip) : null };
       if (_nowOk) {
-        const _cfgN = v269StyleCfg('Scalping');
         const _risk0 = Math.abs(Number(aiRes.entry) - Number(aiRes.sl));
-        const _riskN = Math.min(Math.max(_risk0, v279SlSafeMin('Scalping', _atrN, ctx.pip)), Math.max(v279SlSafeMin('Scalping', _atrN, ctx.pip), _atrN * _cfgN.slMaxAtr));
+        const _riskN = Math.min(Math.max(_risk0, _riskStruct375, v279SlSafeMin('Scalping', _atrN, ctx.pip)), _riskMax375);
         const _entryN = f(_pxN), _slN = f(_pxN - _dirN * _riskN);
         const _tpN = (r) => f(_pxN + _dirN * _riskN * r);
         const _sumN = `${aiRes.signal} NOW @ ${_entryN} | SL ${_slN} | TP1 ${_tpN(1)} | TP2 ${_tpN(1.5)} | TP3 ${_tpN(2)}`;
@@ -13485,7 +13549,11 @@ const _sharedKey = `sig_shared_v1:${ctx.symbol}:${style}:${_sharedBucket}${newsS
           thinking_steps_en: [...(Array.isArray(aiRes.thinking_steps_en) ? aiRes.thinking_steps_en : []), `NOW check first (scalping outside news): ${_scoreN}/5 confirmed → ${_sumN}.`],
         };
       } else if (Array.isArray(aiRes.thinking_steps)) {
-        aiRes.thinking_steps = [...aiRes.thinking_steps, `Cek NOW dulu (scalping di luar news): konfirmasi ${_scoreN}/5 belum kuat atau zona pantulan dekat → LIMIT pantulan tetap dipakai.`];
+        aiRes.thinking_steps = [...aiRes.thinking_steps, _newsSoon375
+          ? `Cek NOW dulu (scalping): high-impact/headline dekat (${_npPhase375}) → NOW dilarang agar tidak kena spike rilis, LIMIT pantulan tetap dipakai.`
+          : !_structOk375
+            ? `Cek NOW dulu (scalping di luar news): invalidasi struktur terlalu jauh untuk SL NOW aman → LIMIT pantulan tetap dipakai, tidak mengejar harga.`
+            : `Cek NOW dulu (scalping di luar news): konfirmasi ${_scoreN}/5 belum kuat atau zona pantulan dekat → LIMIT pantulan tetap dipakai.`];
       }
     } catch (e) { console.error('[v350-now-limit] gagal', e && e.message); }
   }
@@ -13762,6 +13830,19 @@ const _sharedKey = `sig_shared_v1:${ctx.symbol}:${style}:${_sharedBucket}${newsS
     counterMacro: !!aiRes.counterMacro,
     convictionPenalties: aiRes.convictionPenalties || [],
     executionCheck: aiRes.executionCheck || null,
+    // v376 audit konsistensi style + sumber data. MCP MT5 belum terhubung:
+    // status jujur dari env saja (nama env, bukan nilai), data tetap Biquote.
+    styleAudit: {
+      requestedStyle: ctx.requestedStyle || style,
+      effectiveStyle: style,
+      newsAutoStyle: !!ctx.newsAutoStyle,
+      newsPhase: (ctx.newsPhase && ctx.newsPhase.phase) || 'NONE',
+      tfHierarchy: style === 'Scalping' ? 'M15 bias > M5 zona > M1 trigger (H1 konteks)' : style === 'Intraday' ? 'H4 bias > H1 zona > M15 trigger/zona (M5 konfirmasi)' : style,
+      zoneTf: (aiRes.ceZone && aiRes.ceZone.tf) || null,
+      ce50Audit: aiRes.ce50Audit || null,
+      dataSource: 'biquote-server+browser-merge',
+      mt5Mcp: { configured: !!String(process.env.MT5_MCP_URL || '').trim(), connected: false, mode: 'belum-terhubung-shadow-plan' },
+    },
     fatalIssues: aiRes.fatalIssues || [],
     sharpenedFromFatal: aiRes.sharpenedFromFatal || [],
     entryDistAtr: aiRes.entry_dist_atr != null ? aiRes.entry_dist_atr : null,
@@ -15667,7 +15748,9 @@ async function handleCandles(body, lang, res, isBot, email) {
   // sehingga entry/SL/TP/jenis eksekusi sama untuk semua user.
   let __npWinKey = null, __npWinAt = null, __bypassStickyForNews = false;
   let __newsPlanCreator = false, __newsClaimKey = null;
+  let __newsPrevSlBreached = false; // v375 plan news event ini sudah kena SL
   const __requestedStyle = style;
+  ctx.requestedStyle = __requestedStyle; // v376 audit style diminta vs efektif
   if (!isBot && !body.audit) {
     try {
       ctx.newsPhase = await newsPhaseFor(symbol, body.tzOffsetMin);
@@ -15804,6 +15887,7 @@ async function handleCandles(body, lang, res, isBot, email) {
           const __old = __rawOld ? JSON.parse(__rawOld) : null;
           if (__old && (__old.signal === 'BUY' || __old.signal === 'SELL')) {
             const __v = v269IsNewsLockValid(__old, price, __lockOpts());
+            if (!__v.valid && __v.reason === 'sl_breached') __newsPrevSlBreached = true;
             if ((!__v.valid && __v.recreate) || (Number(__old.generatedAt) || Number(__old.createdAt) || 0) < __npw.atMs) {
               await __m['lib/quota.js'].qkvCmd(['DEL', __npWinKey]);
               await __m['lib/quota.js'].qkvCmd(['DEL', __newsClaimKey]);
@@ -16049,12 +16133,30 @@ async function handleCandles(body, lang, res, isBot, email) {
         signal.minutesToNewsAtPlan = Number(__npWinAt) ? Math.round((Number(__npWinAt) - Date.now()) / 60000) : null;
         signal.secondsToNewsAtPlan = Number(__npWinAt) ? Math.round((Number(__npWinAt) - Date.now()) / 1000) : null;
         // v352 keputusan pemilik: plan news sesudah release+actual WAJIB BUY/SELL NOW.
-        // Entry = harga live saat plan dibuat, jarak risiko dari
-        // analisa dipertahankan, TP dihitung ulang RR 1:1/1:1.5/1:2
-        // agar level terkunci sama untuk semua user.
-        {
-          const __risk = Math.abs(Number(signal.entry) - Number(signal.sl)) || Math.abs(price * 0.002);
+        // v375 audit SL: (1) SL NOW di balik ekstrem pasca-rilis
+        // (swing M5 sejak release + buffer news), bukan jarak risiko
+        // LIMIT yang ditransplantasi ke harga live sesudah spike —
+        // transplantasi menaruh SL di tengah range chop pasca-news.
+        // (2) Plan event yang sama sudah kena SL: jangan ulangi NOW
+        // arah sama mengejar harga; plan berikutnya LIMIT pullback
+        // zona (sinyal tetap terbit, always-signal).
+        if (__newsPrevSlBreached && String(signal.orderType || '').toUpperCase() !== 'MARKET') {
+          signal.newsExecution = 'LIMIT_AFTER_SL';
+          signal.executionLabel = signal.signal + ' LIMIT';
+          signal.reason = '[PLAN NEWS KEDUA] Plan NOW event ini sudah kena SL; tidak mengulang NOW arah sama. LIMIT pullback zona dipakai. ' + String(signal.reason || '');
+          signal.reasonEn = '[SECOND NEWS PLAN] The NOW plan for this event already hit SL; not repeating a same-direction NOW. Zone pullback LIMIT used. ' + String(signal.reasonEn || '');
+        } else {
           const __dir = signal.signal === 'BUY' ? 1 : -1;
+          const __risk0 = Math.abs(Number(signal.entry) - Number(signal.sl)) || Math.abs(price * 0.002);
+          const __m5Post = (Array.isArray(serverData.m5) ? serverData.m5 : (Array.isArray(d.m5) ? d.m5 : []))
+            .filter(r => r && tsMs(r.t) >= Number(__npWinAt || 0) - 300000);
+          const __inv = __m5Post.length
+            ? (__dir === 1 ? Math.min(...__m5Post.map(r => Number(r.l))) : Math.max(...__m5Post.map(r => Number(r.h))))
+            : NaN;
+          const __newsBuf = Math.max(ctx.pip * 20, (atrRef || ctx.pip * 20) * 0.6);
+          const __riskStruct = Number.isFinite(__inv) ? Math.abs(price - (__inv - __dir * __newsBuf)) : NaN;
+          const __riskCap = Math.max(__risk0, (atrRef || ctx.pip * 20) * 3.5);
+          const __risk = Math.min(Math.max(__risk0, Number.isFinite(__riskStruct) ? __riskStruct : 0), __riskCap);
           signal.entry = Number(price.toFixed(dec));
           signal.sl = Number((price - __dir * __risk).toFixed(dec));
           signal.tp1 = Number((price + __dir * __risk).toFixed(dec));
@@ -16065,8 +16167,8 @@ async function handleCandles(body, lang, res, isBot, email) {
           signal.entryBuffer = signal.entry; signal.bufferPct = 0;
           signal.zoneLow = signal.entry; signal.zoneHigh = signal.entry;
           signal.newsExecution = 'NOW_POST_RELEASE_ACTUAL';
+          signal.executionLabel = signal.signal + ' NOW';
         }
-        signal.executionLabel = signal.signal + ' NOW';
         signal.style = 'Intraday';
         signal.requestedStyle = __requestedStyle;
         await __m['lib/quota.js'].qkvCmd(['SET', __npWinKey, JSON.stringify(signal), 'EX', __ttl]);
@@ -19178,7 +19280,7 @@ async function __backupCsvHandler(req, res) {
     res.setHeader('x-backup-belum-migrasi', String(diag.counts.belumMigrasi || 0));
     res.setHeader('x-kv-backup-keys', String(diag.counts.kvCadangan == null ? '' : diag.counts.kvCadangan));
     if (req.query && String(req.query.diagnosa || '') === '1') {
-      return res.status(200).json({ ok: true, version: 'v374-chartz-clear-holiday', diagnosa: diag });
+      return res.status(200).json({ ok: true, version: 'v376-signalz-mcp-audit', diagnosa: diag });
     }
     const lines = [['sumber', 'bagian', 'email_atau_kunci', 'status_atau_nilai', 'expires_at_atau_exp', 'trial_bot_used_atau_detail', 'detail'].join(',')];
     const push = (sumber, bagian, kunci, nilai, exp, extra, detail) =>
@@ -19235,7 +19337,7 @@ async function __clientsImportCsvHandler(req, res) {
     // sesudah impor, rekonsiliasi penuh Neon lama <-> cadangan
     let rec = null;
     try { rec = await __m['lib/db.js'].db.reconcile(true); } catch {}
-    return res.status(200).json({ ok: !out.errors.cadangan, version: 'v374-chartz-clear-holiday', impor: out, lifetimeLamaBelumMasukCadangan: rec ? (rec.lifetimeLamaBelumMasukCadangan ?? null) : null });
+    return res.status(200).json({ ok: !out.errors.cadangan, version: 'v376-signalz-mcp-audit', impor: out, lifetimeLamaBelumMasukCadangan: rec ? (rec.lifetimeLamaBelumMasukCadangan ?? null) : null });
   } catch (e) { return res.status(500).json({ ok: false, msg: String((e && e.message) || e).slice(0, 200) }); }
 }
 
@@ -20070,7 +20172,7 @@ async function __autoSendExternalPush(title, body, data, emails) {
 async function __autoPushConfigHandler(req, res) {
   const appId = (process.env.ONESIGNAL_APP_ID || '').trim();
   const restReady = !!(process.env.ONESIGNAL_REST_KEY || '').trim();
-  return res.status(200).json({ ok: true, oneSignalAppId: appId || null, pushReady: !!(appId && restReady), version: 'v374-chartz-clear-holiday' });
+  return res.status(200).json({ ok: true, oneSignalAppId: appId || null, pushReady: !!(appId && restReady), version: 'v376-signalz-mcp-audit' });
 }
 async function __autoSignalTestPushHandler(req, res) {
   if (req.method !== 'POST') return res.status(405).json({ ok: false, msg: 'Method not allowed' });
@@ -20251,7 +20353,7 @@ async function __autoBotScheduled(env, only) {
   // (screenshot pemilik 13:07 WIB scan terakhir 56 dtk). Pertahankan
   // perPair status sebelumnya sampai pair itu selesai di-scan ulang.
   const __prevSt = await __autoKvGet(__AUTO_STATUS_KEY).catch(() => null);
-  __st = { lastRunAt: nowMs, updatedAt: nowMs, running: true, cfgEnabled: cfg.enabled !== false, kvOk: true, published: [], skipped: [], perPair: { ...((__prevSt && __prevSt.perPair) || {}) }, error: null, version: 'v374-chartz-clear-holiday', oneServer: true, ea: __eaInfo() };
+  __st = { lastRunAt: nowMs, updatedAt: nowMs, running: true, cfgEnabled: cfg.enabled !== false, kvOk: true, published: [], skipped: [], perPair: { ...((__prevSt && __prevSt.perPair) || {}) }, error: null, version: 'v376-signalz-mcp-audit', oneServer: true, ea: __eaInfo() };
   let __lastSave358 = 0;
   const __saveStatus = async (force358) => {
     const __now358 = Date.now();
@@ -21091,7 +21193,7 @@ async function __autoBotSignalsHandler(req, res) {
       req.ctx.waitUntil(__scanP358);
       scanAttempt = { ran: false, background: true, reason: 'scan server berjalan >6 dtk, dilanjutkan di latar; status segar tampil pada poll berikut' };
       status = { ...(status || { perPair: {}, skipped: [] }), scanAttemptAt: Date.now(), scanBackground: true, reason: scanAttempt.reason };
-      try { await __autoKvSet(__AUTO_STATUS_KEY, { ...status, version: 'v374-chartz-clear-holiday' }, 7 * 86400); } catch {}
+      try { await __autoKvSet(__AUTO_STATUS_KEY, { ...status, version: 'v376-signalz-mcp-audit' }, 7 * 86400); } catch {}
     } else {
       scanAttempt = await __scanP358;
       try {
@@ -21157,7 +21259,7 @@ async function __autoBotSignalsHandler(req, res) {
   // v323: status pair+style terpilih tidak pernah kosong diam-diam. Bila
   // heartbeat lama belum punya perPair untuk pilihan ini, sintesis jujur
   // dari isi feed + alasan scan, sama untuk semua user.
-  status = { ...status, version: 'v374-chartz-clear-holiday', oneServer: true, ea: __eaInfo(), closeCheck: __autoLastCloseCheck, perPair: { ...(status.perPair || {}) } };
+  status = { ...status, version: 'v376-signalz-mcp-audit', oneServer: true, ea: __eaInfo(), closeCheck: __autoLastCloseCheck, perPair: { ...(status.perPair || {}) } };
   if (__AUTO_SYMBOLS.includes(qSym) && (qMode === 'scalping' || qMode === 'intraday')) {
     const pk = qSym + '/' + qMode;
     const actSel = signals.find(s => s && s.symbol === qSym && s.mode === qMode && ['PENDING', 'RUNNING'].includes(s.status)) || null;
