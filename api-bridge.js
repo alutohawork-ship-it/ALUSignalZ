@@ -733,7 +733,7 @@
           m1TriggerOnly: true,
           scalpingSlTf: 'm5'
         }));
-      }, 4000); // v280: enrich tidak menunggu sumber terlama
+      }, 3000); // v391: enrich maks 3 dtk, bagian dari budget total generate <100 dtk
     });
     return Promise.race([allWork, timeoutFallback]);
   }
@@ -795,11 +795,16 @@
     ensureAiDiagnosis(sg, 'bridge-audit', 'Audit AI gagal/STANDBY/lambat; sinyal fallback/penalti diterbitkan.');
     syncConvictionText(sg);
   }
-  function auditWithAI(j, reqBody, info) {
+  function auditWithAI(j, reqBody, info, budgetMs) {
     var __auditT0 = Date.now();
     var sg = j.signal;
     var note = 'Guard: sinyal awal ' + sg.signal + ' melawan arus ' + info.consDir + ' (skor ' + info.score + ') tanpa CHoCH valid di M1/M15. Audit analisa kamu: sebut kesalahan awalmu, lalu tentukan keputusan akhir.';
-    var body = Object.assign({}, reqBody, { forceNew: true, idempotencyKey: reqBody.idempotencyKey ? String(reqBody.idempotencyKey) + ':audit' : undefined, audit: { note: note, original: { signal: sg.signal, entry: sg.entry, sl: sg.sl, tp1: sg.tp1 } } }); // v288: audit tidak boleh sticky
+    // v391: audit bridge memakai sisa budget total generate, bukan 18 dtk
+    // tetap sesudah worker menjawab; worker audit juga diberi deadlineMs
+    // kecil agar panggilan audit tidak jalan penuh di latar.
+    var __auditBudget = Math.max(0, Math.min(10000, (Number(budgetMs) || 10000) - 1500));
+    if (__auditBudget < 5000) { penalizeAuditFail(sg, note + ' Audit dilewati: sisa budget generate tidak cukup.'); return Promise.resolve(j); }
+    var body = Object.assign({}, reqBody, { forceNew: true, deadlineMs: __auditBudget, idempotencyKey: reqBody.idempotencyKey ? String(reqBody.idempotencyKey) + ':audit' : undefined, audit: { note: note, original: { signal: sg.signal, entry: sg.entry, sl: sg.sl, tp1: sg.tp1 } } }); // v288: audit tidak boleh sticky
     var __auditCall = fetchWithFailover('/api/generate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
       .then(function (r) { return r.json(); })
       .then(function (a) {
@@ -815,9 +820,9 @@
         return j;
       })
       .catch(function () { penalizeAuditFail(sg, note); return j; });
-    // v280: audit tidak memblokir kartu lebih dari 18 detik; lambat = label tidak lolos + penalti.
+    // v391: audit tidak memblokir kartu melewati sisa budget total.
     return Promise.race([__auditCall, new Promise(function (resolve) {
-      setTimeout(function () { penalizeAuditFail(sg, note + ' Audit lambat >18 dtk (' + (Date.now() - __auditT0) + ' ms).'); resolve(j); }, 18000);
+      setTimeout(function () { penalizeAuditFail(sg, note + ' Audit lambat >' + Math.round(__auditBudget / 1000) + ' dtk (' + (Date.now() - __auditT0) + ' ms).'); resolve(j); }, __auditBudget);
     })]);
   }
 
@@ -873,7 +878,7 @@
     }
   }
 
-  function runSignalDoubleCheck(j, reqBody) {
+  function runSignalDoubleCheck(j, reqBody, budgetMs) { // v391 budget sisa total generate
     if (!j || !j.ok || !j.signal) return Promise.resolve(j);
     var sg = j.signal;
     // v288: sinyal sebelumnya (sticky AI sangat baru) tidak diaudit/dipenalti
@@ -1084,7 +1089,7 @@
 
       if (isInvalidCounter && livePx > 0) {
         // AI yang mengaudit ulang analisanya sendiri. Guard tidak lagi membalik arah / entry / SL.
-        return auditWithAI(j, reqBody, { consDir: cons.dir, score: cons.score });
+        return auditWithAI(j, reqBody, { consDir: cons.dir, score: cons.score }, budgetMs); // v391
       } else if (minBreathingSl > 0 && risk > 0 && risk < minBreathingSl) {
         // v278 satu sumber angka: bridge tidak menimpa SL/TP worker.
         // SL sempit = peringatan fatal + penalti conviction di bawah.
@@ -1202,7 +1207,8 @@
     // (1027 batas paket/429/502/503/504) dengan idempotencyKey yang sama;
     // timeout AI tidak diulang agar tidak dobel kuota/waktu.
     var maxAttempts = isAuthCall ? Math.min(2, n) : n; // v349: macro boleh failover
-    var timeoutMs = (isNewsCal || isMacroCall) ? 20000 : (isLiveOrCandle ? 3000 : (isAiCall ? 95000 : (isAdminCall ? 20000 : (isAuthCall ? 25000 : 25000)))); // v286 AI; v370 admin 20dtk tanpa AI
+    var timeoutMs = (isNewsCal || isMacroCall) ? 20000 : (isLiveOrCandle ? 3000 : (isGenerateCall ? 80000 : (isAiCall ? 95000 : (isAdminCall ? 20000 : (isAuthCall ? 25000 : 25000))))); // v391 generate maks 80 dtk (worker deadline 72 + jaringan); dulu 95 dtk + enrich + double-check 20 dtk menembus watchdog 115 dtk
+    var __attemptT0 = Date.now(); // v391
     var __workerLabel = idx === 0 ? 'utama' : ('cadangan' + idx);
     var __annotateWorker = function (r) {
       if (!isGenerateCall || !r || !r.ok) return Promise.resolve(r);
@@ -1231,7 +1237,10 @@
         return /1027|temporarily rate limited|plan limits/i.test(String(t || ''));
       }, function () { return false; }) : Promise.resolve(failStatus);
       return __check1027.then(function (isFail) {
-      if (isFail && maxAttempts > 1 && attempt + 1 < maxAttempts) {
+      // v391: generate yang sudah jalan >15 dtk tidak diulang ke worker
+      // berikutnya (pengulangan penuh = timeout berulang); failover
+      // hanya untuk penolakan pintu yang cepat (429/1027/5xx awal).
+      if (isFail && maxAttempts > 1 && attempt + 1 < maxAttempts && !(isGenerateCall && Date.now() - __attemptT0 > 15000)) {
         workerCooldownUntil[API_BASE] = Date.now() + 60000;
         var nextIdx = pickHealthyBaseIdx((idx + 1) % n);
         if (nextIdx !== -1 && nextIdx !== idx) {
@@ -1253,6 +1262,7 @@
       var __isTimeout = err && (err.name === 'AbortError' || /timeout|aborted/i.test(String(err.message || err)));
       if (isGenerateCall && __isTimeout) throw err;
       if (isAdminWrite && __isTimeout) throw err; // v370: jangan ulang simpan admin sesudah timeout
+      if (isGenerateCall && Date.now() - __attemptT0 > 15000) throw err; // v391 error jaringan lambat tidak mengulang generate penuh
       if (maxAttempts > 1 && attempt + 1 < maxAttempts) {
         workerCooldownUntil[API_BASE] = Date.now() + 15000;
         var nextIdx = pickHealthyBaseIdx((idx + 1) % n);
@@ -1321,6 +1331,14 @@
 
     var isBotReq = !!(parsedBody && (parsedBody.bot || parsedBody.auto || parsedBody.mode === 'bot' || parsedBody.source === 'bot'));
     var finalGenerateBody = parsedBody;
+    // v391: cap waktu mulai generate untuk budget double-check/audit;
+    // deadlineMs memberi tahu worker batas totalnya (72 dtk).
+    if (isApi && u.indexOf('/api/generate') === 0 && parsedBody && !parsedBody.probe && !isBotReq && !parsedBody.audit) {
+      window.__aluGenT0 = Date.now();
+      if (!parsedBody.deadlineMs) parsedBody.deadlineMs = 72000;
+      o = Object.assign({}, o, { body: JSON.stringify(parsedBody) });
+      finalGenerateBody = parsedBody;
+    }
     if (isApi && u.indexOf('/api/generate') === 0 && parsedBody && !parsedBody.probe && !isBotReq && !parsedBody.idempotencyKey) {
       parsedBody.idempotencyKey = 'sz-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10);
       o = Object.assign({}, o, { body: JSON.stringify(parsedBody) });
@@ -1384,10 +1402,14 @@
           if (!j || !j.ok || !j.signal || (j.signal.signal !== 'BUY' && j.signal.signal !== 'SELL') || j.signal.status === 'STANDBY') {
             return r;
           }
-          // v317: double-check dibatasi 20 dtk; lambat/gagal tidak menahan kartu.
+          // v391: double-check memakai sisa budget total (target kartu
+          // <96 dtk sejak klik), maks 12 dtk; sisa <2,5 dtk dilewati
+          // agar kartu sinyal langsung tampil sebelum watchdog 115 dtk.
+          var __dcBudget = Math.max(0, Math.min(12000, 96000 - (Date.now() - (window.__aluGenT0 || Date.now()))));
+          if (__dcBudget < 2500) return r;
           return Promise.race([
-            runSignalDoubleCheck(j, finalGenerateBody),
-            new Promise(function (resolve) { setTimeout(function () { resolve(j); }, 20000); })
+            runSignalDoubleCheck(j, finalGenerateBody, __dcBudget),
+            new Promise(function (resolve) { setTimeout(function () { resolve(j); }, __dcBudget); })
           ]).then(function (checked) { // audit memakai payload final yang sama dengan AI pertama
             return new Response(JSON.stringify(checked), { status: r.status, headers: { 'content-type': 'application/json' } });
           });
