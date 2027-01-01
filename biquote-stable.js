@@ -7,6 +7,11 @@
   if (window.__BQ_STABLE__ || typeof window.onQuote !== 'function') return;
   window.__BQ_STABLE__ = true;
   var base = window.onQuote, wsAt = {}, anyAt = {}, hub = null, wsMsg = 0, busy = false;
+  // v402: backoff sambung ulang. Dulu start() dipanggil interval 3 detik
+  // tanpa jeda: saat transport Biquote gagal (WebSockets/ServerSentEvents
+  // ditolak jaringan HP, LongPolling mati) percobaan sambung menumpuk dan
+  // kegagalannya bocor jadi banner PROMISE ERROR berulang di Chart-Z.
+  var retryAt = 0, retryMs = 5000;
   var syms = function () { return window.SIG_PAIRS || ['XAUUSD', 'XAGUSD', 'BTCUSD', 'ETHUSD', 'EURUSD', 'GBPUSD', 'USDJPY', 'GBPJPY', 'USTEC', 'US30', 'US500', 'DE30', 'JP225']; };
 
   function feed(q, fromWs) {
@@ -27,15 +32,34 @@
   window.onQuote = function (m) { feed(m, false); };
 
   function subscribe() { return hub.invoke('Subscribe', syms()); }
+  function scheduleRetry() {
+    retryAt = Date.now() + retryMs;
+    retryMs = Math.min(retryMs * 2, 60000);
+  }
   function start() {
-    if (!window.signalR) return;
+    if (!window.signalR || Date.now() < retryAt) return;
     if (!hub) {
-      hub = new signalR.HubConnectionBuilder().withUrl('https://biquote.io/hubs/tick')
-        .withAutomaticReconnect([0, 1000, 3000, 5000, 10000]).build();
+      // v402: LongPolling ikut diaktifkan eksplisit sebagai transport
+      // terakhir bila WebSockets/ServerSentEvents diblokir jaringan;
+      // pesan error pemilik menyebut LongPolling disabled by the client.
+      var transport = signalR.HttpTransportType
+        ? (signalR.HttpTransportType.WebSockets | signalR.HttpTransportType.ServerSentEvents | signalR.HttpTransportType.LongPolling)
+        : undefined;
+      hub = new signalR.HubConnectionBuilder()
+        .withUrl('https://biquote.io/hubs/tick', transport ? { transport: transport } : {})
+        .withAutomaticReconnect([0, 2000, 5000, 10000, 30000])
+        .build();
       hub.on('ReceiveTick', function (t) { if (t && !t.stale) { wsMsg = Date.now(); feed(t, true); } });
-      hub.onreconnected(function () { subscribe().catch(function () {}); });
+      hub.onreconnected(function () { retryMs = 5000; subscribe().catch(function () {}); });
+      hub.onclose(function () { scheduleRetry(); });
     }
-    if (hub.state === 'Disconnected') { wsMsg = Date.now(); hub.start().then(subscribe).catch(function () {}); }
+    if (hub.state === 'Disconnected') {
+      wsMsg = Date.now();
+      hub.start()
+        .then(subscribe)
+        .then(function () { retryMs = 5000; retryAt = 0; })
+        .catch(function () { scheduleRetry(); });
+    }
   }
 
   // cadangan terakhir: langsung ke biquote bila simbol aktif diam > 5 detik.
