@@ -153,15 +153,17 @@
         display: flex;
       }
       /* v400 widget Home semua lebar (CSS index hanya desktop) */
-      #homeWidgetWrap { width: 100%; }
+      #homeWidgetWrap { width: 100%; grid-column: 1 / -1; }
+      body[data-alu-tab="home"] #pane-home.active > #homeWidgetWrap { display: block !important; grid-column: 1 / -1 !important; }
       #homeWidgetWrap .bq-grid { display: grid; grid-template-columns: repeat(12, minmax(0,1fr)); gap: 8px; }
       #homeWidgetWrap .bq-cell { height: 200px; overflow: auto; background: #0a0f1a; border: 1px solid rgba(56,189,248,.22); border-radius: 12px; padding: 6px; min-width: 0; }
       #homeWidgetWrap .bq-cell-sm { height: 164px; }
       #homeWidgetWrap .bq-ticker { height: 38px; overflow: hidden; background: #0a0f1a; border: 1px solid rgba(56,189,248,.22); border-radius: 12px; padding: 2px 6px; margin-bottom: 8px; }
       #homeWidgetWrap .bq-c5 { grid-column: span 5; } #homeWidgetWrap .bq-c4 { grid-column: span 4; }
-      #homeWidgetWrap .bq-c3 { grid-column: span 3; } #homeWidgetWrap .bq-c8 { grid-column: span 8; }
+      #homeWidgetWrap .bq-c3 { grid-column: span 3; } #homeWidgetWrap .bq-c6 { grid-column: span 6; } #homeWidgetWrap .bq-c7 { grid-column: span 7; } #homeWidgetWrap .bq-c8 { grid-column: span 8; }
+      #homeWidgetWrap .bq-cell-chart { height: 260px; }
       @media (max-width: 767px) {
-        #homeWidgetWrap .bq-c5, #homeWidgetWrap .bq-c4, #homeWidgetWrap .bq-c3, #homeWidgetWrap .bq-c8 { grid-column: span 12; }
+        #homeWidgetWrap .bq-c5, #homeWidgetWrap .bq-c4, #homeWidgetWrap .bq-c3, #homeWidgetWrap .bq-c6, #homeWidgetWrap .bq-c7, #homeWidgetWrap .bq-c8 { grid-column: span 12; }
         #homeWidgetWrap .bq-cell { height: 192px; } #homeWidgetWrap .bq-cell-sm { height: 156px; }
       }
       .lux-cd-badge {
