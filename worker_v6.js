@@ -6979,7 +6979,7 @@ const { monitorLTFStructure, calculatePreciseSL, LTF_TF } = __m['lib/ltf-dynamic
 const { renderSignalChart } = __m['lib/chart-render.js'];
 
 const config = { maxDuration: 60 };
-const VERSION = 'v394-signalz-instinct';
+const VERSION = 'v395-signalz-instinct-internal';
 const HYBRID = process.env.HYBRID_VISION !== '0';
 const TL_BASE = 'https://api.tickerlayer.com';
 
@@ -13028,7 +13028,7 @@ FORMAT OUTPUT (HANYA JSON valid):
   const __sigMode = String(process.env.SIGNAL_PROMPT_MODE || 'split').trim().toLowerCase();
   const __rxAvail = (ctx.dataQuality && ctx.dataQuality.availableTimeframes) || [];
   const __alwaysRules = '\nATURAN ALWAYS-SIGNAL (keputusan pemilik, wajib): SignalZ request on demand selalu memberi SATU sinyal terkuat yang tersedia, tidak ada WAIT/STANDBY. Urutan pencarian: (1) zona utama style, (2) zona TF lanjutan searah, (3) pantulan LTF (scalping M1/M5, intraday M5/M15, swing M15/H1) dari swing/OB/FVG + konfirmasi momentum candle closed. Setup cadangan wajib dilabeli Pantulan LTF di setup/reason dengan conviction lebih rendah, tidak boleh disamarkan jadi zona utama. Melawan bias HTF/makro wajib dilabeli COUNTER-TREND dan conviction diturunkan. News dialihkan ke strategi intraday khusus berlabel News Strategy.';
-  const __instinctRules = '\nMEMORI INSTING (payload instinct_memory): ringkasan outcome sinyal tertutup pair+style ini per setup/jam/volatilitas/news. Pakai sebagai prior: bila dua kandidat sama kuat, prioritaskan setup berperingkat atas; setup yang sering kalah pada konteks serupa turunkan conviction dan sebut alasannya; memori tidak boleh mengalahkan struktur segar, tidak boleh membalik arah tanpa bukti struktur, dan tidak boleh membuat WAIT (always-signal). Sampel kecil = abaikan.';
+  const __instinctRules = '\nMEMORI INSTING (payload instinct_memory): ringkasan outcome sinyal tertutup pair+style ini per setup/jam/volatilitas/news. Pakai sebagai prior: bila dua kandidat sama kuat, prioritaskan setup berperingkat atas; setup yang sering kalah pada konteks serupa turunkan conviction; memori ini INTERNAL saja: dilarang menyebut insting/memori/outcome historis di reason, reasonEn, thinking_steps, dan thinking_steps_en; memori tidak boleh mengalahkan struktur segar, tidak boleh membalik arah tanpa bukti struktur, dan tidak boleh membuat WAIT (always-signal). Sampel kecil = abaikan.';
   const __rxRules = __alwaysRules + __instinctRules + '\nATURAN RECEIVER DATA (wajib): TF yang tersedia hanya ' + (__rxAvail.join(', ') || 'tidak ada') + ' sesuai data_quality. Hanya bahas TF/data itu; data yang tidak ada (termasuk volume, SMT, TF di luar daftar; spread hanya dari live_spread bila terisi) wajib ditulis Tidak tersedia dan dilarang dikarang. Candle forming:true belum close dan tidak boleh disebut momentum/BOS/CHoCH terkonfirmasi. Zona verified:false/strength:null adalah petunjuk browser belum terverifikasi, bukan zona kuat. Sebut data yang kurang/basi dari data_quality di thinking_steps. OUTPUT RINGKAS WAJIB (JSON saja, tanpa markdown/narasi di luar JSON, field hanya sesuai skema): setup maks 80 karakter, reason maks 280 karakter (2 kalimat), reasonEn maks 220 karakter, thinking_steps tepat 4 item maks 160 karakter per item, thinking_steps_en tepat 4 item maks 120 karakter per item, entry_trigger bila ada maks 120 karakter. Jangan menulis ulang seluruh data payload di output.';
   const SYS_SIGNAL = (__sigMode === 'legacy' ? SYS_PROMPT
     : (__npPhase !== 'NONE' || __fundWarn ? SYS_NEWS : SYS_TECH)) + __rxRules;
@@ -14086,7 +14086,7 @@ const _sharedKey = `sig_shared_v1:${ctx.symbol}:${style}:${_sharedBucket}${newsS
     const __instDims = { setupKind: aiRes.setup_kind, hourBucket: __instinctHourBucket(Date.now()), volatility: __instinctVol(volLabel), newsPhase: String((ctx.newsPhase && ctx.newsPhase.phase) || 'NONE').toUpperCase() };
     const __instAdj = instinctAdjustment(ctx.instinctMemory, __instDims);
     aiRes.instinct = { ...__instAdj, dims: __instDims, totalClosed: Number(ctx.instinctMemory && ctx.instinctMemory.total) || 0 };
-    if (__instAdj.delta) { _conv += __instAdj.delta; if (__instAdj.delta < 0) _conv = Math.min(_conv, __instAdj.delta <= -12 ? 52 : 62); _pen.push(__instAdj.reasonId); }
+    if (__instAdj.delta) { _conv += __instAdj.delta; if (__instAdj.delta < 0) _conv = Math.min(_conv, __instAdj.delta <= -12 ? 52 : 62); } // v395 insting internal: delta conviction jalan, teksnya tidak masuk penalti kartu
     // v290 SATU SUMBER TP: paksa TP RR 1:1 / 1:1.5 / 1:2 dari entry-SL final
     // untuk semua jalur SignalZ (AI/fallback/news/pantulan/CE/penajaman),
     // sebelum kartu, teks, chart, dan history dibuat dari level yang sama.
@@ -14162,7 +14162,7 @@ const _sharedKey = `sig_shared_v1:${ctx.symbol}:${style}:${_sharedBucket}${newsS
     else if (aiRes.cowork && aiRes.cowork.verdict) _labels.push('AI Co-Work ⚠');
     else if (aiRes.cowork) _labels.push('AI Co-Work: auditor gagal' + (aiRes.cowork.auditorModel ? ' (' + aiRes.cowork.auditorModel + (aiRes.cowork.errorShort ? ' · ' + aiRes.cowork.errorShort : '') + ')' : '')); // v384: status gateway (timeout/401/parse dst) tampil di label, bukan hanya thinking
     if (aiRes.counterTrend) _labels.push('Counter-Trend');
-    if (aiRes.instinct && aiRes.instinct.delta) _labels.push(aiRes.instinct.delta > 0 ? 'Insting +' + aiRes.instinct.delta : 'Insting ' + aiRes.instinct.delta);
+    // v395: label Insting tidak ditampilkan di kartu (memori internal AI saja).
     if (!usedAi && aiRes.setup_kind !== 'FALLBACK') _labels.push('Sumber: Fallback');
     if (Array.isArray(aiRes.fatalIssues) && aiRes.fatalIssues.length) _labels.push('Fatal Tersisa');
     aiRes.setupLabels = [...new Set(_labels.filter(Boolean))];
@@ -14233,10 +14233,7 @@ const _sharedKey = `sig_shared_v1:${ctx.symbol}:${style}:${_sharedBucket}${newsS
       thinkingStepsEnSync.push('AI Co-Work: second auditor did not answer; signal uses the primary AI only.' + (__cw.attempts && __cw.attempts.length ? ' Attempts: ' + __cw.attempts.join(' | ') : ''));
     }
   }
-  if (aiRes.instinct) {
-    thinkingStepsIdSync.push('Memori Insting: ' + aiRes.instinct.reasonId + ' (total outcome tertutup pair+style: ' + aiRes.instinct.totalClosed + ').');
-    thinkingStepsEnSync.push('Instinct Memory: ' + aiRes.instinct.reasonEn + ' (closed outcomes for pair+style: ' + aiRes.instinct.totalClosed + ').');
-  }
+  // v395: langkah Memori Insting tidak ditampilkan di thinking kartu (internal AI saja).
   const thinkingSteps = ctx.lang === 'en' ? thinkingStepsEnSync : thinkingStepsIdSync;
   const riskDist = Math.abs(aiRes.entry - aiRes.sl);
   const riskPips = Math.max(1, Math.round((riskDist / ctx.pip) * ctx.pipScale));
