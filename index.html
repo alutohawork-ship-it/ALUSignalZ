@@ -307,9 +307,10 @@ button,a,[role="button"],select{touch-action:manipulation;}
   #homeWidgetWrap .bq-cell-sm{height:168px;}
   #homeWidgetWrap .bq-ticker{height:38px;overflow:hidden;background:#0a0f1a;border:1px solid rgba(56,189,248,.22);border-radius:12px;padding:2px 6px;margin-bottom:8px;}
   #homeWidgetWrap .bq-c5{grid-column:span 5;} #homeWidgetWrap .bq-c4{grid-column:span 4;}
-  #homeWidgetWrap .bq-c3{grid-column:span 3;} #homeWidgetWrap .bq-c8{grid-column:span 8;}
+  #homeWidgetWrap .bq-c3{grid-column:span 3;} #homeWidgetWrap .bq-c6{grid-column:span 6;} #homeWidgetWrap .bq-c7{grid-column:span 7;} #homeWidgetWrap .bq-c8{grid-column:span 8;}
+  #homeWidgetWrap .bq-cell-chart{height:260px;}
   @media (max-width:1023px){
-    #homeWidgetWrap .bq-c5,#homeWidgetWrap .bq-c4,#homeWidgetWrap .bq-c3,#homeWidgetWrap .bq-c8{grid-column:span 12;}
+    #homeWidgetWrap .bq-c5,#homeWidgetWrap .bq-c4,#homeWidgetWrap .bq-c3,#homeWidgetWrap .bq-c6,#homeWidgetWrap .bq-c7,#homeWidgetWrap .bq-c8{grid-column:span 12;}
     #homeWidgetWrap .bq-cell{height:196px;} #homeWidgetWrap .bq-cell-sm{height:160px;}
   }
 }
@@ -1509,27 +1510,22 @@ function setAdminTab(t) {
     </div>
   </div>
 
-  <!-- v399 WIDGET BIQUOTE HOME DESKTOP (loader malas, hanya Home >=1024px):
-       dipilih ticker + watchlist pair inti + heatmap + movers + calendar
-       high-impact + breadth. Chart/pricecard/overview/news/converter/
-       crossrates tidak dipasang: sudah ada chart SMC, ticker internal,
-       tab News/Macro, dan bukan kebutuhan pair inti XAU/BTC/ETH. -->
+  <!-- v401 WIDGET BIQUOTE HOME persis permintaan pemilik 2027-01-01:
+       ticker, pricecard, chart, overview, heatmap, calendar + loader. -->
   <section id="homeWidgetWrap" class="w-full">
     <div class="flex items-center justify-between mb-1.5">
       <span class="text-[11px] font-black tracking-wide text-white uppercase">Market Widgets</span>
       <span class="text-[8px] font-mono text-gray-500">Biquote live</span>
     </div>
-    <div class="bq-ticker"><div data-biquote-widget="ticker" data-symbols="XAUUSD,BTCUSD,ETHUSD,EURUSD,GBPUSD,USDJPY,USTEC,US30" data-theme="dark" data-attribution="false"></div></div>
+    <div class="bq-ticker"><div data-biquote-widget="ticker" data-symbols="EURUSD,USDTRY,BTCUSD"></div></div>
     <div class="bq-grid">
-      <div class="bq-cell bq-c5"><div data-biquote-widget="watchlist" data-symbols="XAUUSD,BTCUSD,ETHUSD,EURUSD,GBPUSD,USDJPY,XAGUSD,USTEC,US30" data-theme="dark" data-attribution="false"></div></div>
-      <div class="bq-cell bq-c4"><div data-biquote-widget="heatmap" data-theme="dark" data-attribution="false"></div></div>
-      <div class="bq-cell bq-c3"><div data-biquote-widget="movers" data-theme="dark" data-attribution="false"></div></div>
-      <div class="bq-cell bq-cell-sm bq-c3"><div data-biquote-widget="pricecard" data-symbol="XAUUSD" data-theme="dark" data-attribution="false"></div></div>
-      <div class="bq-cell bq-cell-sm bq-c5"><div data-biquote-widget="overview" data-theme="dark" data-attribution="false"></div></div>
-      <div class="bq-cell bq-cell-sm bq-c4"><div data-biquote-widget="breadth" data-theme="dark" data-attribution="false"></div></div>
-      <div class="bq-cell bq-cell-sm bq-c8"><div data-biquote-widget="calendar" data-countries="US,EU,GB" data-theme="dark" data-attribution="false"></div></div>
-      <div class="bq-cell bq-cell-sm bq-c4"><div data-biquote-widget="news" data-theme="dark" data-attribution="false"></div></div>
+      <div class="bq-cell bq-c3"><div data-biquote-widget="pricecard" data-symbol="EURUSD"></div></div>
+      <div class="bq-cell bq-cell-chart bq-c6"><div data-biquote-widget="chart" data-symbol="EURUSD" data-range="1D" data-compare="XAUUSD"></div></div>
+      <div class="bq-cell bq-c3"><div data-biquote-widget="overview"></div></div>
+      <div class="bq-cell bq-cell-sm bq-c5"><div data-biquote-widget="heatmap" data-limit="12" data-columns="4"></div></div>
+      <div class="bq-cell bq-cell-sm bq-c7"><div data-biquote-widget="calendar" data-countries="US,EU,TR" data-importance="medium"></div></div>
     </div>
+    <script src="https://widgets.biquote.io/v1/loader.js" async></script>
   </section>
 
   <!-- LIVE USER ACTIVITY (PALING BAWAH HOME) -->
@@ -9456,7 +9452,7 @@ setInterval(window.hideVisionDrawings, 3500);
 <script src="./chart-indicators-ai.js"></script>
 <script src="./live-map-smc-fix.js"></script>
 <script src="./signalz-engine-fix.js"></script>
-<script src="./ui-luxury-fix.js?v=400"></script>
+<script src="./ui-luxury-fix.js?v=401"></script>
 <script src="./upgrade-fix.js"></script>
 <script src="./register-fix.js"></script>
 <script src="./popup-ticker.js"></script>
@@ -10445,15 +10441,7 @@ mountAluSignalZLogo('#aluHeaderLogo', { showText: false, width: 42 });
     document.body.classList.toggle('home-desktop-mode', homeDesktop);
     if (widgetWrap) {
       widgetWrap.classList.toggle('hidden', !homeDesktop);
-      // v400: loader Biquote hanya dimuat sekali saat Home tampil,
-      // tidak membebani HP/tab lain; widget mount sendiri dari data-attr.
-      if (homeDesktop && !window.__bqWidgetLoader) {
-        window.__bqWidgetLoader = true;
-        const sc = document.createElement('script');
-        sc.src = 'https://widgets.biquote.io/v1/loader.js';
-        sc.async = true;
-        document.body.appendChild(sc);
-      }
+      // v401: loader Biquote statis persis pemilik di section widget.
     }
     if (apkWrap) apkWrap.classList.toggle('hidden', !!hide);
     if (tgWrap) tgWrap.classList.add('hidden'); // Telegram VIP UI disembunyikan
