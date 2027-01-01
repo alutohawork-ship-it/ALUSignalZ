@@ -117,7 +117,13 @@
 <script>
 function showErr(t){var b=document.getElementById('errBox');if(!b){b=document.createElement('div');b.id='errBox';b.style.cssText='position:fixed;top:0;left:0;right:0;z-index:99999;background:#7f1d1d;color:#fff;font:11px monospace;padding:8px;white-space:pre-wrap;word-break:break-all;max-height:40vh;overflow:auto';(document.body||document.documentElement).appendChild(b);}b.textContent+=(b.textContent?'\n':'')+t;}
 window.addEventListener('error',function(e){if(e&&e.message&&/ResizeObserver loop/i.test(e.message))return;showErr('JS ERROR: '+e.message+(e.lineno?' (baris '+e.lineno+')':''));});
-window.addEventListener('unhandledrejection',function(e){showErr('PROMISE ERROR: '+(e.reason&&e.reason.message?e.reason.message:e.reason));});
+window.addEventListener('unhandledrejection',function(e){var m=String((e.reason&&e.reason.message)||e.reason||'');
+/* v402: kegagalan transport SignalR Biquote (koneksi utama dan widget
+   Home) adalah kondisi jaringan sesaat yang sudah ditangani backoff +
+   cadangan REST; jangan bocor jadi banner PROMISE ERROR berulang yang
+   menutupi Chart-Z (screenshot pemilik 2027-01-01 22:38 WIB). */
+if(/Unable to connect to the server with any of the available transports|WebSockets failed to connect|ServerSentEvents failed|LongPolling is disabled/i.test(m)){if(e.preventDefault)e.preventDefault();return;}
+showErr('PROMISE ERROR: '+m);});
 </script>
 <script src="https://cdn.tailwindcss.com"></script>
 <script>
@@ -14782,7 +14788,7 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
 })();
 </script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/microsoft-signalr/8.0.7/signalr.min.js"></script>
-<script src="./biquote-stable.js"></script>
+<script src="./biquote-stable.js?v=402"></script>
 <script src="./signalz-live.js"></script>
 <script>
 // Sembunyikan navigasi bawah (Home, Signal Z, Bot, dll) saat Dashboard Admin terbuka
