@@ -10500,6 +10500,10 @@ mountAluSignalZLogo('#aluHeaderLogo', { showText: false, width: 42 });
             const k = (typeof ALIAS_MAP !== 'undefined' && typeof norm === 'function' && ALIAS_MAP.get(norm(rawSym))) || rawSym;
             const px = Number(q.bid || q.price || q.mid || q.ask);
             if (!k || !MARKETS[k] || !Number.isFinite(px) || px <= 0) continue;
+            // v392: quote server basi (t >15 dtk) jangan di-ingest sebagai
+            // tick segar — recv ter-reset tapi harga/candle diam (freeze
+            // tersamar). Pair libur dikecualikan (harga memang diam).
+            if (q.t && now - Number(q.t) > 15000 && !(window.__aluMarketHoliday && window.__aluMarketHoliday(k))) continue;
             if (typeof window.__aluIngestTick === 'function') window.__aluIngestTick(k, px, q.bid, q.ask);
             else if (typeof addTick === 'function') addTick(k, px);
           }
@@ -17521,7 +17525,7 @@ function evaluateScalpEaLtfLocal({ symbol = 'XAUUSD', candles = {}, price, pip =
     if (__bp340 && !__bp340.classList.contains('hidden')) { scanTick(); journalTick(); renderAll(); }
     var now = Date.now(), key = reqPair + '|' + reqMode;
     var __act338 = (typeof canonicalActive === 'function') ? canonicalActive() : null;
-    var __pollMs338 = (window.__aluMarketHoliday && window.__aluMarketHoliday(reqPair)) ? 60000 : ((__act338 && (__act338.status === 'RUNNING' || __act338.status === 'PENDING')) ? 5000 : 20000); // v360 hemat kuota; v371 pair libur poll 60 dtk (scan server pause, BTC tetap 5/20 dtk)
+    var __pollMs338 = (window.__aluMarketHoliday && window.__aluMarketHoliday(reqPair)) ? 60000 : ((__act338 && (__act338.status === 'RUNNING' || __act338.status === 'PENDING')) ? 5000 : (panelVisible() ? 10000 : 20000)); // v360 hemat kuota; v392 panel Bot terlihat poll kosong 10 dtk agar sinyal baru + garis entry/SL/TP tidak menunggu 20 dtk
     if (!force && window.__ibQuotaUntil360 && now < window.__ibQuotaUntil360) return; // v360 backoff 1027: jangan hammer semua worker tiap poll
     if (!force && ibSrvKey === key && now - ibSrvAt < __pollMs338) return;
     // v339: satu poll feed dalam penerbangan + timeout 10 dtk. Poll
@@ -17574,7 +17578,7 @@ function evaluateScalpEaLtfLocal({ symbol = 'XAUUSD', candles = {}, price, pip =
       // poll paksa berikutnya sudah mulai (dulu dibuang dan sebagian
       // user tidak pernah menerima record aktif -> garis tidak tampil);
       // hanya respons konteks lama yang dibuang.
-      if (!(sr && sr.ok && sr.data && Array.isArray(sr.data.signals))) window.__ibQuotaUntil360 = Date.now() + 120000; // v360 semua worker gagal/1027: jeda poll 2 menit, kuota pulih reset harian UTC
+      if (!(sr && sr.ok && sr.data && Array.isArray(sr.data.signals))) window.__ibQuotaUntil360 = Date.now() + ((sr && sr.status === 429) ? 60000 : 12000); // v392: dulu SEMUA kegagalan poll (timeout sesaat pun) membekukan feed 2 menit -> sinyal keluar tapi garis entry/SL/TP tidak tampil; 429/1027 tetap jeda 60 dtk
       if (seq !== ibReqSeq && (reqPair !== ibPair || reqMode !== ibMode)) return;
       var listEl = $('botSrvList'), cntEl = $('botSrvCount');
       if (sr && sr.ok && sr.data && Array.isArray(sr.data.signals)) {
@@ -17974,7 +17978,78 @@ function evaluateScalpEaLtfLocal({ symbol = 'XAUUSD', candles = {}, price, pip =
   document.addEventListener('visibilitychange', function () {
     if (!document.hidden) { paintControls(); window.refreshInlineBotMap(true); }   // balik ke browser/tab → data langsung disegarkan, pair tetap
   });
-  setInterval(function () { if (panelVisible()) { updateCountdown(); renderEntryStatus(); scheduleDraw(); } }, 1000);
+  // v392 Bot tick watchdog: panel Bot dulu tidak punya poll tick sendiri,
+  // hanya mengandalkan SignalR Biquote + pollStaleTickers global + poll
+  // Chart-Z (simbol Chart-Z saja). SignalR bisu / bridge cooldown /
+  // simbol beda = tick 30d BASI, candle diam, freeze (laporan pemilik
+  // 2027-01-01 17:18 WIB, Bot BTCUSD). Kini tick pair Bot basi >6 dtk
+  // saat panel terlihat: poll live pair itu saja (bridge menggabung
+  // request + cache 1,8 dtk), gagal/basi lanjut REST Biquote langsung
+  // (tanpa kuota worker), basi >15 dtk paksa candle + feed segar agar
+  // candle forming dan garis entry/SL/TP ikut hidup lagi.
+  var __ibTickWatch392 = { at: 0, directAt: 0, candleAt: 0, feedAt: 0, busy: false };
+  function botTickWatch392() {
+    if (!panelVisible() || !ibRunning || document.hidden || __ibTickWatch392.busy) return;
+    if (window.__aluMarketHoliday && window.__aluMarketHoliday(ibPair)) return; // pair libur harga diam itu wajar
+    var age = tickAgeSec();
+    if (age != null && age < 6) return;
+    var now = Date.now();
+    if (now - __ibTickWatch392.at < 2500) return;
+    __ibTickWatch392.at = now; __ibTickWatch392.busy = true;
+    var pair = ibPair;
+    var ingestQ = function (q) {
+      if (!q) return false;
+      var px = Number(q.bid || q.price || q.mid || q.ask);
+      if (!(px > 0)) return false;
+      if (q.t && Date.now() - Number(q.t) > 15000) return false; // quote basi bukan tick segar
+      if (typeof window.__aluIngestTick === 'function') window.__aluIngestTick(pair, px, q.bid, q.ask);
+      return true;
+    };
+    var direct = function () {
+      if (Date.now() - __ibTickWatch392.directAt < 5000) return Promise.resolve(false);
+      __ibTickWatch392.directAt = Date.now();
+      var ctl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+      var tm = ctl ? setTimeout(function () { try { ctl.abort(); } catch (_) {} }, 4000) : null;
+      return fetch('https://biquote.io/api/latest?symbols=' + encodeURIComponent(pair), ctl ? { signal: ctl.signal } : {})
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (d) {
+          var rows = Array.isArray(d) ? d : Object.values(d || {});
+          var q = rows.filter(function (x) { return x && String(x.symbol || '').toUpperCase() === pair && !x.stale; })[0];
+          return ingestQ(q ? { bid: q.bid, ask: q.ask, price: q.bid, t: Date.parse(q.timestamp) || Date.now() } : null);
+        })
+        .catch(function () { return false; })
+        .then(function (ok) { if (tm) clearTimeout(tm); return ok; });
+    };
+    var email = getEmail();
+    var viaWorker = email ? fetch('/api/candles', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: email, value: email, mode: 'live', symbols: [pair] })
+    }).then(function (r) { return r.json().catch(function () { return null; }); })
+      .then(function (j) {
+        var quotes = (j && Array.isArray(j.quotes)) ? j.quotes : [];
+        var q = quotes.filter(function (x) { return x && String(x.symbol || '').toUpperCase() === pair; })[0];
+        return ingestQ(q);
+      }).catch(function () { return false; })
+      : Promise.resolve(false);
+    viaWorker.then(function (ok) { return ok ? true : direct(); })
+      .then(function () {
+        __ibTickWatch392.busy = false;
+        if (pair !== ibPair) return;
+        updateCountdown(); scheduleDraw();
+        var age2 = tickAgeSec();
+        if ((age2 == null || age2 >= 15) && Date.now() - __ibTickWatch392.candleAt >= 15000) {
+          __ibTickWatch392.candleAt = Date.now();
+          try { if (typeof fetchSeries === 'function') fetchSeries(pair, ibChartTf, true).then(function () { scheduleDraw(); }).catch(function () {}); } catch (_) {}
+        }
+        if ((age2 == null || age2 >= 15) && Date.now() - __ibTickWatch392.feedAt >= 10000) {
+          __ibTickWatch392.feedAt = Date.now();
+          window.__ibQuotaUntil360 = 0; // feed ikut disegarkan: garis sinyal tidak menunggu backoff
+          window.refreshInlineBotMap(true);
+        }
+      })
+      .catch(function () { __ibTickWatch392.busy = false; });
+  }
+  setInterval(function () { if (panelVisible()) { updateCountdown(); renderEntryStatus(); scheduleDraw(); botTickWatch392(); } }, 1000);
   setInterval(function () { if ((panelVisible() || ibRunning) && !document.hidden) window.refreshInlineBotMap(false); }, 3000);
   setInterval(function () { journalTick(); if (panelVisible()) { renderBadge(currentPlan()); renderRunning(); renderEntryStatus(); } }, 1000);
 })();
