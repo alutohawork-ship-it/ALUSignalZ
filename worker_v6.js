@@ -6974,7 +6974,7 @@ const { monitorLTFStructure, calculatePreciseSL, LTF_TF } = __m['lib/ltf-dynamic
 const { renderSignalChart } = __m['lib/chart-render.js'];
 
 const config = { maxDuration: 60 };
-const VERSION = 'v377-bot-btc-clear';
+const VERSION = 'v378-signalz-ai-auditor';
 const HYBRID = process.env.HYBRID_VISION !== '0';
 const TL_BASE = 'https://api.tickerlayer.com';
 
@@ -7129,7 +7129,7 @@ const iso = d => d.toISOString().slice(0, 10);
 const dw = d => (d === 1 ? 'bullish' : d === -1 ? 'bearish' : 'netral');
 const buildTPs = (e, dir, r) => (!(r > 0) || !Number.isFinite(e)) ? [e, e, e] : TP_MULT.map(m => e + dir * r * m);
 
-function enforceSide(s) {
+function enforceSide(s, opts = {}) {
   if (!s || typeof s !== 'object') return s;
   if (s.signal !== 'BUY' && s.signal !== 'SELL') return s;
   const dir = s.signal === 'BUY' ? 1 : -1;
@@ -7141,10 +7141,17 @@ function enforceSide(s) {
   s.entry = e;
   s.entryPrice = e;
   let sl = f(Number(s.sl));
-  const minEnfPip = isForex(s.symbol) ? 6 : (s.symbol === 'BTCUSD' ? 120 : (s.symbol === 'ETHUSD' ? 60 : 10));
   const defEnfPip = isForex(s.symbol) ? 15 : (s.symbol === 'BTCUSD' ? 200 : (s.symbol === 'ETHUSD' ? 100 : 30));
   let slRepaired = false;
-  if (!Number.isFinite(sl) || (dir === 1 ? sl >= e : sl <= e) || Math.abs(e - sl) < minEnfPip * pip) {
+  // v378 auditor AI: SL struktural yang geometrinya sah TIDAK dilebarkan
+  // oleh floor generik lama (BTC <120 pip -> default 200 pip). Floor itu
+  // menimpa invalidasi zona+buffer ATR dari finalizer, tetapi TP lama
+  // dipertahankan, sehingga generate BTC live 2027-01-01 entry 49369.83
+  // berisiko 73.88 pip berubah SL 49569.83 (200 pip) dan RR runtuh ke
+  // 0.37/0.55/0.74R. Batas aman SL adalah tugas finalizer style/ATR
+  // (v279SlSafeMin + slMaxAtr), bukan guard generik sesudahnya. Di sini
+  // hanya SL hilang/salah sisi yang diperbaiki.
+  if (!Number.isFinite(sl) || (dir === 1 ? sl >= e : sl <= e)) {
     sl = f(e - dir * defEnfPip * pip);
     s.sl = sl;
     slRepaired = true;
@@ -7152,12 +7159,14 @@ function enforceSide(s) {
   const r = Math.abs(e - sl) || defEnfPip * pip;
   s.riskPips = Math.max(1, Math.round((r / pip) * pipScaleOf(s.symbol)));
   const raw = [Number(s.tp1), Number(s.tp2), Number(s.tp3)];
-  const mults = (Array.isArray(s.rr) && s.rr.length === 3) ? s.rr : [1, 1.5, 2];
-  // v278 satu sumber angka: TP yang geometrinya sah dipertahankan apa adanya
-  // (termasuk TP yang sengaja dibatasi sebelum dinding zona lawan).
+  const forceRr = !!(opts && opts.forceRr);
+  const mults = forceRr ? [1, 1.5, 2] : ((Array.isArray(s.rr) && s.rr.length === 3) ? s.rr : [1, 1.5, 2]);
+  // SignalZ (forceRr): TP selalu RR 1:1/1:1.5/1:2 dari entry-SL FINAL,
+  // termasuk sinyal sticky/news lama yang TP-nya rusak oleh guard lama.
+  // Bot tidak memakai forceRr: TP hit n run-nya dipertahankan apa adanya.
   const fixed = raw.map((v, i) => {
     const ok = Number.isFinite(v) && (dir === 1 ? v > e : v < e);
-    return ok ? f(v) : f(e + dir * r * mults[i]);
+    return (!forceRr && ok) ? f(v) : f(e + dir * r * mults[i]);
   });
   for (let i = 1; i < 3; i++) {
     if (dir === 1 ? fixed[i] <= fixed[i - 1] : fixed[i] >= fixed[i - 1]) {
@@ -7170,15 +7179,22 @@ function enforceSide(s) {
   s.tp4 = null;
   s.tp5 = null;
   s.tpCount = 3;
+  if (forceRr) { s.rr = [1, 1.5, 2]; s.tpRr = [1, 1.5, 2]; }
+  s.levelAudit = {
+    slRepaired,
+    forceRr,
+    riskPips: s.riskPips,
+    rr: fixed.map(v => Number((Math.abs(v - e) / r).toFixed(3))),
+  };
   return s;
 }
 
-function norm3TP(s) {
+function norm3TP(s, opts = {}) {
   if (!s || typeof s !== 'object') return s;
   s.tp4 = null; s.tp5 = null; s.tpCount = 3;
   if (Array.isArray(s.tpHits)) s.tpHits = s.tpHits.filter(n => n <= 3);
   if (s.maxTpHit > 3) s.maxTpHit = 3;
-  return enforceSide(s);
+  return enforceSide(s, opts);
 }
 
 function sanitizeCandles(rows, atrRef, mult = 5) {
@@ -11579,6 +11595,13 @@ function syncReasonLevels(text, { entry, sl, tp1, tp2, tp3, dec }) {
   };
   put('TP1', tp1); put('TP2', tp2); put('TP3', tp3);
   put('SL', sl); put('Stop Loss', sl);
+  // v378: jarak risiko dalam kurung sesudah SL ikut level final, bukan
+  // angka sebelum guard/finalizer mengubah SL.
+  if (entry != null && sl != null && Number.isFinite(Number(entry)) && Number.isFinite(Number(sl))) {
+    const _riskTxt = Math.abs(Number(entry) - Number(sl));
+    out = out.replace(/(\b(?:SL|Stop Loss)\s*(?:@|:|=)?\s*[0-9][0-9.,]*\s*\()([0-9]+(?:[.,][0-9]+)?)(\s*pip\))/gi,
+      (m, a, _n, b) => a + (Math.round(_riskTxt * 10) / 10) + b);
+  }
   put('Entry', entry);
   if (entry != null && Number.isFinite(Number(entry))) {
     out = out.replace(new RegExp('\\b(BUY|SELL)(\\s+(?:LIMIT|MARKET|NOW)\\s*@\\s*)(' + num + ')(?![0-9]|[.,][0-9])', 'gi'), (m, a, b) => a + b + fmt(entry));
@@ -13445,6 +13468,9 @@ const _sharedKey = `sig_shared_v1:${ctx.symbol}:${style}:${_sharedBucket}${newsS
       const __zSrcTxt = __zRes.source === 'BOUNCE_AREA'
         ? `Area Pantulan Struktural ${__zRes.zone.kind} (${__zRes.zone.tf})`
         : (__zRes.source === 'MARKET_MAP' ? 'Worker market_map' : (__zRes.source === 'CHARTZ_LIVE' ? 'Chart-Z smc_live_zones' : 'Fallback Struktur Ekstrem'));
+      const __zSrcTxtEn = __zRes.source === 'BOUNCE_AREA'
+        ? `Structural Bounce Area ${__zRes.zone.kind} (${__zRes.zone.tf})`
+        : (__zRes.source === 'MARKET_MAP' ? 'Worker market_map' : (__zRes.source === 'CHARTZ_LIVE' ? 'Chart-Z smc_live_zones' : 'Extreme Structure Fallback')); // v378 EN murni
       const __zSideId = __zRes.zone.side === 'demand' ? 'Demand' : 'Supply';
       const __zTfLbl = __zRes.zone.tf || __cfgCE.primaryTf;
       const __zKindLbl = __zRes.zone.kind || 'ZONE';
@@ -13456,7 +13482,7 @@ const _sharedKey = `sig_shared_v1:${ctx.symbol}:${style}:${_sharedBucket}${newsS
       const __liqNoteId = __zRes.behindLiquidity && __zRes.unswept_liq ? ` Likuiditas ${__zRes.unswept_liq.side} @ ${Number(__zRes.unswept_liq.p).toFixed(ctx.dec)} belum tersapu → LIMIT menunggu sweep di balik likuiditas.` : '';
       const __liqNoteEn = __zRes.behindLiquidity && __zRes.unswept_liq ? ` Unswept ${__zRes.unswept_liq.side} @ ${Number(__zRes.unswept_liq.p).toFixed(ctx.dec)} → LIMIT placed behind liquidity to wait for sweep.` : '';
       const __sumId = `${__planCE.signal} ${__orderLblCE} di CE 50% @ ${__planCE.entry} | SL ${__planCE.sl} (${__planCE.riskPips} pip) | TP1 ${__planCE.tp1} | TP2 ${__planCE.tp2} | TP3 ${__planCE.tp3} (Sumber: ${__zSrcTxt}).`;
-      const __sumEn = `${__planCE.signal} ${__orderLblCE} at CE 50% @ ${__planCE.entry} | SL ${__planCE.sl} (${__planCE.riskPips} pip) | TP1 ${__planCE.tp1} | TP2 ${__planCE.tp2} | TP3 ${__planCE.tp3} (Source: ${__zSrcTxt}).`;
+      const __sumEn = `${__planCE.signal} ${__orderLblCE} at CE 50% @ ${__planCE.entry} | SL ${__planCE.sl} (${__planCE.riskPips} pip) | TP1 ${__planCE.tp1} | TP2 ${__planCE.tp2} | TP3 ${__planCE.tp3} (Source: ${__zSrcTxtEn}).`;
       aiRes = {
         ...aiRes,
         ...__planCE,
@@ -13467,7 +13493,7 @@ const _sharedKey = `sig_shared_v1:${ctx.symbol}:${style}:${_sharedBucket}${newsS
         setup: `${__zRes.setup_label} · ${style} · ${__zTfLbl} ${__zKindLbl}${__zRes.source === 'BOUNCE_AREA' ? ' [BOUNCE]' : ' CE 50%'}${__zRes.escalated ? ' [NEXT_ZONE]' : ''} (${__zRangeTxt})`,
         setup_kind: __zRes.setup_kind, setup_label: __zRes.setup_label, zone_strength: __zRes.zone_strength, zone_touches: __zRes.zone_touches, entry_out_of_bounds: __zRes.entry_out_of_bounds,
         reason: `[${__finalRule}] Skenario (${style} ${__zTfLbl} · ${_htfRegimeInfo.label}): ${__zSideId} ${__zKindLbl} ${__zTfLbl} (${__zRangeTxt})${__escNoteId} dari ${__zSrcTxt}.${__liqNoteId} Eksekusi ${__planCE.signal} ${__orderLblCE} @ ${__planCE.entry}. Invalidasi di luar area + buffer ATR → SL ${__planCE.sl} (${__planCE.riskPips} pip). Target RR (${__rrTxt}): TP1 ${__planCE.tp1} | TP2 ${__planCE.tp2} | TP3 ${__planCE.tp3}.`,
-        reasonEn: `[${__finalRule}] Scenario (${style} ${__zTfLbl} · ${_htfRegimeInfo.label}): ${__zSideId} ${__zKindLbl} ${__zTfLbl} (${__zRangeTxt})${__escNoteEn} from ${__zSrcTxt}.${__liqNoteEn} Execute ${__planCE.signal} ${__orderLblCE} @ ${__planCE.entry}. Invalidation beyond area + ATR buffer → SL ${__planCE.sl} (${__planCE.riskPips} pip). Targets RR (${__rrTxt}): TP1 ${__planCE.tp1} | TP2 ${__planCE.tp2} | TP3 ${__planCE.tp3}.`,
+        reasonEn: `[${__finalRule}] Scenario (${style} ${__zTfLbl} · ${_htfRegimeInfo.label}): ${__zSideId} ${__zKindLbl} ${__zTfLbl} (${__zRangeTxt})${__escNoteEn} from ${__zSrcTxtEn}.${__liqNoteEn} Execute ${__planCE.signal} ${__orderLblCE} @ ${__planCE.entry}. Invalidation beyond area + ATR buffer → SL ${__planCE.sl} (${__planCE.riskPips} pip). Targets RR (${__rrTxt}): TP1 ${__planCE.tp1} | TP2 ${__planCE.tp2} | TP3 ${__planCE.tp3}.`,
         thinking_steps: v269SyncThinkingSteps(aiRes.thinking_steps, 'id', __sumId),
         thinking_steps_en: v269SyncThinkingSteps(aiRes.thinking_steps_en, 'en', __sumEn),
       };
@@ -13740,11 +13766,43 @@ const _sharedKey = `sig_shared_v1:${ctx.symbol}:${style}:${_sharedBucket}${newsS
     aiRes.setupLabels = [...new Set(_labels.filter(Boolean))];
     // v279: ketelitian + conviction numerik selalu tampil utuh (baris sendiri di kartu).
     const _penTxt = _pen.length ? _pen.join('; ') : 'tanpa penalti';
+    // v378: baris PRECISION EN tidak boleh berisi penalti/label Indonesia.
+    const _penTxtEn = (_pen.length ? _pen.join('; ') : 'no penalties')
+      .replace(/fallback rule-based maks/g, 'rule-based fallback capped at')
+      .replace(/pantulan LTF maks/g, 'LTF bounce capped at')
+      .replace(/news strategy maks/g, 'news strategy capped at')
+      .replace(/fallback maks/g, 'fallback capped at')
+      .replace(/zona lemah/g, 'weak zone')
+      .replace(/zona tersentuh/g, 'zone touched')
+      .replace(/jarak entry di luar batas style/g, 'entry distance outside style bounds')
+      .replace(/setup awal fatal diganti kandidat alternatif/g, 'initial fatal setup replaced by alternative candidate')
+      .replace(/SL dilebarkan ke batas aman ATR/g, 'SL widened to ATR safe bound')
+      .replace(/fatal tersisa \(semua kandidat fatal\):/g, 'remaining fatal issues (all candidates fatal):')
+      .replace(/RR TP1 di bawah/g, 'TP1 RR below')
+      .replace(/SL di bawah batas aman ATR/g, 'SL below ATR safe bound')
+      .replace(/SL melebihi batas maksimum ATR/g, 'SL above ATR maximum bound')
+      .replace(/entry LIMIT salah sisi harga live/g, 'LIMIT entry on wrong side of live price')
+      .replace(/harga live sudah melewati TP1 \(entry terlalu jauh\)/g, 'live price already beyond TP1 (entry too far)')
+      .replace(/jarak entry/g, 'entry distance')
+      .replace(/melebihi batas/g, 'exceeds bound')
+      .replace(/jarak entry terlalu dekat harga live/g, 'entry too close to live price')
+      .replace(/conviction AI hilang, dipakai/g, 'AI conviction missing, using')
+      .replace(/kalender news tidak diketahui/g, 'news calendar unknown')
+      .replace(/lose beruntun arah sama/g, 'same-direction losing streak')
+      .replace(/dinding zona lawan sebelum TP3/g, 'opposing zone wall before TP3')
+      .replace(/TP tetap RR/g, 'TP stays RR')
+      .replace(/validasi market_map:/g, 'market_map validation:')
+      .replace(/NOW diturunkan LIMIT pantulan/g, 'NOW downgraded to bounce LIMIT');
+    const _labelsEn = aiRes.setupLabels.map(x => String(x)
+      .replace('Zona Utama', 'Main Zone')
+      .replace('Pantulan LTF', 'LTF Bounce')
+      .replace('Sumber: Fallback', 'Source: Fallback')
+      .replace('Fatal Tersisa', 'Remaining Fatal'));
     if (aiRes.reason && !String(aiRes.reason).includes('[KETELITIAN]')) {
       aiRes.reason = String(aiRes.reason) + ` [KETELITIAN] ${aiRes.setupLabels.join(' · ')} · conviction ${aiRes.conviction}/100 (${_penTxt}).`;
     }
     if (aiRes.reasonEn && !String(aiRes.reasonEn).includes('[PRECISION]')) {
-      aiRes.reasonEn = String(aiRes.reasonEn) + ` [PRECISION] ${aiRes.setupLabels.join(' · ')} · conviction ${aiRes.conviction}/100 (${_penTxt}).`;
+      aiRes.reasonEn = String(aiRes.reasonEn) + ` [PRECISION] ${_labelsEn.join(' · ')} · conviction ${aiRes.conviction}/100 (${_penTxtEn}).`;
     }
   }
   const thinkingStepsId = (Array.isArray(aiRes.thinking_steps) && aiRes.thinking_steps.length >= 4 && aiRes.thinking_steps.some(x => __looksId373(x)))
@@ -13912,7 +13970,7 @@ const _sharedKey = `sig_shared_v1:${ctx.symbol}:${style}:${_sharedBucket}${newsS
     }),
     sync_check: _syncAudit || { single_source: 'smc_live_zones', zone_id: _activeZoneId, inside_zone: true, htf_regime: _htfRegimeInfo.regime, rule_id: _activeRuleId },
     source: 'AI_SMC_MAP',
-  });
+  }, { forceRr: true }); // v378 invariant RR SignalZ sesudah semua guard
   sigObj.chart = buildChart(sigObj, ctx.pip, ctx.dp, f, style);
 
   return {
@@ -15628,7 +15686,7 @@ Balas HANYA JSON valid; tiap teks maks 1 kalimat:
     reasonSource: 'VISION_AI', aiReasoning: true, visionModel: j._model || 'gpt-6.2-sol',
     createdAt: Date.now(), lastTickAt: Date.now(), filledAt: isLimit ? null : Date.now(),
     expiresAt: Date.now() + (EXPMS[style] || 18e5), source: 'VISION_AI',
-  });
+  }, { forceRr: true }); // v378 Vision SignalZ RR tetap
   out.chart = buildChart(out, pip, v => Math.round(v), f, style);
   await saveSignal(out);
   return res.status(200).json({ ok: true, mode: 'vision', symbol: sym, pair: sym, dec, pip, price: livePx > 0 ? f(livePx) : entry, chartTf: visChartTf.toUpperCase(), candles: visCandles, style, signal: out, diag: { version: VERSION, source: 'VISION_AI', visionModel: out.visionModel } });
@@ -15875,7 +15933,7 @@ async function handleCandles(body, lang, res, isBot, email) {
           const __ageSec = Math.max(0, Math.round((Date.now() - (Number(__cached.generatedAt) || Number(__cached.createdAt) || Date.now())) / 1000));
           // sticky:true hanya agar kuota tidak dipotong ulang untuk plan
           // terkunci yang sama; ini bukan sinyal lama (previous:false).
-          const __sig = { ...__cached, sticky: true, previous: false, ageSec: __ageSec, newsPlanLocked: true, requestedStyle: __requestedStyle };
+          const __sig = syncSignalReasonLevels(norm3TP({ ...__cached, sticky: true, previous: false, ageSec: __ageSec, newsPlanLocked: true, requestedStyle: __requestedStyle }, { forceRr: true })); // v378 plan terkunci lama ikut invariant RR
           return res.status(200).json({ ok: true, mode: 'candles', symbol, style: 'Intraday', requestedStyle: __requestedStyle, price, signal: __sig, dataQuality: ctx.dataQuality, diag: { version: VERSION, newsWindow: true, newsPlanLocked: true, ageSec: __ageSec, source: __sig.sourceLabel || (__sig.ai_used ? 'AI' : 'Fallback'), newsEvent: __npw.title, minutesToNews: __npw.minutesToNews, secondsToNews: Math.round((__npw.atMs - Date.now()) / 1000), quotaConsumed: false, dataQuality: ctx.dataQuality } });
         };
         const __existing = await __readLockedPlan();
@@ -15945,13 +16003,13 @@ async function handleCandles(body, lang, res, isBot, email) {
   const prev = __clientPrevVerified ? pickPrev(clientPrev, storePrev) : storePrev;
   const restored = !!storePrev;
   const life = lifecycle(prev, symbol, style, price, ctx.pip, data);
-  if (life && life.prev) life.prev = norm3TP(repairTPs(life.prev, ctx.f, ctx.pip));
+  if (life && life.prev) life.prev = norm3TP(repairTPs(life.prev, ctx.f, ctx.pip), { forceRr: !isBot }); // v378 sticky lama ber-RR rusak diperbaiki; Bot hit n run tidak dipaksa ladder
   if (life && life.dead) {
     await saveOutcome(key, { dir: life.prev.signal, out: life.out, t: Date.now() });
     await dropSignal(symbol, style);
   }
   if (!__npWinKey && life && life.dead && String(life.out).startsWith('TP') && life.patch && life.patch.finished) { // v291 plan news final tidak diganti sinyal selesai lama
-    const fin = norm3TP(repairTPs({ ...life.prev, ...life.patch, sticky: true, finished: true }, ctx.f, ctx.pip));
+    const fin = norm3TP(repairTPs({ ...life.prev, ...life.patch, sticky: true, finished: true }, ctx.f, ctx.pip), { forceRr: !isBot });
     fin.previous = true;
     fin.generatedAt = Number(fin.generatedAt) || Number(fin.createdAt) || null;
     fin.ageSec = fin.generatedAt ? Math.max(0, Math.round((Date.now() - fin.generatedAt) / 1000)) : null;
@@ -15968,7 +16026,7 @@ async function handleCandles(body, lang, res, isBot, email) {
   const __stickyFreshMs = style === 'Swing' ? 900000 : style === 'Intraday' ? 300000 : 120000;
   const __stickyAllowed = isBot || !!(prev && prev.ai_used === true && __prevAgeMs >= 0 && __prevAgeMs <= __stickyFreshMs && !body.audit);
   if (!__npWinKey && life && !life.dead && !body.forceNew && !__isOldNonNews && __stickyAllowed) { // v291 hanya plan terkunci sesudah release yang boleh sama
-    const managed = norm3TP(repairTPs({ ...life.prev, ...life.patch, sticky: true }, ctx.f, ctx.pip));
+    const managed = norm3TP(repairTPs({ ...life.prev, ...life.patch, sticky: true }, ctx.f, ctx.pip), { forceRr: !isBot });
     if (isValidStoredSig(managed)) {
       managed.previous = true;
       managed.generatedAt = Number(managed.generatedAt) || Number(managed.createdAt) || null;
@@ -16047,7 +16105,7 @@ async function handleCandles(body, lang, res, isBot, email) {
     // v278: reasonSource/ai_used dari mesin sinyal dipertahankan (fallback tidak dilabeli AI).
     reasonSource: isBot ? 'BOT_ALGORITHM' : (out.signal.reasonSource || (f.vReason ? 'VISION_HYBRID' : (story.v.ai ? 'AI_SMC_MAP' : 'FALLBACK_ENGINE'))),
     aiReasoning: isBot ? false : (out.signal.ai_used != null ? !!out.signal.ai_used : (!!story.v.ai || !!f.vReason)),
-    ...(isBot ? { ai: false, source: 'bot-algorithm' } : {}) });
+    ...(isBot ? { ai: false, source: 'bot-algorithm' } : {}) }, { forceRr: !isBot }); // v378 titik terakhir SignalZ: RR dari SL final
   {
     const __np = (typeof ctx !== 'undefined' && ctx && ctx.newsPhase) || { phase: 'NONE' };
     const __hasImp = __np.phase === 'PRE_SETUP' || __np.phase === 'MACRO';
@@ -19280,7 +19338,7 @@ async function __backupCsvHandler(req, res) {
     res.setHeader('x-backup-belum-migrasi', String(diag.counts.belumMigrasi || 0));
     res.setHeader('x-kv-backup-keys', String(diag.counts.kvCadangan == null ? '' : diag.counts.kvCadangan));
     if (req.query && String(req.query.diagnosa || '') === '1') {
-      return res.status(200).json({ ok: true, version: 'v377-bot-btc-clear', diagnosa: diag });
+      return res.status(200).json({ ok: true, version: 'v378-signalz-ai-auditor', diagnosa: diag });
     }
     const lines = [['sumber', 'bagian', 'email_atau_kunci', 'status_atau_nilai', 'expires_at_atau_exp', 'trial_bot_used_atau_detail', 'detail'].join(',')];
     const push = (sumber, bagian, kunci, nilai, exp, extra, detail) =>
@@ -19337,7 +19395,7 @@ async function __clientsImportCsvHandler(req, res) {
     // sesudah impor, rekonsiliasi penuh Neon lama <-> cadangan
     let rec = null;
     try { rec = await __m['lib/db.js'].db.reconcile(true); } catch {}
-    return res.status(200).json({ ok: !out.errors.cadangan, version: 'v377-bot-btc-clear', impor: out, lifetimeLamaBelumMasukCadangan: rec ? (rec.lifetimeLamaBelumMasukCadangan ?? null) : null });
+    return res.status(200).json({ ok: !out.errors.cadangan, version: 'v378-signalz-ai-auditor', impor: out, lifetimeLamaBelumMasukCadangan: rec ? (rec.lifetimeLamaBelumMasukCadangan ?? null) : null });
   } catch (e) { return res.status(500).json({ ok: false, msg: String((e && e.message) || e).slice(0, 200) }); }
 }
 
@@ -20172,7 +20230,7 @@ async function __autoSendExternalPush(title, body, data, emails) {
 async function __autoPushConfigHandler(req, res) {
   const appId = (process.env.ONESIGNAL_APP_ID || '').trim();
   const restReady = !!(process.env.ONESIGNAL_REST_KEY || '').trim();
-  return res.status(200).json({ ok: true, oneSignalAppId: appId || null, pushReady: !!(appId && restReady), version: 'v377-bot-btc-clear' });
+  return res.status(200).json({ ok: true, oneSignalAppId: appId || null, pushReady: !!(appId && restReady), version: 'v378-signalz-ai-auditor' });
 }
 async function __autoSignalTestPushHandler(req, res) {
   if (req.method !== 'POST') return res.status(405).json({ ok: false, msg: 'Method not allowed' });
@@ -20353,7 +20411,7 @@ async function __autoBotScheduled(env, only) {
   // (screenshot pemilik 13:07 WIB scan terakhir 56 dtk). Pertahankan
   // perPair status sebelumnya sampai pair itu selesai di-scan ulang.
   const __prevSt = await __autoKvGet(__AUTO_STATUS_KEY).catch(() => null);
-  __st = { lastRunAt: nowMs, updatedAt: nowMs, running: true, cfgEnabled: cfg.enabled !== false, kvOk: true, published: [], skipped: [], perPair: { ...((__prevSt && __prevSt.perPair) || {}) }, error: null, version: 'v377-bot-btc-clear', oneServer: true, ea: __eaInfo() };
+  __st = { lastRunAt: nowMs, updatedAt: nowMs, running: true, cfgEnabled: cfg.enabled !== false, kvOk: true, published: [], skipped: [], perPair: { ...((__prevSt && __prevSt.perPair) || {}) }, error: null, version: 'v378-signalz-ai-auditor', oneServer: true, ea: __eaInfo() };
   let __lastSave358 = 0;
   const __saveStatus = async (force358) => {
     const __now358 = Date.now();
@@ -21193,7 +21251,7 @@ async function __autoBotSignalsHandler(req, res) {
       req.ctx.waitUntil(__scanP358);
       scanAttempt = { ran: false, background: true, reason: 'scan server berjalan >6 dtk, dilanjutkan di latar; status segar tampil pada poll berikut' };
       status = { ...(status || { perPair: {}, skipped: [] }), scanAttemptAt: Date.now(), scanBackground: true, reason: scanAttempt.reason };
-      try { await __autoKvSet(__AUTO_STATUS_KEY, { ...status, version: 'v377-bot-btc-clear' }, 7 * 86400); } catch {}
+      try { await __autoKvSet(__AUTO_STATUS_KEY, { ...status, version: 'v378-signalz-ai-auditor' }, 7 * 86400); } catch {}
     } else {
       scanAttempt = await __scanP358;
       try {
@@ -21259,7 +21317,7 @@ async function __autoBotSignalsHandler(req, res) {
   // v323: status pair+style terpilih tidak pernah kosong diam-diam. Bila
   // heartbeat lama belum punya perPair untuk pilihan ini, sintesis jujur
   // dari isi feed + alasan scan, sama untuk semua user.
-  status = { ...status, version: 'v377-bot-btc-clear', oneServer: true, ea: __eaInfo(), closeCheck: __autoLastCloseCheck, perPair: { ...(status.perPair || {}) } };
+  status = { ...status, version: 'v378-signalz-ai-auditor', oneServer: true, ea: __eaInfo(), closeCheck: __autoLastCloseCheck, perPair: { ...(status.perPair || {}) } };
   if (__AUTO_SYMBOLS.includes(qSym) && (qMode === 'scalping' || qMode === 'intraday')) {
     const pk = qSym + '/' + qMode;
     const actSel = signals.find(s => s && s.symbol === qSym && s.mode === qMode && ['PENDING', 'RUNNING'].includes(s.status)) || null;
@@ -21384,7 +21442,7 @@ async function __newsWaitingRestoreHandler(req, res) {
         const praw = await qkv(['GET', `newsplan:v292:${symbol}:${rel}`]);
         const plan = praw ? JSON.parse(praw) : null;
         if (plan && (plan.signal === 'BUY' || plan.signal === 'SELL') && (Number(plan.generatedAt) || Number(plan.createdAt) || 0) >= rel) {
-          return res.status(200).json({ ok: true, mode: 'candles', symbol, style: 'Intraday', status: 'NEWS_PLAN_LOCKED', signal: { ...plan, sticky: true, previous: false, newsPlanLocked: true }, diag: { version: VERSION, newsPlanLocked: true, restored: true, quotaConsumed: false } });
+          return res.status(200).json({ ok: true, mode: 'candles', symbol, style: 'Intraday', status: 'NEWS_PLAN_LOCKED', signal: syncSignalReasonLevels(norm3TP({ ...plan, sticky: true, previous: false, newsPlanLocked: true }, { forceRr: true })), diag: { version: VERSION, newsPlanLocked: true, restored: true, quotaConsumed: false } });
         }
         return res.status(200).json({ ok: true, status: 'WAITING_NEWS_PLAN', symbol, style: 'Intraday', newsWaiting: { ...(sess.newsWaiting || {}), retryAfterSec: 5, restored: true }, signal: sess.signal || null, diag: { version: VERSION, restored: true, quotaConsumed: false } });
       }
