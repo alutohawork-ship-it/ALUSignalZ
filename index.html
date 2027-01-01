@@ -16915,20 +16915,24 @@ function evaluateScalpEaLtfLocal({ symbol = 'XAUUSD', candles = {}, price, pip =
     return;
   }
   function fmtTs(ts) { var d = new Date(ts); return ('0' + d.getHours()).slice(-2) + ':' + ('0' + d.getMinutes()).slice(-2); }
+  // v389: toast bot cukup Signal Botz + pair/style/arah, isi Entry/SL/TP
+  function signalBotzTitle(r) { return 'Signal Botz \u00b7 ' + r.symbol + ' ' + (r.style || (r.mode === 'intraday' ? 'Intraday' : 'Scalping')) + ' ' + r.signal + ' ' + (r.execution === 'NOW' ? 'NOW' : 'LIMIT'); }
+  function signalBotzBody(r) {
+    var single = r.basePattern || r.tpFullExit || (Number(r.tp1) === Number(r.tp2) && Number(r.tp2) === Number(r.tp3));
+    return 'Entry ' + fmtPx(r.entry) + ' \u00b7 SL ' + fmtPx(r.sl) + ' \u00b7 ' + (single ? 'TP ' + fmtPx(r.tp1) : 'TP1 ' + fmtPx(r.tp1) + ' \u00b7 TP2 ' + fmtPx(r.tp2) + ' \u00b7 MAX TP ' + fmtPx(r.tp3));
+  }
   function announceNew(r) {
     if (!r || String(r.id || '').indexOf('L_') === 0) return; // v323: toast hanya sinyal server
     if (!isSelectedSig(r)) return;
     var __srvAct = srvActiveSelected();
     if (__srvAct && __srvAct.id !== r.id) return; // v318: toast hanya sinyal kanonis yang diikuti
-    var rr = rrOf(r);
-    notifyEvent('NEW', r.id, ((r.dynamicFrom && r.dynamicFrom.label) ? '🔄 ' + r.dynamicFrom.label + ' · ' : r.reversalFrom ? '↩️ CANCEL-REVERSAL pindah arah · ' : r.setupLabel ? '🔔 ' + r.setupLabel.toUpperCase() + ' · ' : r.candidate ? '🔔 KANDIDAT PANTULAN TERDEKAT · ' : '🔔 SIGNAL TERSEDIA · ') + r.symbol + ' ' + r.signal + ' ' + (r.execution === 'NOW' ? 'NOW' : 'LIMIT') + ' [' + r.style + ']',
-      (strategyLabelOf(r) ? strategyLabelOf(r) + '\n' : '') + (basePatternLabelOf(r) ? basePatternLabelOf(r) + '\n' : '') + (scenarioLabelOf(r) ? scenarioLabelOf(r) + '\n' : '') + 'Entry ' + fmtPx(r.entry) + '\nSL ' + fmtPx(r.sl) + ((r.basePattern || r.tpFullExit) ? ' · TP ' + tpRLabel(r) + ' exit penuh ' + fmtPx(r.tp1) + '\nRisiko ' + rr.riskPips.toFixed(1) + ' pip' : ' · TP1 ' + fmtPx(r.tp1) + ' · TP2 ' + fmtPx(r.tp2) + ' · MAX ' + fmtPx(r.tp3) + '\nRR 1:' + rr.r3.toFixed(1) + ' · Risiko ' + rr.riskPips.toFixed(1) + ' pip'),
+    notifyEvent('NEW', r.id, signalBotzTitle(r), signalBotzBody(r),
       r.signal === 'BUY' ? 'New buy signal available' : 'New sell signal available');
   }
   function announceEntry(r) {
     if (!r || String(r.id || '').indexOf('L_') === 0) return; // v323: entry lokal tidak diumumkan/dicharge
     if (!isSelectedSig(r)) return;
-    notifyEvent('ENTRY', r.id, '✅ ENTRY AKTIF · ' + r.symbol + ' ' + r.signal + (r.execution === 'NOW' ? ' NOW' : ''), 'Posisi berjalan @ ' + fmtPx(r.entry) + ' · SL ' + fmtPx(r.sl), 'Signal running');
+    notifyEvent('ENTRY', r.id, signalBotzTitle(r), signalBotzBody(r), 'Signal running');
   }
   function closeRec(r, label, px, now) {
     r.status = 'CLOSED'; r.reason = label; r.closeLabel = label; r.closedTs = now; r.closedAt = now;
@@ -17089,8 +17093,8 @@ function evaluateScalpEaLtfLocal({ symbol = 'XAUUSD', candles = {}, price, pip =
         var tag = x.symbol + ' ' + x.signal + ' [' + (x.style || '') + ']';
         var rr = rrOf({ symbol: x.symbol, entry: +x.entry, sl: +x.sl, origSl: +(x.origSl != null ? x.origSl : x.sl), tp1: +x.tp1, tp2: +x.tp2, tp3: +x.tp3 });
         if (prev === undefined && ibRunning && (x.status === 'PENDING' || x.status === 'RUNNING') && Date.now() - (Number(x.ts) || 0) < 15 * 60000) // v319 toast NEW hanya scanner ON; penutupan berlabel tetap diumumkan
-          notifyEvent('NEW', x.id, ((x.dynamicFrom && x.dynamicFrom.label) ? '🔄 ' + x.dynamicFrom.label + ' · ' : x.reversalFrom ? '↩️ CANCEL-REVERSAL pindah arah · ' : x.candidate ? '🔔 KANDIDAT PANTULAN TERDEKAT · ' : '🔔 SIGNAL TERSEDIA · ') + tag, (strategyLabelOf(x) ? strategyLabelOf(x) + '\n' : '') + (basePatternLabelOf(x) ? basePatternLabelOf(x) + '\n' : '') + (scenarioLabelOf(x) ? scenarioLabelOf(x) + '\n' : '') + 'Entry ' + fmtPx(x.entry) + '\nSL ' + fmtPx(x.sl) + ' · TP1 ' + fmtPx(x.tp1) + ' · MAX ' + fmtPx(x.tp3) + '\nRR 1:' + rr.r3.toFixed(1) + ' · Risiko ' + rr.riskPips.toFixed(1) + ' pip', x.signal === 'BUY' ? 'New buy signal available' : 'New sell signal available');
-        else if (x.status === 'RUNNING' && (!prev || prev.indexOf('PENDING') === 0)) { if (!(ibBotQuota && ibBotQuota.exhausted)) notifyEvent('ENTRY', x.id, '✅ ENTRY AKTIF · ' + tag, 'Entry ' + fmtPx(x.entry), 'Signal running'); }
+          notifyEvent('NEW', x.id, signalBotzTitle(x), signalBotzBody(x), x.signal === 'BUY' ? 'New buy signal available' : 'New sell signal available');
+        else if (x.status === 'RUNNING' && (!prev || prev.indexOf('PENDING') === 0)) { if (!(ibBotQuota && ibBotQuota.exhausted)) notifyEvent('ENTRY', x.id, signalBotzTitle(x), signalBotzBody(x), 'Signal running'); }
         else if (x.status === 'RUNNING' && x.trailingSl && x.trailingSl.active && (!prev || prev.indexOf(':T') === -1)) notifyEvent('TP', x.id + '_trailing', '🔒 TRAILING SL digeser ke BE+' + x.trailingSl.lockPips + ' · ' + tag, 'Sudah 70% menuju TP; garis SL digeser ke BE+' + x.trailingSl.lockPips + ' pip @ ' + fmtPx(x.sl) + ', posisi tetap RUNNING sampai TP atau balik menyentuh BE+', 'Trailing stop locked');
         else if (x.status === 'RUNNING' && (x.tpStage || 0) > 0) notifyEvent('TP', x.id + '_tp' + x.tpStage, '🎯 ' + tag + ' TP' + x.tpStage + ' tercapai', '', 'Take profit ' + x.tpStage);
         else if (x.status === 'CLOSED' && prev && prev.indexOf('CLOSED') !== 0) {

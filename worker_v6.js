@@ -6974,7 +6974,7 @@ const { monitorLTFStructure, calculatePreciseSL, LTF_TF } = __m['lib/ltf-dynamic
 const { renderSignalChart } = __m['lib/chart-render.js'];
 
 const config = { maxDuration: 60 };
-const VERSION = 'v388-bot-rr';
+const VERSION = 'v389-bot-notif-simple';
 const HYBRID = process.env.HYBRID_VISION !== '0';
 const TL_BASE = 'https://api.tickerlayer.com';
 
@@ -18978,7 +18978,7 @@ const isBuy = sig.signal === 'BUY';
       sig.hits = { tp1: { at: hitAt, price: sig.tp1 }, tp2: { at: hitAt, price: sig.tp2 }, tp3: { at: hitAt, price: sig.tp3 }, sl: null };
       const pips = __autoCalcPips(sig, sig.tp1);
       __autoCloseLabelled(sig, 'MAX TP', pips, nowMs);
-      await __autoPushNotice(`🏆 [${sig.style}] MAX TP ${String(sig.tpExitR || 1.2).replace('.', ',')}R ${__autoFmtPips(pips)}`, `${sig.symbol} ${sig.orderLabel}${sig.strategyLabel ? '\n' + sig.strategyLabel : ''}${sig.basePatternLabel ? '\n' + sig.basePatternLabel : ''}${sig.scenarioLabel ? '\n' + sig.scenarioLabel : ''}\nTP ${String(sig.tpExitR || 1.2).replace('.', ',')}R exit penuh selesai di ${__autoFmtPrice(sig.tp1, sig.symbol)}.`, { type: 'MAX_TP', signalId: sig.id, symbol: sig.symbol, mode: sig.mode, pips });
+      await __autoPushNotice(`🏆 [${sig.style}] MAX TP ${String(sig.tpExitR || 1.2).replace('.', ',')}R ${__autoFmtPips(pips)}`, __autoSignalNotice(sig)[1], { type: 'MAX_TP', signalId: sig.id, symbol: sig.symbol, mode: sig.mode, pips });
       continue;
     }
     for (const [lvl, price] of [[1, sig.tp1], [2, sig.tp2], [3, sig.tp3]]) {
@@ -19610,7 +19610,7 @@ async function __backupCsvHandler(req, res) {
     res.setHeader('x-backup-belum-migrasi', String(diag.counts.belumMigrasi || 0));
     res.setHeader('x-kv-backup-keys', String(diag.counts.kvCadangan == null ? '' : diag.counts.kvCadangan));
     if (req.query && String(req.query.diagnosa || '') === '1') {
-      return res.status(200).json({ ok: true, version: 'v388-bot-rr', diagnosa: diag });
+      return res.status(200).json({ ok: true, version: 'v389-bot-notif-simple', diagnosa: diag });
     }
     const lines = [['sumber', 'bagian', 'email_atau_kunci', 'status_atau_nilai', 'expires_at_atau_exp', 'trial_bot_used_atau_detail', 'detail'].join(',')];
     const push = (sumber, bagian, kunci, nilai, exp, extra, detail) =>
@@ -19667,7 +19667,7 @@ async function __clientsImportCsvHandler(req, res) {
     // sesudah impor, rekonsiliasi penuh Neon lama <-> cadangan
     let rec = null;
     try { rec = await __m['lib/db.js'].db.reconcile(true); } catch {}
-    return res.status(200).json({ ok: !out.errors.cadangan, version: 'v388-bot-rr', impor: out, lifetimeLamaBelumMasukCadangan: rec ? (rec.lifetimeLamaBelumMasukCadangan ?? null) : null });
+    return res.status(200).json({ ok: !out.errors.cadangan, version: 'v389-bot-notif-simple', impor: out, lifetimeLamaBelumMasukCadangan: rec ? (rec.lifetimeLamaBelumMasukCadangan ?? null) : null });
   } catch (e) { return res.status(500).json({ ok: false, msg: String((e && e.message) || e).slice(0, 200) }); }
 }
 
@@ -20027,7 +20027,7 @@ async function __autoFastCloseCheck(list, sym, mode, nowMs) {
           if (isBuy ? (px <= entry + tol && px > origSl) : (px >= entry - tol && px < origSl)) {
             sig.status = 'RUNNING'; sig.eaState = 'RUNNING'; sig.filledTs = nowMs; changed = true; diag.hits.push(sig.id + ':FILL');
             const chg = await __autoChargeTrigger(sig);
-            notices.push([`✅ Entry Triggered [${sig.style}] ${sig.symbol}`, `${sig.orderLabel} aktif @ ${__autoFmtPrice(entry, sig.symbol)} | SL ${__autoFmtPrice(sl, sig.symbol)}`, { type: 'ENTRY', signalId: sig.id, symbol: sig.symbol, mode: sig.mode, excludeEmails: chg.exhausted }]);
+            notices.push([...__autoSignalNotice(sig), { type: 'ENTRY', signalId: sig.id, symbol: sig.symbol, mode: sig.mode, excludeEmails: chg.exhausted }]);
           }
         }
         continue;
@@ -20518,7 +20518,7 @@ async function __autoSendExternalPush(title, body, data, emails) {
 async function __autoPushConfigHandler(req, res) {
   const appId = (process.env.ONESIGNAL_APP_ID || '').trim();
   const restReady = !!(process.env.ONESIGNAL_REST_KEY || '').trim();
-  return res.status(200).json({ ok: true, oneSignalAppId: appId || null, pushReady: !!(appId && restReady), version: 'v388-bot-rr' });
+  return res.status(200).json({ ok: true, oneSignalAppId: appId || null, pushReady: !!(appId && restReady), version: 'v389-bot-notif-simple' });
 }
 async function __autoSignalTestPushHandler(req, res) {
   if (req.method !== 'POST') return res.status(405).json({ ok: false, msg: 'Method not allowed' });
@@ -20543,6 +20543,18 @@ async function __autoSignalTestPushHandler(req, res) {
     'Push server aktif. Sinyal bot akan muncul seperti ini walau aplikasi ditutup.',
     { type: 'TEST_PUSH', url: '/?tab=bot' }, [email]);
   return res.status(200).json({ ...result, to: 'self' });
+}
+// v389 (keputusan pemilik 2027-01-01 16:46 WIB): notifikasi bot cukup
+// judul Signal Botz + pair/style/arah, isi satu baris Entry/SL/TP.
+// Alasan strategi/scenario/HTF tetap ada di feed/panel/riwayat, tidak
+// lagi memenuhi toast/push (screenshot notifikasi sepanjang layar).
+function __autoSignalNotice(sig) {
+  const style = sig.style || (sig.mode === 'intraday' ? 'Intraday' : 'Scalping');
+  const title = `Signal Botz \u00b7 ${sig.symbol} ${style} ${sig.signal} ${sig.execution === 'NOW' ? 'NOW' : 'LIMIT'}`;
+  const single = sig.basePattern || sig.tpFullExit || (Number(sig.tp1) === Number(sig.tp2) && Number(sig.tp2) === Number(sig.tp3));
+  const tp = single ? `TP ${__autoFmtPrice(sig.tp1, sig.symbol)}`
+    : `TP1 ${__autoFmtPrice(sig.tp1, sig.symbol)} \u00b7 TP2 ${__autoFmtPrice(sig.tp2, sig.symbol)} \u00b7 MAX TP ${__autoFmtPrice(sig.tp3, sig.symbol)}`;
+  return [title, `Entry ${__autoFmtPrice(sig.entry, sig.symbol)} \u00b7 SL ${__autoFmtPrice(sig.sl, sig.symbol)} \u00b7 ${tp}`];
 }
 async function __autoPushNotice(title, body, meta) {
   const now = Date.now();
@@ -20700,7 +20712,7 @@ async function __autoBotScheduled(env, only) {
   // (screenshot pemilik 13:07 WIB scan terakhir 56 dtk). Pertahankan
   // perPair status sebelumnya sampai pair itu selesai di-scan ulang.
   const __prevSt = await __autoKvGet(__AUTO_STATUS_KEY).catch(() => null);
-  __st = { lastRunAt: nowMs, updatedAt: nowMs, running: true, cfgEnabled: cfg.enabled !== false, kvOk: true, published: [], skipped: [], perPair: { ...((__prevSt && __prevSt.perPair) || {}) }, error: null, version: 'v388-bot-rr', oneServer: true, ea: __eaInfo() };
+  __st = { lastRunAt: nowMs, updatedAt: nowMs, running: true, cfgEnabled: cfg.enabled !== false, kvOk: true, published: [], skipped: [], perPair: { ...((__prevSt && __prevSt.perPair) || {}) }, error: null, version: 'v389-bot-notif-simple', oneServer: true, ea: __eaInfo() };
   let __lastSave358 = 0;
   const __saveStatus = async (force358) => {
     const __now358 = Date.now();
@@ -20828,7 +20840,7 @@ async function __autoBotScheduled(env, only) {
       if (isBuy ? (px <= sig.entry + tol && px > sig.origSl) : (px >= sig.entry - tol && px < sig.origSl)) {
         sig.status = 'RUNNING'; sig.eaState = 'RUNNING'; sig.filledTs = nowMs; changed = true;
         const __chgFill = await __autoChargeTrigger(sig);
-        __trigNotices.push([`✅ Entry Triggered [${sig.style}] ${sig.symbol}`, `${sig.orderLabel} aktif @ ${__autoFmtPrice(sig.entry, sig.symbol)} | SL ${__autoFmtPrice(sig.sl, sig.symbol)}${sig.strategyLabel ? '\n' + sig.strategyLabel : ''}${sig.basePatternLabel ? '\n' + sig.basePatternLabel : ''}${sig.scenarioLabel ? '\n' + sig.scenarioLabel : ''}`, { type: 'ENTRY', signalId: sig.id, symbol: sig.symbol, mode: sig.mode, excludeEmails: __chgFill.exhausted }]);
+        __trigNotices.push([...__autoSignalNotice(sig), { type: 'ENTRY', signalId: sig.id, symbol: sig.symbol, mode: sig.mode, excludeEmails: __chgFill.exhausted }]);
       } else if (sig.mode === 'scalping' && !sig.basePattern && sig.expireMs && (isBuy ? 1 : -1) * (px - sig.entry) > Math.max(0.8 * (Number(sig.atrStruct) || 0), 2 * Math.abs(sig.entry - sig.origSl))) {
         // v322 EA LTF: harga lanjut tanpa mantul melewati batas -> limit
         // batal berlabel, bot membaca struktur baru (tidak mengejar).
@@ -20998,7 +21010,7 @@ async function __autoBotScheduled(env, only) {
           activeSig.cancelReason = 'Harga masuk range entry-TP utama base ' + (activeSig.basePattern || '') + '; MSS5 batal berlabel, diganti LIMIT utama.';
           __closedForReplace = activeSig;
           __st.skipped.push(pairKey + ':cancel-mss5-masuk-range-utama');
-          await __autoPushNotice(`⌛ CANCEL-MSS5 [${activeSig.style}] ${activeSig.symbol}`, `Harga masuk range entry-TP utama; MSS5 batal, diganti LIMIT utama base ${activeSig.basePattern || ''}.`, { type: 'CANCEL_MSS5', signalId: activeSig.id, symbol: activeSig.symbol, mode: activeSig.mode, pips: __pipsM });
+          await __autoPushNotice(`⌛ CANCEL-MSS5 [${activeSig.style}] ${activeSig.symbol}`, __autoSignalNotice(activeSig)[1], { type: 'CANCEL_MSS5', signalId: activeSig.id, symbol: activeSig.symbol, mode: activeSig.mode, pips: __pipsM });
           activeSig = null;
         }
       }
@@ -21067,7 +21079,7 @@ async function __autoBotScheduled(env, only) {
           __closedForReplace = activeSig;
           __st.skipped.push(pairKey + ':' + __labelR.toLowerCase());
           await __autoPushNotice(`🔄 ${__labelR} [${activeSig.style}] ${activeSig.symbol}`,
-            activeSig.cancelReason, { type: __labelR.replace(/-/g, '_'), signalId: activeSig.id, symbol: activeSig.symbol, mode: activeSig.mode, pips: 0 });
+            __autoSignalNotice(activeSig)[1], { type: __labelR.replace(/-/g, '_'), signalId: activeSig.id, symbol: activeSig.symbol, mode: activeSig.mode, pips: 0 });
           activeSig = null;
         } else if (!__nearerFresh) {
           __st.skipped.push(pairKey + ':pending-base');
@@ -21082,7 +21094,7 @@ async function __autoBotScheduled(env, only) {
         __closedForReplace = activeSig;
         __st.skipped.push(pairKey + ':diganti-zona-dekat');
         await __autoPushNotice(`🔄 DIGANTI-ZONA-DEKAT [${activeSig.style}] ${activeSig.symbol}`,
-          activeSig.cancelReason, { type: 'DIGANTI_ZONA_DEKAT', signalId: activeSig.id, symbol: activeSig.symbol, mode: activeSig.mode, pips: 0 });
+          __autoSignalNotice(activeSig)[1], { type: 'DIGANTI_ZONA_DEKAT', signalId: activeSig.id, symbol: activeSig.symbol, mode: activeSig.mode, pips: 0 });
         activeSig = null;
       }
       if (activeSig && activeSig.status !== 'PENDING') { __st.skipped.push(pairKey + ':aktif'); __st.perPair[pairKey] = { status: 'aktif', reason: 'sinyal berjalan sudah entry', signalId: activeSig.id, scenario: activeSig.scenario || null, scenarioLabel: activeSig.scenarioLabel || null, basePattern: activeSig.basePattern || null, basePatternLabel: activeSig.basePatternLabel || null, strategy: activeSig.strategy || null, strategyLabel: activeSig.strategyLabel || null, ltf: activeSig.ltf || null, biasDir: activeSig.biasDir || 0, structDir: activeSig.structDir || 0, structEvent: activeSig.structEvent || null, momentum: activeSig.momentum || null, nowCheck: activeSig.nowCheck || null, updatedAt: Date.now() }; continue; }
@@ -21293,9 +21305,8 @@ async function __autoBotScheduled(env, only) {
     // v306: BUY/SELL NOW adalah trigger entry saat terbit -> potong saldo
     // client AUTO yang cocok. LIMIT pending tidak dipotong di sini.
     const __chgNow = sig.execution === 'NOW' ? await __autoChargeTrigger(sig) : { exhausted: [] };
-    await __autoPushNotice(
-      `${dynamic ? '🔄 ' + dynamic.label + ' · ' : sig.setupLabel ? sig.setupLabel + ' · ' : sig.candidate ? 'Kandidat Pantulan Terdekat · ' : ''}${sig.execution === 'NOW' ? (sig.signal + ' NOW') : (sig.signal + ' LIMIT')} ${sig.symbol} [${sig.style}]`,
-      `${sig.orderLabel} (${sig.zoneTf} → ${sig.confirmTf})${sig.strategyLabel ? '\n' + sig.strategyLabel : ''}${sig.basePatternLabel ? '\n' + sig.basePatternLabel : ''}${sig.scenarioLabel ? '\n' + sig.scenarioLabel : ''}\nEntry: ${__autoFmtPrice(sig.entry, sig.symbol)}\nSL: ${__autoFmtPrice(sig.sl, sig.symbol)}\n${(sig.basePattern || sig.tpFullExit) ? 'TP ' + String(sig.tpExitR || 1.2).replace('.', ',') + 'R exit penuh (TP1=TP2=MAX TP): ' + __autoFmtPrice(sig.tp1, sig.symbol) : 'TP1: ' + __autoFmtPrice(sig.tp1, sig.symbol) + ' | TP2: ' + __autoFmtPrice(sig.tp2, sig.symbol) + ' | Max TP: ' + __autoFmtPrice(sig.tp3, sig.symbol)}\n${sig.reason}`,
+    const [__nt389, __nb389] = __autoSignalNotice(sig);
+    await __autoPushNotice(__nt389, __nb389,
       { type: 'NEW_SIGNAL', signalId: sig.id, symbol: sig.symbol, mode: sig.mode, signal: sig, excludeEmails: __chgNow.exhausted }
     );
       } catch (e) {
@@ -21568,7 +21579,7 @@ async function __autoBotSignalsHandler(req, res) {
       req.ctx.waitUntil(__scanP358);
       scanAttempt = { ran: false, background: true, reason: 'scan server berjalan >6 dtk, dilanjutkan di latar; status segar tampil pada poll berikut' };
       status = { ...(status || { perPair: {}, skipped: [] }), scanAttemptAt: Date.now(), scanBackground: true, reason: scanAttempt.reason };
-      try { await __autoKvSet(__AUTO_STATUS_KEY, { ...status, version: 'v388-bot-rr' }, 7 * 86400); } catch {}
+      try { await __autoKvSet(__AUTO_STATUS_KEY, { ...status, version: 'v389-bot-notif-simple' }, 7 * 86400); } catch {}
     } else {
       scanAttempt = await __scanP358;
       try {
@@ -21634,7 +21645,7 @@ async function __autoBotSignalsHandler(req, res) {
   // v323: status pair+style terpilih tidak pernah kosong diam-diam. Bila
   // heartbeat lama belum punya perPair untuk pilihan ini, sintesis jujur
   // dari isi feed + alasan scan, sama untuk semua user.
-  status = { ...status, version: 'v388-bot-rr', oneServer: true, ea: __eaInfo(), closeCheck: __autoLastCloseCheck, perPair: { ...(status.perPair || {}) } };
+  status = { ...status, version: 'v389-bot-notif-simple', oneServer: true, ea: __eaInfo(), closeCheck: __autoLastCloseCheck, perPair: { ...(status.perPair || {}) } };
   if (__AUTO_SYMBOLS.includes(qSym) && (qMode === 'scalping' || qMode === 'intraday')) {
     const pk = qSym + '/' + qMode;
     const actSel = signals.find(s => s && s.symbol === qSym && s.mode === qMode && ['PENDING', 'RUNNING'].includes(s.status)) || null;
