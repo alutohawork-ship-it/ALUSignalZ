@@ -6974,7 +6974,7 @@ const { monitorLTFStructure, calculatePreciseSL, LTF_TF } = __m['lib/ltf-dynamic
 const { renderSignalChart } = __m['lib/chart-render.js'];
 
 const config = { maxDuration: 60 };
-const VERSION = 'v382-signalz-cowork-model';
+const VERSION = 'v383-signalz-cowork-root';
 const HYBRID = process.env.HYBRID_VISION !== '0';
 const TL_BASE = 'https://api.tickerlayer.com';
 
@@ -7096,7 +7096,7 @@ const coworkActive = () => String(process.env.AI_COWORK || 'on').trim().toLowerC
 const coworkAuditorModels = () => [process.env.VISION_AI_MODEL_COWORK, process.env.AI_AUDITOR_MODEL, 'glm-5.3-flash', 'qwen3.8-flash']
   .map(m => { const v = String(m || '').trim(); return v === 'deepseek-v4.1-flash' ? 'glm-5.3-flash' : v; })
   .filter((v, i, a) => v && a.indexOf(v) === i);
-const coworkAuditMs = () => Math.max(4000, Math.min(30000, Number(process.env.AI_COWORK_MS) || 22000)); // v381: default 22 dtk (dulu 12 dtk, model flash reasoning kehabisan waktu)
+const coworkAuditMs = () => Math.max(8000, Math.min(40000, Number(process.env.AI_COWORK_MS) || 28000)); // v383: default 28 dtk; budget TIDAK dipecah antar model/kunci (lihat aiAuditorJson)
 
 const TL_KEYS = ['TICKERLAYER_API_KEY', ...Array.from({ length: 19 }, (_, i) => 'TICKERLAYER_API_KEY_' + (i + 1))].map(n => process.env[n] || '').filter(Boolean);
 
@@ -8846,50 +8846,39 @@ async function aiAuditorJson(sys, obj, ms) {
   const end = t0 + ms;
   const attempts = [];
   if (!AI_KEYS.length) return { json: null, model: null, ms: 0, attempts, error: 'no-key: tidak ada kunci AI terisi di env worker ini' };
-  // v381 audit auditor gagal (live v379/v380): akar yang diperbaiki di sini:
-  // 1. Output dibatasi 800 token + reasoning_effort low: model flash
-  //    reasoning (deepseek/qwen) menghabiskan token untuk reasoning_content
-  //    sebelum JSON verdict keluar (finish length / content kosong -> parse
-  //    gagal), persis pola truncated AI utama v287 yang butuh 5000-6000.
-  //    Auditor kini 2500 token, varian pertama TANPA reasoning_effort.
-  // 2. Hanya 2 kunci pertama dicoba; bila kunci yang hidup di gateway ada
-  //    di urutan berikutnya (AI utama mencoba semua env terisi), auditor
-  //    selalu 401. Kini semua kunci dicoba, kunci terakhir berhasil dulu.
-  // 3. Budget 12 dtk dibagi 2 model x 2 kunci x 3 varian: panggilan pertama
-  //    yang lambat menghabiskan jatah modelnya. Kini budget default 22 dtk
-  //    dan tiap panggilan dibatasi agar kunci/model berikutnya tetap dapat
-  //    jatah; error auth kembali cepat sehingga rotasi kunci tetap murah.
-  // 4. Parse gagal langsung menyerah tanpa retry JSON-saja (AI utama punya
-  //    retry itu sejak v316). Kini retry sekali kunci+model sama.
-  // 5. Diagnosa attempts tidak pernah sampai UI. Kini tiap percobaan dicatat
-  //    model@env:status/finish/ms + pesan gateway ringkas (tanpa nilai
-  //    kunci) dan ditampilkan di thinking/alasan kartu.
+  // v383 AKAR auditor selalu gagal (live v379-v382, deepseek lalu glm):
+  // budget 22 dtk DIPECAH berurutan: model pertama 55% (12,1 dtk), lalu
+  // panggilan pertama dibatasi 70% sisa jatah model = 8,47 dtk. Persis
+  // timeout live v381 "deepseek-v4.1-flash@VISION_API_KEY:timeout:8478ms".
+  // Latensi gateway model flash reasoning >8,5 dtk (AI utama diberi 45 dtk
+  // per panggilan), jadi verdict hampir tidak pernah sampai berapa pun
+  // modelnya diganti; kunci/model berikutnya hanya kebagian remah <4 dtk.
+  // Ditambah varian pertama TANPA reasoning_effort (paling lambat untuk
+  // model reasoning) yang menghabiskan panggilan terpotong itu, varian
+  // reasoning rendah tidak pernah tercapai sesudah timeout.
+  // Perbaikan: model auditor di-RACE paralel (glm + qwen, payload ringkas,
+  // biaya flash per panggilan sangat kecil), tiap lane mendapat budget
+  // PENUH, varian pertama reasoning_effort low + response_format JSON.
+  // Rotasi kunci hanya untuk error cepat (auth/400/parse), bukan timeout.
   const entries = _orderedKeyEntries(AI_KEY_ENTRIES);
-  const auditorModels = coworkAuditorModels();
-  for (let mi = 0; mi < auditorModels.length; mi++) {
-    const model = auditorModels[mi];
-    const modelEnd = mi === 0 && auditorModels.length > 1
-      ? Math.min(end, t0 + Math.floor(ms * 0.55)) : end;
+  const auditorModels = coworkAuditorModels().slice(0, 2);
+  const lane = async (model) => {
+    let sysUse = sys;
     for (let ei = 0; ei < entries.length; ei++) {
       const entry = entries[ei];
-      let sysUse = sys;
-      let maxTok = 2500;
       for (let retry = 0; retry < 2; retry++) {
+        const msgs = [{ role: 'system', content: sysUse }, { role: 'user', content: JSON.stringify(obj) }];
         const variants = [
-          { model, max_completion_tokens: maxTok, messages: [{ role: 'system', content: sysUse }, { role: 'user', content: JSON.stringify(obj) }] },
-          { model, max_completion_tokens: maxTok, reasoning_effort: 'low', messages: [{ role: 'system', content: sysUse }, { role: 'user', content: JSON.stringify(obj) }] },
-          { model, max_tokens: maxTok, temperature: 0, messages: [{ role: 'system', content: sysUse }, { role: 'user', content: JSON.stringify(obj) }] },
-          { model, messages: [{ role: 'system', content: sysUse }, { role: 'user', content: JSON.stringify(obj) }] },
+          { model, max_completion_tokens: 1500, reasoning_effort: 'low', response_format: { type: 'json_object' }, messages: msgs },
+          { model, max_completion_tokens: 2500, reasoning_effort: 'low', messages: msgs },
+          { model, max_tokens: 2500, temperature: 0, messages: msgs },
+          { model, messages: msgs },
         ];
         let parseFailed = false;
+        let laneDead = false;
         for (const body of variants) {
-          const leftModel = Math.min(end, modelEnd) - Date.now();
-          if (leftModel < 2500) break;
-          // Panggilan pertama satu kunci tidak boleh menelan seluruh jatah
-          // model bila masih ada kunci/model berikutnya yang harus dicoba.
-          const hasNext = ei < entries.length - 1 || mi < auditorModels.length - 1;
-          const cap = hasNext ? Math.max(4000, Math.floor(leftModel * 0.7)) : leftModel;
-          const callMs = Math.min(leftModel, cap);
+          const left = end - Date.now();
+          if (left < 3000) { laneDead = true; break; }
           const c0 = Date.now();
           let r = null;
           try {
@@ -8897,11 +8886,12 @@ async function aiAuditorJson(sys, obj, ms) {
               method: 'POST',
               headers: { Authorization: 'Bearer ' + entry.key, 'Content-Type': 'application/json' },
               body: JSON.stringify(body),
-            }, callMs);
+            }, left);
           } catch (e) {
             const em = String((e && e.message) || e);
             attempts.push(model + '@' + entry.env + ':' + (/abort|timeout/i.test(em) ? 'timeout' : 'exception') + ':' + (Date.now() - c0) + 'ms');
-            break; // timeout/exception kunci ini -> kunci/model berikutnya
+            laneDead = true; // timeout lane ini: budget penuh sudah habis, jangan remah ke kunci lain
+            break;
           }
           if (r && r.ok) {
             const ch = r.data?.choices?.[0] || {};
@@ -8911,30 +8901,49 @@ async function aiAuditorJson(sys, obj, ms) {
             else if (Array.isArray(msg.content)) txt = msg.content.map(x => typeof x === 'string' ? x : (x && (x.text || x.content) || '')).join('');
             if (!txt && typeof msg.reasoning_content === 'string' && msg.reasoning_content.includes('{')) txt = msg.reasoning_content;
             const j = parseAiJsonTolerant(txt);
-            if (j && (j.verdict || j.score !== undefined)) { _lastGoodKeyEnv = entry.env; return { json: j, model, keyEnv: entry.env, ms: Date.now() - t0, attempts }; }
+            if (j && (j.verdict || j.score !== undefined)) {
+              attempts.push(model + '@' + entry.env + ':ok:' + (Date.now() - c0) + 'ms');
+              _lastGoodKeyEnv = entry.env;
+              return { json: j, model, keyEnv: entry.env, ms: Date.now() - t0, attempts };
+            }
             attempts.push(model + '@' + entry.env + ':parse' + (ch.finish_reason ? '-' + ch.finish_reason : '') + ':' + txt.length + 'char:' + (Date.now() - c0) + 'ms');
             parseFailed = true;
-            break; // jawaban bukan JSON verdict: retry JSON-saja di bawah
+            break;
           }
           const st = r ? Number(r.status) : 0;
           const gmsg = String(r?.data?.error?.message || r?.data?.message || '').replace(/\s+/g, ' ').slice(0, 90);
           attempts.push(model + '@' + entry.env + ':' + (st || 'timeout') + (gmsg ? ' ' + gmsg : '') + ':' + (Date.now() - c0) + 'ms');
           if ([401, 403, 404].includes(st)) break; // kunci/model ditolak -> kunci berikutnya
-          if (![400, 408, 422, 429, 500, 502, 503, 504].includes(st)) break;
-          // 400/422 dst: varian body berikutnya dengan kunci yang sama.
+          if (![400, 408, 422, 429, 500, 502, 503, 504].includes(st)) { laneDead = true; break; }
+          // 400/422 dst: varian body berikutnya, kunci sama, budget masih penuh.
         }
-        if (!parseFailed) break;
-        if (retry === 0 && Math.min(end, modelEnd) - Date.now() > 4000) {
-          maxTok = 4000;
+        if (laneDead) return null;
+        if (!parseFailed) break; // error cepat kunci ini -> kunci berikutnya
+        if (retry === 0 && end - Date.now() > 6000) {
           sysUse = sys + '\nOUTPUT ULANG: jawaban sebelumnya bukan JSON valid. Balas HANYA satu objek JSON valid sesuai skema, tanpa markdown, tanpa narasi, tanpa reasoning panjang.';
           continue;
         }
         break;
       }
-      if (Date.now() >= modelEnd) break;
+      if (Date.now() >= end) return null;
     }
-    if (Date.now() >= end) break;
-  }
+    return null;
+  };
+  // First-success: verdict valid pertama menang; lane yang gagal cepat
+  // TIDAK membatalkan lane lain yang masih jalan. Lane kalah dibiarkan
+  // selesai di latar (respons diabaikan, biaya flash ringkas).
+  const firstOk = await new Promise((resolve) => {
+    let pending = auditorModels.length;
+    if (!pending) return resolve(null);
+    const guard = setTimeout(() => resolve(null), ms + 1000);
+    for (const m of auditorModels) {
+      lane(m).then((v) => {
+        if (v && v.json) { clearTimeout(guard); resolve(v); }
+        else if (--pending === 0) { clearTimeout(guard); resolve(null); }
+      }).catch(() => { if (--pending === 0) { clearTimeout(guard); resolve(null); } });
+    }
+  });
+  if (firstOk && firstOk.json) return firstOk;
   return { json: null, model: null, ms: Date.now() - t0, attempts, error: attempts.length ? attempts.join(' | ') : 'timeout: budget auditor habis sebelum panggilan selesai' };
 }
 
@@ -8995,7 +9004,7 @@ async function runCoworkAudit({ ctx, style, aiRes, smcMap, fundamentalCtx, atrRe
     auditorModels: coworkAuditorModels(),
   };
   if (!out || !out.json) {
-    return { ...base, status: 'auditor-gagal-fallback-satu-ai', auditorModel: null, verdict: null, score: null, issues: [], error: out ? (out.error || null) : 'exception', noteId: 'Auditor AI kedua tidak menjawab; sinyal memakai AI utama saja.' + (out && out.attempts && out.attempts.length ? ' Percobaan: ' + out.attempts.join(' | ') : ''), noteEn: 'Second AI auditor did not answer; signal uses the primary AI only.' + (out && out.attempts && out.attempts.length ? ' Attempts: ' + out.attempts.join(' | ') : ''), auditMs: out ? out.ms : null, attempts: out ? out.attempts : [] };
+    return { ...base, status: 'auditor-gagal-fallback-satu-ai', auditorModel: coworkAuditorModels()[0] || null, verdict: null, score: null, issues: [], error: out ? (out.error || null) : 'exception', noteId: 'Auditor AI kedua tidak menjawab; sinyal memakai AI utama saja.' + (out && out.attempts && out.attempts.length ? ' Percobaan: ' + out.attempts.join(' | ') : ''), noteEn: 'Second AI auditor did not answer; signal uses the primary AI only.' + (out && out.attempts && out.attempts.length ? ' Attempts: ' + out.attempts.join(' | ') : ''), auditMs: out ? out.ms : null, attempts: out ? out.attempts : [] };
   }
   const j = out.json;
   const verdict = ['SETUJU', 'HATI_HATI', 'TIDAK_SETUJU'].includes(String(j.verdict || '').toUpperCase())
@@ -13463,7 +13472,7 @@ const _sharedKey = `sig_shared_v1:${ctx.symbol}:${style}:${_sharedBucket}${newsS
         const _drifted = Math.abs(_px - Number(_cAi.entry)) > atrRef * 1.5;
         const _sharedAgeMs = Date.now() - (Number(_cachedSig.ts) || 0);
         const _sharedFreshMs = style === 'Swing' ? 900000 : style === 'Intraday' ? 300000 : 120000;
-        if (!_slHit && !_tpHit && !_drifted && _cachedSig.usedAi && _sharedAgeMs >= 0 && _sharedAgeMs <= _sharedFreshMs) { aiRes = JSON.parse(JSON.stringify(_cAi)); usedAi = true; } // v376 clone: mutasi request ini tidak mencemari cache bersama
+        if (!_slHit && !_tpHit && !_drifted && _cachedSig.usedAi && _sharedAgeMs >= 0 && _sharedAgeMs <= _sharedFreshMs && !(coworkActive() && _cAi.cowork && !_cAi.cowork.verdict)) { aiRes = JSON.parse(JSON.stringify(_cAi)); usedAi = true; } // v376 clone: mutasi request ini tidak mencemari cache bersama
       }
     } catch {}
   }
@@ -14006,7 +14015,7 @@ const _sharedKey = `sig_shared_v1:${ctx.symbol}:${style}:${_sharedBucket}${newsS
     const _labels = [aiRes.setup_label];
     if (aiRes.cowork && aiRes.cowork.verdict === 'SETUJU') _labels.push('AI Co-Work ✓');
     else if (aiRes.cowork && aiRes.cowork.verdict) _labels.push('AI Co-Work ⚠');
-    else if (aiRes.cowork) _labels.push('AI Co-Work: auditor gagal');
+    else if (aiRes.cowork) _labels.push('AI Co-Work: auditor gagal' + (aiRes.cowork.auditorModel ? ' (' + aiRes.cowork.auditorModel + ')' : ''));
     if (aiRes.counterTrend) _labels.push('Counter-Trend');
     if (!usedAi && aiRes.setup_kind !== 'FALLBACK') _labels.push('Sumber: Fallback');
     if (Array.isArray(aiRes.fatalIssues) && aiRes.fatalIssues.length) _labels.push('Fatal Tersisa');
@@ -14047,7 +14056,7 @@ const _sharedKey = `sig_shared_v1:${ctx.symbol}:${style}:${_sharedBucket}${newsS
       .replace('Zona Utama', 'Main Zone')
       .replace('Pantulan LTF', 'LTF Bounce')
       .replace('Sumber: Fallback', 'Source: Fallback')
-      .replace('AI Co-Work: auditor gagal', 'AI Co-Work: auditor failed')
+      .replace(/AI Co-Work: auditor gagal/g, 'AI Co-Work: auditor failed')
       .replace('Fatal Tersisa', 'Remaining Fatal'));
     if (aiRes.reason && !String(aiRes.reason).includes('[KETELITIAN]')) {
       aiRes.reason = String(aiRes.reason) + ` [KETELITIAN] ${aiRes.setupLabels.join(' · ')} · conviction ${aiRes.conviction}/100 (${_penTxt}).`;
@@ -14120,12 +14129,12 @@ const _sharedKey = `sig_shared_v1:${ctx.symbol}:${style}:${_sharedBucket}${newsS
   const __cwSuffixId = aiRes.cowork
     ? (aiRes.cowork.verdict
       ? `\n[AI CO-WORK] Utama ${LOCKED_MODEL} + auditor ${aiRes.cowork.auditorModel}: ${aiRes.cowork.verdict} (${aiRes.cowork.score}/100)${aiRes.cowork.noteId ? ' — ' + aiRes.cowork.noteId : ''}`
-      : '\n[AI CO-WORK] Auditor kedua tidak menjawab; sinyal memakai AI utama saja.')
+      : '\n[AI CO-WORK] Auditor kedua (' + (aiRes.cowork.auditorModel || '-') + ') tidak menjawab; sinyal memakai AI utama saja.' + (aiRes.cowork.attempts && aiRes.cowork.attempts.length ? ' Percobaan: ' + aiRes.cowork.attempts.join(' | ') : ''))
     : '';
   const __cwSuffixEn = aiRes.cowork
     ? (aiRes.cowork.verdict
       ? `\n[AI CO-WORK] Primary ${LOCKED_MODEL} + auditor ${aiRes.cowork.auditorModel}: ${aiRes.cowork.verdict === 'SETUJU' ? 'AGREE' : aiRes.cowork.verdict === 'HATI_HATI' ? 'CAUTION' : 'DISAGREE'} (${aiRes.cowork.score}/100)${aiRes.cowork.noteEn ? ' — ' + aiRes.cowork.noteEn : ''}`
-      : '\n[AI CO-WORK] Second auditor did not answer; signal uses the primary AI only.')
+      : '\n[AI CO-WORK] Second auditor (' + (aiRes.cowork.auditorModel || '-') + ') did not answer; signal uses the primary AI only.' + (aiRes.cowork.attempts && aiRes.cowork.attempts.length ? ' Attempts: ' + aiRes.cowork.attempts.join(' | ') : ''))
     : '';
 
   const sigObj = norm3TP({
@@ -16300,7 +16309,7 @@ async function handleCandles(body, lang, res, isBot, email) {
   const __prevGenAt = prev ? (Number(prev.generatedAt) || Number(prev.createdAt) || 0) : 0;
   const __prevAgeMs = __prevGenAt > 0 ? Date.now() - __prevGenAt : Infinity;
   const __stickyFreshMs = style === 'Swing' ? 900000 : style === 'Intraday' ? 300000 : 120000;
-  const __stickyAllowed = isBot || !!(prev && prev.ai_used === true && __prevAgeMs >= 0 && __prevAgeMs <= __stickyFreshMs && !body.audit);
+  const __stickyAllowed = isBot || !!(prev && prev.ai_used === true && __prevAgeMs >= 0 && __prevAgeMs <= __stickyFreshMs && !body.audit && !(coworkActive() && prev.cowork && !prev.cowork.verdict)); // v383 sticky verdict auditor gagal dimatikan agar auditor dicoba lagi
   if (!__npWinKey && life && !life.dead && !body.forceNew && !__isOldNonNews && __stickyAllowed) { // v291 hanya plan terkunci sesudah release yang boleh sama
     const managed = norm3TP(repairTPs({ ...life.prev, ...life.patch, sticky: true }, ctx.f, ctx.pip), { forceRr: !isBot });
     if (isValidStoredSig(managed)) {
@@ -19614,7 +19623,7 @@ async function __backupCsvHandler(req, res) {
     res.setHeader('x-backup-belum-migrasi', String(diag.counts.belumMigrasi || 0));
     res.setHeader('x-kv-backup-keys', String(diag.counts.kvCadangan == null ? '' : diag.counts.kvCadangan));
     if (req.query && String(req.query.diagnosa || '') === '1') {
-      return res.status(200).json({ ok: true, version: 'v382-signalz-cowork-model', diagnosa: diag });
+      return res.status(200).json({ ok: true, version: 'v383-signalz-cowork-root', diagnosa: diag });
     }
     const lines = [['sumber', 'bagian', 'email_atau_kunci', 'status_atau_nilai', 'expires_at_atau_exp', 'trial_bot_used_atau_detail', 'detail'].join(',')];
     const push = (sumber, bagian, kunci, nilai, exp, extra, detail) =>
@@ -19671,7 +19680,7 @@ async function __clientsImportCsvHandler(req, res) {
     // sesudah impor, rekonsiliasi penuh Neon lama <-> cadangan
     let rec = null;
     try { rec = await __m['lib/db.js'].db.reconcile(true); } catch {}
-    return res.status(200).json({ ok: !out.errors.cadangan, version: 'v382-signalz-cowork-model', impor: out, lifetimeLamaBelumMasukCadangan: rec ? (rec.lifetimeLamaBelumMasukCadangan ?? null) : null });
+    return res.status(200).json({ ok: !out.errors.cadangan, version: 'v383-signalz-cowork-root', impor: out, lifetimeLamaBelumMasukCadangan: rec ? (rec.lifetimeLamaBelumMasukCadangan ?? null) : null });
   } catch (e) { return res.status(500).json({ ok: false, msg: String((e && e.message) || e).slice(0, 200) }); }
 }
 
@@ -20506,7 +20515,7 @@ async function __autoSendExternalPush(title, body, data, emails) {
 async function __autoPushConfigHandler(req, res) {
   const appId = (process.env.ONESIGNAL_APP_ID || '').trim();
   const restReady = !!(process.env.ONESIGNAL_REST_KEY || '').trim();
-  return res.status(200).json({ ok: true, oneSignalAppId: appId || null, pushReady: !!(appId && restReady), version: 'v382-signalz-cowork-model' });
+  return res.status(200).json({ ok: true, oneSignalAppId: appId || null, pushReady: !!(appId && restReady), version: 'v383-signalz-cowork-root' });
 }
 async function __autoSignalTestPushHandler(req, res) {
   if (req.method !== 'POST') return res.status(405).json({ ok: false, msg: 'Method not allowed' });
@@ -20687,7 +20696,7 @@ async function __autoBotScheduled(env, only) {
   // (screenshot pemilik 13:07 WIB scan terakhir 56 dtk). Pertahankan
   // perPair status sebelumnya sampai pair itu selesai di-scan ulang.
   const __prevSt = await __autoKvGet(__AUTO_STATUS_KEY).catch(() => null);
-  __st = { lastRunAt: nowMs, updatedAt: nowMs, running: true, cfgEnabled: cfg.enabled !== false, kvOk: true, published: [], skipped: [], perPair: { ...((__prevSt && __prevSt.perPair) || {}) }, error: null, version: 'v382-signalz-cowork-model', oneServer: true, ea: __eaInfo() };
+  __st = { lastRunAt: nowMs, updatedAt: nowMs, running: true, cfgEnabled: cfg.enabled !== false, kvOk: true, published: [], skipped: [], perPair: { ...((__prevSt && __prevSt.perPair) || {}) }, error: null, version: 'v383-signalz-cowork-root', oneServer: true, ea: __eaInfo() };
   let __lastSave358 = 0;
   const __saveStatus = async (force358) => {
     const __now358 = Date.now();
@@ -21527,7 +21536,7 @@ async function __autoBotSignalsHandler(req, res) {
       req.ctx.waitUntil(__scanP358);
       scanAttempt = { ran: false, background: true, reason: 'scan server berjalan >6 dtk, dilanjutkan di latar; status segar tampil pada poll berikut' };
       status = { ...(status || { perPair: {}, skipped: [] }), scanAttemptAt: Date.now(), scanBackground: true, reason: scanAttempt.reason };
-      try { await __autoKvSet(__AUTO_STATUS_KEY, { ...status, version: 'v382-signalz-cowork-model' }, 7 * 86400); } catch {}
+      try { await __autoKvSet(__AUTO_STATUS_KEY, { ...status, version: 'v383-signalz-cowork-root' }, 7 * 86400); } catch {}
     } else {
       scanAttempt = await __scanP358;
       try {
@@ -21593,7 +21602,7 @@ async function __autoBotSignalsHandler(req, res) {
   // v323: status pair+style terpilih tidak pernah kosong diam-diam. Bila
   // heartbeat lama belum punya perPair untuk pilihan ini, sintesis jujur
   // dari isi feed + alasan scan, sama untuk semua user.
-  status = { ...status, version: 'v382-signalz-cowork-model', oneServer: true, ea: __eaInfo(), closeCheck: __autoLastCloseCheck, perPair: { ...(status.perPair || {}) } };
+  status = { ...status, version: 'v383-signalz-cowork-root', oneServer: true, ea: __eaInfo(), closeCheck: __autoLastCloseCheck, perPair: { ...(status.perPair || {}) } };
   if (__AUTO_SYMBOLS.includes(qSym) && (qMode === 'scalping' || qMode === 'intraday')) {
     const pk = qSym + '/' + qMode;
     const actSel = signals.find(s => s && s.symbol === qSym && s.mode === qMode && ['PENDING', 'RUNNING'].includes(s.status)) || null;
