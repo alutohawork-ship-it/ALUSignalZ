@@ -45,10 +45,28 @@ const __exp = {};
 // Neon -> SQL-over-HTTP. Supabase -> fungsi exec_sql (SUPABASE_URL + SUPABASE_SERVICE_ROLE_KEY).
 const SB_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_KEY || '';
 const kindOf = (conn, forced) => (forced || (/supabase\./i.test(conn) ? 'supabase' : 'neon')).toLowerCase();
-const PRIMARY = { name: 'utama', conn: process.env.DATABASE_URL || process.env.POSTGRES_URL || '', kind: kindOf(process.env.DATABASE_URL || process.env.POSTGRES_URL || '', process.env.DB_PROVIDER) };
-const BACKUP = process.env.DATABASE_URL_BACKUP
-  ? { name: 'cadangan', conn: process.env.DATABASE_URL_BACKUP, kind: kindOf(process.env.DATABASE_URL_BACKUP, process.env.DB_PROVIDER_BACKUP) }
-  : null;
+// v365-lifetime-migrate-fix (audit 2027-01-01: lifetime tanggal 31 di
+// cadangan tetap REGULAR 9/10 di utama sesudah v364). Akar: PRIMARY/BACKUP
+// dibaca SEKALI saat module load dari process.env, sedangkan binding
+// Cloudflare baru disalin ke process.env di handler fetch (dan daftar
+// salinnya tidak memuat DATABASE_URL* sama sekali; cron scheduled tidak
+// menyalin env). Bila secret belum ada di process.env saat isolate start
+// -- atau hanya terisi di worker cadangan, bukan worker yang melayani
+// admin -- BACKUP=null selamanya dan rekonsiliasi diam-diam tidak pernah
+// jalan. Kini env DB dibaca ulang dinamis tiap query/rekonsiliasi, alias
+// nama cadangan diterima, dan ketiadaan cadangan dicatat sebagai error
+// diagnosa (header x-db-reconcile), bukan diam.
+const envFirst = names => { for (const n of names) { const v = String(process.env[n] || '').trim(); if (v) return v; } return ''; };
+let PRIMARY = { name: 'utama', conn: '', kind: 'neon' };
+let BACKUP = null;
+function refreshDbEnv() {
+  const pc = envFirst(['DATABASE_URL', 'POSTGRES_URL', 'NEON_DATABASE_URL']);
+  PRIMARY = { name: 'utama', conn: pc, kind: kindOf(pc, process.env.DB_PROVIDER) };
+  const bc = envFirst(['DATABASE_URL_BACKUP', 'POSTGRES_URL_BACKUP', 'DATABASE_BACKUP_URL', 'BACKUP_DATABASE_URL', 'NEON_DATABASE_URL_BACKUP']);
+  BACKUP = bc ? { name: 'cadangan', conn: bc, kind: kindOf(bc, process.env.DB_PROVIDER_BACKUP) } : null;
+  return { primary: !!pc, backup: !!bc };
+}
+refreshDbEnv();
 const dbErr = (msg, status) => Object.assign(new Error(msg), { status });
 
 function sbBase(conn) {
@@ -221,7 +239,7 @@ async function runBackup(text, params) {
 const isQuotaErr = e => /quota|limit|exceeded|compute time|data transfer|suspended|out of storage/i.test(String((e && e.message) || ''));
 const shouldFailover = e => !e.status || e.status >= 500 || [401, 402, 403, 429].includes(e.status) || isQuotaErr(e);
 const isWrite = t => !/^\s*(select|with)\b/i.test(t) || /\b(insert|update|delete)\b/i.test(t);
-// v364-auto-migrate-all (keluhan pemilik 2027-01-01: Neon utama kembali,
+// v365-lifetime-migrate-fix (keluhan pemilik 2027-01-01: Neon utama kembali,
 // semua update selama di cadangan tidak migrasi otomatis, lifetime jadi tidak
 // ada). Akar lama: mirror hanya utama->cadangan dan quota_kv (saldo) tidak
 // di-mirror sama sekali, jadi tulisan saat utama mati hanya ada di cadangan
@@ -252,13 +270,43 @@ const runTarget = (target, text, params) => target === BACKUP ? runBackup(text, 
 async function upsertClients(target, rows) {
   const clean = (rows || []).filter(r => r && r.email);
   let n = 0;
+  // v365: baris lama dengan email beda huruf besar/kecil tidak boleh
+  // tertinggal REGULAR di samping baris lifetime hasil merge. Normalisasi
+  // email + naikkan status/expiry baris varian itu dulu (hanya baris yang
+  // memang akan ditulis, biasanya sedikit).
+  for (const r of clean) {
+    const email = String(r.email).trim().toLowerCase();
+    try { await runTarget(target, 'update clients set email = $1 where lower(email) = $1 and email <> $1', [email]); } catch {}
+    try {
+      await runTarget(target, 'update clients set status = (case when ' + rankSql('$2') + ' > ' + rankSql('status') + ' then $2 else status end), expires_at = greatest(expires_at, $3::timestamptz) where lower(email) = $1', [email, r.status, r.expires_at]);
+    } catch {}
+  }
   for (let i = 0; i < clean.length; i += 150) {
     const part = clean.slice(i, i + 150), ps = [];
     const vals = part.map((r, k) => { ps.push(String(r.email).trim().toLowerCase(), r.status, r.expires_at, !!r.trial_bot_used); return '($' + (k * 4 + 1) + ',$' + (k * 4 + 2) + ',$' + (k * 4 + 3) + ',$' + (k * 4 + 4) + ')'; }).join(',');
-    await runTarget(target, 'insert into clients (email, status, expires_at, trial_bot_used) values ' + vals + CLIENT_MERGE, ps);
+    try {
+      await runTarget(target, 'insert into clients (email, status, expires_at, trial_bot_used) values ' + vals + CLIENT_MERGE, ps);
+    } catch (e) {
+      // Skema lama tanpa trial_bot_used: lifetime tetap harus migrasi.
+      if (!/trial_bot_used/.test(String((e && e.message) || ''))) throw e;
+      const ps3 = [];
+      const vals3 = part.map((r, k) => { ps3.push(String(r.email).trim().toLowerCase(), r.status, r.expires_at); return '($' + (k * 3 + 1) + ',$' + (k * 3 + 2) + ',$' + (k * 3 + 3) + ')'; }).join(',');
+      const merge3 = ' on conflict (email) do update set status = (case when ' + rankSql('excluded.status') + ' > ' + rankSql('clients.status') + ' then excluded.status else clients.status end), expires_at = greatest(clients.expires_at, excluded.expires_at)';
+      await runTarget(target, 'insert into clients (email, status, expires_at) values ' + vals3 + merge3, ps3);
+    }
     n += part.length;
   }
   return n;
+}
+async function selectClients(runner) {
+  try {
+    const r = await runner('select email, status, expires_at, trial_bot_used from clients limit 5000', []);
+    return r.rows || [];
+  } catch (e) {
+    if (!/trial_bot_used/.test(String((e && e.message) || ''))) throw e;
+    const r = await runner('select email, status, expires_at from clients limit 5000', []);
+    return (r.rows || []).map(x => ({ ...x, trial_bot_used: false }));
+  }
 }
 async function upsertKv(target, table, rows) {
   const clean = (rows || []).filter(r => r && r.k);
@@ -362,7 +410,12 @@ let needsReconcile = true, lastReconcileAt = 0, lastReconcileAttemptAt = 0, reco
 // sebelum bacaan clients/kuota pertama sesudah utama pulih supaya lifetime
 // dan saldo yang diberikan selama utama mati langsung terlihat lagi.
 async function reconcileDbs() {
-  if (!BACKUP || !PRIMARY.conn) return null;
+  refreshDbEnv();
+  if (!BACKUP || !PRIMARY.conn) {
+    lastReconcileInfo = { at: Date.now(), clientsKeUtama: 0, quotaKeUtama: 0, error: !PRIMARY.conn ? 'DATABASE_URL kosong di worker ini' : 'DATABASE_URL_BACKUP kosong di worker ini: isi secret yang sama di worker utama+cadangan+cadangan2', errors: {} };
+    needsReconcile = true;
+    return lastReconcileInfo;
+  }
   if (reconcilePromise) return reconcilePromise;
   lastReconcileAttemptAt = Date.now();
   reconcilePromise = (async () => {
@@ -377,18 +430,24 @@ async function reconcileDbs() {
     // sendiri, clients+quota (inti) duluan, tg/audit menyusul; kegagalan
     // satu kelompok dicatat di info.errors dan tidak memblokir lainnya.
     try {
-      info.stage = 'inti';
-      const bc = await runBackup('select email, status, expires_at, trial_bot_used from clients limit 5000', []);
-      const pc = await runPrimary('select email, status, expires_at, trial_bot_used from clients limit 5000', []);
-      const bq = await runBackup('select k, v, exp from quota_kv where exp = 0 or exp > $1 limit 10000', [now]);
-      const pq = await runPrimary('select k, v, exp from quota_kv where exp = 0 or exp > $1 limit 10000', [now]);
+      info.stage = 'clients';
+      // v365: clients (lifetime) dibaca+ditulis DULU dan berdiri sendiri.
+      // v364 inti masih all-or-nothing: quota_kv gagal dibaca (tabel/
+      // kolom/kuota) membatalkan migrasi clients sebelum upsert jalan.
+      const bcRows = await selectClients(runBackup);
+      const pcRows = await selectClients(runPrimary);
+      let bq = { rows: [] }, pq = { rows: [] }, quotaOk = true;
+      try {
+        bq = await runBackup('select k, v, exp from quota_kv where exp = 0 or exp > $1 limit 10000', [now]);
+        pq = await runPrimary('select k, v, exp from quota_kv where exp = 0 or exp > $1 limit 10000', [now]);
+      } catch (e) { quotaOk = false; info.errors.quota = String((e && e.message) || e).slice(0, 160); }
       // Tombstone hapus klien (ditulis saat DELETE admin): klien yang
       // hanya ada di satu sisi dan punya tombstone berarti sudah dihapus
       // di sisi lain saat peralihan -> hapus juga di sisi ini, jangan
       // dihidupkan lagi oleh merge. Klien ada di kedua sisi = daftar
       // ulang sesudah hapus -> tombstone dibersihkan.
       const tomb = new Set([...(pq.rows || []), ...(bq.rows || [])].filter(r => String(r.k).startsWith('client_tombstone:')).map(r => String(r.k).slice(17)));
-      let pClients = pc.rows || [], bClients = bc.rows || [];
+      let pClients = pcRows, bClients = bcRows;
       if (tomb.size) {
         const pSet = new Set(pClients.map(r => String(r.email).trim().toLowerCase()));
         const bSet = new Set(bClients.map(r => String(r.email).trim().toLowerCase()));
@@ -410,10 +469,14 @@ async function reconcileDbs() {
       const cm = mergeClientRows(pClients, bClients);
       info.clientsKeUtama = await upsertClients(PRIMARY, cm.toPrimary);
       info.clientsKeCadangan = await upsertClients(BACKUP, cm.toBackup);
-      const qm = mergeQuotaRows(pq.rows, bq.rows, now);
-      info.quotaKeUtama = await upsertKv(PRIMARY, 'quota_kv', qm.toPrimary);
-      info.quotaKeCadangan = await upsertKv(BACKUP, 'quota_kv', qm.toBackup);
-      intiOk = true;
+      intiOk = true; // clients sudah migrasi; quota menyusul terpisah
+      if (quotaOk) {
+        try {
+          const qm = mergeQuotaRows(pq.rows, bq.rows, now);
+          info.quotaKeUtama = await upsertKv(PRIMARY, 'quota_kv', qm.toPrimary);
+          info.quotaKeCadangan = await upsertKv(BACKUP, 'quota_kv', qm.toBackup);
+        } catch (e) { info.errors.quota = String((e && e.message) || e).slice(0, 160); }
+      }
     } catch (e) {
       info.errors.inti = String((e && e.message) || e).slice(0, 160);
       console.warn('rekonsiliasi DB inti gagal:', info.errors.inti);
@@ -456,14 +519,16 @@ async function reconcileDbs() {
 const db = {
   get lastSource() { return lastSource; },
   get lastReconcile() { return lastReconcileInfo; },
-  get backupConfigured() { return !!BACKUP; },
+  get backupConfigured() { refreshDbEnv(); return !!BACKUP; },
+  refreshEnv: refreshDbEnv,
   get needsReconcile() { return needsReconcile; },
   reconcile: reconcileDbs,
   // v364: dipanggil cron tiap menit; migrasi jalan sendiri tanpa menunggu
   // query user. Percobaan dibatasi agar kuota request tidak terbakar saat
   // utama masih mati, tetapi peralihan pulih (primaryWasDown) langsung jalan.
   async maybeReconcile(maxAgeMs) {
-    if (!BACKUP || !PRIMARY.conn) return null;
+    refreshDbEnv();
+    if (!BACKUP || !PRIMARY.conn) return reconcileDbs();
     const now = Date.now();
     if (now < primaryDownUntil) return null;
     if (!needsReconcile && now - lastReconcileAt < (maxAgeMs || 600000)) return null;
@@ -473,12 +538,14 @@ const db = {
   // Salin daftar klien yang baru dibaca dari DB utama ke cadangan (maks tiap
   // 10 menit, best effort). Merge-safe: tidak menurunkan lifetime cadangan.
   async syncClients(rows) {
+    refreshDbEnv();
     if (!BACKUP || lastSource !== 'utama' || !rows || !rows.length || Date.now() - lastSync < 600000) return 0;
     lastSync = Date.now();
     try { return await upsertClients(BACKUP, rows); }
     catch (e) { lastSync = 0; console.warn('sync klien ke cadangan gagal:', e.message); return 0; }
   },
   async query(text, params = []) {
+    refreshDbEnv();
     if (!PRIMARY.conn) throw dbErr('DATABASE_URL belum diisi di secret Worker');
     if (!BACKUP) return runOn(PRIMARY, text, params);
 
@@ -6543,7 +6610,7 @@ const { monitorLTFStructure, calculatePreciseSL, LTF_TF } = __m['lib/ltf-dynamic
 const { renderSignalChart } = __m['lib/chart-render.js'];
 
 const config = { maxDuration: 60 };
-const VERSION = 'v364-auto-migrate-all';
+const VERSION = 'v365-lifetime-migrate-fix';
 const HYBRID = process.env.HYBRID_VISION !== '0';
 const TL_BASE = 'https://api.tickerlayer.com';
 
@@ -16329,7 +16396,7 @@ __exp.default = async function handler(req, res) {
         const ri = db.lastReconcile;
         res.setHeader('x-db-source', db.lastSource || '');
         res.setHeader('x-db-backup', db.backupConfigured ? 'terisi' : 'kosong');
-        res.setHeader('x-db-reconcile', ri ? ('at=' + ri.at + ' clientsKeUtama=' + ri.clientsKeUtama + ' quotaKeUtama=' + ri.quotaKeUtama + (ri.error ? ' error=' + String(ri.error).slice(0, 80) : '')) : 'belum');
+        res.setHeader('x-db-reconcile', ri ? ('at=' + ri.at + ' clientsKeUtama=' + ri.clientsKeUtama + ' quotaKeUtama=' + ri.quotaKeUtama + (ri.error ? ' error=' + String(ri.error).slice(0, 120) : '') + (ri.errors && Object.keys(ri.errors).length ? ' errors=' + Object.keys(ri.errors).join(',') + ':' + String(Object.values(ri.errors)[0]).slice(0, 80) : '')) : 'belum');
       } catch {}
       const rows = r.rows || [];
       try { await db.syncClients(rows); } catch {}
@@ -19421,7 +19488,7 @@ async function __autoSendExternalPush(title, body, data, emails) {
 async function __autoPushConfigHandler(req, res) {
   const appId = (process.env.ONESIGNAL_APP_ID || '').trim();
   const restReady = !!(process.env.ONESIGNAL_REST_KEY || '').trim();
-  return res.status(200).json({ ok: true, oneSignalAppId: appId || null, pushReady: !!(appId && restReady), version: 'v364-auto-migrate-all' });
+  return res.status(200).json({ ok: true, oneSignalAppId: appId || null, pushReady: !!(appId && restReady), version: 'v365-lifetime-migrate-fix' });
 }
 async function __autoSignalTestPushHandler(req, res) {
   if (req.method !== 'POST') return res.status(405).json({ ok: false, msg: 'Method not allowed' });
@@ -19602,7 +19669,7 @@ async function __autoBotScheduled(env, only) {
   // (screenshot pemilik 13:07 WIB scan terakhir 56 dtk). Pertahankan
   // perPair status sebelumnya sampai pair itu selesai di-scan ulang.
   const __prevSt = await __autoKvGet(__AUTO_STATUS_KEY).catch(() => null);
-  __st = { lastRunAt: nowMs, updatedAt: nowMs, running: true, cfgEnabled: cfg.enabled !== false, kvOk: true, published: [], skipped: [], perPair: { ...((__prevSt && __prevSt.perPair) || {}) }, error: null, version: 'v364-auto-migrate-all', oneServer: true, ea: __eaInfo() };
+  __st = { lastRunAt: nowMs, updatedAt: nowMs, running: true, cfgEnabled: cfg.enabled !== false, kvOk: true, published: [], skipped: [], perPair: { ...((__prevSt && __prevSt.perPair) || {}) }, error: null, version: 'v365-lifetime-migrate-fix', oneServer: true, ea: __eaInfo() };
   let __lastSave358 = 0;
   const __saveStatus = async (force358) => {
     const __now358 = Date.now();
@@ -20418,7 +20485,7 @@ async function __autoBotSignalsHandler(req, res) {
       req.ctx.waitUntil(__scanP358);
       scanAttempt = { ran: false, background: true, reason: 'scan server berjalan >6 dtk, dilanjutkan di latar; status segar tampil pada poll berikut' };
       status = { ...(status || { perPair: {}, skipped: [] }), scanAttemptAt: Date.now(), scanBackground: true, reason: scanAttempt.reason };
-      try { await __autoKvSet(__AUTO_STATUS_KEY, { ...status, version: 'v364-auto-migrate-all' }, 7 * 86400); } catch {}
+      try { await __autoKvSet(__AUTO_STATUS_KEY, { ...status, version: 'v365-lifetime-migrate-fix' }, 7 * 86400); } catch {}
     } else {
       scanAttempt = await __scanP358;
       try {
@@ -20484,7 +20551,7 @@ async function __autoBotSignalsHandler(req, res) {
   // v323: status pair+style terpilih tidak pernah kosong diam-diam. Bila
   // heartbeat lama belum punya perPair untuk pilihan ini, sintesis jujur
   // dari isi feed + alasan scan, sama untuk semua user.
-  status = { ...status, version: 'v364-auto-migrate-all', oneServer: true, ea: __eaInfo(), closeCheck: __autoLastCloseCheck, perPair: { ...(status.perPair || {}) } };
+  status = { ...status, version: 'v365-lifetime-migrate-fix', oneServer: true, ea: __eaInfo(), closeCheck: __autoLastCloseCheck, perPair: { ...(status.perPair || {}) } };
   if (__AUTO_SYMBOLS.includes(qSym) && (qMode === 'scalping' || qMode === 'intraday')) {
     const pk = qSym + '/' + qMode;
     const actSel = signals.find(s => s && s.symbol === qSym && s.mode === qMode && ['PENDING', 'RUNNING'].includes(s.status)) || null;
@@ -20671,7 +20738,7 @@ function makeRes(out) {
 __exp.default = {
   async fetch(request, env, ctx) {
     if (env && typeof env === 'object') {
-      for (const k of ['ONESIGNAL_APP_ID', 'ONESIGNAL_REST_KEY', 'KV_REST_API_URL', 'KV_REST_API_TOKEN', 'UPSTASH_REDIS_REST_URL', 'UPSTASH_REDIS_REST_TOKEN', 'KV_REST_API_URL_BACKUP', 'KV_REST_API_TOKEN_BACKUP', 'UPSTASH_REDIS_REST_URL_BACKUP', 'UPSTASH_REDIS_REST_TOKEN_BACKUP', 'ADMIN_CODE']) {
+      for (const k of ['ONESIGNAL_APP_ID', 'ONESIGNAL_REST_KEY', 'KV_REST_API_URL', 'KV_REST_API_TOKEN', 'UPSTASH_REDIS_REST_URL', 'UPSTASH_REDIS_REST_TOKEN', 'KV_REST_API_URL_BACKUP', 'KV_REST_API_TOKEN_BACKUP', 'UPSTASH_REDIS_REST_URL_BACKUP', 'UPSTASH_REDIS_REST_TOKEN_BACKUP', 'ADMIN_CODE', 'DATABASE_URL', 'POSTGRES_URL', 'NEON_DATABASE_URL', 'DATABASE_URL_BACKUP', 'POSTGRES_URL_BACKUP', 'DATABASE_BACKUP_URL', 'BACKUP_DATABASE_URL', 'NEON_DATABASE_URL_BACKUP', 'DB_PROVIDER', 'DB_PROVIDER_BACKUP', 'SUPABASE_URL', 'SUPABASE_SERVICE_ROLE_KEY', 'SUPABASE_KEY']) {
         if (typeof env[k] === 'string' && env[k]) process.env[k] = env[k];
       }
     }
@@ -20685,6 +20752,12 @@ __exp.default = {
     return new Response(out.payload, { status: out.status, headers: out.headers });
   },
   async scheduled(event, env, ctx) {
+    // v365: cron juga menyalin binding env (termasuk DATABASE_URL*) ke
+    // process.env sebelum migrasi; sebelumnya scheduled tidak menyalin
+    // apa pun sehingga rekonsiliasi cron bisa melihat BACKUP=null.
+    if (env && typeof env === 'object') {
+      for (const k of Object.keys(env)) { if (typeof env[k] === 'string' && env[k]) process.env[k] = env[k]; }
+    }
     // v364: cron juga menjalankan migrasi otomatis Neon+KV (throttle
     // internal 10 menit / saat peralihan) agar semua update berpindah
     // sendiri tanpa menunggu query user.
