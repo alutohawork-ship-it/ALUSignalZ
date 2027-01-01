@@ -17,7 +17,56 @@ const HOLIDAYS_2026 = {
   '2026-05-25': 'Memorial Day (US bank tutup)', '2026-06-19': 'Juneteenth (US bank tutup)', '2026-07-03': 'Independence Day observed (US bank tutup)',
   '2026-09-07': 'Labor Day (US bank tutup)', '2026-10-12': 'Columbus Day (US bank tutup)', '2026-11-11': 'Veterans Day (US bank tutup)',
   '2026-11-26': 'Thanksgiving (US bank tutup)', '2026-12-25': 'Natal (US bank tutup, likuiditas global tipis)',
+  // v371: daftar 2027 (sebelumnya hanya 2026, jadi 1 Jan 2027 terbaca hari biasa)
+  '2027-01-01': 'Tahun Baru (US bank tutup)', '2027-01-18': 'MLK Day (US bank tutup)', '2027-02-15': 'Presidents Day (US bank tutup)',
+  '2027-05-31': 'Memorial Day (US bank tutup)', '2027-06-18': 'Juneteenth observed (US bank tutup)', '2027-07-05': 'Independence Day observed (US bank tutup)',
+  '2027-09-06': 'Labor Day (US bank tutup)', '2027-10-11': 'Columbus Day (US bank tutup)', '2027-11-11': 'Veterans Day (US bank tutup)',
+  '2027-11-25': 'Thanksgiving (US bank tutup)', '2027-12-24': 'Natal observed (US bank tutup, likuiditas global tipis)',
 };
+// v371-market-holiday-blur (permintaan pemilik 2027-01-01 10:48 WIB:
+// "buatkan jika market libur, chart buram"; screenshot Chart-Z XAUUSD
+// diam 3576.82 saat libur Tahun Baru). Hari libur TUTUP PENUH spot
+// XAU/forex (bukan sekadar US bank tutup: MLK/Presidents/Columbus/
+// Veterans market tetap jalan, tidak diburamkan dan tidak pause scan).
+// Jendela tutup: libur [H-1 22:00 UTC, H 23:00 UTC], weekend
+// [Jumat 22:00 UTC, Minggu 23:00 UTC] (= Senin 06:00 WIB buka lagi).
+// Jendela yang bersambungan digabung (libur Jumat + weekend -> buka
+// Senin). Crypto (BTC/ETH) 24/7 tidak pernah libur. Jeda harian
+// 22:00-23:00 UTC sengaja TIDAK termasuk: hanya libur/weekend penuh.
+const __MARKET_FULL_CLOSE = {
+  '2026-01-01': 'Tahun Baru', '2026-04-03': 'Good Friday', '2026-07-03': 'Independence Day (observed)',
+  '2026-11-26': 'Thanksgiving', '2026-12-25': 'Natal', '2026-12-26': 'Boxing Day',
+  '2027-01-01': 'Tahun Baru', '2027-03-26': 'Good Friday', '2027-07-05': 'Independence Day (observed)',
+  '2027-11-25': 'Thanksgiving', '2027-12-24': 'Natal (observed)', '2027-12-25': 'Natal',
+  '2028-01-01': 'Tahun Baru',
+};
+function __marketHoliday(sym, nowMs = Date.now()) {
+  const s = String(sym || '').toUpperCase();
+  if (!s || s === 'VISION' || /^(BTC|ETH)/.test(s)) return null; // crypto tetap jalan
+  const day = 86400000, base = Math.floor(nowMs / day) * day, iv = [];
+  for (let o = -10; o <= 12; o++) {
+    const d = new Date(base + o * day);
+    if (d.getUTCDay() === 5) iv.push({ from: base + o * day + 22 * 3600000, to: base + (o + 2) * day + 23 * 3600000, label: 'Weekend' });
+    const key = d.toISOString().slice(0, 10);
+    if (__MARKET_FULL_CLOSE[key]) iv.push({ from: base + o * day - 2 * 3600000, to: base + o * day + 23 * 3600000, label: __MARKET_FULL_CLOSE[key] });
+  }
+  const hit = iv.filter(x => nowMs >= x.from && nowMs < x.to);
+  if (!hit.length) return null;
+  let reopenAt = Math.max(...hit.map(x => x.to)), label = (hit.find(x => x.label !== 'Weekend') || hit[0]).label;
+  for (let guard = 0; guard < 8; guard++) {
+    const next = iv.filter(x => x.from <= reopenAt && x.to > reopenAt);
+    if (!next.length) break;
+    const hol = next.find(x => x.label !== 'Weekend');
+    if (hol && label === 'Weekend') label = hol.label;
+    reopenAt = Math.max(...next.map(x => x.to));
+  }
+  const w = new Date(reopenAt + 7 * 3600000);
+  const hari = ['Minggu', 'Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu'][w.getUTCDay()];
+  const bln = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'][w.getUTCMonth()];
+  const reopenLabel = hari + ', ' + w.getUTCDate() + ' ' + bln + ' ' + w.getUTCFullYear() + ' ' +
+    String(w.getUTCHours()).padStart(2, '0') + '.' + String(w.getUTCMinutes()).padStart(2, '0') + ' WIB';
+  return { closed: true, symbol: s, label, reopenAt, reopenLabel };
+}
 const CAT_FALLBACK = { fetchedAt: 0, sources: [], news: { ok: false, rows: [], err: 'belum diambil' }, calendar: { ok: false, rows: [], err: 'belum diambil' } };
 function __catTimeout(p, ms, fb) { return Promise.race([p.catch(() => fb), new Promise(r => setTimeout(() => r(fb), ms))]); }
 async function getMarketCatalysts({ force = false } = {}) {
@@ -6925,7 +6974,7 @@ const { monitorLTFStructure, calculatePreciseSL, LTF_TF } = __m['lib/ltf-dynamic
 const { renderSignalChart } = __m['lib/chart-render.js'];
 
 const config = { maxDuration: 60 };
-const VERSION = 'v370-admin-no-ai-timeout';
+const VERSION = 'v371-market-holiday-blur';
 const HYBRID = process.env.HYBRID_VISION !== '0';
 const TL_BASE = 'https://api.tickerlayer.com';
 
@@ -17798,7 +17847,7 @@ function __tgSessionInfo(nowMs = Date.now()) {
   const utcDay = d.getUTCDay(); // 0=Sun, 6=Sat
   const utcHour = d.getUTCHours();
   const wibDate = new Date(nowMs + __TG_WIB_MS).toISOString().slice(0, 10);
-  const isWeekend = (utcDay === 0 || utcDay === 6);
+  const isWeekend = (utcDay === 0 || utcDay === 6) || !!__marketHoliday('XAUUSD', nowMs); // v371 libur penuh = weekend untuk Telegram XAU: tidak kirim sinyal harga basi
   const symbol = 'XAUUSD';
 
   // Sesi WIB:
@@ -19079,7 +19128,7 @@ async function __backupCsvHandler(req, res) {
     res.setHeader('x-backup-belum-migrasi', String(diag.counts.belumMigrasi || 0));
     res.setHeader('x-kv-backup-keys', String(diag.counts.kvCadangan == null ? '' : diag.counts.kvCadangan));
     if (req.query && String(req.query.diagnosa || '') === '1') {
-      return res.status(200).json({ ok: true, version: 'v370-admin-no-ai-timeout', diagnosa: diag });
+      return res.status(200).json({ ok: true, version: 'v371-market-holiday-blur', diagnosa: diag });
     }
     const lines = [['sumber', 'bagian', 'email_atau_kunci', 'status_atau_nilai', 'expires_at_atau_exp', 'trial_bot_used_atau_detail', 'detail'].join(',')];
     const push = (sumber, bagian, kunci, nilai, exp, extra, detail) =>
@@ -19136,7 +19185,7 @@ async function __clientsImportCsvHandler(req, res) {
     // sesudah impor, rekonsiliasi penuh Neon lama <-> cadangan
     let rec = null;
     try { rec = await __m['lib/db.js'].db.reconcile(true); } catch {}
-    return res.status(200).json({ ok: !out.errors.cadangan, version: 'v370-admin-no-ai-timeout', impor: out, lifetimeLamaBelumMasukCadangan: rec ? (rec.lifetimeLamaBelumMasukCadangan ?? null) : null });
+    return res.status(200).json({ ok: !out.errors.cadangan, version: 'v371-market-holiday-blur', impor: out, lifetimeLamaBelumMasukCadangan: rec ? (rec.lifetimeLamaBelumMasukCadangan ?? null) : null });
   } catch (e) { return res.status(500).json({ ok: false, msg: String((e && e.message) || e).slice(0, 200) }); }
 }
 
@@ -19971,7 +20020,7 @@ async function __autoSendExternalPush(title, body, data, emails) {
 async function __autoPushConfigHandler(req, res) {
   const appId = (process.env.ONESIGNAL_APP_ID || '').trim();
   const restReady = !!(process.env.ONESIGNAL_REST_KEY || '').trim();
-  return res.status(200).json({ ok: true, oneSignalAppId: appId || null, pushReady: !!(appId && restReady), version: 'v370-admin-no-ai-timeout' });
+  return res.status(200).json({ ok: true, oneSignalAppId: appId || null, pushReady: !!(appId && restReady), version: 'v371-market-holiday-blur' });
 }
 async function __autoSignalTestPushHandler(req, res) {
   if (req.method !== 'POST') return res.status(405).json({ ok: false, msg: 'Method not allowed' });
@@ -20152,7 +20201,7 @@ async function __autoBotScheduled(env, only) {
   // (screenshot pemilik 13:07 WIB scan terakhir 56 dtk). Pertahankan
   // perPair status sebelumnya sampai pair itu selesai di-scan ulang.
   const __prevSt = await __autoKvGet(__AUTO_STATUS_KEY).catch(() => null);
-  __st = { lastRunAt: nowMs, updatedAt: nowMs, running: true, cfgEnabled: cfg.enabled !== false, kvOk: true, published: [], skipped: [], perPair: { ...((__prevSt && __prevSt.perPair) || {}) }, error: null, version: 'v370-admin-no-ai-timeout', oneServer: true, ea: __eaInfo() };
+  __st = { lastRunAt: nowMs, updatedAt: nowMs, running: true, cfgEnabled: cfg.enabled !== false, kvOk: true, published: [], skipped: [], perPair: { ...((__prevSt && __prevSt.perPair) || {}) }, error: null, version: 'v371-market-holiday-blur', oneServer: true, ea: __eaInfo() };
   let __lastSave358 = 0;
   const __saveStatus = async (force358) => {
     const __now358 = Date.now();
@@ -20165,6 +20214,14 @@ async function __autoBotScheduled(env, only) {
   // v301: heartbeat ditulis di AWAL scan (bukan hanya akhir). Scan 6 pair
   // bisa berjalan lama; status lama membuat heartbeat tampak basi >4 mnt
   // dan feed kosong sesaat di tengah scan tanpa penjelasan.
+  // v371: pair libur (XAUUSD weekend/hari libur) pause scan penuh:
+  // tidak fetch candle, tidak terbit sinyal, tidak push; BTCUSD tetap
+  // scan seperti biasa. Sinyal PENDING/RUNNING pair libur dibekukan
+  // apa adanya (tidak expire/cancel/fill dari harga basi) dan lanjut
+  // dipantau saat market buka lagi.
+  const __hol371 = {};
+  for (const __hs of __AUTO_SYMBOLS) { const __hi = __marketHoliday(__hs, nowMs); if (__hi) __hol371[__hs] = __hi; }
+  __st.marketHoliday = __hol371;
   await __saveStatus(true);
   if (cfg.enabled === false) { __st.running = false; __st.skipped.push('cfg-off'); await __saveStatus(true); return { ran: true }; }
 
@@ -20212,6 +20269,7 @@ async function __autoBotScheduled(env, only) {
   const priceCache = {};
   for (const sig of list) {
     if (!sig || !['PENDING', 'RUNNING'].includes(sig.status)) continue;
+    if (__hol371[sig.symbol]) continue; // v371 market libur: posisi dibekukan, bukan ditutup harga basi
     if (__only && (sig.symbol !== __only.symbol || sig.mode !== __only.mode)) continue; // v360 lifecycle hanya pair terpilih, seperti worker lama
     if (!(sig.symbol in priceCache)) {
       priceCache[sig.symbol] = await __autoLivePrice(sig.symbol);
@@ -20358,6 +20416,7 @@ async function __autoBotScheduled(env, only) {
   __st.selectedStyles = [...wanted.entries()].flatMap(([symS, ms]) => [...ms].map(mS => symS + '/' + mS));
   for (const sig of list) {
     if (!sig || sig.status !== 'PENDING') continue;
+    if (__hol371[sig.symbol]) continue; // v371 pending pair libur tidak dibatalkan STYLE-NONAKTIF
     if (__only && (sig.symbol !== __only.symbol || sig.mode !== __only.mode)) continue;
     if (wanted.has(sig.symbol) && wanted.get(sig.symbol).has(sig.mode)) continue;
     __autoCloseLabelled(sig, 'STYLE-NONAKTIF', 0, nowMs); changed = true;
@@ -20368,10 +20427,19 @@ async function __autoBotScheduled(env, only) {
   for (const symS of __AUTO_SYMBOLS) for (const modeS of ['scalping', 'intraday']) {
     if (__only && (symS !== __only.symbol || modeS !== __only.mode)) continue;
     if (wanted.has(symS) && wanted.get(symS).has(modeS)) continue;
+    if (__hol371[symS]) { // v371 label libur menang atas style-nonaktif
+      __st.perPair[symS + '/' + modeS] = { status: 'market-libur', reason: 'Market ' + symS + ' libur (' + __hol371[symS].label + '): scan pause, chart diburamkan, buka lagi ' + __hol371[symS].reopenLabel + '; BTCUSD tetap jalan', feedActive: false, signalId: null, activeSignal: null, marketHoliday: __hol371[symS], updatedAt: nowMs };
+      continue;
+    }
     __st.perPair[symS + '/' + modeS] = { status: 'style-nonaktif', reason: 'style ' + modeS + ' ' + symS + ' tidak dipilih user bot ON mana pun: tidak scan, tidak terbit sinyal, tidak push sampai dipilih lagi', feedActive: false, signalId: null, activeSignal: null, updatedAt: nowMs };
   }
   for (const [sym, modeSet] of wanted) {
     for (const mode of modeSet) {
+      if (__hol371[sym]) { // v371 pause scan pair libur: tanpa fetch candle/analisa/push
+        __st.skipped.push(sym + '/' + mode + ':market-libur');
+        __st.perPair[sym + '/' + mode] = { status: 'market-libur', reason: 'Market ' + sym + ' libur (' + __hol371[sym].label + '): scan pause, chart diburamkan, buka lagi ' + __hol371[sym].reopenLabel + '; BTCUSD tetap jalan', feedActive: false, signalId: null, activeSignal: null, marketHoliday: __hol371[sym], updatedAt: nowMs };
+        continue;
+      }
       // v304: error satu pair tidak boleh membunuh seluruh scan (akar
       // feed kosong: satu ReferenceError menghentikan 6 pair sekaligus
       // dan daftar sinyal tidak pernah tersimpan).
@@ -20857,6 +20925,11 @@ async function __autoBotEntryChargeHandler(req, res) {
   return res.status(410).json({ ok: false, msg: 'Sinyal lokal dinonaktifkan (bot satu server): saldo hanya dipotong mesin server saat entry sinyal server tersentuh.' });
 }
 async function __autoBotSignalsHandler(req, res) {
+  // v371: pair libur tidak memicu scan/cek tutup dari poll (hemat kuota
+  // worker); status market-libur disuntik ke respons walau heartbeat KV
+  // masih lama, label libur tampil seketika sesudah deploy.
+  const __qSym371 = String(((req && req.query) || {}).symbol || '').toUpperCase();
+  const __holQ371 = __AUTO_SYMBOLS.includes(__qSym371) ? __marketHoliday(__qSym371) : null;
   // v297: feed + heartbeat dibaca sebagai satu snapshot strict. Baca KV
   // gagal menyajikan snapshot valid terakhir (stale), bukan feed 0 dan
   // bukan klaim "belum ada heartbeat cron".
@@ -20874,7 +20947,7 @@ async function __autoBotSignalsHandler(req, res) {
     // lock KV sendiri; bila KV memang mati, alasannya spesifik), lalu
     // baca ulang. Snapshot valid terakhir tetap disajikan bila ada.
     let scanRes = null;
-    if (!__scanBusy358()) {
+    if (!__holQ371 && !__scanBusy358()) { // v371 KV error saat libur tidak memicu scan pair libur
       __autoScanInFlight = Date.now();
       try { scanRes = await __autoBotScheduled(null, __AUTO_SYMBOLS.includes(String((req.query||{}).symbol||'').toUpperCase()) ? { symbol: String(req.query.symbol).toUpperCase(), mode: String(req.query.mode||'scalping').toLowerCase() === 'intraday' ? 'intraday' : 'scalping', force: true } : null); } catch (e) { scanRes = { ran: false, reason: 'scan server gagal: ' + String((e && e.message) || e) }; }
       __autoScanInFlight = 0;
@@ -20905,8 +20978,8 @@ async function __autoBotSignalsHandler(req, res) {
   // helper): SL/Max TP tertutup berlabel + tersimpan sebelum respons,
   // visual hilang; pair kosong sesudahnya memicu re-scan di bawah.
   let __justClosed339 = false;
-  if (__AUTO_SYMBOLS.includes(qSym) && (qMode === 'scalping' || qMode === 'intraday') && Array.isArray(existing)) {
-    const __fast = await __eaOnTick(existing, qSym, qMode, Date.now()); // v342 OnTick: tutup dulu, baru OnBar/scan
+  if (!__holQ371 && __AUTO_SYMBOLS.includes(qSym) && (qMode === 'scalping' || qMode === 'intraday') && Array.isArray(existing)) {
+    const __fast = await __eaOnTick(existing, qSym, qMode, Date.now()); // v342 OnTick: tutup dulu, baru OnBar/scan; v371 libur: posisi dibekukan
     if (__fast) existing = __fast;
     // v343 pengecualian re-scan: pending batal keluar range langsung
     // re-scan structure/MSS pada request yang sama (sinyal baru bisa
@@ -20938,7 +21011,7 @@ async function __autoBotSignalsHandler(req, res) {
   // segar tampil pada poll berikut (frontend poll kosong 4 dtk).
   // Picu dibatasi: feed kosong hanya bila scan terakhir >15 dtk lalu
   // (OnBar M1 tetap gerbang setup), heartbeat basi >60 dtk selalu picu.
-  if (!__justClosed339 && !scanRunningFresh && (stale || (pairEmpty && sinceRun > 15000) || (pendingSelected && sinceUpdate > 20000)) && !__scanBusy358()) {
+  if (!__holQ371 && !__justClosed339 && !scanRunningFresh && (stale || (pairEmpty && sinceRun > 15000) || (pendingSelected && sinceUpdate > 20000)) && !__scanBusy358()) { // v371 poll pair libur tidak memicu scan
     __autoScanInFlight = Date.now();
     const __scanP358 = (async () => {
       try { return await __autoBotScheduled(null, __AUTO_SYMBOLS.includes(qSym) && (qMode === 'scalping' || qMode === 'intraday') ? { symbol: qSym, mode: qMode, force: stale } : null); }
@@ -20968,7 +21041,7 @@ async function __autoBotSignalsHandler(req, res) {
       req.ctx.waitUntil(__scanP358);
       scanAttempt = { ran: false, background: true, reason: 'scan server berjalan >6 dtk, dilanjutkan di latar; status segar tampil pada poll berikut' };
       status = { ...(status || { perPair: {}, skipped: [] }), scanAttemptAt: Date.now(), scanBackground: true, reason: scanAttempt.reason };
-      try { await __autoKvSet(__AUTO_STATUS_KEY, { ...status, version: 'v370-admin-no-ai-timeout' }, 7 * 86400); } catch {}
+      try { await __autoKvSet(__AUTO_STATUS_KEY, { ...status, version: 'v371-market-holiday-blur' }, 7 * 86400); } catch {}
     } else {
       scanAttempt = await __scanP358;
       try {
@@ -21034,7 +21107,7 @@ async function __autoBotSignalsHandler(req, res) {
   // v323: status pair+style terpilih tidak pernah kosong diam-diam. Bila
   // heartbeat lama belum punya perPair untuk pilihan ini, sintesis jujur
   // dari isi feed + alasan scan, sama untuk semua user.
-  status = { ...status, version: 'v370-admin-no-ai-timeout', oneServer: true, ea: __eaInfo(), closeCheck: __autoLastCloseCheck, perPair: { ...(status.perPair || {}) } };
+  status = { ...status, version: 'v371-market-holiday-blur', oneServer: true, ea: __eaInfo(), closeCheck: __autoLastCloseCheck, perPair: { ...(status.perPair || {}) } };
   if (__AUTO_SYMBOLS.includes(qSym) && (qMode === 'scalping' || qMode === 'intraday')) {
     const pk = qSym + '/' + qMode;
     const actSel = signals.find(s => s && s.symbol === qSym && s.mode === qMode && ['PENDING', 'RUNNING'].includes(s.status)) || null;
@@ -21045,7 +21118,9 @@ async function __autoBotSignalsHandler(req, res) {
     }
     if (actSel) status.perPair[pk] = { ...status.perPair[pk], signalId: actSel.id, feedActive: true, activeSignal: actSel, activeStatus: actSel.status, scenario: actSel.scenario || null, scenarioLabel: actSel.scenarioLabel || null, basePattern: actSel.basePattern || null, basePatternLabel: actSel.basePatternLabel || null, heldRunning: !!status.heldRunning && actSel.status === 'RUNNING' };
     if (!actSel) status.perPair[pk] = { ...status.perPair[pk], feedActive: false, activeSignal: null, signalId: null, activeStatus: null }; // v339 bersihkan signalId basi sesudah penutupan
+    if (__holQ371) status.perPair[pk] = { ...status.perPair[pk], status: 'market-libur', marketHoliday: __holQ371, reason: 'Market ' + qSym + ' libur (' + __holQ371.label + '): scan pause, chart diburamkan, buka lagi ' + __holQ371.reopenLabel + '; BTCUSD tetap jalan' };
   }
+  if (__holQ371) status.marketHoliday = { ...(status.marketHoliday || {}), [qSym]: __holQ371 };
   return res.status(200).json({ ok: true, stale: staleFeed, botQuota, signals: __autoFilterFeed(signals, req).reverse(), status: { ...status, ...__autoKvStatus() } });
 }
 async function __autoSignalLatestHandler(req, res) {

@@ -1975,7 +1975,51 @@ const hitKeys = t => TP_KEYS.filter(k => t.hits && t.hits[k]);
 const maxHit = t => TP_KEYS.reduce((m, k, i) => (t.hits && t.hits[k] ? i + 1 : m), 0);
 const nextNo = () => trades.reduce((m, t) => Math.max(m, t.no || 0), 0) + 1;
 const ymd = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-const marketOpen = k => MARKETS[k].h24 || ![0, 6].includes(new Date().getUTCDay());
+// v371-market-holiday-blur (permintaan pemilik 2027-01-01 10:48 WIB:
+// "buatkan jika market libur, chart buram"; screenshot Chart-Z XAUUSD
+// diam 3576.82 libur Tahun Baru, sebelumnya marketOpen hanya cek
+// weekend UTC sehingga Jumat libur terbaca buka). Hari libur TUTUP
+// PENUH spot XAU/forex saja (MLK/Presidents/Columbus/Veterans market
+// tetap jalan). Jendela: libur [H-1 22:00 UTC, H 23:00 UTC], weekend
+// [Jumat 22:00 UTC, Minggu 23:00 UTC] = buka Senin 06:00 WIB;
+// jendela bersambungan digabung. Crypto BTC/ETH 24/7 tidak libur.
+// Sama persis dengan __marketHoliday di worker (pause scan XAU).
+const MARKET_FULL_CLOSE = {
+  '2026-01-01': 'Tahun Baru', '2026-04-03': 'Good Friday', '2026-07-03': 'Independence Day (observed)',
+  '2026-11-26': 'Thanksgiving', '2026-12-25': 'Natal', '2026-12-26': 'Boxing Day',
+  '2027-01-01': 'Tahun Baru', '2027-03-26': 'Good Friday', '2027-07-05': 'Independence Day (observed)',
+  '2027-11-25': 'Thanksgiving', '2027-12-24': 'Natal (observed)', '2027-12-25': 'Natal',
+  '2028-01-01': 'Tahun Baru'
+};
+function marketHolidayInfo(k, nowMs) {
+  const s = String(k || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+  if (!s || s === 'VISION' || /^(BTC|ETH)/.test(s)) return null;
+  if (MARKETS[s] && MARKETS[s].h24) return null;
+  const now = nowMs || Date.now(), day = 86400000, base = Math.floor(now / day) * day, iv = [];
+  for (let o = -10; o <= 12; o++) {
+    const d = new Date(base + o * day);
+    if (d.getUTCDay() === 5) iv.push({ from: base + o * day + 22 * 3600000, to: base + (o + 2) * day + 23 * 3600000, label: 'Weekend' });
+    const key = d.toISOString().slice(0, 10);
+    if (MARKET_FULL_CLOSE[key]) iv.push({ from: base + o * day - 2 * 3600000, to: base + o * day + 23 * 3600000, label: MARKET_FULL_CLOSE[key] });
+  }
+  const hit = iv.filter(x => now >= x.from && now < x.to);
+  if (!hit.length) return null;
+  let reopenAt = Math.max(...hit.map(x => x.to)), label = (hit.find(x => x.label !== 'Weekend') || hit[0]).label;
+  for (let guard = 0; guard < 8; guard++) {
+    const next = iv.filter(x => x.from <= reopenAt && x.to > reopenAt);
+    if (!next.length) break;
+    const hol = next.find(x => x.label !== 'Weekend');
+    if (hol && label === 'Weekend') label = hol.label;
+    reopenAt = Math.max(...next.map(x => x.to));
+  }
+  let reopenLabel = '';
+  try {
+    reopenLabel = new Date(reopenAt).toLocaleString('id-ID', { weekday: 'long', day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false, timeZone: 'Asia/Jakarta' }).replace(/\./g, '.') + ' WIB';
+  } catch (e) { reopenLabel = new Date(reopenAt + 7 * 3600000).toISOString().slice(0, 16).replace('T', ' ') + ' WIB'; }
+  return { closed: true, symbol: s, label, reopenAt, reopenLabel };
+}
+window.__aluMarketHoliday = marketHolidayInfo;
+const marketOpen = k => !marketHolidayInfo(k);
 const T = k => I18N[lang][k];
 const optOf = s => T((STYLE_CFG[s] || STYLE_CFG.Scalping).opt);
 const symOf = k => workingSym[k] || MARKETS[k].aliases[aliasIdx[k] || 0];
@@ -8353,7 +8397,7 @@ async function runBotCycle() {
     }
   }
   const sym = botPair();
-  if (!marketOpen(sym)) return sayBot(T('weekend'));
+  if (!marketOpen(sym)) { const __hol371 = marketHolidayInfo(sym); return sayBot(__hol371 ? `Market ${sym} libur (${__hol371.label}). Scan pause, buka lagi ${__hol371.reopenLabel}.` : T('weekend')); }
 
   const livePx = prices[sym] ? prices[sym].price : 0;
   if (!livePx) { sayBot(`Menunggu harga live ${sym}...`); setTimeout(runBotCycle, 2000); return; }
@@ -17223,7 +17267,7 @@ function evaluateScalpEaLtfLocal({ symbol = 'XAUUSD', candles = {}, price, pip =
     if (__bp340 && !__bp340.classList.contains('hidden')) { scanTick(); journalTick(); renderAll(); }
     var now = Date.now(), key = reqPair + '|' + reqMode;
     var __act338 = (typeof canonicalActive === 'function') ? canonicalActive() : null;
-    var __pollMs338 = (__act338 && (__act338.status === 'RUNNING' || __act338.status === 'PENDING')) ? 5000 : 20000; // v360 hemat kuota worker: poll 3-4 dtk/tab membakar batas harian 1027; aktif 5 dtk, kosong 20 dtk
+    var __pollMs338 = (window.__aluMarketHoliday && window.__aluMarketHoliday(reqPair)) ? 60000 : ((__act338 && (__act338.status === 'RUNNING' || __act338.status === 'PENDING')) ? 5000 : 20000); // v360 hemat kuota; v371 pair libur poll 60 dtk (scan server pause, BTC tetap 5/20 dtk)
     if (!force && window.__ibQuotaUntil360 && now < window.__ibQuotaUntil360) return; // v360 backoff 1027: jangan hammer semua worker tiap poll
     if (!force && ibSrvKey === key && now - ibSrvAt < __pollMs338) return;
     // v339: satu poll feed dalam penerbangan + timeout 10 dtk. Poll
@@ -17258,7 +17302,7 @@ function evaluateScalpEaLtfLocal({ symbol = 'XAUUSD', candles = {}, price, pip =
         if (__primaryOk358) {
           var __st358 = (sr.data && sr.data.status) || {};
           var __age358 = __st358.lastRunAt ? Date.now() - Number(__st358.lastRunAt) : Infinity;
-          if (__age358 > 90000) {
+          if (__age358 > 90000 && !(window.__aluMarketHoliday && window.__aluMarketHoliday(reqPair))) { // v371 heartbeat basi saat libur itu wajar (scan pause), jangan failover semua worker
             // v359 coba SEMUA worker eksplisit (utama bisa 429 dan
             // cadangan tertinggal versi, live label v356 scan 1667 dtk),
             // pakai status lastRunAt paling segar.
@@ -17682,5 +17726,76 @@ function evaluateScalpEaLtfLocal({ symbol = 'XAUUSD', candles = {}, price, pip =
 })();
 </script>
 
+
+<script>
+/* v371-market-holiday-blur: market libur -> chart buram + label libur.
+   Berlaku Chart-Z, Bot MT5, SignalZ (live entry + SMC), Auto Bot Live
+   Map. Simbol mengikuti yang tampil di tiap chart: XAUUSD libur
+   diburamkan, BTCUSD/ETHUSD tetap jernih dan jalan. Overlay tidak
+   menghalangi sentuhan (pointer-events none), hanya penanda visual;
+   blur lepas sendiri saat market buka / ganti pair crypto. */
+(function () {
+  if (window.__ALU_HOLIDAY_BLUR_V371__) return;
+  window.__ALU_HOLIDAY_BLUR_V371__ = true;
+  var style = document.createElement('style');
+  style.textContent =
+    '.alu-holiday-blur{filter:blur(6px) saturate(.55) brightness(.72)!important;transition:filter .4s ease}' +
+    '.alu-holiday-overlay{position:absolute;inset:0;z-index:30;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;text-align:center;pointer-events:none;background:rgba(5,8,13,.38);padding:12px}' +
+    '.alu-holiday-overlay .alu-hol-title{font:900 20px/1.15 system-ui,sans-serif;letter-spacing:.14em;color:#fbbf24;text-shadow:0 2px 14px rgba(0,0,0,.9)}' +
+    '.alu-holiday-overlay .alu-hol-sub{font:700 11px/1.45 system-ui,sans-serif;color:#e5e7eb;text-shadow:0 1px 8px rgba(0,0,0,.95);max-width:92%}' +
+    '.alu-holiday-overlay .alu-hol-note{font:600 9.5px/1.4 system-ui,sans-serif;color:#9ca3af;text-shadow:0 1px 8px rgba(0,0,0,.95)}';
+  document.head.appendChild(style);
+  function szSym() {
+    var e = document.getElementById('sigChartSymbol');
+    if (e && e.textContent.trim()) return e.textContent.trim();
+    try { return market; } catch (_) { return 'XAUUSD'; }
+  }
+  function botSym() {
+    var e = document.getElementById('botPairTitle');
+    return e && e.textContent.trim() ? e.textContent.trim() : 'XAUUSD';
+  }
+  function targets() {
+    return [
+      { cv: document.querySelector('#pane-chart canvas'), sym: function () { return window.__aluChartZBridge && window.__aluChartZBridge.getSym ? window.__aluChartZBridge.getSym() : 'XAUUSD'; } },
+      { cv: document.getElementById('botCanvas'), sym: botSym },
+      { cv: document.getElementById('smcCanvas'), sym: szSym },
+      { cv: document.getElementById('priceChart'), sym: szSym },
+      { cv: document.getElementById('xCandleCanvas'), sym: szSym },
+      { cv: document.getElementById('xSmcCanvas'), sym: szSym },
+      { cv: document.getElementById('autoMapCanvas'), sym: function () { return 'XAUUSD'; } }
+    ];
+  }
+  function apply() {
+    if (!window.__aluMarketHoliday) return;
+    var seenParent = [];
+    targets().forEach(function (t) {
+      if (!t.cv || !t.cv.parentElement) return;
+      var info = null;
+      try { info = window.__aluMarketHoliday(t.sym()); } catch (_) {}
+      t.cv.classList.toggle('alu-holiday-blur', !!info);
+      var parent = t.cv.parentElement;
+      if (seenParent.indexOf(parent) > -1) return;
+      seenParent.push(parent);
+      var ov = parent.querySelector(':scope > .alu-holiday-overlay');
+      if (!info) { if (ov) ov.remove(); return; }
+      if (!ov) {
+        ov = document.createElement('div');
+        ov.className = 'alu-holiday-overlay';
+        ov.innerHTML = '<div class="alu-hol-title"></div><div class="alu-hol-sub"></div><div class="alu-hol-note"></div>';
+        if (getComputedStyle(parent).position === 'static') parent.style.position = 'relative';
+        parent.appendChild(ov);
+      }
+      ov.children[0].textContent = 'MARKET LIBUR';
+      ov.children[1].textContent = info.symbol + ' · ' + info.label + ' — buka lagi ' + info.reopenLabel;
+      ov.children[2].textContent = 'Harga terakhir sebelum libur · scan ' + info.symbol + ' pause · BTCUSD tetap jalan';
+    });
+  }
+  window.__aluHolidayBlurRefresh = apply;
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', apply);
+  else apply();
+  setInterval(apply, 2000);
+  document.addEventListener('visibilitychange', function () { if (!document.hidden) apply(); });
+})();
+</script>
 </body>
 </html>
