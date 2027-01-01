@@ -207,6 +207,215 @@ const SEED_CLIENTS = [
   ["aldiansyahpratama034@gmail.com","trial","2026-11-21T05:49:46.952Z",false],
   ["mdkhairulalmsajal@gmail.com","trial","2026-11-21T08:54:55.063Z",false],
 ];
+// v367-clients-last-db (pemilik 2027-01-01 08:47 WIB: "ini database
+// terakhir", file public.clients.loaded-rows.csv 200 klien: 22 lifetime,
+// 1 monthly, 68 regular, 109 trial; tanpa kolom kuota). CSV ini sumber
+// kebenaran terakhir: diimpor exact sekali ke sumber utama (cadangan
+// jadi utama sejak v366), lalu cermin Neon lama di-reset mengikutinya.
+// Kuota saldo (quota_kv) tidak disentuh: lifetime unlimited dari status,
+// regular/trial memakai quota_cfg yang sudah ada.
+const SEED_CLIENTS_LAST = [
+  ["09.00pm@gmail.com", "trial", "2027-01-12 16:53:04.529+00", false],
+  ["aaaaa@gmail.com", "trial", "2026-11-18 08:37:21.394+00", false],
+  ["aaaaaaaaaa@gmail.com", "lifetime", "2036-11-21 03:24:02.328+00", false],
+  ["abirgafsi37@gmail.com", "trial", "2027-01-12 17:00:58.615+00", false],
+  ["achmadnashrul23@gmail.com", "lifetime", "2126-11-27 00:39:05.466+00", false],
+  ["ademisbahuljannah@gmail.com", "trial", "2026-11-18 03:45:36.824+00", false],
+  ["adisoer2@gmail.com", "lifetime", "2126-11-22 23:31:36.738+00", false],
+  ["admin@signal.com", "lifetime", "2126-11-28 07:22:14.321+00", false],
+  ["adrianaryawiartmaa@gmail.com", "regular", "2027-01-28 13:00:01.219+00", false],
+  ["adryandx@gmail.com", "trial", "2026-11-19 11:02:41.391+00", false],
+  ["agamsaputra50@gmail.com", "regular", "2027-01-19 15:25:19.106+00", false],
+  ["aimanfirman737@gmail.com", "regular", "2027-01-16 01:35:30.939+00", false],
+  ["akhangul85@gmail.com", "regular", "2027-01-17 00:49:53.139+00", false],
+  ["akmalshamsuddin@gmail.com", "trial", "2026-11-19 08:35:05.407+00", false],
+  ["aldiansyahpratama034@gmail.com", "trial", "2026-11-21 05:49:46.952+00", false],
+  ["ali@gmail.com", "monthly", "2027-01-07 04:56:20.375+00", false],
+  ["aliakbaritc@gmail.com", "trial", "2027-01-12 16:50:46.736+00", false],
+  ["alirezayusufyar@gmail.com", "regular", "2027-01-20 10:54:01.773+00", false],
+  ["aliyudintoha1@gmail.com", "trial", "2026-12-10 09:15:39.091+00", false],
+  ["alutoha.work@gmail.com", "lifetime", "2126-11-26 07:56:08.698+00", false],
+  ["alutoha7793@gmail.com", "trial", "2027-01-09 22:53:46.795+00", false],
+  ["alutrader7793@gmail.com", "trial", "2026-11-15 12:55:28.603+00", false],
+  ["alviankenzie43@gmail.com", "trial", "2027-01-12 16:54:51.434+00", false],
+  ["amortn373@gmail.com", "trial", "2026-11-18 09:20:14.676+00", false],
+  ["andrionorons@gmail.com", "regular", "2027-01-20 10:52:35.157+00", false],
+  ["ankkurniawan.ak@gmail.com", "regular", "2027-01-13 06:26:13.605+00", false],
+  ["apdozweil@gmail.com", "trial", "2026-11-15 05:10:38.225+00", false],
+  ["arifriffan90@gmail.com", "trial", "2027-01-12 17:00:34.036+00", false],
+  ["arifsidik804@gmail.com", "regular", "2027-01-14 16:00:58.776+00", false],
+  ["arirohadi907@gmail.com", "trial", "2027-01-12 16:59:03.894+00", false],
+  ["arjendamnhead@gmail.com", "trial", "2026-11-18 08:19:45.736+00", false],
+  ["armecr36@gmail.com", "regular", "2027-01-17 03:43:24.659+00", false],
+  ["ary.ajk82@gmail.com", "regular", "2027-01-21 06:34:00.575+00", false],
+  ["asankadilhara1985@gmail.com", "trial", "2026-11-16 16:16:21.789+00", false],
+  ["ashrafb2w@gmail.com", "regular", "2027-01-14 13:00:42.983+00", false],
+  ["ataylar3888@gmail.com", "trial", "2026-11-19 13:48:03.98+00", false],
+  ["ausjaifusick@yahoo.com", "trial", "2026-11-15 17:07:42.105+00", false],
+  ["azhararis.trader@gmail.com", "regular", "2027-01-15 01:25:25.061+00", false],
+  ["babin4942@gmail.com", "trial", "2027-01-12 16:54:00.483+00", false],
+  ["babon4942@gmail.com", "trial", "2027-01-12 16:53:46.729+00", false],
+  ["bakhtiarbudhi@gmail.com", "regular", "2027-01-14 01:30:57.51+00", false],
+  ["balaggadona103@gmail.com", "trial", "2027-01-12 16:57:33.706+00", false],
+  ["balaggadona@gmail.com", "regular", "2027-01-30 12:38:13.145+00", false],
+  ["banusurya15@gmail.com", "trial", "2026-11-20 09:16:37.56+00", false],
+  ["belegugtea1@gmail.com", "regular", "2027-01-19 15:42:35.56+00", false],
+  ["bemfips@gmail.com", "trial", "2026-11-13 13:21:35.99+00", false],
+  ["bhenos33@gmail.com", "lifetime", "2126-11-28 16:44:10.972+00", false],
+  ["bkmokoena00@gmail.com", "trial", "2027-01-12 16:51:52.633+00", false],
+  ["bokepindo567@gmail.com", "trial", "2027-01-12 16:56:09.332+00", false],
+  ["brilianpradestama50@gmail.com", "regular", "2027-01-20 03:36:50.832+00", false],
+  ["chandrapermana811@gmail.com", "regular", "2027-01-17 11:55:00.427+00", false],
+  ["chellelarioza@gmail.com", "trial", "2027-01-12 17:00:16.232+00", false],
+  ["crendy98@gmail.com", "trial", "2026-12-10 06:35:46.578+00", false],
+  ["davidndshm@gmail.com", "trial", "2027-01-12 16:56:57.928+00", false],
+  ["devidisnanto12@gmail.com", "trial", "2027-01-12 17:02:15.464+00", false],
+  ["dindasondak@gmail.com", "regular", "2027-01-15 02:28:48.144+00", false],
+  ["dineshseh2006@yahoo.com", "trial", "2026-11-15 00:57:23.883+00", false],
+  ["dixwork20@gmail.com", "trial", "2027-01-12 16:57:13.039+00", false],
+  ["dk.kdennz21@gmail.com", "trial", "2026-11-14 10:09:45.601+00", false],
+  ["dmr692022@gmail.com", "trial", "2027-01-21 10:54:23.394+00", false],
+  ["doktorthanos@gmail.com", "trial", "2026-11-19 08:59:32.855+00", false],
+  ["drdev404@gmail.com", "trial", "2026-11-18 09:05:33.093+00", false],
+  ["ee@y.com", "trial", "2027-01-07 04:57:16.555+00", false],
+  ["efball0088@gmail.com", "trial", "2027-01-12 16:59:17.829+00", false],
+  ["egikwiratama8@gmail.com", "trial", "2026-11-16 09:18:22.525+00", false],
+  ["ekaalifpratama96@gmail.com", "trial", "2027-01-21 09:30:36.163+00", false],
+  ["elterbo0500@gmail.com", "trial", "2026-11-16 09:18:47.872+00", false],
+  ["endruandika19@gmail.com", "lifetime", "2126-12-06 16:06:00.034+00", false],
+  ["erwanerwan543@gmail.com", "trial", "2026-11-19 08:39:19.136+00", false],
+  ["erwanprasetyo040@gmail.com", "trial", "2027-01-15 02:24:43.39+00", false],
+  ["fajarriyad337@gmail.com", "regular", "2027-01-19 15:17:52.612+00", false],
+  ["fariskhetran@gmail.com", "trial", "2026-11-14 13:19:21.956+00", false],
+  ["fatmacahya19@gmail.com", "trial", "2027-01-12 16:50:59.546+00", false],
+  ["fganssz@gmail.com", "regular", "2027-01-17 08:38:53.058+00", false],
+  ["fitribatuah.mtp@gmail.com", "regular", "2027-01-14 21:54:33.469+00", false],
+  ["fitriyusuf@gmail.com", "trial", "2027-01-12 16:58:07.004+00", false],
+  ["fourjustclothing@gmail.com", "regular", "2027-01-15 07:37:11.781+00", false],
+  ["ga_amina@hotmail.fr", "trial", "2027-01-12 16:55:46.143+00", false],
+  ["ganjarnurahmat@gmail.com", "trial", "2026-12-10 11:21:31.679+00", false],
+  ["gediminasfx@gmail.com", "regular", "2027-01-14 13:03:20.885+00", false],
+  ["geoffreyluwum@gmail.com", "lifetime", "2126-11-17 09:14:33.371+00", false],
+  ["gidigidi130@gmail.com", "trial", "2026-12-10 10:40:23.173+00", false],
+  ["gojeksu@gmail.com", "lifetime", "2126-11-21 18:21:00.46+00", false],
+  ["gopim238405@gmail.com", "lifetime", "2036-11-13 08:32:51.101+00", false],
+  ["hamzahaziz575@gmail.com", "trial", "2026-11-14 12:39:12.828+00", false],
+  ["harizhamdi88@gmail.com", "trial", "2026-11-13 17:07:10.92+00", false],
+  ["head.leader13@gmail.com", "trial", "2027-01-12 16:51:27.689+00", false],
+  ["herianto144@gmail.com", "lifetime", "2126-11-18 03:17:32.926+00", false],
+  ["hsym0089@gmail.com", "regular", "2027-01-14 16:00:22.432+00", false],
+  ["humaspolrid@gmail.com", "trial", "2027-01-12 16:58:41.344+00", false],
+  ["icloud.au1982@gmail.com", "regular", "2027-01-29 06:24:11.752+00", false],
+  ["idabagusbayu@gmail.com", "regular", "2027-01-26 15:44:52.226+00", false],
+  ["ini@a.com", "trial", "2027-01-07 07:01:57.267+00", false],
+  ["iniiamatt@gmail.com", "regular", "2027-01-17 11:53:34.443+00", false],
+  ["innocentraj817@gmail.com", "trial", "2026-11-15 02:38:11.151+00", false],
+  ["invetra@outlook.com", "trial", "2026-11-19 08:31:34.098+00", false],
+  ["isadf5580@gmail.com", "trial", "2026-11-16 06:23:51.415+00", false],
+  ["iwansupriadi86@gmail.com", "regular", "2027-01-20 12:02:42.832+00", false],
+  ["iwanverdio@gmail.com", "trial", "2026-11-14 15:17:04.305+00", false],
+  ["jamshimura@gmail.com", "lifetime", "2126-11-24 01:54:13.476+00", false],
+  ["jazzabang99@gmail.com", "regular", "2027-01-19 15:13:18.538+00", false],
+  ["jiibonroy8@gmail.com", "trial", "2027-01-12 16:57:46.44+00", false],
+  ["josepersa97@gmail.com", "trial", "2026-11-19 13:22:41.341+00", false],
+  ["josue.sumaili.matembere@gmail.com", "trial", "2026-11-15 15:43:17.928+00", false],
+  ["kajie17@gmail.com", "trial", "2027-01-12 16:52:48.597+00", false],
+  ["kakunguti1221@gmail.com", "trial", "2026-11-19 08:36:38.411+00", false],
+  ["kansiahanai@gmail.com", "trial", "2027-01-12 16:55:16.13+00", false],
+  ["kbanjo37@gmail.com", "trial", "2026-11-15 13:58:11.988+00", false],
+  ["kenscarbon@gmail.com", "regular", "2027-01-26 10:32:17.392+00", false],
+  ["khanwusman370@gmail.com", "trial", "2026-11-16 09:32:12.412+00", false],
+  ["khoerullahalfi@gmail.com", "regular", "2027-01-16 01:36:38.542+00", false],
+  ["kibranfairus@gmail.com", "lifetime", "2126-11-20 03:37:13.701+00", false],
+  ["kusumasandy2@gmail.com", "trial", "2027-01-12 16:59:38.275+00", false],
+  ["kyymii22@gmail.com", "regular", "2027-01-19 15:14:32.017+00", false],
+  ["kyymii77@gmail.com", "regular", "2027-01-13 00:19:42.619+00", false],
+  ["lakshanasanka0@gmail.com", "lifetime", "2126-11-18 02:22:46.545+00", false],
+  ["leitooaquino00@gmail.com", "trial", "2027-01-12 16:52:17.419+00", false],
+  ["lisnapjr@gmail.com", "trial", "2026-12-10 08:24:53.835+00", false],
+  ["lm4686481@gmail.com", "regular", "2027-01-14 01:31:44.879+00", false],
+  ["lutfikalare@gmail.com", "regular", "2027-01-16 01:39:43.325+00", false],
+  ["m.dhenggay19@gmail.com", "regular", "2027-01-28 15:16:44.205+00", false],
+  ["mdkhairulalmsajal@gmail.com", "trial", "2026-11-21 08:54:55.063+00", false],
+  ["mdkhairulsajal@gmail.com", "trial", "2027-01-12 17:03:38.288+00", false],
+  ["michaelpea8@gmail.com", "trial", "2026-11-16 03:25:05.145+00", false],
+  ["mihirantrading@gmail.com", "trial", "2026-11-19 08:24:16.088+00", false],
+  ["mireckiego@gmail.com", "trial", "2027-01-12 16:51:11.143+00", false],
+  ["mkwm99@gmail.com", "trial", "2026-12-10 10:39:14.61+00", false],
+  ["mngadisithabiso916@gmail.com", "trial", "2026-12-10 08:02:10.139+00", false],
+  ["mochbakibillah123@gmail.com", "regular", "2027-01-14 02:13:22.826+00", false],
+  ["mochbakilbillah123@gmail.com", "trial", "2027-01-12 16:52:33.124+00", false],
+  ["mohamed.hafiz2021@gmail.com", "regular", "2027-01-14 15:59:31.349+00", false],
+  ["mohanayesh58@gmail.com", "trial", "2027-01-12 14:59:40.294+00", false],
+  ["mohdjamal.termizi@gmail.com", "trial", "2026-11-14 03:11:48.381+00", false],
+  ["mollashahbuddin@gmail.com", "lifetime", "2126-11-16 10:25:47.189+00", false],
+  ["mondher.a@gmail.com", "trial", "2026-11-14 08:00:09.532+00", false],
+  ["mqasimshoukat333@gmail.com", "regular", "2027-01-14 13:11:07.904+00", false],
+  ["mshanakabrad6@gmail.com", "trial", "2026-11-20 04:54:47.198+00", false],
+  ["muhamadnurfauzi2503@gmail.com", "regular", "2027-01-15 03:10:10.55+00", false],
+  ["muhammadalisobirin23@gmail.com", "lifetime", "2126-11-24 03:41:29.402+00", false],
+  ["musangbirahi1802@gmail.com", "trial", "2027-01-12 16:58:54.297+00", false],
+  ["nathanrayhan76@gmail.com", "regular", "2027-01-19 01:39:35.386+00", false],
+  ["naziratrus@gmail.com", "lifetime", "2126-11-26 11:02:30.927+00", false],
+  ["ndystk03@gmail.com", "trial", "2027-01-12 16:53:32.008+00", false],
+  ["ngantukcouy@gmail.com", "trial", "2026-11-15 11:46:25.214+00", false],
+  ["noviarferryandika@gmail.com", "regular", "2027-01-19 15:21:18.128+00", false],
+  ["nurainiyunita2106@gmail.com", "trial", "2026-11-19 10:36:40.413+00", false],
+  ["nyavonyaiko@gmail.com", "trial", "2026-11-18 06:10:02.802+00", false],
+  ["octalindamalang@gmail.com", "trial", "2026-11-19 09:01:18.404+00", false],
+  ["omer.1.hussien@gmail.com", "trial", "2026-11-13 17:09:10.346+00", false],
+  ["palammalmuthu403@gmail.com", "regular", "2027-01-14 01:03:12.944+00", false],
+  ["pb1t3x@gmail.com", "trial", "2027-01-09 22:26:07.966+00", false],
+  ["petahmuya7@gmail.com", "regular", "2027-01-12 17:04:38.782+00", false],
+  ["ph1t3x@gmail.com", "regular", "2027-01-19 09:56:00.581+00", false],
+  ["preamkumar5395@gmail.com", "trial", "2027-01-12 16:56:20.61+00", false],
+  ["qiwirzt811@gmail.com", "regular", "2027-01-19 15:37:05.699+00", false],
+  ["radekaza1@gmail.com", "trial", "2027-01-12 16:50:32.599+00", false],
+  ["radouanegladiator@yahoo.fr", "lifetime", "2036-11-22 06:55:25.13+00", false],
+  ["raki@y.com", "trial", "2027-01-07 06:46:36.364+00", false],
+  ["ranaivojaonajudicael@gmail.com", "trial", "2026-11-19 08:25:57.25+00", false],
+  ["ratulroy44411@gmail.com", "regular", "2027-01-19 15:12:09.931+00", false],
+  ["rendifesti@gmail.com", "regular", "2027-01-19 13:34:31.269+00", false],
+  ["rendy74pratama@gmail.com", "trial", "2026-12-10 14:43:45.278+00", false],
+  ["reno.au1989@gmail.com", "regular", "2027-01-17 04:30:54.282+00", false],
+  ["resultff341@gmail.com", "regular", "2027-01-12 17:09:29.174+00", false],
+  ["reubenrashdah65@gmail.com", "regular", "2027-01-13 03:09:01.059+00", false],
+  ["revianstah1325@gmail.com", "regular", "2027-01-13 05:36:12.41+00", false],
+  ["revoulzex@gmail.com", "regular", "2027-01-13 05:35:12.152+00", false],
+  ["ridwanwhyra95@gmail.com", "trial", "2027-01-12 16:55:04.764+00", false],
+  ["rifabest11@gmail.com", "regular", "2027-01-20 07:30:44.758+00", false],
+  ["rivimedhina2@gmail.com", "trial", "2026-11-21 05:48:55.023+00", false],
+  ["riyantorl87@gmail.com", "trial", "2026-11-19 08:23:35.089+00", false],
+  ["rizkykikik51@gmail.com", "regular", "2027-01-14 01:02:11.493+00", false],
+  ["rizqiputra1111@gmail.com", "lifetime", "2126-11-13 09:44:41.381+00", false],
+  ["rr@y.com", "trial", "2027-01-07 05:22:17.922+00", false],
+  ["rzqi.abe.a@gmail.com", "regular", "2027-01-15 01:22:08.587+00", false],
+  ["sahidyulianto98@gmail.com", "trial", "2026-11-19 08:58:32.153+00", false],
+  ["salamsidiq19@gmail.com", "regular", "2027-01-16 01:42:38.214+00", false],
+  ["sashagor.me@gmail.com", "trial", "2026-11-19 08:20:59.592+00", false],
+  ["sekobudianto2@gmail.com", "regular", "2027-01-21 15:23:52.895+00", false],
+  ["shoabmuhammad42@gmail.com", "regular", "2027-01-16 01:41:18.743+00", false],
+  ["sigubis12@gmail.com", "trial", "2026-11-15 17:12:09.34+00", false],
+  ["silverqueens1234@gmail.com", "regular", "2027-01-17 06:36:50.599+00", false],
+  ["siputlajuselalu@gmail.com", "trial", "2027-01-12 16:58:22.406+00", false],
+  ["suburchampoes@gmail.com", "regular", "2027-01-15 02:41:14.728+00", false],
+  ["suburchamppes@gmail.com", "regular", "2027-01-15 02:26:59.87+00", false],
+  ["sultanalgiekinanta@gmail.com", "regular", "2027-01-16 01:37:52.787+00", false],
+  ["supriyantoagus2530@gmail.com", "lifetime", "2126-11-16 14:11:46.663+00", false],
+  ["suryogamers532@gmail.com", "lifetime", "2126-11-21 02:12:34.141+00", false],
+  ["syahudariko@gmail.com", "trial", "2027-01-12 16:56:34.977+00", false],
+  ["tiisetsotee6@gmail.com", "trial", "2026-11-19 08:57:27.148+00", false],
+  ["toangiaumo2026@gmail.com", "regular", "2027-01-22 01:37:47.002+00", false],
+  ["toanmogiau2026@gmail.com", "regular", "2027-01-19 15:15:19.005+00", false],
+  ["tototahet9@gmail.com", "trial", "2026-11-15 08:53:35.721+00", false],
+  ["trial@access.com", "lifetime", "2126-11-28 10:27:13.667+00", false],
+  ["tryout1945@gmail.com", "trial", "2026-11-19 08:28:11.991+00", false],
+  ["ucultea88@gmail.com", "regular", "2027-01-13 09:30:26.883+00", false],
+  ["uduak.udoh@g.mail.com", "regular", "2027-01-14 14:07:06.485+00", false],
+  ["uu@gmail.com", "trial", "2027-01-17 00:17:17.949+00", false],
+  ["uyea5868@gmail.com", "regular", "2027-01-15 03:07:38.572+00", false],
+  ["vishalkumar.20@hotmail.com", "trial", "2026-11-19 12:16:42.97+00", false],
+];
 let backupSeedChecked = false, backupSeedPromise = null;
 async function ensureBackupClientsSeeded() {
   // v366: sumber utama kini cadangan; seed 72 klien lama tidak boleh
@@ -440,6 +649,37 @@ async function insertAudit(target, rows) {
 // salah/kosong tidak boleh mengosongkan Neon lama), kegagalan dicatat
 // di info.errors tanpa memblokir bacaan.
 const RESET_MARKER = 'primary_reset_v366';
+
+// v367: impor exact seed clients terakhir (CSV pemilik) ke sumber utama
+// sekali saja (penanda clients_last_db_v367 di quota_kv sumber utama).
+// Baris ekstra di sumber utama yang tidak ada di CSV dihapus (set ulang
+// sesuai database terakhir); penanda reset v366 dihapus agar cermin Neon
+// lama di-reset ulang mengikuti isi baru pada rekonsiliasi yang sama.
+const LAST_SEED_MARKER = 'clients_last_db_v367';
+let lastSeedChecked = false;
+async function applyLastClientsSeed(info) {
+  if (lastSeedChecked || !PRIMARY.conn || SEED_CLIENTS_LAST.length < 10) return false;
+  try { await runOn(PRIMARY, BACKUP_DDL.clients, []); } catch {}
+  try { await runOn(PRIMARY, BACKUP_DDL.quota_kv, []); } catch {}
+  const mk = await runPrimary('select k from quota_kv where k = $1', [LAST_SEED_MARKER]);
+  if ((mk.rows || []).length) { lastSeedChecked = true; info.lastSeedSudah = true; return true; }
+  const seedRows = SEED_CLIENTS_LAST.map(r => ({ email: r[0], status: r[1], expires_at: r[2], trial_bot_used: !!r[3] }));
+  info.lastSeedClients = await upsertClients(PRIMARY, seedRows, true);
+  const emails = seedRows.map(r => r.email);
+  const ph = emails.map((_, i) => '$' + (i + 1)).join(',');
+  const del = await runPrimary('delete from clients where lower(email) not in (' + ph + ')', emails).catch(e => { info.errors.lastSeedHapus = String((e && e.message) || e).slice(0, 160); return null; });
+  info.lastSeedDihapus = del && del.rowCount != null ? del.rowCount : null;
+  const marker = { k: LAST_SEED_MARKER, v: JSON.stringify({ at: new Date().toISOString(), clients: seedRows.length, sumber: 'public.clients.loaded-rows.csv' }), exp: 0 };
+  await upsertKv(PRIMARY, 'quota_kv', [marker]);
+  if (BACKUP) {
+    await upsertKv(BACKUP, 'quota_kv', [marker]).catch(() => {});
+    await runBackup('delete from quota_kv where k = $1', [RESET_MARKER]).catch(() => {});
+  }
+  await runPrimary('delete from quota_kv where k = $1', [RESET_MARKER]).catch(() => {});
+  lastSeedChecked = true;
+  info.lastSeedAt = marker.v;
+  return true;
+}
 async function resetOldNeonFromPrimary(info) {
   if (!BACKUP || PRIMARY.name !== 'utama(cadangan)') return false;
   const pClients = await selectClients(runPrimary);
@@ -477,6 +717,13 @@ let needsReconcile = true, lastReconcileAt = 0, lastReconcileAttemptAt = 0, reco
 // dan saldo yang diberikan selama utama mati langsung terlihat lagi.
 async function reconcileDbs() {
   refreshDbEnv();
+  if (!BACKUP && PRIMARY.conn) {
+    const info0 = { at: Date.now(), clientsKeUtama: 0, quotaKeUtama: 0, error: null, errors: {} };
+    try { await applyLastClientsSeed(info0); } catch (e) { info0.errors.lastSeed = String((e && e.message) || e).slice(0, 200); }
+    info0.error = 'DATABASE_URL (Neon lama/cermin) kosong: sumber utama cadangan jalan tanpa cermin';
+    lastReconcileInfo = info0; needsReconcile = true;
+    return info0;
+  }
   if (!BACKUP || !PRIMARY.conn) {
     lastReconcileInfo = { at: Date.now(), clientsKeUtama: 0, quotaKeUtama: 0, error: !PRIMARY.conn ? 'DATABASE_URL_BACKUP kosong di worker ini: isi secret yang sama di worker utama+cadangan+cadangan2' : 'DATABASE_URL (Neon lama/cermin) kosong: sumber utama cadangan jalan tanpa cermin', errors: {} };
     needsReconcile = true;
@@ -496,6 +743,9 @@ async function reconcileDbs() {
     // sendiri, clients+quota (inti) duluan, tg/audit menyusul; kegagalan
     // satu kelompok dicatat di info.errors dan tidak memblokir lainnya.
     try {
+      info.stage = 'seed-clients-terakhir';
+      try { await applyLastClientsSeed(info); }
+      catch (e) { info.errors.lastSeed = String((e && e.message) || e).slice(0, 200); }
       info.stage = 'reset-neon-lama';
       // v366: Neon lama di-reset dari cadangan (sumber utama baru)
       // sebelum merge dua arah, supaya salinan basi/manual lama di
@@ -6751,7 +7001,7 @@ const { monitorLTFStructure, calculatePreciseSL, LTF_TF } = __m['lib/ltf-dynamic
 const { renderSignalChart } = __m['lib/chart-render.js'];
 
 const config = { maxDuration: 60 };
-const VERSION = 'v366-backup-primary-reset';
+const VERSION = 'v367-clients-last-db';
 const HYBRID = process.env.HYBRID_VISION !== '0';
 const TL_BASE = 'https://api.tickerlayer.com';
 
@@ -18867,12 +19117,12 @@ async function __backupCsvHandler(req, res) {
     res.setHeader('x-backup-belum-migrasi', String(diag.counts.belumMigrasi || 0));
     res.setHeader('x-kv-backup-keys', String(diag.counts.kvCadangan == null ? '' : diag.counts.kvCadangan));
     if (req.query && String(req.query.diagnosa || '') === '1') {
-      return res.status(200).json({ ok: true, version: 'v366-backup-primary-reset', diagnosa: diag });
+      return res.status(200).json({ ok: true, version: 'v367-clients-last-db', diagnosa: diag });
     }
     const lines = [['sumber', 'bagian', 'email_atau_kunci', 'status_atau_nilai', 'expires_at_atau_exp', 'trial_bot_used_atau_detail', 'detail'].join(',')];
     const push = (sumber, bagian, kunci, nilai, exp, extra, detail) =>
       lines.push([sumber, bagian, kunci, nilai, exp, extra, detail].map(__csvCell366).join(','));
-    push('diagnosa', 'dibuat_pada', diag.at, 'v366-backup-primary-reset', '', '', 'CSV isi cadangan apa adanya, tanpa rekonsiliasi');
+    push('diagnosa', 'dibuat_pada', diag.at, 'v367-clients-last-db', '', '', 'CSV isi cadangan apa adanya, tanpa rekonsiliasi');
     push('diagnosa', 'sumber_utama', diag.sumberUtama || '', 'cadangan jadi utama (v366)', '', diag.cermin || '', 'Neon lama hanya cermin/failover, di-reset dari cadangan');
     push('diagnosa', 'neon_utama_terkonfigurasi', 'DATABASE_URL', diag.primaryConfigured ? 'terisi' : 'kosong', '', '', '');
     push('diagnosa', 'neon_cadangan_terkonfigurasi', diag.backupEnvNames, diag.backupConfigured ? 'terisi' : 'kosong', '', diag.backupKind || '', diag.errors.cadangan || '');
@@ -19726,7 +19976,7 @@ async function __autoSendExternalPush(title, body, data, emails) {
 async function __autoPushConfigHandler(req, res) {
   const appId = (process.env.ONESIGNAL_APP_ID || '').trim();
   const restReady = !!(process.env.ONESIGNAL_REST_KEY || '').trim();
-  return res.status(200).json({ ok: true, oneSignalAppId: appId || null, pushReady: !!(appId && restReady), version: 'v366-backup-primary-reset' });
+  return res.status(200).json({ ok: true, oneSignalAppId: appId || null, pushReady: !!(appId && restReady), version: 'v367-clients-last-db' });
 }
 async function __autoSignalTestPushHandler(req, res) {
   if (req.method !== 'POST') return res.status(405).json({ ok: false, msg: 'Method not allowed' });
@@ -19907,7 +20157,7 @@ async function __autoBotScheduled(env, only) {
   // (screenshot pemilik 13:07 WIB scan terakhir 56 dtk). Pertahankan
   // perPair status sebelumnya sampai pair itu selesai di-scan ulang.
   const __prevSt = await __autoKvGet(__AUTO_STATUS_KEY).catch(() => null);
-  __st = { lastRunAt: nowMs, updatedAt: nowMs, running: true, cfgEnabled: cfg.enabled !== false, kvOk: true, published: [], skipped: [], perPair: { ...((__prevSt && __prevSt.perPair) || {}) }, error: null, version: 'v366-backup-primary-reset', oneServer: true, ea: __eaInfo() };
+  __st = { lastRunAt: nowMs, updatedAt: nowMs, running: true, cfgEnabled: cfg.enabled !== false, kvOk: true, published: [], skipped: [], perPair: { ...((__prevSt && __prevSt.perPair) || {}) }, error: null, version: 'v367-clients-last-db', oneServer: true, ea: __eaInfo() };
   let __lastSave358 = 0;
   const __saveStatus = async (force358) => {
     const __now358 = Date.now();
@@ -20723,7 +20973,7 @@ async function __autoBotSignalsHandler(req, res) {
       req.ctx.waitUntil(__scanP358);
       scanAttempt = { ran: false, background: true, reason: 'scan server berjalan >6 dtk, dilanjutkan di latar; status segar tampil pada poll berikut' };
       status = { ...(status || { perPair: {}, skipped: [] }), scanAttemptAt: Date.now(), scanBackground: true, reason: scanAttempt.reason };
-      try { await __autoKvSet(__AUTO_STATUS_KEY, { ...status, version: 'v366-backup-primary-reset' }, 7 * 86400); } catch {}
+      try { await __autoKvSet(__AUTO_STATUS_KEY, { ...status, version: 'v367-clients-last-db' }, 7 * 86400); } catch {}
     } else {
       scanAttempt = await __scanP358;
       try {
@@ -20789,7 +21039,7 @@ async function __autoBotSignalsHandler(req, res) {
   // v323: status pair+style terpilih tidak pernah kosong diam-diam. Bila
   // heartbeat lama belum punya perPair untuk pilihan ini, sintesis jujur
   // dari isi feed + alasan scan, sama untuk semua user.
-  status = { ...status, version: 'v366-backup-primary-reset', oneServer: true, ea: __eaInfo(), closeCheck: __autoLastCloseCheck, perPair: { ...(status.perPair || {}) } };
+  status = { ...status, version: 'v367-clients-last-db', oneServer: true, ea: __eaInfo(), closeCheck: __autoLastCloseCheck, perPair: { ...(status.perPair || {}) } };
   if (__AUTO_SYMBOLS.includes(qSym) && (qMode === 'scalping' || qMode === 'intraday')) {
     const pk = qSym + '/' + qMode;
     const actSel = signals.find(s => s && s.symbol === qSym && s.mode === qMode && ['PENDING', 'RUNNING'].includes(s.status)) || null;
