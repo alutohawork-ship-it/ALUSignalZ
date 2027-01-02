@@ -7016,7 +7016,7 @@ const { monitorLTFStructure, calculatePreciseSL, LTF_TF } = __m['lib/ltf-dynamic
 const { renderSignalChart } = __m['lib/chart-render.js'];
 
 const config = { maxDuration: 60 };
-const VERSION = 'v404-muse-login';
+const VERSION = 'v405-memory-agent-shadow';
 const HYBRID = process.env.HYBRID_VISION !== '0';
 const TL_BASE = 'https://api.tickerlayer.com';
 
@@ -7518,6 +7518,160 @@ function instinctAdjustment(mem, dims) {
     reasonId: parts.length ? ('insting ' + dims.setupKind + ' n=' + sample + ' WR ' + (setup && setup.winRate != null ? Math.round(setup.winRate * 100) + '%' : '-') + ' avgR ' + (setup ? setup.avgR : '-') + ': ' + parts.join(', ') + ' ' + (delta >= 0 ? '+' : '') + delta) : 'insting belum cukup sampel untuk mengubah conviction',
     reasonEn: partsEn.length ? ('instinct ' + dims.setupKind + ' n=' + sample + ': ' + partsEn.join(', ') + ' ' + (delta >= 0 ? '+' : '') + delta) : 'instinct sample too small to move conviction' };
 }
+
+// ── v405 MEMORY AGENT TAHAP 1 SHADOW (keputusan pemilik 2027-01-02) ──
+// Episode log append-only per generate SignalZ XAUUSD + evaluator
+// outcome latar via cron. SHADOW: tidak mengubah arah/level/conviction/
+// keputusan apa pun; delta insting v394 tetap satu-satunya pengaruh
+// memori. Tanpa PII client. Kill-switch env INSTINCT_V2=off mematikan
+// pencatatan+evaluator (perilaku keputusan kembali persis v404).
+const __epOn = () => String(process.env.INSTINCT_V2 || 'on').trim().toLowerCase() !== 'off';
+const __epKey = (symbol, style, id) => 'ep:v2:' + symbol + '|' + style + '|' + id;
+const __epIdxKey = (symbol, style) => 'ep:v2:idx:' + symbol + '|' + style;
+function __epHash(str) { let h1 = 0x811c9dc5, h2 = 0x01000193; for (let i = 0; i < str.length; i++) { h1 = Math.imul(h1 ^ str.charCodeAt(i), 0x01000193) >>> 0; h2 = Math.imul(h2 + str.charCodeAt(i), 31) >>> 0; } return h1.toString(16).padStart(8, '0') + h2.toString(16).padStart(8, '0'); }
+async function __epKvAll(args, ms = 2000) {
+  await Promise.all(__instinctKvPairs().map(async ([u, t]) => {
+    try { await httpJson(u, { method: 'POST', headers: { Authorization: 'Bearer ' + t, 'Content-Type': 'application/json' }, body: JSON.stringify(args) }, ms); } catch {}
+  }));
+}
+// Catat satu episode keputusan (latar, tidak menahan kartu). Idempoten:
+// SET NX per episode_id; indeks list LPUSH+LTRIM 200 (atomik, tanpa
+// read-modify-write blob). Ditulis ke KV cadangan utama + cermin lama.
+async function recordEpisodeShadow(sig) {
+  try {
+    if (!__epOn() || !sig || sig.symbol !== 'XAUUSD') return null;
+    if (sig.signal !== 'BUY' && sig.signal !== 'SELL') return null;
+    const entry = Number(sig.entry), sl = Number(sig.sl);
+    if (!Number.isFinite(entry) || !Number.isFinite(sl) || entry === sl) return null;
+    const c = sig.instinctContext || {};
+    const createdAt = Number(c.createdAt) || Number(sig.createdAt) || Date.now();
+    const style = sig.style || c.style || 'Scalping';
+    const id = __epHash(['XAUUSD', style, createdAt, entry, sl].join('|'));
+    const ep = {
+      v: 2, episode_id: id, symbol: 'XAUUSD', style, createdAt,
+      direction: sig.signal, orderType: String(sig.orderType || 'LIMIT').toUpperCase() === 'MARKET' ? 'NOW' : 'LIMIT',
+      entry, sl, tp1: Number(sig.tp1) || null, tp2: Number(sig.tp2) || null, tp3: Number(sig.tp3) || null,
+      expiresAt: Number(sig.expiresAt) || (createdAt + 1800000),
+      setupKind: c.setupKind || null, candidateRank: c.candidateRank ?? null,
+      topScore: c.topScore ?? null, chosenScore: c.chosenScore ?? null,
+      convictionRaw: c.convictionRaw ?? null, conviction: Number(sig.conviction) || null,
+      memoryDelta: (sig.instinct && Number(sig.instinct.delta)) || 0,
+      workerVersion: VERSION, model: c.primaryModel || null,
+      hourBucket: c.hourBucket || __instinctHourBucket(createdAt), session: c.session || '-',
+      volatility: c.volatility || 'NORMAL', newsPhase: c.newsPhase || 'NONE',
+      counterTrend: !!c.counterTrend, regime: sig.htf_regime || c.regime || null,
+      distAtr: sig.entryDistAtr ?? c.distAtr ?? null, slPips: Number(sig.riskPips) || null,
+      instinctContext: c, outcome: null,
+    };
+    const key = __epKey('XAUUSD', style, id);
+    const setRes = await __instinctKv(['SET', key, JSON.stringify(ep), 'NX', 'EX', String(180 * 86400)], 2000);
+    if (!setRes) return null; // sudah tercatat / KV tidak menjawab: jangan dobel indeks
+    await __epKvAll(['SET', key, JSON.stringify(ep), 'EX', String(180 * 86400)]);
+    await __epKvAll(['LPUSH', __epIdxKey('XAUUSD', style), id]);
+    await __epKvAll(['LTRIM', __epIdxKey('XAUUSD', style), '0', '199']);
+    await __epKvAll(['EXPIRE', __epIdxKey('XAUUSD', style), String(180 * 86400)]);
+    return ep;
+  } catch { return null; }
+}
+// Evaluasi outcome satu episode dari candle server. Konservatif sama
+// seperti lifecycle: dalam satu candle SL dinilai sebelum TP, sesudah
+// TP1 SL efektif = entry (BE). MFE/MAE dalam R sesudah fill.
+function __epEvalOutcome(ep, rows, nowMs) {
+  const dir = ep.direction === 'BUY' ? 1 : -1;
+  const risk = Math.abs(ep.entry - ep.sl);
+  if (!(risk > 0)) return null;
+  const tps = [ep.tp1, ep.tp2, ep.tp3].map(v => Number(v) || (ep.entry + dir * risk * [1, 1.5, 2][[ep.tp1, ep.tp2, ep.tp3].indexOf(v)]));
+  let filled = ep.orderType === 'NOW', filledAt = filled ? ep.createdAt : 0;
+  let maxHit = 0, mfe = 0, mae = 0, out = null, closedAt = 0;
+  for (const c of rows) {
+    const ct = tsMs(c.t);
+    if (ct < ep.createdAt - 60000 || ct > nowMs) continue;
+    if (ct > ep.expiresAt && !filled) { out = 'EXPIRED'; closedAt = ep.expiresAt; break; }
+    if (!filled) {
+      if (dir === 1 ? c.l <= ep.sl : c.h >= ep.sl) { out = 'CANCELLED'; closedAt = ct; break; }
+      if (dir === 1 ? c.l <= ep.entry : c.h >= ep.entry) { filled = true; filledAt = ct; } else continue;
+    }
+    mfe = Math.max(mfe, dir * ((dir === 1 ? c.h : c.l) - ep.entry) / risk);
+    mae = Math.min(mae, dir * ((dir === 1 ? c.l : c.h) - ep.entry) / risk);
+    const slEff = maxHit >= 1 ? ep.entry : ep.sl;
+    if (dir === 1 ? c.l <= slEff : c.h >= slEff) { out = maxHit >= 1 ? 'BE' : 'SL'; closedAt = ct; break; }
+    for (let i = 0; i < 3; i++) if (dir === 1 ? c.h >= tps[i] : c.l <= tps[i]) maxHit = Math.max(maxHit, i + 1);
+    if (maxHit >= 3) { out = 'TP3'; closedAt = ct; break; }
+    if (ct > ep.expiresAt) { out = 'EXPIRED'; closedAt = ep.expiresAt; break; }
+  }
+  if (!out && nowMs > ep.expiresAt) { out = 'EXPIRED'; closedAt = ep.expiresAt; }
+  if (!out) return null;
+  let cls = 'NOFILL', r = 0;
+  if (out === 'TP3') { cls = 'WIN'; r = 2; }
+  else if (out === 'SL') { cls = 'LOSS'; r = -1; }
+  else if (out === 'BE' || (out === 'EXPIRED' && filled)) { cls = maxHit >= 1 ? 'WIN' : 'BE'; r = maxHit >= 2 ? 1.5 : maxHit >= 1 ? 1 : 0; }
+  return { out, cls, r, maxTpHit: maxHit, filled, filledAt: filledAt || null, closedAt,
+    mfeR: Number(mfe.toFixed(3)), maeR: Number(mae.toFixed(3)),
+    menitKeFill: filledAt ? Math.round((filledAt - ep.createdAt) / 60000) : null,
+    menitKeClose: Math.round((closedAt - ep.createdAt) / 60000), evaluatedAt: nowMs };
+}
+// Evaluator latar (cron tiap menit, lock lintas worker 50 dtk): tutup
+// episode terbuka XAUUSD dari candle server tanpa menunggu generate
+// berikutnya. Outcome juga diteruskan ke agregat insting v394 lewat
+// recordInstinctOutcome yang idempoten (seen) sehingga jalur lifecycle
+// generate berikutnya tidak menghitung dobel.
+async function evaluateEpisodesShadow() {
+  const hasil = { checked: 0, closed: 0, styles: {} };
+  try {
+    if (!__epOn() || !__instinctKvPairs().length) return hasil;
+    const lock = await __instinctKv(['SET', 'ep:v2:eval-lock', String(Date.now()), 'NX', 'EX', '50'], 1500);
+    if (!lock) return { ...hasil, skipped: 'lock-worker-lain' };
+    const nowMs = Date.now();
+    for (const style of ['Scalping', 'Intraday', 'Swing']) {
+      const ids = await __instinctKv(['LRANGE', __epIdxKey('XAUUSD', style), '0', '49'], 1500);
+      if (!Array.isArray(ids) || !ids.length) continue;
+      const open = [];
+      for (const id of ids) {
+        const raw = await __instinctKv(['GET', __epKey('XAUUSD', style, id)], 1200);
+        try { const ep = raw ? JSON.parse(raw) : null; if (ep && !ep.outcome) open.push(ep); } catch {}
+      }
+      hasil.styles[style] = { indexed: ids.length, open: open.length };
+      if (!open.length) continue;
+      const tf = style === 'Scalping' ? 'm1' : style === 'Intraday' ? 'm5' : 'm15';
+      const fb = await fetchFallbackCandles('XAUUSD', tf, 400).catch(() => null);
+      const rows = clean((fb && fb.rows) || []);
+      if (!rows.length) continue;
+      for (const ep of open) {
+        hasil.checked++;
+        const oc = __epEvalOutcome(ep, rows, nowMs);
+        if (!oc) continue;
+        const claim = await __instinctKv(['SET', 'ep:v2:done:' + ep.episode_id, '1', 'NX', 'EX', String(180 * 86400)], 1500);
+        if (!claim) continue; // worker lain sudah menutup episode ini
+        ep.outcome = oc;
+        await __epKvAll(['SET', __epKey('XAUUSD', style, ep.episode_id), JSON.stringify(ep), 'EX', String(180 * 86400)]);
+        const prevLike = { symbol: 'XAUUSD', style, signal: ep.direction, orderType: ep.orderType === 'NOW' ? 'MARKET' : 'LIMIT',
+          entry: ep.entry, sl: ep.sl, createdAt: ep.createdAt, filledAt: oc.filledAt, maxTpHit: oc.maxTpHit,
+          setup_kind: ep.setupKind, counterTrend: ep.counterTrend, instinctContext: ep.instinctContext || {} };
+        await recordInstinctOutcome(prevLike, { dead: true, out: oc.out, patch: { maxTpHit: oc.maxTpHit } }, style).catch(() => {});
+        hasil.closed++;
+      }
+    }
+  } catch (e) { hasil.error = String((e && e.message) || e).slice(0, 160); }
+  return hasil;
+}
+// Ringkasan episode untuk rapot admin (20 terakhir per style XAUUSD).
+async function episodeReportSummary() {
+  const out = {};
+  for (const style of ['Scalping', 'Intraday', 'Swing']) {
+    const ids = await __instinctKv(['LRANGE', __epIdxKey('XAUUSD', style), '0', '19'], 1500).catch(() => null);
+    const eps = [];
+    if (Array.isArray(ids)) for (const id of ids) {
+      const raw = await __instinctKv(['GET', __epKey('XAUUSD', style, id)], 1200).catch(() => null);
+      try { const ep = raw ? JSON.parse(raw) : null; if (ep) eps.push({ episode_id: ep.episode_id, createdAt: ep.createdAt, direction: ep.direction, orderType: ep.orderType, setupKind: ep.setupKind, candidateRank: ep.candidateRank, convictionRaw: ep.convictionRaw, conviction: ep.conviction, memoryDelta: ep.memoryDelta, outcome: ep.outcome ? { out: ep.outcome.out, cls: ep.outcome.cls, r: ep.outcome.r, maxTpHit: ep.outcome.maxTpHit } : null }); } catch {}
+    }
+    out[style] = { indexedSample: Array.isArray(ids) ? ids.length : 0, openSample: eps.filter(e => !e.outcome).length, closedSample: eps.filter(e => e.outcome).length, recent: eps };
+  }
+  return { shadow: true, symbol: 'XAUUSD', catatan: 'Tahap 1 shadow: episode dicatat + outcome dievaluasi latar, keputusan tidak diubah. Sampel 20 terakhir per style.', styles: out };
+}
+// v405: field memori internal tidak boleh bocor ke response client;
+// salinan tersimpan server tetap membawanya untuk lifecycle/insting.
+const __stripInternal405 = (sig) => { if (!sig || typeof sig !== 'object') return sig; const c = { ...sig }; delete c.instinct; delete c.instinctContext; return c; };
+
 const pickPrev = (a, b) => {
   if (!isValidStoredSig(a)) return isValidStoredSig(b) ? b : null;
   if (!isValidStoredSig(b)) return a;
@@ -14061,12 +14215,14 @@ const _sharedKey = `sig_shared_v1:${ctx.symbol}:${style}:${_sharedBucket}${newsS
     const _cfgF = v269StyleCfg(style);
     let _conv = Number(aiRes.conviction);
     if (!Number.isFinite(_conv) || _conv <= 0) _conv = 42;
+    aiRes.__epConvictionRaw = _conv; // v405 shadow: keyakinan mentah AI sebelum penalti/delta
     const _pen = [];
     const _htfTrends = (_cfgF.htfRef || []).map(tf => smcMap && smcMap[tf] ? String(smcMap[tf].swingTrend || '').toUpperCase() : '');
     const _htfDir = _htfTrends.includes('BULLISH') && !_htfTrends.includes('BEARISH') ? 1 : _htfTrends.includes('BEARISH') && !_htfTrends.includes('BULLISH') ? -1 : 0;
     const _mmBias = marketMapPayload && marketMapPayload.bias ? marketMapPayload.bias : null;
     const _mmDir = _mmBias && _mmBias.dir === 'bull' ? 1 : _mmBias && _mmBias.dir === 'bear' ? -1 : 0;
     const _macroDirF = /BULL/.test(String(newsBiasTxt || '')) ? 1 : /BEAR/.test(String(newsBiasTxt || '')) ? -1 : 0;
+    aiRes.__epRegime = _htfDir === 1 ? 'UP' : _htfDir === -1 ? 'DOWN' : 'RANGE'; // v405 shadow
     aiRes.counterTrend = !!(aiRes.counterTrend || (_htfDir !== 0 && _dirF !== _htfDir) || (_mmDir !== 0 && Math.abs(Number(_mmBias.score || 0)) >= 0.3 && _dirF !== _mmDir));
     aiRes.counterMacro = _macroDirF !== 0 && _dirF !== _macroDirF;
     if (aiRes.counterTrend) { _conv -= 12; _pen.push('counter-trend HTF -12'); }
@@ -14353,7 +14509,20 @@ const _sharedKey = `sig_shared_v1:${ctx.symbol}:${style}:${_sharedBucket}${newsS
     },
     cowork: aiRes.cowork || null,
     instinct: aiRes.instinct || null,
-    instinctContext: { symbol: ctx.symbol, style, setupKind: aiRes.setup_kind || null, direction: aiRes.signal, orderType: aiRes.orderType, hourBucket: __instinctHourBucket(Date.now()), session: sess ? sess.key : 'GLOBAL', volatility: __instinctVol(volLabel), volatilityRatio: volRatio, newsPhase: String((ctx.newsPhase && ctx.newsPhase.phase) || 'NONE').toUpperCase(), counterTrend: !!aiRes.counterTrend, conviction: aiRes.conviction, createdAt: Date.now(), primaryModel: usedAi ? LOCKED_MODEL : 'fallback-rule-based', auditorModel: aiRes.cowork ? (aiRes.cowork.auditorModel || '-') : '-', coworkVerdict: aiRes.cowork ? (aiRes.cowork.verdict || aiRes.cowork.status || '-') : '-' }, // v396
+    instinctContext: { symbol: ctx.symbol, style, setupKind: aiRes.setup_kind || null, direction: aiRes.signal, orderType: aiRes.orderType, hourBucket: __instinctHourBucket(Date.now()), session: sess ? sess.key : 'GLOBAL', volatility: __instinctVol(volLabel), volatilityRatio: volRatio, newsPhase: String((ctx.newsPhase && ctx.newsPhase.phase) || 'NONE').toUpperCase(), counterTrend: !!aiRes.counterTrend, conviction: aiRes.conviction, createdAt: Date.now(), primaryModel: usedAi ? LOCKED_MODEL : 'fallback-rule-based', auditorModel: aiRes.cowork ? (aiRes.cowork.auditorModel || '-') : '-', coworkVerdict: aiRes.cowork ? (aiRes.cowork.verdict || aiRes.cowork.status || '-') : '-',
+      // v405 shadow: peringkat kandidat pilihan vs teratas (cocok arah +
+      // entry terdekat dari kandidat_signal market_map), keyakinan
+      // mentah, rezim HTF, jarak entry ATR. Internal saja.
+      ...(() => { try { const __ks = (marketMapPayload && Array.isArray(marketMapPayload.kandidat_signal)) ? marketMapPayload.kandidat_signal : [];
+        let __rank = null, __chosen = null, __bestD = Infinity;
+        __ks.forEach((k, i) => { if (String(k.arah || '').toUpperCase() !== aiRes.signal) return; const dd = Math.abs(Number(k.entry) - Number(aiRes.entry)); if (dd < __bestD) { __bestD = dd; __rank = i + 1; __chosen = k; } });
+        const __riskEp = Math.abs(Number(aiRes.entry) - Number(aiRes.sl));
+        if (!(__bestD <= Math.max(__riskEp, ctx.pip * 50))) { __rank = null; __chosen = null; }
+        return { candidateRank: __rank, topScore: __ks.length ? (Number(__ks[0].skor) ?? null) : null,
+          chosenScore: __chosen ? (Number(__chosen.skor) ?? null) : null,
+          convictionRaw: aiRes.__epConvictionRaw ?? null, regime: aiRes.__epRegime || null,
+          distAtr: aiRes.entry_dist_atr ?? null };
+      } catch { return { candidateRank: null, topScore: null, chosenScore: null, convictionRaw: aiRes.__epConvictionRaw ?? null, regime: aiRes.__epRegime || null, distAtr: aiRes.entry_dist_atr ?? null }; } })() }, // v396+v405
     ai_models: { primary: usedAi ? LOCKED_MODEL : null, auditor: aiRes.cowork ? aiRes.cowork.auditorModel : null },
     fatalIssues: aiRes.fatalIssues || [],
     sharpenedFromFatal: aiRes.sharpenedFromFatal || [],
@@ -16405,7 +16574,7 @@ async function handleCandles(body, lang, res, isBot, email, genDeadlineMs) { // 
           // sticky:true hanya agar kuota tidak dipotong ulang untuk plan
           // terkunci yang sama; ini bukan sinyal lama (previous:false).
           const __sig = syncSignalReasonLevels(norm3TP({ ...__cached, sticky: true, previous: false, ageSec: __ageSec, newsPlanLocked: true, requestedStyle: __requestedStyle }, { forceRr: true })); // v378 plan terkunci lama ikut invariant RR
-          return res.status(200).json({ ok: true, mode: 'candles', symbol, style: 'Intraday', requestedStyle: __requestedStyle, price, signal: __sig, dataQuality: ctx.dataQuality, diag: { version: VERSION, newsWindow: true, newsPlanLocked: true, ageSec: __ageSec, source: __sig.sourceLabel || (__sig.ai_used ? 'AI' : 'Fallback'), newsEvent: __npw.title, minutesToNews: __npw.minutesToNews, secondsToNews: Math.round((__npw.atMs - Date.now()) / 1000), quotaConsumed: false, dataQuality: ctx.dataQuality } });
+          return res.status(200).json({ ok: true, mode: 'candles', symbol, style: 'Intraday', requestedStyle: __requestedStyle, price, signal: __stripInternal405(__sig), dataQuality: ctx.dataQuality, diag: { version: VERSION, newsWindow: true, newsPlanLocked: true, ageSec: __ageSec, source: __sig.sourceLabel || (__sig.ai_used ? 'AI' : 'Fallback'), newsEvent: __npw.title, minutesToNews: __npw.minutesToNews, secondsToNews: Math.round((__npw.atMs - Date.now()) / 1000), quotaConsumed: false, dataQuality: ctx.dataQuality } });
         };
         const __existing = await __readLockedPlan();
         if (__existing) return __lockedResponse(__existing);
@@ -16487,7 +16656,7 @@ async function handleCandles(body, lang, res, isBot, email, genDeadlineMs) { // 
     fin.ageSec = fin.generatedAt ? Math.max(0, Math.round((Date.now() - fin.generatedAt) / 1000)) : null;
     fin.sourceLabel = isBot ? 'Bot Algoritma' : (fin.ai_used === true ? 'AI' : 'Fallback');
     if (!fin.reason && fin.reasons) fin.reason = lang === 'en' ? (fin.reasons.en || fin.reasons.id) : (fin.reasons.id || fin.reasons.en);
-    return res.status(200).json({ ok: true, mode: isBot ? 'bot-algorithm' : 'candles', ...(isBot ? { ai: false, engine: 'bot-algorithm' } : {}), symbol, style, price, signal: fin, diag: { version: VERSION, ...(isBot ? { ai: false, engine: 'bot-algorithm' } : {}), lifecycle: life.out, store: kvOn ? 'KV' : 'MEM' } });
+    return res.status(200).json({ ok: true, mode: isBot ? 'bot-algorithm' : 'candles', ...(isBot ? { ai: false, engine: 'bot-algorithm' } : {}), symbol, style, price, signal: __stripInternal405(fin), diag: { version: VERSION, ...(isBot ? { ai: false, engine: 'bot-algorithm' } : {}), lifecycle: life.out, store: kvOn ? 'KV' : 'MEM' } });
   }
   const __isOldNonNews = __bypassStickyForNews && !(life && life.prev && String(life.prev.rule_id || '').startsWith('NEWS_'));
   // v288: klik generate manual selalu mencoba AI segar. Sticky manual hanya
@@ -16510,7 +16679,7 @@ async function handleCandles(body, lang, res, isBot, email, genDeadlineMs) { // 
       }
       await __raceMs391(saveSignal(managed), Math.max(500, (ctx.genDeadlineMs || Date.now() + 2000) - Date.now() - 3000), null); // v391
       if (!managed.reason && managed.reasons) managed.reason = lang === 'en' ? (managed.reasons.en || managed.reasons.id) : (managed.reasons.id || managed.reasons.en);
-      return res.status(200).json({ ok: true, mode: isBot ? 'bot-algorithm' : 'candles', ...(isBot ? { ai: false, engine: 'bot-algorithm' } : {}), symbol, style, price, signal: managed, dataQuality: ctx.dataQuality, diag: { version: VERSION, ...(isBot ? { ai: false, engine: 'bot-algorithm' } : {}), lifecycle: managed.state, tpHits: managed.tpHits, sticky: true, previous: true, ageSec: managed.ageSec, source: managed.sourceLabel, restored, store: kvOn ? 'KV' : 'MEM', vision: isBot ? 'bot-algorithm' : (managed.visionStatus || 'sticky'), visionModel: isBot ? null : (managed.visionModel || null) } });
+      return res.status(200).json({ ok: true, mode: isBot ? 'bot-algorithm' : 'candles', ...(isBot ? { ai: false, engine: 'bot-algorithm' } : {}), symbol, style, price, signal: __stripInternal405(managed), dataQuality: ctx.dataQuality, diag: { version: VERSION, ...(isBot ? { ai: false, engine: 'bot-algorithm' } : {}), lifecycle: managed.state, tpHits: managed.tpHits, sticky: true, previous: true, ageSec: managed.ageSec, source: managed.sourceLabel, restored, store: kvOn ? 'KV' : 'MEM', vision: isBot ? 'bot-algorithm' : (managed.visionStatus || 'sticky'), visionModel: isBot ? null : (managed.visionModel || null) } });
     }
   }
 
@@ -16717,7 +16886,10 @@ async function handleCandles(body, lang, res, isBot, email, genDeadlineMs) { // 
     }
   }
   if (signal.status !== 'STANDBY' && (isBot || ctx.receiverVerified)) await __raceMs391(saveSignal(signal), isBot ? 4000 : Math.max(500, (ctx.genDeadlineMs || Date.now() + 2000) - Date.now() - 3000), null); // v391 simpan tidak menahan kartu
-  return res.status(200).json({ ok: true, mode: isBot ? 'bot-algorithm' : 'candles', ...(isBot ? { ai: false, engine: 'bot-algorithm' } : {}), symbol, style, ...(isBot ? { botStyle } : {}), price, signal, dataQuality: ctx.dataQuality, diag: { dataQuality: ctx.dataQuality, version: VERSION, ...(isBot ? { ai: false, engine: 'bot-algorithm' } : {}), status: signal.status, hybrid: isBot ? false : !!signal.hybrid, vision: isBot ? 'bot-algorithm' : (f.visionStatus || (signal.hybrid ? 'ok' : 'rule')), visionModel: isBot ? null : (f.visionModel || null), visionErr: lastVision.err || '', session: f.session || null, liquidity: f.liquidity || null, biasMode: f.biasMode || null, conviction: f.conviction || 0, setup: f.setup || null, scenario: f.scenarioName || null, tpCount: signal.tpCount || 0, chartTf: signal.chart ? signal.chart.tf : null, spanPips: signal.chart ? signal.chart.range.spanPips : null, store: kvOn ? 'KV' : 'MEM' } });
+  // v405 shadow: catat episode generate baru XAUUSD di latar (audit
+  // generate kedua tidak dicatat agar satu keputusan tidak dobel).
+  if (!isBot && !body.audit) { try { recordEpisodeShadow(signal).catch(() => {}); } catch {} }
+  return res.status(200).json({ ok: true, mode: isBot ? 'bot-algorithm' : 'candles', ...(isBot ? { ai: false, engine: 'bot-algorithm' } : {}), symbol, style, ...(isBot ? { botStyle } : {}), price, signal: __stripInternal405(signal), dataQuality: ctx.dataQuality, diag: { dataQuality: ctx.dataQuality, version: VERSION, ...(isBot ? { ai: false, engine: 'bot-algorithm' } : {}), status: signal.status, hybrid: isBot ? false : !!signal.hybrid, vision: isBot ? 'bot-algorithm' : (f.visionStatus || (signal.hybrid ? 'ok' : 'rule')), visionModel: isBot ? null : (f.visionModel || null), visionErr: lastVision.err || '', session: f.session || null, liquidity: f.liquidity || null, biasMode: f.biasMode || null, conviction: f.conviction || 0, setup: f.setup || null, scenario: f.scenarioName || null, tpCount: signal.tpCount || 0, chartTf: signal.chart ? signal.chart.tf : null, spanPips: signal.chart ? signal.chart.range.spanPips : null, store: kvOn ? 'KV' : 'MEM' } });
 }
 
 
@@ -17381,7 +17553,7 @@ __exp.botDynamicDecision = botDynamicDecision;
 // cache/memori insting hidup di scope modul api/generate.js ini.
 // Tanpa ekspor jembatan ini rapot crash ReferenceError
 // "__instinctCache is not defined" (screenshot pemilik 2027-01-01).
-__exp.instinctReportApi = { VERSION, LOCKED_MODEL, coworkAuditorModels, loadInstinctMemory, __instinctCache, __instinctKey, __instinctStats, __instinctBucket, __instinctKvPairs, httpJson };
+__exp.instinctReportApi = { VERSION, LOCKED_MODEL, coworkAuditorModels, loadInstinctMemory, __instinctCache, __instinctKey, __instinctStats, __instinctBucket, __instinctKvPairs, httpJson, evaluateEpisodesShadow, episodeReportSummary }; // v405
 return __exp;
 })();
 __m['api/clients.js'] = (() => {
@@ -19329,7 +19501,7 @@ const __botGetClient = __m['lib/access.js'].getClient;
 const evaluateBotAlgo = __m['api/generate.js'].evaluateBotAlgo;
 // v398: impor jembatan rapot insting dari modul api/generate.js
 // (cache/memori insting tidak hidup di scope src/index.js ini).
-const { VERSION, LOCKED_MODEL, coworkAuditorModels, loadInstinctMemory, __instinctCache, __instinctKey, __instinctStats, __instinctBucket, __instinctKvPairs, httpJson } = __m['api/generate.js'].instinctReportApi;
+const { VERSION, LOCKED_MODEL, coworkAuditorModels, loadInstinctMemory, __instinctCache, __instinctKey, __instinctStats, __instinctBucket, __instinctKvPairs, httpJson, evaluateEpisodesShadow, episodeReportSummary } = __m['api/generate.js'].instinctReportApi; // v405
 const __autoFetchFallbackCandles = __m['api/candles.js'].fetchFallbackCandles;
 const __autoFetchLiveSnapshot = __m['api/candles.js'].fetchFallbackLiveSnapshot;
 const loginHandler = __m['api/login.js'].default;
@@ -19920,7 +20092,8 @@ async function __instinctReportData() {
       buckets, recent: (Array.isArray(mem.recent)?mem.recent:[]).slice(0,30) });
   }
   const tot = rows.reduce((a,r)=>a+r.total,0);
-  return { ok:true, version: VERSION, dibuatPada: new Date().toISOString(), target: 'Ultra Instinct (project jangka panjang)',
+  const episodes405 = await episodeReportSummary().catch(() => null); // v405 shadow
+  return { ok:true, version: VERSION, episodes: episodes405, dibuatPada: new Date().toISOString(), target: 'Ultra Instinct (project jangka panjang)',
     modelUtama: LOCKED_MODEL, auditor: coworkAuditorModels(), totalOutcome: tot,
     catatanJujur: 'Rapot ini catatan outcome apa adanya. Insting baru belajar dari outcome sesudah v394; sampel kecil bukan bukti. Kemampuan ada di bucket setup/konteks dan portabel antar model lewat CSV; tag model hanya evaluasi per model.',
     combos: rows };
@@ -22144,7 +22317,7 @@ function makeRes(out) {
 __exp.default = {
   async fetch(request, env, ctx) {
     if (env && typeof env === 'object') {
-      for (const k of ['ONESIGNAL_APP_ID', 'ONESIGNAL_REST_KEY', 'KV_REST_API_URL', 'KV_REST_API_TOKEN', 'UPSTASH_REDIS_REST_URL', 'UPSTASH_REDIS_REST_TOKEN', 'KV_REST_API_URL_BACKUP', 'KV_REST_API_TOKEN_BACKUP', 'UPSTASH_REDIS_REST_URL_BACKUP', 'UPSTASH_REDIS_REST_TOKEN_BACKUP', 'ADMIN_CODE', 'MUSE_LOGIN_PASSWORD', 'DATABASE_URL', 'POSTGRES_URL', 'NEON_DATABASE_URL', 'DATABASE_URL_BACKUP', 'POSTGRES_URL_BACKUP', 'DATABASE_BACKUP_URL', 'BACKUP_DATABASE_URL', 'NEON_DATABASE_URL_BACKUP', 'DB_PROVIDER', 'DB_PROVIDER_BACKUP', 'SUPABASE_URL', 'SUPABASE_SERVICE_ROLE_KEY', 'SUPABASE_KEY', 'VISION_AI_MODEL_COWORK', 'AI_AUDITOR_MODEL', 'AI_COWORK', 'AI_COWORK_UNTIL', 'AI_COWORK_MS']) {
+      for (const k of ['ONESIGNAL_APP_ID', 'ONESIGNAL_REST_KEY', 'KV_REST_API_URL', 'KV_REST_API_TOKEN', 'UPSTASH_REDIS_REST_URL', 'UPSTASH_REDIS_REST_TOKEN', 'KV_REST_API_URL_BACKUP', 'KV_REST_API_TOKEN_BACKUP', 'UPSTASH_REDIS_REST_URL_BACKUP', 'UPSTASH_REDIS_REST_TOKEN_BACKUP', 'ADMIN_CODE', 'MUSE_LOGIN_PASSWORD', 'DATABASE_URL', 'POSTGRES_URL', 'NEON_DATABASE_URL', 'DATABASE_URL_BACKUP', 'POSTGRES_URL_BACKUP', 'DATABASE_BACKUP_URL', 'BACKUP_DATABASE_URL', 'NEON_DATABASE_URL_BACKUP', 'DB_PROVIDER', 'DB_PROVIDER_BACKUP', 'SUPABASE_URL', 'SUPABASE_SERVICE_ROLE_KEY', 'SUPABASE_KEY', 'VISION_AI_MODEL_COWORK', 'AI_AUDITOR_MODEL', 'AI_COWORK', 'AI_COWORK_UNTIL', 'AI_COWORK_MS', 'INSTINCT_V2']) {
         if (typeof env[k] === 'string' && env[k]) process.env[k] = env[k];
       }
     }
@@ -22170,6 +22343,7 @@ __exp.default = {
     const job = Promise.allSettled([
       __autoBotScheduled(env),
       __autoMigrateAll(),
+      evaluateEpisodesShadow(), // v405 evaluator outcome episode shadow XAUUSD
     ]).then(rs => { for (const r of rs) if (r.status === 'rejected') console.error('[auto-bot-v2]', r.reason && r.reason.message); });
     if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(job);
     else await job;
