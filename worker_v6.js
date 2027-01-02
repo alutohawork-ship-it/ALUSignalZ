@@ -7016,7 +7016,7 @@ const { monitorLTFStructure, calculatePreciseSL, LTF_TF } = __m['lib/ltf-dynamic
 const { renderSignalChart } = __m['lib/chart-render.js'];
 
 const config = { maxDuration: 60 };
-const VERSION = 'v407-now-bounce-shadow';
+const VERSION = 'v408-btc-floor-shadow';
 const HYBRID = process.env.HYBRID_VISION !== '0';
 const TL_BASE = 'https://api.tickerlayer.com';
 
@@ -7689,6 +7689,157 @@ async function nowBounceReportSummary() {
     definisi: 'NOW_CONT skor>=4/5+displacement M5+M15 tidak melawan+tanpa news dekat+runway TP1 bebas, jarak zona berapa pun, entry harga live; BOUNCE_STRONG pantul>=0,6+kekuatan>=60+fresh+jarak 0,35-1,2 ATR; LTF_FALLBACK pembanding apa adanya. Exit TP1 1R, limit expiry 60 mnt, maks 240 mnt sesudah fill lalu TIME. R kotor tanpa spread/slippage.',
     targetTerisiTertutupPerJalur: 100, open: Number(openRaw) || 0, lanes };
 }
+
+// ── v408 SHADOW FLOOR SL BTCUSD SCALPING (keputusan pemilik 2027-01-02) ──
+// Audit floor BTC: floor 120-150 pip ada di hulu (guard AI 150,
+// fallback 120) tetapi finalizer v269ComputeTradePlan yang menulis
+// level final kartu tidak mengenal floor simbol; risk kartu live
+// 73 pip = lantai 0,9xATR M5 sesi tenang. Backtest BTC scalping:
+// WR TP1 44,3%, ember risk <100 pip terburuk; melebarkan SL saja
+// (min 120/150) tetap negatif karena TP1 ikut menjauh; seleksi
+// kandidat risk alami 120-300 pip terbaik (-18,9R, WR 49,0%)
+// tetapi rapuh antar-bulan. SHADOW MURNI varian BEKU
+// bf-btc-scalp-v1, BTCUSD Scalping saja, paired di episode yang
+// sama, tanpa panggilan AI tambahan, keputusan client tidak diubah
+// (setiap generate tetap BUY/SELL NOW/Limit seperti sekarang):
+//  A_CURRENT             level apa adanya (lantai 0,9xATR finalizer)
+//  B_FLOOR120            risk dilebarkan min 120 pip, TP1 RR 1:1
+//  C_FLOOR150            risk dilebarkan min 150 pip, TP1 RR 1:1
+//  D_NATURAL120_300_M15  kandidat market_map searah yang risk
+//                        alaminya 120-300 pip, utamakan zona M15
+//                        lalu tier/skor; tanpa kandidat = SKIPPED
+//                        (bukan NOFILL, dihitung terpisah).
+// Hasil utama hit TP1, net/avg R, hit TP1 per 100 generate, maxDD
+// per varian. Limit expiry 60 menit lalu NOFILL; sesudah fill maks
+// 240 menit lalu TIME mark-to-market. Konservatif SL sebelum TP
+// satu candle. R kotor tanpa spread/slippage. Episode BTC tidak
+// diteruskan ke agregat insting v394. Ubah definisi = varian baru,
+// hitungan ulang. Kill-switch env BTC_FLOOR_SHADOW=off menghentikan
+// pencatatan episode BTC + tag + evaluasi (kembali XAU saja).
+const __bfVariant = 'bf-btc-scalp-v1';
+const __bfOn = () => String(process.env.BTC_FLOOR_SHADOW || 'on').trim().toLowerCase() !== 'off';
+const __bfOpenKey = 'ep:v2:bf:open';
+const __bfAggKey = 'ep:v2:bf:agg:' + __bfVariant;
+const __bfGenKey = 'ep:v2:bf:generated:' + __bfVariant;
+const __bfVariants = ['A_CURRENT', 'B_FLOOR120', 'C_FLOOR150', 'D_NATURAL120_300_M15'];
+function __bfBuild(sig, c) {
+  const dir = sig.signal === 'BUY' ? 1 : -1;
+  const entry = Number(sig.entry), sl = Number(sig.sl);
+  const pip = Number(c.nbPip) > 0 ? Number(c.nbPip) : 1; // pip BTC = 1,0
+  const riskPip = Math.abs(entry - sl) / pip;
+  const mk = (e, riskP) => ({ entry: e, sl: e - dir * riskP * pip, tp1: e + dir * riskP * pip,
+    riskPip: Number(riskP.toFixed(1)) });
+  const alt = (c.bfAlt && Number(c.bfAlt.entry) > 0 && Number(c.bfAlt.sl) > 0) ? c.bfAlt : null;
+  const altRiskPip = alt ? Math.abs(Number(alt.entry) - Number(alt.sl)) / pip : null;
+  const atrPip = Number(c.bfAtrPip) > 0 ? Number(c.bfAtrPip) : null;
+  return { variant: __bfVariant,
+    atrPip: atrPip ? Number(atrPip.toFixed(1)) : null,
+    riskIssuedPip: Number(riskPip.toFixed(1)),
+    riskNaturalPip: Number.isFinite(Number(c.bfRiskNaturalPip)) ? Number(Number(c.bfRiskNaturalPip).toFixed(1)) : null,
+    lantaiAtrPip: atrPip ? Number((0.9 * atrPip).toFixed(1)) : null,
+    floorMengikat: riskPip < 120 ? 'DI_BAWAH_120' : riskPip < 150 ? 'ANTARA_120_150' : 'DI_ATAS_150',
+    zoneSource: c.bfZoneSource || null, zoneTf: c.bfZoneTf || null,
+    levels: {
+      A_CURRENT: mk(entry, riskPip),
+      B_FLOOR120: mk(entry, Math.max(riskPip, 120)),
+      C_FLOOR150: mk(entry, Math.max(riskPip, 150)),
+      D_NATURAL120_300_M15: alt ? { ...mk(Number(alt.entry), altRiskPip),
+        altTf: alt.tf || null, altSetup: alt.setup || null, altTier: alt.tier ?? null,
+        altSkor: alt.skor ?? null } : null,
+    },
+    outcomes: { D_NATURAL120_300_M15: alt ? null
+      : { status: 'SKIPPED', filled: false, hitTp1: false, r: 0 } } };
+}
+// Evaluasi satu varian dari candle m1. null = belum tertutup.
+function __bfEvalVariant(ep, lv, rows, nowMs) {
+  if (!lv || !rows.length) return null;
+  const dir = ep.direction === 'BUY' ? 1 : -1;
+  const risk = Math.abs(lv.entry - lv.sl);
+  if (!(risk > 0)) return null;
+  if (tsMs(rows[0].t) > ep.createdAt + 180000)
+    return { status: 'DATA_GAP', filled: false, hitTp1: false, r: 0, closedAt: nowMs, evaluatedAt: nowMs };
+  const expiry = ep.createdAt + 3600000;
+  let filled = ep.orderType === 'NOW' && lv.entry === ep.entry;
+  let filledAt = filled ? ep.createdAt : 0;
+  let lastClose = null;
+  for (const cnd of rows) {
+    const ct = tsMs(cnd.t);
+    if (ct < ep.createdAt - 60000 || ct > nowMs) continue;
+    if (!filled) {
+      if (ct > expiry) return { status: 'NOFILL', filled: false, hitTp1: false, r: 0, closedAt: expiry, evaluatedAt: nowMs };
+      if (dir === 1 ? cnd.l <= lv.sl : cnd.h >= lv.sl)
+        return { status: 'NOFILL', filled: false, hitTp1: false, r: 0, out: 'CANCELLED', closedAt: ct, evaluatedAt: nowMs };
+      if (dir === 1 ? cnd.l <= lv.entry : cnd.h >= lv.entry) { filled = true; filledAt = ct; } else continue;
+    }
+    if (ct > filledAt + 240 * 60000 && lastClose !== null) {
+      const markR = Math.max(-1, Math.min(1, dir * (lastClose - lv.entry) / risk));
+      return { status: 'CLOSED', filled: true, filledAt, hitTp1: false, r: Number(markR.toFixed(3)), out: 'TIME', closedAt: filledAt + 240 * 60000, evaluatedAt: nowMs };
+    }
+    lastClose = Number(cnd.c);
+    if (dir === 1 ? cnd.l <= lv.sl : cnd.h >= lv.sl)
+      return { status: 'CLOSED', filled: true, filledAt, hitTp1: false, r: -1, out: 'SL', closedAt: ct, evaluatedAt: nowMs };
+    if (dir === 1 ? cnd.h >= lv.tp1 : cnd.l <= lv.tp1)
+      return { status: 'CLOSED', filled: true, filledAt, hitTp1: true, r: 1, out: 'TP1', closedAt: ct, evaluatedAt: nowMs };
+  }
+  if (!filled && nowMs > expiry) return { status: 'NOFILL', filled: false, hitTp1: false, r: 0, closedAt: expiry, evaluatedAt: nowMs };
+  if (filled && nowMs > filledAt + 240 * 60000 + 1800000 && lastClose !== null) {
+    const markR = Math.max(-1, Math.min(1, dir * (lastClose - lv.entry) / risk));
+    return { status: 'CLOSED', filled: true, filledAt, hitTp1: false, r: Number(markR.toFixed(3)), out: 'TIME', closedAt: filledAt + 240 * 60000, evaluatedAt: nowMs };
+  }
+  return null;
+}
+// Agregat per varian, hanya di evaluator di bawah lock sesudah
+// klaim tutup idempoten, jadi tidak dobel hitung.
+async function __bfAggAdd(outcomes) {
+  try {
+    const raw = await __instinctKv(['GET', __bfAggKey], 1500);
+    const a = raw ? JSON.parse(raw) : {};
+    for (const v of __bfVariants) {
+      const fo = outcomes[v]; if (!fo) continue;
+      const L = a[v] || (a[v] = { closedFilled: 0, nofill: 0, dataGap: 0, skipped: 0, hitTp1: 0, netR: 0, equity: 0, peak: 0, maxDD: 0, firstClosedAt: null, lastClosedAt: null });
+      if (fo.status === 'SKIPPED') L.skipped++;
+      else if (fo.status === 'DATA_GAP') L.dataGap++;
+      else if (!fo.filled) L.nofill++;
+      else {
+        L.closedFilled++; if (fo.hitTp1) L.hitTp1++;
+        L.netR += fo.r; L.equity += fo.r;
+        L.peak = Math.max(L.peak, L.equity);
+        L.maxDD = Math.min(L.maxDD, L.equity - L.peak);
+        if (!L.firstClosedAt) L.firstClosedAt = fo.closedAt;
+        L.lastClosedAt = fo.closedAt;
+      }
+      for (const k of ['netR', 'equity', 'peak', 'maxDD']) L[k] = Number(L[k].toFixed(3));
+    }
+    await __epKvAll(['SET', __bfAggKey, JSON.stringify(a), 'EX', String(180 * 86400)]);
+    return a;
+  } catch { return null; }
+}
+// Ringkasan floor BTC untuk rapot admin saja.
+async function btcFloorReportSummary() {
+  const [aggRaw, openRaw, genRaw] = await Promise.all([
+    __instinctKv(['GET', __bfAggKey], 1500).catch(() => null),
+    __instinctKv(['SCARD', __bfOpenKey], 1500).catch(() => null),
+    __instinctKv(['GET', __bfGenKey], 1500).catch(() => null),
+  ]);
+  const a = aggRaw ? JSON.parse(aggRaw) : {};
+  const gen = Number(genRaw) || 0;
+  const variants = {};
+  for (const v of __bfVariants) {
+    const L = a[v] || {};
+    const n = L.closedFilled || 0;
+    variants[v] = { generated: gen, closedFilled: n, nofill: L.nofill || 0,
+      dataGap: L.dataGap || 0, skipped: L.skipped || 0, hitTp1: L.hitTp1 || 0,
+      winrateTp1: n ? Number(((L.hitTp1 || 0) / n).toFixed(3)) : null,
+      hitTp1Per100Generate: gen ? Number((((L.hitTp1 || 0) / gen) * 100).toFixed(1)) : null,
+      netR: L.netR || 0, avgR: n ? Number(((L.netR || 0) / n).toFixed(3)) : null,
+      maxDDR: L.maxDD || 0,
+      verdict: n >= 100 ? 'LAYAK EVALUASI' : n >= 30 ? 'DATA AWAL' : 'BELUM CUKUP BUKTI',
+      firstClosedAt: L.firstClosedAt || null, lastClosedAt: L.lastClosedAt || null };
+  }
+  return { shadow: true, variant: __bfVariant, symbol: 'BTCUSD', style: 'Scalping',
+    definisi: 'Paired per episode: A_CURRENT level apa adanya (lantai 0,9xATR finalizer); B_FLOOR120/C_FLOOR150 risk dilebarkan min 120/150 pip TP1 RR 1:1; D_NATURAL120_300_M15 kandidat searah risk alami 120-300 pip utamakan zona M15, tanpa kandidat SKIPPED. Exit TP1 1R, limit expiry 60 mnt, maks 240 mnt sesudah fill lalu TIME. R kotor tanpa spread/slippage.',
+    targetTerisiTertutupPerVarian: 100, generated: gen, open: Number(openRaw) || 0, variants };
+}
 const __epKey = (symbol, style, id) => 'ep:v2:' + symbol + '|' + style + '|' + id;
 const __epIdxKey = (symbol, style) => 'ep:v2:idx:' + symbol + '|' + style;
 function __epHash(str) { let h1 = 0x811c9dc5, h2 = 0x01000193; for (let i = 0; i < str.length; i++) { h1 = Math.imul(h1 ^ str.charCodeAt(i), 0x01000193) >>> 0; h2 = Math.imul(h2 + str.charCodeAt(i), 31) >>> 0; } return h1.toString(16).padStart(8, '0') + h2.toString(16).padStart(8, '0'); }
@@ -7702,16 +7853,21 @@ async function __epKvAll(args, ms = 2000) {
 // read-modify-write blob). Ditulis ke KV cadangan utama + cermin lama.
 async function recordEpisodeShadow(sig) {
   try {
-    if (!__epOn() || !sig || sig.symbol !== 'XAUUSD') return null;
+    if (!__epOn() || !sig) return null;
+    const __symEp = sig.symbol;
+    // v408: episode BTCUSD hanya Scalping + shadow floor aktif;
+    // selain itu perilaku persis v407 (XAUUSD saja).
+    if (__symEp === 'BTCUSD') { if (!__bfOn() || (sig.style || '') !== 'Scalping') return null; }
+    else if (__symEp !== 'XAUUSD') return null;
     if (sig.signal !== 'BUY' && sig.signal !== 'SELL') return null;
     const entry = Number(sig.entry), sl = Number(sig.sl);
     if (!Number.isFinite(entry) || !Number.isFinite(sl) || entry === sl) return null;
     const c = sig.instinctContext || {};
     const createdAt = Number(c.createdAt) || Number(sig.createdAt) || Date.now();
     const style = sig.style || c.style || 'Scalping';
-    const id = __epHash(['XAUUSD', style, createdAt, entry, sl].join('|'));
+    const id = __epHash([__symEp, style, createdAt, entry, sl].join('|'));
     const ep = {
-      v: 2, episode_id: id, symbol: 'XAUUSD', style, createdAt,
+      v: 2, episode_id: id, symbol: __symEp, style, createdAt,
       direction: sig.signal, orderType: String(sig.orderType || 'LIMIT').toUpperCase() === 'MARKET' ? 'NOW' : 'LIMIT',
       entry, sl, tp1: Number(sig.tp1) || null, tp2: Number(sig.tp2) || null, tp3: Number(sig.tp3) || null,
       expiresAt: Number(sig.expiresAt) || (createdAt + 1800000),
@@ -7725,16 +7881,17 @@ async function recordEpisodeShadow(sig) {
       counterTrend: !!c.counterTrend, regime: sig.htf_regime || c.regime || null,
       distAtr: sig.entryDistAtr ?? c.distAtr ?? null, slPips: Number(sig.riskPips) || null,
       instinctContext: c, outcome: null,
-      forward: (style === 'Scalping' && __ftOn()) ? { variant: __ftVariant, taggedAt: createdAt, outcome: null } : null, // v406
-      nowBounce: (style === 'Scalping' && __nbOn()) ? __nbClassify(sig, c) : null, // v407
+      forward: (__symEp === 'XAUUSD' && style === 'Scalping' && __ftOn()) ? { variant: __ftVariant, taggedAt: createdAt, outcome: null } : null, // v406
+      nowBounce: (__symEp === 'XAUUSD' && style === 'Scalping' && __nbOn()) ? __nbClassify(sig, c) : null, // v407
+      btcFloor: (__symEp === 'BTCUSD' && style === 'Scalping' && __bfOn()) ? __bfBuild(sig, c) : null, // v408
     };
-    const key = __epKey('XAUUSD', style, id);
+    const key = __epKey(__symEp, style, id);
     const setRes = await __instinctKv(['SET', key, JSON.stringify(ep), 'NX', 'EX', String(180 * 86400)], 2000);
     if (!setRes) return null; // sudah tercatat / KV tidak menjawab: jangan dobel indeks
     await __epKvAll(['SET', key, JSON.stringify(ep), 'EX', String(180 * 86400)]);
-    await __epKvAll(['LPUSH', __epIdxKey('XAUUSD', style), id]);
-    await __epKvAll(['LTRIM', __epIdxKey('XAUUSD', style), '0', '199']);
-    await __epKvAll(['EXPIRE', __epIdxKey('XAUUSD', style), String(180 * 86400)]);
+    await __epKvAll(['LPUSH', __epIdxKey(__symEp, style), id]);
+    await __epKvAll(['LTRIM', __epIdxKey(__symEp, style), '0', '199']);
+    await __epKvAll(['EXPIRE', __epIdxKey(__symEp, style), String(180 * 86400)]);
     if (ep.forward) { // v406: set terbuka + counter generated forward test
       await __epKvAll(['SADD', __ftOpenKey, id]);
       await __epKvAll(['EXPIRE', __ftOpenKey, String(180 * 86400)]);
@@ -7744,6 +7901,11 @@ async function recordEpisodeShadow(sig) {
       await __epKvAll(['SADD', __nbOpenKey, id]);
       await __epKvAll(['EXPIRE', __nbOpenKey, String(180 * 86400)]);
       await __epKvAll(['INCR', __nbGenKey(ep.nowBounce.lane)]);
+    }
+    if (ep.btcFloor) { // v408: set terbuka + counter generated floor BTC
+      await __epKvAll(['SADD', __bfOpenKey, id]);
+      await __epKvAll(['EXPIRE', __bfOpenKey, String(180 * 86400)]);
+      await __epKvAll(['INCR', __bfGenKey]);
     }
     return ep;
   } catch { return null; }
@@ -7972,6 +8134,35 @@ async function evaluateEpisodesShadow() {
         }
       }
     }
+    // v408: pass shadow floor BTCUSD Scalping. Outcome generik
+    // episode ditutup di sini TANPA diteruskan ke agregat insting.
+    if (__bfOn()) {
+      const bfIds = await __instinctKv(['SMEMBERS', __bfOpenKey], 1500);
+      if (Array.isArray(bfIds) && bfIds.length) {
+        const fb = await fetchFallbackCandles('BTCUSD', 'm1', 400).catch(() => null);
+        const rows = clean((fb && fb.rows) || []);
+        hasil.btcFloorOpen = bfIds.length; hasil.btcFloorClosed = 0;
+        if (rows.length) for (const id of bfIds.slice(0, 100)) {
+          const raw = await __instinctKv(['GET', __epKey('BTCUSD', 'Scalping', id)], 1200);
+          let ep = null; try { ep = raw ? JSON.parse(raw) : null; } catch {}
+          if (!ep || !ep.btcFloor || ep.btcFloor.variant !== __bfVariant) { await __epKvAll(['SREM', __bfOpenKey, id]); continue; }
+          if (!ep.outcome) { const oc = __epEvalOutcome(ep, rows, nowMs); if (oc) ep.outcome = oc; }
+          let allDone = true;
+          for (const v of __bfVariants) {
+            if (ep.btcFloor.outcomes[v]) continue;
+            const fo = __bfEvalVariant(ep, ep.btcFloor.levels[v], rows, nowMs);
+            if (fo) ep.btcFloor.outcomes[v] = fo; else allDone = false;
+          }
+          if (!allDone) { await __epKvAll(['SET', __epKey('BTCUSD', 'Scalping', id), JSON.stringify(ep), 'EX', String(180 * 86400)]); continue; }
+          const claim = await __instinctKv(['SET', 'ep:v2:bfdone:' + id, '1', 'NX', 'EX', String(180 * 86400)], 1500);
+          if (!claim) { await __epKvAll(['SREM', __bfOpenKey, id]); continue; }
+          await __epKvAll(['SET', __epKey('BTCUSD', 'Scalping', id), JSON.stringify(ep), 'EX', String(180 * 86400)]);
+          await __bfAggAdd(ep.btcFloor.outcomes);
+          await __epKvAll(['SREM', __bfOpenKey, id]);
+          hasil.btcFloorClosed++;
+        }
+      }
+    }
   } catch (e) { hasil.error = String((e && e.message) || e).slice(0, 160); }
   return hasil;
 }
@@ -7989,7 +8180,17 @@ async function episodeReportSummary() {
   }
   const forwardTest = await forwardReportSummary().catch(() => null); // v406
   const nowBounce = await nowBounceReportSummary().catch(() => null); // v407
-  return { shadow: true, symbol: 'XAUUSD', catatan: 'Tahap 1 shadow: episode dicatat + outcome dievaluasi latar, keputusan tidak diubah. Sampel 20 terakhir per style.', forwardTest, nowBounce, styles: out };
+  const btcFloor = await btcFloorReportSummary().catch(() => null); // v408
+  const btcIds = await __instinctKv(['LRANGE', __epIdxKey('BTCUSD', 'Scalping'), '0', '19'], 1500).catch(() => null);
+  const btcRecent = [];
+  if (Array.isArray(btcIds)) for (const id of btcIds) {
+    const raw = await __instinctKv(['GET', __epKey('BTCUSD', 'Scalping', id)], 1200).catch(() => null);
+    try { const ep = raw ? JSON.parse(raw) : null; if (ep) btcRecent.push({ episode_id: ep.episode_id, createdAt: ep.createdAt, direction: ep.direction, orderType: ep.orderType, setupKind: ep.setupKind, candidateRank: ep.candidateRank, conviction: ep.conviction,
+      btcFloor: ep.btcFloor ? { atrPip: ep.btcFloor.atrPip, riskIssuedPip: ep.btcFloor.riskIssuedPip, riskNaturalPip: ep.btcFloor.riskNaturalPip, lantaiAtrPip: ep.btcFloor.lantaiAtrPip, floorMengikat: ep.btcFloor.floorMengikat, zoneSource: ep.btcFloor.zoneSource, zoneTf: ep.btcFloor.zoneTf,
+        outcomes: Object.fromEntries(Object.entries(ep.btcFloor.outcomes || {}).map(([k, v]) => [k, v ? { status: v.status, out: v.out || null, hitTp1: !!v.hitTp1, r: v.r } : null])) } : null,
+      outcome: ep.outcome ? { out: ep.outcome.out, cls: ep.outcome.cls, r: ep.outcome.r, maxTpHit: ep.outcome.maxTpHit } : null }); } catch {}
+  }
+  return { shadow: true, symbol: 'XAUUSD', catatan: 'Shadow: episode XAUUSD semua style + BTCUSD Scalping (v408 floor) dicatat + outcome dievaluasi latar, keputusan tidak diubah. Sampel 20 terakhir per style.', forwardTest, nowBounce, btcFloor, btcRecent, styles: out };
 }
 // v405: field memori internal tidak boleh bocor ke response client;
 // salinan tersimpan server tetap membawanya untuk lifecycle/insting.
@@ -14851,7 +15052,37 @@ const _sharedKey = `sig_shared_v1:${ctx.symbol}:${style}:${_sharedBucket}${newsS
           nbBounceProb: (__chosen && __chosen.zona && Number.isFinite(Number(__chosen.zona.pantul))) ? Number(__chosen.zona.pantul) : null,
           nbZoneStrength: Number.isFinite(Number(aiRes.zone_strength)) ? Number(aiRes.zone_strength) : ((__chosen && __chosen.zona && Number.isFinite(Number(__chosen.zona.kekuatan))) ? Number(__chosen.zona.kekuatan) : null),
           nbZoneTouches: Number.isFinite(Number(aiRes.zone_touches)) ? Number(aiRes.zone_touches) : null,
-          nbRunwayBlockedTp1: __chosen && Array.isArray(__chosen.halangan) ? __chosen.halangan.some(h => Number(h.tp_terhalang) === 1) : null };
+          nbRunwayBlockedTp1: __chosen && Array.isArray(__chosen.halangan) ? __chosen.halangan.some(h => Number(h.tp_terhalang) === 1) : null,
+          // v408 shadow floor BTC: ATR referensi, sumber/TF zona final,
+          // risk alami tepi zona+buffer sebelum clamp finalizer, dan
+          // kandidat alternatif risk alami 120-300 pip utamakan M15.
+          // Internal saja, hanya dipakai episode BTCUSD Scalping.
+          bfAtrPip: (ctx.pip > 0 && atrRef > 0) ? atrRef / ctx.pip : null,
+          bfZoneSource: (aiRes.ceZone && aiRes.ceZone.source) || null,
+          bfZoneTf: (aiRes.ceZone && aiRes.ceZone.tf) || null,
+          bfRiskNaturalPip: (() => { try { const z = aiRes.ceZone; if (!z || !(ctx.pip > 0)) return null;
+            const dirBf = aiRes.signal === 'BUY' ? 1 : -1;
+            const edge = dirBf === 1 ? Number(z.lo) : Number(z.hi);
+            const buf = atrRef * (v269StyleCfg(style).atrBuf || 0);
+            const raw = Math.abs(Number(aiRes.entry) - (edge - dirBf * buf)) / ctx.pip;
+            return Number.isFinite(raw) ? raw : null; } catch { return null; } })(),
+          bfAlt: (() => { try { if (ctx.symbol !== 'BTCUSD' || style !== 'Scalping') return null;
+            const dirBf = aiRes.signal === 'BUY' ? 1 : -1;
+            const cands = __ks.filter(k => String(k.arah || '').toUpperCase() === aiRes.signal
+              && Number(k.entry) > 0 && Number(k.sl) > 0
+              && (dirBf === 1 ? Number(k.entry) < Number(ctx.price) : Number(k.entry) > Number(ctx.price))
+              && Math.abs(Number(k.entry) - Number(k.sl)) / ctx.pip >= 120
+              && Math.abs(Number(k.entry) - Number(k.sl)) / ctx.pip <= 300);
+            cands.sort((a, b) => {
+              const tfA = String((a.zona && a.zona.tf) || '').toUpperCase() === 'M15' ? 0 : 1;
+              const tfB = String((b.zona && b.zona.tf) || '').toUpperCase() === 'M15' ? 0 : 1;
+              return tfA - tfB || (Number(a.tier) || 9) - (Number(b.tier) || 9)
+                || (Number(b.skor) || 0) - (Number(a.skor) || 0); });
+            const k = cands[0]; if (!k) return null;
+            return { entry: Number(k.entry), sl: Number(k.sl),
+              tf: (k.zona && k.zona.tf) || null, setup: k.setup || null,
+              tier: k.tier ?? null, skor: k.skor ?? null };
+          } catch { return null; } })() };
       } catch { return { candidateRank: null, topScore: null, chosenScore: null, convictionRaw: aiRes.__epConvictionRaw ?? null, regime: aiRes.__epRegime || null, distAtr: aiRes.entry_dist_atr ?? null }; } })() }, // v396+v405
     ai_models: { primary: usedAi ? LOCKED_MODEL : null, auditor: aiRes.cowork ? aiRes.cowork.auditorModel : null },
     fatalIssues: aiRes.fatalIssues || [],
@@ -17883,7 +18114,7 @@ __exp.botDynamicDecision = botDynamicDecision;
 // cache/memori insting hidup di scope modul api/generate.js ini.
 // Tanpa ekspor jembatan ini rapot crash ReferenceError
 // "__instinctCache is not defined" (screenshot pemilik 2027-01-01).
-__exp.instinctReportApi = { VERSION, LOCKED_MODEL, coworkAuditorModels, loadInstinctMemory, __instinctCache, __instinctKey, __instinctStats, __instinctBucket, __instinctKvPairs, httpJson, evaluateEpisodesShadow, episodeReportSummary, __ftEvalOutcome, forwardReportSummary, __nbClassify, __nbEvalOutcome, nowBounceReportSummary }; // v405+v406+v407
+__exp.instinctReportApi = { VERSION, LOCKED_MODEL, coworkAuditorModels, loadInstinctMemory, __instinctCache, __instinctKey, __instinctStats, __instinctBucket, __instinctKvPairs, httpJson, evaluateEpisodesShadow, episodeReportSummary, __ftEvalOutcome, forwardReportSummary, __nbClassify, __nbEvalOutcome, nowBounceReportSummary, __bfBuild, __bfEvalVariant, btcFloorReportSummary }; // v405+v406+v407+v408
 return __exp;
 })();
 __m['api/clients.js'] = (() => {
@@ -22647,7 +22878,7 @@ function makeRes(out) {
 __exp.default = {
   async fetch(request, env, ctx) {
     if (env && typeof env === 'object') {
-      for (const k of ['ONESIGNAL_APP_ID', 'ONESIGNAL_REST_KEY', 'KV_REST_API_URL', 'KV_REST_API_TOKEN', 'UPSTASH_REDIS_REST_URL', 'UPSTASH_REDIS_REST_TOKEN', 'KV_REST_API_URL_BACKUP', 'KV_REST_API_TOKEN_BACKUP', 'UPSTASH_REDIS_REST_URL_BACKUP', 'UPSTASH_REDIS_REST_TOKEN_BACKUP', 'ADMIN_CODE', 'MUSE_LOGIN_PASSWORD', 'DATABASE_URL', 'POSTGRES_URL', 'NEON_DATABASE_URL', 'DATABASE_URL_BACKUP', 'POSTGRES_URL_BACKUP', 'DATABASE_BACKUP_URL', 'BACKUP_DATABASE_URL', 'NEON_DATABASE_URL_BACKUP', 'DB_PROVIDER', 'DB_PROVIDER_BACKUP', 'SUPABASE_URL', 'SUPABASE_SERVICE_ROLE_KEY', 'SUPABASE_KEY', 'VISION_AI_MODEL_COWORK', 'AI_AUDITOR_MODEL', 'AI_COWORK', 'AI_COWORK_UNTIL', 'AI_COWORK_MS', 'INSTINCT_V2', 'FORWARD_SHADOW']) {
+      for (const k of ['ONESIGNAL_APP_ID', 'ONESIGNAL_REST_KEY', 'KV_REST_API_URL', 'KV_REST_API_TOKEN', 'UPSTASH_REDIS_REST_URL', 'UPSTASH_REDIS_REST_TOKEN', 'KV_REST_API_URL_BACKUP', 'KV_REST_API_TOKEN_BACKUP', 'UPSTASH_REDIS_REST_URL_BACKUP', 'UPSTASH_REDIS_REST_TOKEN_BACKUP', 'ADMIN_CODE', 'MUSE_LOGIN_PASSWORD', 'DATABASE_URL', 'POSTGRES_URL', 'NEON_DATABASE_URL', 'DATABASE_URL_BACKUP', 'POSTGRES_URL_BACKUP', 'DATABASE_BACKUP_URL', 'BACKUP_DATABASE_URL', 'NEON_DATABASE_URL_BACKUP', 'DB_PROVIDER', 'DB_PROVIDER_BACKUP', 'SUPABASE_URL', 'SUPABASE_SERVICE_ROLE_KEY', 'SUPABASE_KEY', 'VISION_AI_MODEL_COWORK', 'AI_AUDITOR_MODEL', 'AI_COWORK', 'AI_COWORK_UNTIL', 'AI_COWORK_MS', 'INSTINCT_V2', 'FORWARD_SHADOW', 'NOW_BOUNCE_SHADOW', 'BTC_FLOOR_SHADOW']) {
         if (typeof env[k] === 'string' && env[k]) process.env[k] = env[k];
       }
     }
