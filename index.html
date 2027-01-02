@@ -17721,12 +17721,18 @@ function evaluateScalpEaLtfLocal({ symbol = 'XAUUSD', candles = {}, price, pip =
     var now = Date.now(), key = reqPair + '|' + reqMode;
     var __act338 = (typeof canonicalActive === 'function') ? canonicalActive() : null;
     var __pollMs338 = (window.__aluMarketHoliday && window.__aluMarketHoliday(reqPair)) ? 60000 : ((__act338 && (__act338.status === 'RUNNING' || __act338.status === 'PENDING')) ? 5000 : (panelVisible() ? 10000 : 20000)); // v360 hemat kuota; v392 panel Bot terlihat poll kosong 10 dtk agar sinyal baru + garis entry/SL/TP tidak menunggu 20 dtk
-    if (!force && window.__ibQuotaUntil360 && now < window.__ibQuotaUntil360) return; // v360 backoff 1027: jangan hammer semua worker tiap poll
-    if (!force && ibSrvKey === key && now - ibSrvAt < __pollMs338) return;
+    // v411 rem kuota: force (setTimeout re-scan 1,2-1,5 dtk, mismatch,
+    // visibility) dulu bypass throttle+backoff+in-flight sehingga loop
+    // force bisa menembak feed tiap ~1,2 dtk. Kini force sesama
+    // pair+mode minimal jeda 4 dtk dari fetch terakhir dan tetap
+    // menghormati backoff 429; ganti pair/mode tetap seketika.
+    var __sameKey411 = ibSrvKey === key;
+    if (__sameKey411 && window.__ibQuotaUntil360 && now < window.__ibQuotaUntil360) return; // v360 backoff 1027: jangan hammer semua worker tiap poll
+    if (__sameKey411 && now - ibSrvAt < (force ? 4000 : __pollMs338)) return;
     // v339: satu poll feed dalam penerbangan + timeout 10 dtk. Poll
     // yang menggantung (scan server lama/1027) tidak menumpuk request
     // tiap 3 dtk dan tidak membekukan feed RUNNING tanpa pembaruan.
-    if (!force && window.__ibPollInFlight339 && now - window.__ibPollInFlight339 < 12000) return;
+    if (__sameKey411 && window.__ibPollInFlight339 && now - window.__ibPollInFlight339 < 12000) return; // v411 force pun tidak menumpuk poll sesama pair+mode
     var seq = ++ibReqSeq;
     ibSrvAt = now; ibSrvKey = key;
     window.__ibPollInFlight339 = now;
@@ -17747,7 +17753,10 @@ function evaluateScalpEaLtfLocal({ symbol = 'XAUUSD', candles = {}, price, pip =
         };
         sr = await __apiTimeout339('https://alusignalz.alutoha-work.workers.dev/api/bot-signals?symbol=' + reqPair + '&mode=' + reqMode + '&email=' + qEmail);
         var __primaryOk358 = !!(sr && sr.ok && sr.data && Array.isArray(sr.data.signals));
-        if (!__primaryOk358) sr = await __apiTimeout339('/api/bot-signals?symbol=' + reqPair + '&mode=' + reqMode + '&email=' + qEmail);
+        // v411: jalur relatif (bridge failover s/d 3 worker) hanya bila
+        // utama menolak di pintu (network/timeout/429/5xx). Respons
+        // 4xx lain tidak akan berubah di cadangan, jangan bakar kuota.
+        if (!__primaryOk358 && (!sr || !sr.status || sr.status === 408 || sr.status === 429 || sr.status >= 500)) sr = await __apiTimeout339('/api/bot-signals?symbol=' + reqPair + '&mode=' + reqMode + '&email=' + qEmail);
         // v358 respons ok tetapi status scan basi >90 dtk (worker lama/
         // cadangan tertinggal versi, live label v356 + scan 825 dtk):
         // coba jalur relatif (bridge failover) sekali dan pakai status
@@ -17755,11 +17764,14 @@ function evaluateScalpEaLtfLocal({ symbol = 'XAUUSD', candles = {}, price, pip =
         if (__primaryOk358) {
           var __st358 = (sr.data && sr.data.status) || {};
           var __age358 = __st358.lastRunAt ? Date.now() - Number(__st358.lastRunAt) : Infinity;
-          if (__age358 > 90000 && !(window.__aluMarketHoliday && window.__aluMarketHoliday(reqPair))) { // v371 heartbeat basi saat libur itu wajar (scan pause), jangan failover semua worker
-            // v359 coba SEMUA worker eksplisit (utama bisa 429 dan
-            // cadangan tertinggal versi, live label v356 scan 1667 dtk),
-            // pakai status lastRunAt paling segar.
-            var __bases359 = ['https://alusignalz-cadangan.aliyudintoha1.workers.dev', 'https://alusignalz-cadangan2.workaliyudin.workers.dev', ''];
+          // v411 rem kuota: sapuan heartbeat basi dulu jalan TIAP poll
+          // (aktif 5 dtk -> +3 request/poll = s/d 2.160 request/jam/user
+          // ekstra, dan basis '' relatif menyapu 3 worker lagi lewat
+          // bridge). Kini sapuan maks sekali per 5 menit, hanya dua
+          // cadangan eksplisit, berhenti begitu status segar ketemu.
+          if (__age358 > 90000 && !(window.__aluMarketHoliday && window.__aluMarketHoliday(reqPair)) && now - (window.__ibStaleSweepAt411 || 0) > 300000) { // v371 heartbeat basi saat libur itu wajar (scan pause), jangan failover semua worker
+            window.__ibStaleSweepAt411 = now;
+            var __bases359 = ['https://alusignalz-cadangan.aliyudintoha1.workers.dev', 'https://alusignalz-cadangan2.workaliyudin.workers.dev'];
             for (var __bi359 = 0; __bi359 < __bases359.length; __bi359++) {
               var __sr358 = await __apiTimeout339(__bases359[__bi359] + '/api/bot-signals?symbol=' + reqPair + '&mode=' + reqMode + '&email=' + qEmail);
               if (__sr358 && __sr358.ok && __sr358.data && Array.isArray(__sr358.data.signals)
