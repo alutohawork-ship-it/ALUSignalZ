@@ -7506,7 +7506,7 @@ const { monitorLTFStructure, calculatePreciseSL, LTF_TF } = __m['lib/ltf-dynamic
 const { renderSignalChart } = __m['lib/chart-render.js'];
 
 const config = { maxDuration: 60 };
-const VERSION = 'v415-neon-kv-temporary';
+const VERSION = 'v416-episode-shadow-waituntil';
 const HYBRID = process.env.HYBRID_VISION !== '0';
 const TL_BASE = 'https://api.tickerlayer.com';
 
@@ -7896,11 +7896,13 @@ const __instinctKvPairs = () => [
   .filter(([u]) => !(globalThis.__extKvOn && globalThis.__extKvOn()) ||
     u === String(process.env.KV_REST_API_URL || process.env.UPSTASH_REDIS_REST_URL || '').replace(/\/+$/, ''));
 const __instinctKvDownUntil = new Map(); // v413 circuit-breaker per endpoint
+let __epKvLogAt = 0; // v416 log alasan gagal adapter maks 1x/menit, tanpa nilai secret
+const __epKvLog = (msg, e) => { const now = Date.now(); if (now - __epKvLogAt < 60000) return; __epKvLogAt = now; console.error(msg, (e && e.message) || e || ''); };
 async function __instinctKv(args, ms = 1500) {
   // v414: R2 utama bila env terisi; hasil null (key kosong/lock
   // dipegang) BUKAN kegagalan, jangan jatuh ke Redis untuk SET NX.
   if (globalThis.__extKvOn && globalThis.__extKvOn()) {
-    try { return await globalThis.__extKvCmd(args, ms); } catch {}
+    try { return await globalThis.__extKvCmd(args, ms); } catch (e) { __epKvLog('[episode-kv] adapter eksternal gagal, jatuh ke KV lama:', e); } // v416 jangan diam
   }
   for (const [u, t] of __instinctKvPairs()) {
     if (Date.now() < (__instinctKvDownUntil.get(u) || 0)) continue; // endpoint suspend: jangan ditembak tiap generate
@@ -8351,9 +8353,9 @@ async function btcFloorReportSummary() {
 const __epKey = (symbol, style, id) => 'ep:v2:' + symbol + '|' + style + '|' + id;
 const __epIdxKey = (symbol, style) => 'ep:v2:idx:' + symbol + '|' + style;
 function __epHash(str) { let h1 = 0x811c9dc5, h2 = 0x01000193; for (let i = 0; i < str.length; i++) { h1 = Math.imul(h1 ^ str.charCodeAt(i), 0x01000193) >>> 0; h2 = Math.imul(h2 + str.charCodeAt(i), 31) >>> 0; } return h1.toString(16).padStart(8, '0') + h2.toString(16).padStart(8, '0'); }
-async function __epKvAll(args, ms = 2000) {
+async function __epKvAll(args, ms = 5000) { // v416 samakan jalur Bot, cold-start Neon
   await Promise.all([
-    ...(globalThis.__extKvOn && globalThis.__extKvOn() ? [globalThis.__extKvCmd(args, ms).catch(() => {})] : []),
+    ...(globalThis.__extKvOn && globalThis.__extKvOn() ? [globalThis.__extKvCmd(args, ms).catch((e) => __epKvLog('[episode-kv] tulis adapter eksternal gagal:', e))] : []), // v416
     ...__instinctKvPairs().map(async ([u, t]) => {
       try { await httpJson(u, { method: 'POST', headers: { Authorization: 'Bearer ' + t, 'Content-Type': 'application/json' }, body: JSON.stringify(args) }, ms); } catch {}
     }),
@@ -8397,8 +8399,8 @@ async function recordEpisodeShadow(sig) {
       btcFloor: (__symEp === 'BTCUSD' && style === 'Scalping' && __bfOn()) ? __bfBuild(sig, c) : null, // v408
     };
     const key = __epKey(__symEp, style, id);
-    const setRes = await __instinctKv(['SET', key, JSON.stringify(ep), 'NX', 'EX', String(180 * 86400)], 2000);
-    if (!setRes) return null; // sudah tercatat / KV tidak menjawab: jangan dobel indeks
+    const setRes = await __instinctKv(['SET', key, JSON.stringify(ep), 'NX', 'EX', String(180 * 86400)], 5000); // v416 cold-start Neon bisa >2 dtk
+    if (!setRes) { __epKvLog('[episode-shadow] SET NX tidak terkonfirmasi (duplikat atau KV tidak menjawab) ' + __symEp + ' ' + style); return null; } // jangan dobel indeks
     await __epKvAll(['SET', key, JSON.stringify(ep), 'EX', String(180 * 86400)]);
     await __epKvAll(['LPUSH', __epIdxKey(__symEp, style), id]);
     await __epKvAll(['LTRIM', __epIdxKey(__symEp, style), '0', '199']);
@@ -8419,7 +8421,7 @@ async function recordEpisodeShadow(sig) {
       await __epKvAll(['INCR', __bfGenKey]);
     }
     return ep;
-  } catch { return null; }
+  } catch (e) { __epKvLog('[episode-shadow] pencatatan gagal:', e); return null; } // v416
 }
 // Evaluasi outcome satu episode dari candle server. Konservatif sama
 // seperti lifecycle: dalam satu candle SL dinilai sebelum TP, sesudah
@@ -17410,7 +17412,7 @@ function normStyle(raw) {
   return 'Scalping';
 }
 
-async function handleCandles(body, lang, res, isBot, email, genDeadlineMs) { // v391 deadline dari handler luar
+async function handleCandles(body, lang, res, isBot, email, genDeadlineMs, reqCtx) { // v391 deadline; v416 reqCtx untuk waitUntil episode
   const __rxT0 = Date.now();
   const symbol = normSymbol(body.symbol || body.pair || 'XAUUSD');
   let style = isBot ? 'scalperbot' : normStyle(body.style || body.mode);
@@ -17968,7 +17970,12 @@ async function handleCandles(body, lang, res, isBot, email, genDeadlineMs) { // 
   if (signal.status !== 'STANDBY' && (isBot || ctx.receiverVerified)) await __raceMs391(saveSignal(signal), isBot ? 4000 : Math.max(500, (ctx.genDeadlineMs || Date.now() + 2000) - Date.now() - 3000), null); // v391 simpan tidak menahan kartu
   // v405 shadow: catat episode generate baru XAUUSD di latar (audit
   // generate kedua tidak dicatat agar satu keputusan tidak dobel).
-  if (!isBot && !body.audit) { try { recordEpisodeShadow(signal).catch(() => {}); } catch {} }
+  if (!isBot && !body.audit) { // v416 jaga pencatatan sampai tuntas sesudah kartu terkirim
+    try {
+      const __epP = recordEpisodeShadow(signal).catch((e) => __epKvLog('[episode-shadow] gagal di latar:', e));
+      if (reqCtx && typeof reqCtx.waitUntil === 'function') reqCtx.waitUntil(__epP);
+    } catch (e) { __epKvLog('[episode-shadow] gagal dijadwalkan:', e); }
+  }
   return res.status(200).json({ ok: true, mode: isBot ? 'bot-algorithm' : 'candles', ...(isBot ? { ai: false, engine: 'bot-algorithm' } : {}), symbol, style, ...(isBot ? { botStyle } : {}), price, signal: __stripInternal405(signal), dataQuality: ctx.dataQuality, diag: { dataQuality: ctx.dataQuality, version: VERSION, ...(isBot ? { ai: false, engine: 'bot-algorithm' } : {}), status: signal.status, hybrid: isBot ? false : !!signal.hybrid, vision: isBot ? 'bot-algorithm' : (f.visionStatus || (signal.hybrid ? 'ok' : 'rule')), visionModel: isBot ? null : (f.visionModel || null), visionErr: lastVision.err || '', session: f.session || null, liquidity: f.liquidity || null, biasMode: f.biasMode || null, conviction: f.conviction || 0, setup: f.setup || null, scenario: f.scenarioName || null, tpCount: signal.tpCount || 0, chartTf: signal.chart ? signal.chart.tf : null, spanPips: signal.chart ? signal.chart.range.spanPips : null, store: kvOn ? 'KV' : 'MEM' } });
 }
 
@@ -18155,7 +18162,7 @@ __exp.default = async function handler(req, res) {
       return __rawJson(payload);
     };
     if (isVis) return await handleVision(body, lang, res);
-    return await handleCandles(body, lang, res, isBot, email, __genDeadlineMs); // v391
+    return await handleCandles(body, lang, res, isBot, email, __genDeadlineMs, req.ctx); // v391 + v416 waitUntil episode
   } catch (err) {
     console.error('[generate] fatal:', err?.message, err?.stack);
     if (!res.headersSent) return res.status(200).json({ ok: false, reason: 'Server error: ' + (err?.message || 'unknown'), version: VERSION });
