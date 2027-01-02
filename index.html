@@ -33,9 +33,10 @@
     try { if (init && typeof init.body === 'string') bodyObj = JSON.parse(init.body); } catch (_) {}
     const val = String(bodyObj.email || bodyObj.value || bodyObj.code || '').trim();
     const isAuth = /\/api\/(auth|login|user-info|check|access)/i.test(path);
-    const paths = isAuth
-      ? Array.from(new Set([path, '/api/user-info', '/api/auth', '/api/login']))
-      : [path];
+    // v410: hanya path yang diminta, sekali per worker. Sapuan lama
+    // (4 path x POST+GET x 3 worker = s/d 24 request per login, email
+    // ikut di URL GET) membakar kuota dan membocorkan email ke log.
+    const paths = [path];
 
     for (let w = 0; w < WORKERS.length; w++) {
       for (let p = 0; p < paths.length; p++) {
@@ -49,31 +50,20 @@
           if (r.status !== 405 && r.status !== 404 && r.status !== 429 && r.status < 500) return r; // v348: 429/1027 worker utama -> failover cadangan, jangan sajikan kosong
         } catch (_) {}
 
-        if (isAuth && val) {
-          try {
-            const sep = target.includes('?') ? '&' : '?';
-            const rGet = await nativeFetch(target + sep + 'email=' + encodeURIComponent(val) + '&value=' + encodeURIComponent(val));
-            if (rGet.status !== 405 && rGet.status !== 404 && rGet.status !== 429 && rGet.status < 500) return rGet;
-          } catch (_) {}
-        }
       }
     }
 
-    if (isAuth && val) {
-      const isAdmin = /alutoha7793@gmail\.com/i.test(val) || !val.includes('@');
-      const emailNorm = val.includes('@') ? val.toLowerCase() : 'alutoha7793@gmail.com';
-      try {
-        localStorage.setItem('alu_user_email', emailNorm);
-        localStorage.setItem('alu_user_type', isAdmin ? 'admin_reg' : 'lifetime');
-      } catch (_) {}
+    if (isAuth) {
+      // v410 fail-closed: semua worker gagal/429 bukan bukti login sah.
+      // Dulu di sini sesi lifetime/admin dikarang (quota 999) dan email
+      // ditulis ke localStorage. Kini jawab 503 jujur; pemanggil login
+      // menampilkan ditolak, checkSession memperlakukannya gangguan
+      // sementara (sesi tersimpan tidak dihapus, app tidak dibuka).
       return new Response(JSON.stringify({
-        ok: true, valid: true, active: true,
-        email: emailNorm,
-        type: isAdmin ? 'admin_reg' : 'lifetime',
-        plan: isAdmin ? 'ADMIN' : 'PRO',
-        quota: 999, remaining: 999,
-        source: 'local-guard'
-      }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+        ok: false, valid: false, active: false,
+        error: 'Server login tidak terjangkau. Coba lagi beberapa saat.',
+        source: 'local-guard-fail-closed'
+      }), { status: 503, headers: { 'Content-Type': 'application/json' } });
     }
 
     return null;
@@ -2780,6 +2770,10 @@ async function checkSession() {
   const museToken = localStorage.getItem('alu_muse_token') || '';
   const r = await post('/api/login', museToken ? { value: cred || '', museToken } : { value: cred || '' });
   if (r.network) return alert(r.data.msg);
+  // v410: 429/5xx = gangguan sementara (kuota habis/worker mati),
+  // bukan sesi berakhir. Sesi tersimpan dipertahankan, app tidak
+  // dibuka tanpa verifikasi server.
+  if (r.status === 429 || r.status >= 500) return alert(lang === 'en' ? 'Server busy. Please reopen in a moment.' : 'Server sedang sibuk. Buka lagi beberapa saat.');
   const role = r.data && r.data.role;
   if (type === 'admin_reg' ? role !== 'admin' : role !== 'client') { clearSession(); return alert(lang === 'en' ? 'Session expired.' : 'Sesi berakhir.'); }
   if (type === 'admin_reg') showAdmin(); else showApp();
