@@ -43,7 +43,7 @@ const __r2Cfg = () => {
   return { account, bucket, ak, sk, endpoint, prefix: prefix.endsWith('/') || prefix === '' ? prefix : prefix + '/' };
 };
 const __r2On = () => !!__r2Cfg();
-const __r2DownUntil = { at: 0 }; // circuit-breaker 60 dtk seperti v413
+const __r2DownUntil = { at: 0 }; // circuit-breaker 10 dtk (v417, dulu 60)
 const __r2Enc = new TextEncoder();
 async function __r2Sha256Hex(data) {
   const buf = typeof data === 'string' ? __r2Enc.encode(data) : data;
@@ -244,7 +244,10 @@ async function __r2KvCmd(args, ms = 5000) {
     __r2DownUntil.at = 0;
     return result;
   } catch (e) {
-    __r2DownUntil.at = Date.now() + 60000;
+    // v417: timeout pendek (baca 1,5 dtk cold-start) tidak membuka
+    // circuit; kegagalan lain circuit 10 dtk (dulu 60) agar tulis
+    // episode berikutnya tidak ikut ditolak semenit penuh.
+    if (!(ms < 5000 || (e && (e.name === 'TimeoutError' || e.name === 'AbortError')))) __r2DownUntil.at = Date.now() + 10000;
     throw e;
   }
 }
@@ -478,7 +481,8 @@ async function __neonKvCmd(args, ms = 5000) {
     __neonKvDownUntil.at = 0;
     return result;
   } catch (e) {
-    __neonKvDownUntil.at = Date.now() + 60000;
+    // v417: sama seperti R2 di atas.
+    if (!(ms < 5000 || (e && (e.name === 'TimeoutError' || e.name === 'AbortError')))) __neonKvDownUntil.at = Date.now() + 10000;
     throw e;
   }
 }
@@ -7506,7 +7510,7 @@ const { monitorLTFStructure, calculatePreciseSL, LTF_TF } = __m['lib/ltf-dynamic
 const { renderSignalChart } = __m['lib/chart-render.js'];
 
 const config = { maxDuration: 60 };
-const VERSION = 'v416-episode-shadow-waituntil';
+const VERSION = 'v417-episode-external-first';
 const HYBRID = process.env.HYBRID_VISION !== '0';
 const TL_BASE = 'https://api.tickerlayer.com';
 
@@ -7902,7 +7906,15 @@ async function __instinctKv(args, ms = 1500) {
   // v414: R2 utama bila env terisi; hasil null (key kosong/lock
   // dipegang) BUKAN kegagalan, jangan jatuh ke Redis untuk SET NX.
   if (globalThis.__extKvOn && globalThis.__extKvOn()) {
-    try { return await globalThis.__extKvCmd(args, ms); } catch (e) { __epKvLog('[episode-kv] adapter eksternal gagal, jatuh ke KV lama:', e); } // v416 jangan diam
+    try { return await globalThis.__extKvCmd(args, ms); } catch (e) {
+      // v417: tulis eksternal gagal sesaat dicoba ulang sekali 5 dtk
+      // sebelum fallback KV lama (episode terdampar di cermin tidak
+      // terlihat rapot). Baca tidak diulang agar generate tidak lambat.
+      const cmd417 = String((args && args[0]) || '').toUpperCase();
+      if (!['GET', 'MGET', 'LRANGE', 'SMEMBERS', 'SCARD', 'SCAN'].includes(cmd417)) {
+        try { return await globalThis.__extKvCmd(args, 5000); } catch (e2) { __epKvLog('[episode-kv] adapter eksternal gagal 2x, jatuh ke KV lama:', e2); }
+      } else __epKvLog('[episode-kv] adapter eksternal gagal, jatuh ke KV lama:', e); // v416 jangan diam
+    }
   }
   for (const [u, t] of __instinctKvPairs()) {
     if (Date.now() < (__instinctKvDownUntil.get(u) || 0)) continue; // endpoint suspend: jangan ditembak tiap generate
@@ -8353,24 +8365,115 @@ async function btcFloorReportSummary() {
 const __epKey = (symbol, style, id) => 'ep:v2:' + symbol + '|' + style + '|' + id;
 const __epIdxKey = (symbol, style) => 'ep:v2:idx:' + symbol + '|' + style;
 function __epHash(str) { let h1 = 0x811c9dc5, h2 = 0x01000193; for (let i = 0; i < str.length; i++) { h1 = Math.imul(h1 ^ str.charCodeAt(i), 0x01000193) >>> 0; h2 = Math.imul(h2 + str.charCodeAt(i), 31) >>> 0; } return h1.toString(16).padStart(8, '0') + h2.toString(16).padStart(8, '0'); }
-async function __epKvAll(args, ms = 5000) { // v416 samakan jalur Bot, cold-start Neon
-  await Promise.all([
-    ...(globalThis.__extKvOn && globalThis.__extKvOn() ? [globalThis.__extKvCmd(args, ms).catch((e) => __epKvLog('[episode-kv] tulis adapter eksternal gagal:', e))] : []), // v416
-    ...__instinctKvPairs().map(async ([u, t]) => {
-      try { await httpJson(u, { method: 'POST', headers: { Authorization: 'Bearer ' + t, 'Content-Type': 'application/json' }, body: JSON.stringify(args) }, ms); } catch {}
-    }),
-  ]);
+async function __epKvAll(args, ms = 5000) { // v417 eksternal-dulu
+  // Dulu tulis ganda eksternal + KV lama (±23 subrequest/episode dan
+  // divergensi saat eksternal gagal sesaat). Kini eksternal dulu
+  // (coba ulang sekali 5 dtk); KV lama hanya bila eksternal gagal,
+  // dan rekonsiliasi cron mengangkat yang terdampar ke eksternal.
+  if (globalThis.__extKvOn && globalThis.__extKvOn()) {
+    try { await globalThis.__extKvCmd(args, ms); return true; } catch (e) {
+      try { await globalThis.__extKvCmd(args, 5000); return true; }
+      catch (e2) { __epKvLog('[episode-kv] tulis adapter eksternal gagal 2x, jatuh ke KV lama:', e2); }
+    }
+  }
+  await Promise.all(__instinctKvPairs().map(async ([u, t]) => {
+    try { await httpJson(u, { method: 'POST', headers: { Authorization: 'Bearer ' + t, 'Content-Type': 'application/json' }, body: JSON.stringify(args) }, ms); } catch {}
+  }));
+  return false;
+}
+// v417: baca/tulis KV lama langsung (lewati adapter eksternal) untuk
+// rekonsiliasi episode terdampar.
+async function __epKvLegacy(args, ms = 3000) {
+  let lastErr = null;
+  for (const [u, t] of __instinctKvPairs()) {
+    try {
+      const r = await httpJson(u, { method: 'POST', headers: { Authorization: 'Bearer ' + t, 'Content-Type': 'application/json' }, body: JSON.stringify(args) }, ms);
+      if (r.ok) return r.data && r.data.result !== undefined ? r.data.result : null;
+      lastErr = new Error('KV lama HTTP ' + (r.status || '?'));
+    } catch (e) { lastErr = e; }
+  }
+  if (lastErr) throw lastErr;
+  return null;
+}
+let __epReconcileAt417 = 0;
+// v417: angkat episode ep:v2:* yang hanya ada di KV lama (fallback
+// saat adapter gagal sesaat) ke eksternal agar rapot/evaluator yang
+// membaca eksternal melihatnya. Terbatas 60 salinan/run, throttle
+// 5 menit per isolate, idempoten (SET NX / cek anggota dulu, counter
+// dan agregat hanya bila eksternal kosong agar tidak menimpa baru).
+async function __epReconcileStranded() {
+  const out = { copied: 0, indexed: 0, opened: 0, counters: 0 };
+  if (!(globalThis.__extKvOn && globalThis.__extKvOn()) || !__instinctKvPairs().length) return out;
+  if (Date.now() - __epReconcileAt417 < 300000) return out;
+  __epReconcileAt417 = Date.now();
+  const ext = (args, ms = 5000) => globalThis.__extKvCmd(args, ms);
+  const copyEpisode = async (symbol, style, id) => {
+    if (out.copied >= 60) return false;
+    const key = __epKey(symbol, style, id);
+    const ada = await ext(['GET', key], 3000).catch(() => null);
+    if (ada) return true;
+    const raw = await __epKvLegacy(['GET', key]).catch(() => null);
+    if (!raw) return false;
+    const r = await ext(['SET', key, typeof raw === 'string' ? raw : JSON.stringify(raw), 'NX', 'EX', String(180 * 86400)]).catch(() => null);
+    if (r) out.copied++;
+    return !!r;
+  };
+  for (const [symbol, style] of [['XAUUSD', 'Scalping'], ['XAUUSD', 'Intraday'], ['XAUUSD', 'Swing'], ['BTCUSD', 'Scalping']]) {
+    const idxKey = __epIdxKey(symbol, style);
+    const legacyIds = await __epKvLegacy(['LRANGE', idxKey, '0', '49']).catch(() => null);
+    if (!Array.isArray(legacyIds) || !legacyIds.length) continue;
+    const extIds = await ext(['LRANGE', idxKey, '0', '199'], 3000).catch(() => []);
+    const extSet = new Set(Array.isArray(extIds) ? extIds : []);
+    const missing = legacyIds.filter(id => !extSet.has(id)).slice(0, 20);
+    for (const id of [...missing].reverse()) {
+      if (await copyEpisode(symbol, style, id)) {
+        await ext(['LPUSH', idxKey, id]).catch(() => {});
+        out.indexed++;
+      }
+    }
+    if (missing.length) {
+      await ext(['LTRIM', idxKey, '0', '199']).catch(() => {});
+      await ext(['EXPIRE', idxKey, String(180 * 86400)]).catch(() => {});
+    }
+  }
+  for (const [setKey, symbol] of [[__ftOpenKey, 'XAUUSD'], [__nbOpenKey, 'XAUUSD'], [__bfOpenKey, 'BTCUSD']]) {
+    const legacyMembers = await __epKvLegacy(['SMEMBERS', setKey]).catch(() => null);
+    if (!Array.isArray(legacyMembers) || !legacyMembers.length) continue;
+    const extMembers = await ext(['SMEMBERS', setKey], 3000).catch(() => []);
+    const extSet = new Set(Array.isArray(extMembers) ? extMembers : []);
+    for (const id of legacyMembers.filter(x => !extSet.has(x)).slice(0, 100)) {
+      if (await copyEpisode(symbol, 'Scalping', id)) {
+        await ext(['SADD', setKey, id]).catch(() => {});
+        out.opened++;
+      }
+    }
+    await ext(['EXPIRE', setKey, String(180 * 86400)]).catch(() => {});
+  }
+  for (const key of [__ftGenKey, __ftAggKey, __nbAggKey, __bfGenKey, __bfAggKey, ...__nbLanes.map(l => __nbGenKey(l))]) {
+    const ada = await ext(['GET', key], 3000).catch(() => null);
+    if (ada) continue;
+    const raw = await __epKvLegacy(['GET', key]).catch(() => null);
+    if (!raw) continue;
+    const r = await ext(['SET', key, typeof raw === 'string' ? raw : JSON.stringify(raw), 'NX', 'EX', String(180 * 86400)]).catch(() => null);
+    if (r) out.counters++;
+  }
+  if (out.copied || out.indexed || out.opened || out.counters) console.warn('[episode-kv] rekonsiliasi terdampar:', JSON.stringify(out));
+  return out;
 }
 // Catat satu episode keputusan (latar, tidak menahan kartu). Idempoten:
 // SET NX per episode_id; indeks list LPUSH+LTRIM 200 (atomik, tanpa
 // read-modify-write blob). Ditulis ke KV cadangan utama + cermin lama.
 async function recordEpisodeShadow(sig) {
   try {
-    if (!__epOn() || !sig) return null;
+    if (!sig) return null;
     const __symEp = sig.symbol;
+    if (!__epOn()) { __epKvLog('[episode-shadow] gerbang: INSTINCT_V2=off, episode ' + __symEp + ' tidak dicatat'); return null; } // v417
     // v408: episode BTCUSD hanya Scalping + shadow floor aktif;
     // selain itu perilaku persis v407 (XAUUSD saja).
-    if (__symEp === 'BTCUSD') { if (!__bfOn() || (sig.style || '') !== 'Scalping') return null; }
+    if (__symEp === 'BTCUSD') {
+      if (!__bfOn()) { __epKvLog('[episode-shadow] gerbang BTC: BTC_FLOOR_SHADOW=off, episode tidak dicatat'); return null; } // v417
+      if ((sig.style || '') !== 'Scalping') { __epKvLog('[episode-shadow] gerbang BTC: style ' + (sig.style || '-') + ' bukan Scalping, episode tidak dicatat'); return null; } // v417
+    }
     else if (__symEp !== 'XAUUSD') return null;
     if (sig.signal !== 'BUY' && sig.signal !== 'SELL') return null;
     const entry = Number(sig.entry), sl = Number(sig.sl);
@@ -8571,6 +8674,7 @@ async function evaluateEpisodesShadow() {
     if (!__epOn() || (!__instinctKvPairs().length && !(globalThis.__extKvOn && globalThis.__extKvOn()))) return hasil; // v414 R2 saja cukup
     const lock = await __instinctKv(['SET', 'ep:v2:eval-lock', String(Date.now()), 'NX', 'EX', '50'], 1500);
     if (!lock) return { ...hasil, skipped: 'lock-worker-lain' };
+    hasil.reconciled = await __epReconcileStranded().catch((e) => { __epKvLog('[episode-kv] rekonsiliasi terdampar gagal:', e); return null; }); // v417
     const nowMs = Date.now();
     for (const style of ['Scalping', 'Intraday', 'Swing']) {
       const ids = await __instinctKv(['LRANGE', __epIdxKey('XAUUSD', style), '0', '49'], 1500);
