@@ -7016,7 +7016,7 @@ const { monitorLTFStructure, calculatePreciseSL, LTF_TF } = __m['lib/ltf-dynamic
 const { renderSignalChart } = __m['lib/chart-render.js'];
 
 const config = { maxDuration: 60 };
-const VERSION = 'v405-memory-agent-shadow';
+const VERSION = 'v407-now-bounce-shadow';
 const HYBRID = process.env.HYBRID_VISION !== '0';
 const TL_BASE = 'https://api.tickerlayer.com';
 
@@ -7526,6 +7526,169 @@ function instinctAdjustment(mem, dims) {
 // memori. Tanpa PII client. Kill-switch env INSTINCT_V2=off mematikan
 // pencatatan+evaluator (perilaku keputusan kembali persis v404).
 const __epOn = () => String(process.env.INSTINCT_V2 || 'on').trim().toLowerCase() !== 'off';
+// ── v406 FORWARD TEST SHADOW 50% RUNNER BE (keputusan pemilik 2027-01-02) ──
+// Varian BEKU ft-xau-scalp-50be-v1, XAUUSD Scalping saja: 50% exit TP1
+// (1R), runner 50% ke TP2 (1,5R) dengan SL runner digeser BE sesudah
+// TP1, slot bebas sesudah TP1 hanya akuntansi shadow. SHADOW MURNI:
+// tidak mengubah sinyal/level/charge/notifikasi client, tanpa panggilan
+// AI tambahan. Pembanding paired di episode sama: exit penuh TP1 dan
+// penuh TP2 (SL asli). R kotor tanpa spread/slippage, sama seperti
+// outcome episode. Runner/pembanding TP2 dievaluasi maks 240 menit
+// sesudah fill lalu ditutup mark-to-market (TIME). Target evaluasi
+// 100 trade terisi tertutup; ubah varian = varian baru, hitungan ulang.
+// Kill-switch env FORWARD_SHADOW=off menghentikan tag+evaluasi baru.
+const __ftVariant = 'ft-xau-scalp-50be-v1';
+const __ftOn = () => String(process.env.FORWARD_SHADOW || 'on').trim().toLowerCase() !== 'off';
+const __ftOpenKey = 'ep:v2:ft:open';
+const __ftAggKey = 'ep:v2:ft:agg:' + __ftVariant;
+const __ftGenKey = 'ep:v2:ft:generated:' + __ftVariant;
+// ── v407 DUA JALUR NOW/PANTULAN SHADOW (keputusan pemilik 2027-01-02) ──
+// Varian BEKU nb-xau-scalp-v1, XAUUSD Scalping saja. SHADOW MURNI:
+// keputusan client tidak diubah (setiap generate tetap BUY/SELL
+// NOW/Limit seperti sekarang, kontradiksi prompt LIMIT-saja tidak
+// diubah di jalur live tahap ini), tanpa panggilan AI tambahan.
+// Tiga bucket dihitung server saat episode dicatat:
+//  NOW_CONT      skor konfirmasi >=4/5 + displacement M5 tertutup +
+//                M15 tidak melawan + tanpa news dekat + runway TP1
+//                tidak terhalang; jarak harga ke zona berapa pun
+//                (kasus pullback tidak mungkin, market lanjut yang
+//                sekarang selalu jadi deep limit). Entry shadow =
+//                harga live, risiko = risiko struktur SL NOW bila ada.
+//  BOUNCE_STRONG reaksi PANTUL prob >=0,6 + kekuatan zona >=60 +
+//                fresh (sentuhan 0 bila diketahui) + jarak entry
+//                0,35-1,2 ATR. Entry shadow = entry sinyal (CE zona).
+//  LTF_FALLBACK  di luar keduanya: sinyal apa adanya (pembanding).
+// Hasil utama hit TP1 (exit TP1 1R), net/avg R, hit TP1 per 100
+// generate, maxDD per jalur. Limit expiry 60 menit lalu NOFILL;
+// sesudah fill maks 240 menit lalu TIME mark-to-market. Konservatif
+// SL sebelum TP satu candle. R kotor tanpa spread/slippage.
+// Ekspektasi jujur dari uji clone: NOW jarak berapa pun menaikkan hit
+// TP1/100 generate (~9 ke ~11) tetapi winrate terisi tetap 48-51%
+// dan net R negatif; shadow ini mengukur di data live beku, bukan
+// janji target 70/100. Ubah definisi = varian baru, hitungan ulang.
+// Kill-switch env NOW_BOUNCE_SHADOW=off menghentikan tag+evaluasi.
+const __nbVariant = 'nb-xau-scalp-v1';
+const __nbOn = () => String(process.env.NOW_BOUNCE_SHADOW || 'on').trim().toLowerCase() !== 'off';
+const __nbOpenKey = 'ep:v2:nb:open';
+const __nbAggKey = 'ep:v2:nb:agg:' + __nbVariant;
+const __nbGenKey = (lane) => 'ep:v2:nb:generated:' + __nbVariant + ':' + lane;
+const __nbLanes = ['NOW_CONT', 'BOUNCE_STRONG', 'LTF_FALLBACK'];
+function __nbClassify(sig, c) {
+  const dir = sig.signal === 'BUY' ? 1 : -1;
+  const entry = Number(sig.entry), sl = Number(sig.sl);
+  const risk = Math.abs(entry - sl);
+  const ec = sig.executionCheck || {};
+  const checks = Array.isArray(ec.checks) ? ec.checks : [];
+  const chk = (frag) => checks.some(x => String(x).includes(frag) && String(x).includes('✓'));
+  const chkFail = (frag) => checks.some(x => String(x).includes(frag) && String(x).includes('✗'));
+  const price = Number(c.nbPrice) || null;
+  const distAtr = Number.isFinite(Number(ec.distAtr)) ? Number(ec.distAtr)
+    : (Number.isFinite(Number(c.distAtr)) ? Number(c.distAtr) : null);
+  const nowLane = price && Number(ec.score) >= 4 && chk('displacement M5')
+    && !chkFail('struktur M15') && !ec.newsSoon && c.nbRunwayBlockedTp1 !== true;
+  if (nowLane) {
+    const pip = Number(c.nbPip) || 0.1;
+    const structRisk = Number(ec.slStructRiskPip) > 0 ? Number(ec.slStructRiskPip) * pip : risk;
+    const r = Math.min(Math.max(structRisk, pip * 3), risk * 2);
+    return { variant: __nbVariant, lane: 'NOW_CONT', entry: price, sl: price - dir * r,
+      tp1: price + dir * r, distAtr, score: Number(ec.score) || null, outcome: null };
+  }
+  const bounceLane = Number(c.nbBounceProb) >= 0.6 && Number(c.nbZoneStrength) >= 60
+    && (c.nbZoneTouches === null || c.nbZoneTouches === undefined || Number(c.nbZoneTouches) === 0)
+    && distAtr !== null && distAtr >= 0.35 && distAtr <= 1.2
+    && String(sig.orderType || 'LIMIT').toUpperCase() !== 'MARKET';
+  const lane = bounceLane ? 'BOUNCE_STRONG' : 'LTF_FALLBACK';
+  return { variant: __nbVariant, lane, entry, sl,
+    tp1: Number(sig.tp1) || (entry + dir * risk), distAtr,
+    score: Number(ec.score) || null, bounceProb: c.nbBounceProb ?? null,
+    zoneStrength: c.nbZoneStrength ?? null, outcome: null };
+}
+// Evaluasi shadow dua jalur dari candle m1. null = belum tertutup.
+function __nbEvalOutcome(ep, rows, nowMs) {
+  const nb = ep.nowBounce;
+  if (!nb || !rows.length) return null;
+  const dir = ep.direction === 'BUY' ? 1 : -1;
+  const risk = Math.abs(nb.entry - nb.sl);
+  if (!(risk > 0)) return null;
+  if (tsMs(rows[0].t) > ep.createdAt + 180000)
+    return { status: 'DATA_GAP', filled: false, hitTp1: false, r: 0, closedAt: nowMs, evaluatedAt: nowMs };
+  const expiry = ep.createdAt + 3600000;
+  let filled = nb.lane === 'NOW_CONT' || ep.orderType === 'NOW';
+  let filledAt = filled ? ep.createdAt : 0;
+  let lastClose = null;
+  for (const cnd of rows) {
+    const ct = tsMs(cnd.t);
+    if (ct < ep.createdAt - 60000 || ct > nowMs) continue;
+    if (!filled) {
+      if (ct > expiry) return { status: 'NOFILL', filled: false, hitTp1: false, r: 0, closedAt: expiry, evaluatedAt: nowMs };
+      if (dir === 1 ? cnd.l <= nb.sl : cnd.h >= nb.sl)
+        return { status: 'NOFILL', filled: false, hitTp1: false, r: 0, out: 'CANCELLED', closedAt: ct, evaluatedAt: nowMs };
+      if (dir === 1 ? cnd.l <= nb.entry : cnd.h >= nb.entry) { filled = true; filledAt = ct; } else continue;
+    }
+    if (ct > filledAt + 240 * 60000 && lastClose !== null) {
+      const markR = Math.max(-1, Math.min(1, dir * (lastClose - nb.entry) / risk));
+      return { status: 'CLOSED', filled: true, filledAt, hitTp1: false, r: Number(markR.toFixed(3)), out: 'TIME', closedAt: filledAt + 240 * 60000, evaluatedAt: nowMs };
+    }
+    lastClose = Number(cnd.c);
+    if (dir === 1 ? cnd.l <= nb.sl : cnd.h >= nb.sl)
+      return { status: 'CLOSED', filled: true, filledAt, hitTp1: false, r: -1, out: 'SL', closedAt: ct, evaluatedAt: nowMs };
+    if (dir === 1 ? cnd.h >= nb.tp1 : cnd.l <= nb.tp1)
+      return { status: 'CLOSED', filled: true, filledAt, hitTp1: true, r: 1, out: 'TP1', closedAt: ct, evaluatedAt: nowMs };
+  }
+  if (!filled && nowMs > expiry) return { status: 'NOFILL', filled: false, hitTp1: false, r: 0, closedAt: expiry, evaluatedAt: nowMs };
+  if (filled && nowMs > filledAt + 240 * 60000 + 1800000 && lastClose !== null) {
+    const markR = Math.max(-1, Math.min(1, dir * (lastClose - nb.entry) / risk));
+    return { status: 'CLOSED', filled: true, filledAt, hitTp1: false, r: Number(markR.toFixed(3)), out: 'TIME', closedAt: filledAt + 240 * 60000, evaluatedAt: nowMs };
+  }
+  return null;
+}
+// Agregat per jalur, hanya di evaluator di bawah lock sesudah klaim
+// tutup idempoten, jadi tidak dobel hitung.
+async function __nbAggAdd(lane, fo) {
+  try {
+    const raw = await __instinctKv(['GET', __nbAggKey], 1500);
+    const a = raw ? JSON.parse(raw) : {};
+    const L = a[lane] || (a[lane] = { closedFilled: 0, nofill: 0, dataGap: 0, hitTp1: 0, netR: 0, equity: 0, peak: 0, maxDD: 0, firstClosedAt: null, lastClosedAt: null });
+    if (fo.status === 'DATA_GAP') L.dataGap++;
+    else if (!fo.filled) L.nofill++;
+    else {
+      L.closedFilled++; if (fo.hitTp1) L.hitTp1++;
+      L.netR += fo.r; L.equity += fo.r;
+      L.peak = Math.max(L.peak, L.equity);
+      L.maxDD = Math.min(L.maxDD, L.equity - L.peak);
+      if (!L.firstClosedAt) L.firstClosedAt = fo.closedAt;
+      L.lastClosedAt = fo.closedAt;
+    }
+    for (const k of ['netR', 'equity', 'peak', 'maxDD']) L[k] = Number(L[k].toFixed(3));
+    await __epKvAll(['SET', __nbAggKey, JSON.stringify(a), 'EX', String(180 * 86400)]);
+    return a;
+  } catch { return null; }
+}
+// Ringkasan dua jalur untuk rapot admin saja.
+async function nowBounceReportSummary() {
+  const [aggRaw, openRaw, ...genRaws] = await Promise.all([
+    __instinctKv(['GET', __nbAggKey], 1500).catch(() => null),
+    __instinctKv(['SCARD', __nbOpenKey], 1500).catch(() => null),
+    ...__nbLanes.map(l => __instinctKv(['GET', __nbGenKey(l)], 1500).catch(() => null)),
+  ]);
+  const a = aggRaw ? JSON.parse(aggRaw) : {};
+  const lanes = {};
+  __nbLanes.forEach((lane, i) => {
+    const L = a[lane] || {};
+    const n = L.closedFilled || 0, gen = Number(genRaws[i]) || 0;
+    lanes[lane] = { generated: gen, closedFilled: n, nofill: L.nofill || 0, dataGap: L.dataGap || 0,
+      hitTp1: L.hitTp1 || 0,
+      winrateTp1: n ? Number(((L.hitTp1 || 0) / n).toFixed(3)) : null,
+      hitTp1Per100Generate: gen ? Number((((L.hitTp1 || 0) / gen) * 100).toFixed(1)) : null,
+      netR: L.netR || 0, avgR: n ? Number(((L.netR || 0) / n).toFixed(3)) : null,
+      maxDDR: L.maxDD || 0,
+      verdict: n >= 100 ? 'LAYAK EVALUASI' : n >= 30 ? 'DATA AWAL' : 'BELUM CUKUP BUKTI',
+      firstClosedAt: L.firstClosedAt || null, lastClosedAt: L.lastClosedAt || null };
+  });
+  return { shadow: true, variant: __nbVariant, symbol: 'XAUUSD', style: 'Scalping',
+    definisi: 'NOW_CONT skor>=4/5+displacement M5+M15 tidak melawan+tanpa news dekat+runway TP1 bebas, jarak zona berapa pun, entry harga live; BOUNCE_STRONG pantul>=0,6+kekuatan>=60+fresh+jarak 0,35-1,2 ATR; LTF_FALLBACK pembanding apa adanya. Exit TP1 1R, limit expiry 60 mnt, maks 240 mnt sesudah fill lalu TIME. R kotor tanpa spread/slippage.',
+    targetTerisiTertutupPerJalur: 100, open: Number(openRaw) || 0, lanes };
+}
 const __epKey = (symbol, style, id) => 'ep:v2:' + symbol + '|' + style + '|' + id;
 const __epIdxKey = (symbol, style) => 'ep:v2:idx:' + symbol + '|' + style;
 function __epHash(str) { let h1 = 0x811c9dc5, h2 = 0x01000193; for (let i = 0; i < str.length; i++) { h1 = Math.imul(h1 ^ str.charCodeAt(i), 0x01000193) >>> 0; h2 = Math.imul(h2 + str.charCodeAt(i), 31) >>> 0; } return h1.toString(16).padStart(8, '0') + h2.toString(16).padStart(8, '0'); }
@@ -7562,6 +7725,8 @@ async function recordEpisodeShadow(sig) {
       counterTrend: !!c.counterTrend, regime: sig.htf_regime || c.regime || null,
       distAtr: sig.entryDistAtr ?? c.distAtr ?? null, slPips: Number(sig.riskPips) || null,
       instinctContext: c, outcome: null,
+      forward: (style === 'Scalping' && __ftOn()) ? { variant: __ftVariant, taggedAt: createdAt, outcome: null } : null, // v406
+      nowBounce: (style === 'Scalping' && __nbOn()) ? __nbClassify(sig, c) : null, // v407
     };
     const key = __epKey('XAUUSD', style, id);
     const setRes = await __instinctKv(['SET', key, JSON.stringify(ep), 'NX', 'EX', String(180 * 86400)], 2000);
@@ -7570,6 +7735,16 @@ async function recordEpisodeShadow(sig) {
     await __epKvAll(['LPUSH', __epIdxKey('XAUUSD', style), id]);
     await __epKvAll(['LTRIM', __epIdxKey('XAUUSD', style), '0', '199']);
     await __epKvAll(['EXPIRE', __epIdxKey('XAUUSD', style), String(180 * 86400)]);
+    if (ep.forward) { // v406: set terbuka + counter generated forward test
+      await __epKvAll(['SADD', __ftOpenKey, id]);
+      await __epKvAll(['EXPIRE', __ftOpenKey, String(180 * 86400)]);
+      await __epKvAll(['INCR', __ftGenKey]);
+    }
+    if (ep.nowBounce) { // v407: set terbuka + counter generated per jalur
+      await __epKvAll(['SADD', __nbOpenKey, id]);
+      await __epKvAll(['EXPIRE', __nbOpenKey, String(180 * 86400)]);
+      await __epKvAll(['INCR', __nbGenKey(ep.nowBounce.lane)]);
+    }
     return ep;
   } catch { return null; }
 }
@@ -7609,6 +7784,106 @@ function __epEvalOutcome(ep, rows, nowMs) {
     mfeR: Number(mfe.toFixed(3)), maeR: Number(mae.toFixed(3)),
     menitKeFill: filledAt ? Math.round((filledAt - ep.createdAt) / 60000) : null,
     menitKeClose: Math.round((closedAt - ep.createdAt) / 60000), evaluatedAt: nowMs };
+}
+
+// v406: evaluasi forward shadow satu episode XAUUSD Scalping dari candle
+// m1 server. Konservatif sama seperti outcome episode: dalam satu candle
+// SL/BE dinilai sebelum TP. Mengembalikan null bila belum tertutup.
+function __ftEvalOutcome(ep, rows, nowMs) {
+  const dir = ep.direction === 'BUY' ? 1 : -1;
+  const risk = Math.abs(ep.entry - ep.sl);
+  if (!(risk > 0) || !rows.length) return null;
+  const tp1 = Number(ep.tp1) || (ep.entry + dir * risk);
+  const tp2 = Number(ep.tp2) || (ep.entry + dir * risk * 1.5);
+  const firstCt = tsMs(rows[0].t);
+  if (firstCt > ep.createdAt + 180000) // candle awal hilang: jangan tebak fill/outcome
+    return { status: 'DATA_GAP', filled: false, rShadow: 0, rTp1: 0, rTp2: 0, runnerOut: null, closedAt: nowMs, evaluatedAt: nowMs };
+  let filled = ep.orderType === 'NOW', filledAt = filled ? ep.createdAt : 0;
+  let tp1Hit = false, tp1At = 0, runnerDone = false, runnerOut = null;
+  let rShadow = null, rTp1 = null, rTp2 = null, lastClose = null, lastCt = 0;
+  const capAt = () => filledAt + 240 * 60000;
+  const closeTime = (markClose, at) => {
+    const markR = dir * (markClose - ep.entry) / risk;
+    if (tp1Hit) { if (!runnerDone) { runnerOut = 'TIME'; rShadow = 0.5 + 0.5 * Math.max(0, Math.min(1.5, markR)); } if (rTp2 === null) rTp2 = Math.max(-1, Math.min(1.5, markR)); }
+    else { const r = Math.max(-1, Math.min(1, markR)); rShadow = r; rTp1 = r; rTp2 = r; runnerOut = 'TIME'; }
+    return { status: 'CLOSED', filled: true, filledAt, tp1At: tp1At || null, rShadow: Number(rShadow.toFixed(3)), rTp1, rTp2: Number(rTp2.toFixed(3)), runnerOut, closedAt: at, evaluatedAt: nowMs };
+  };
+  for (const c of rows) {
+    const ct = tsMs(c.t);
+    if (ct < ep.createdAt - 60000 || ct > nowMs) continue;
+    if (!filled) {
+      if (ct > ep.expiresAt) return { status: 'NOFILL', filled: false, rShadow: 0, rTp1: 0, rTp2: 0, runnerOut: null, closedAt: ep.expiresAt, evaluatedAt: nowMs };
+      if (dir === 1 ? c.l <= ep.sl : c.h >= ep.sl) return { status: 'NOFILL', filled: false, rShadow: 0, rTp1: 0, rTp2: 0, runnerOut: 'CANCELLED', closedAt: ct, evaluatedAt: nowMs };
+      if (dir === 1 ? c.l <= ep.entry : c.h >= ep.entry) { filled = true; filledAt = ct; } else continue;
+    }
+    if (ct > capAt() && lastClose !== null) return closeTime(lastClose, capAt());
+    lastClose = Number(c.c); lastCt = ct;
+    // 1) BE runner (sesudah TP1 candle sebelumnya) sebelum TP candle ini
+    if (tp1Hit && !runnerDone && (dir === 1 ? c.l <= ep.entry : c.h >= ep.entry)) { runnerDone = true; runnerOut = 'BE'; rShadow = 0.5; }
+    // 2) SL asli: membunuh pembanding TP2; sebelum TP1 membunuh semua
+    if (rTp2 === null && (dir === 1 ? c.l <= ep.sl : c.h >= ep.sl)) {
+      rTp2 = -1;
+      if (!tp1Hit) { rTp1 = -1; rShadow = -1; runnerDone = true; runnerOut = 'SL'; }
+    }
+    // 3) TP sesudah SL/BE candle yang sama
+    if (rTp2 === null && (dir === 1 ? c.h >= tp2 : c.l <= tp2)) {
+      if (!tp1Hit) { tp1Hit = true; tp1At = ct; rTp1 = 1; }
+      rTp2 = 1.5;
+      if (!runnerDone) { runnerDone = true; runnerOut = 'TP2'; rShadow = 1.25; }
+    } else if (!tp1Hit && rTp1 === null && (dir === 1 ? c.h >= tp1 : c.l <= tp1)) { tp1Hit = true; tp1At = ct; rTp1 = 1; }
+    if (rShadow !== null && rTp2 !== null)
+      return { status: 'CLOSED', filled: true, filledAt, tp1At: tp1At || null, rShadow, rTp1, rTp2, runnerOut, closedAt: ct, evaluatedAt: nowMs };
+  }
+  if (!filled && nowMs > ep.expiresAt) return { status: 'NOFILL', filled: false, rShadow: 0, rTp1: 0, rTp2: 0, runnerOut: null, closedAt: ep.expiresAt, evaluatedAt: nowMs };
+  if (filled && nowMs > capAt() + 1800000 && lastClose !== null) return closeTime(lastClose, capAt());
+  return null;
+}
+// v406: agregat forward test diperbarui hanya di evaluator (di bawah lock
+// lintas worker) sesudah klaim tutup idempoten, jadi tidak dobel hitung.
+async function __ftAggAdd(fo) {
+  try {
+    const raw = await __instinctKv(['GET', __ftAggKey], 1500);
+    const a = raw ? JSON.parse(raw) : {};
+    const agg = { closedFilled: a.closedFilled || 0, nofill: a.nofill || 0, dataGap: a.dataGap || 0,
+      winsShadow: a.winsShadow || 0, netShadow: a.netShadow || 0, netTp1: a.netTp1 || 0, netTp2: a.netTp2 || 0,
+      equity: a.equity || 0, peak: a.peak || 0, maxDD: a.maxDD || 0,
+      firstClosedAt: a.firstClosedAt || null, lastClosedAt: a.lastClosedAt || null };
+    if (fo.status === 'DATA_GAP') agg.dataGap++;
+    else if (!fo.filled) agg.nofill++;
+    else {
+      agg.closedFilled++; if (fo.rShadow > 0) agg.winsShadow++;
+      agg.netShadow += fo.rShadow; agg.netTp1 += fo.rTp1; agg.netTp2 += fo.rTp2;
+      agg.equity += fo.rShadow; agg.peak = Math.max(agg.peak, agg.equity);
+      agg.maxDD = Math.min(agg.maxDD, agg.equity - agg.peak);
+      if (!agg.firstClosedAt) agg.firstClosedAt = fo.closedAt;
+      agg.lastClosedAt = fo.closedAt;
+    }
+    for (const k of ['netShadow', 'netTp1', 'netTp2', 'equity', 'peak', 'maxDD']) agg[k] = Number(agg[k].toFixed(3));
+    await __epKvAll(['SET', __ftAggKey, JSON.stringify(agg), 'EX', String(180 * 86400)]);
+    return agg;
+  } catch { return null; }
+}
+// v406: ringkasan forward test untuk rapot admin saja.
+async function forwardReportSummary() {
+  const [genRaw, aggRaw, openRaw] = await Promise.all([
+    __instinctKv(['GET', __ftGenKey], 1500).catch(() => null),
+    __instinctKv(['GET', __ftAggKey], 1500).catch(() => null),
+    __instinctKv(['SCARD', __ftOpenKey], 1500).catch(() => null),
+  ]);
+  const a = aggRaw ? JSON.parse(aggRaw) : {};
+  const n = a.closedFilled || 0;
+  const avg = v => n ? Number(((v || 0) / n).toFixed(3)) : null;
+  return { shadow: true, variant: __ftVariant, symbol: 'XAUUSD', style: 'Scalping',
+    definisi: '50% exit TP1 (1R), runner 50% TP2 (1,5R) SL runner BE sesudah TP1, slot bebas sesudah TP1 (akuntansi shadow), maks 240 menit sesudah fill lalu TIME mark-to-market. R kotor tanpa spread/slippage.',
+    targetTerisiTertutup: 100,
+    verdict: n >= 100 ? 'LAYAK EVALUASI' : n >= 30 ? 'DATA AWAL' : 'BELUM CUKUP BUKTI',
+    generated: Number(genRaw) || 0, open: Number(openRaw) || 0,
+    closedFilled: n, nofill: a.nofill || 0, dataGap: a.dataGap || 0,
+    winrateShadow: n ? Number(((a.winsShadow || 0) / n).toFixed(3)) : null,
+    netShadowR: a.netShadow || 0, avgShadowR: avg(a.netShadow),
+    netTp1R: a.netTp1 || 0, avgTp1R: avg(a.netTp1),
+    netTp2R: a.netTp2 || 0, avgTp2R: avg(a.netTp2),
+    maxDDShadowR: a.maxDD || 0, firstClosedAt: a.firstClosedAt || null, lastClosedAt: a.lastClosedAt || null };
 }
 // Evaluator latar (cron tiap menit, lock lintas worker 50 dtk): tutup
 // episode terbuka XAUUSD dari candle server tanpa menunggu generate
@@ -7651,6 +7926,52 @@ async function evaluateEpisodesShadow() {
         hasil.closed++;
       }
     }
+    // v406: pass forward shadow XAUUSD Scalping dari set episode terbuka
+    if (__ftOn()) {
+      const ftIds = await __instinctKv(['SMEMBERS', __ftOpenKey], 1500);
+      if (Array.isArray(ftIds) && ftIds.length) {
+        const fb = await fetchFallbackCandles('XAUUSD', 'm1', 400).catch(() => null);
+        const rows = clean((fb && fb.rows) || []);
+        hasil.forwardOpen = ftIds.length; hasil.forwardClosed = 0;
+        if (rows.length) for (const id of ftIds.slice(0, 100)) {
+          const raw = await __instinctKv(['GET', __epKey('XAUUSD', 'Scalping', id)], 1200);
+          let ep = null; try { ep = raw ? JSON.parse(raw) : null; } catch {}
+          if (!ep || !ep.forward || ep.forward.variant !== __ftVariant || ep.forward.outcome) { await __epKvAll(['SREM', __ftOpenKey, id]); continue; }
+          const fo = __ftEvalOutcome(ep, rows, nowMs);
+          if (!fo) continue;
+          const claim = await __instinctKv(['SET', 'ep:v2:ftdone:' + id, '1', 'NX', 'EX', String(180 * 86400)], 1500);
+          if (!claim) { await __epKvAll(['SREM', __ftOpenKey, id]); continue; }
+          ep.forward.outcome = fo;
+          await __epKvAll(['SET', __epKey('XAUUSD', 'Scalping', id), JSON.stringify(ep), 'EX', String(180 * 86400)]);
+          await __ftAggAdd(fo);
+          await __epKvAll(['SREM', __ftOpenKey, id]);
+          hasil.forwardClosed++;
+        }
+      }
+    }
+    // v407: pass dua jalur NOW/pantulan shadow XAUUSD Scalping
+    if (__nbOn()) {
+      const nbIds = await __instinctKv(['SMEMBERS', __nbOpenKey], 1500);
+      if (Array.isArray(nbIds) && nbIds.length) {
+        const fb = await fetchFallbackCandles('XAUUSD', 'm1', 400).catch(() => null);
+        const rows = clean((fb && fb.rows) || []);
+        hasil.nowBounceOpen = nbIds.length; hasil.nowBounceClosed = 0;
+        if (rows.length) for (const id of nbIds.slice(0, 100)) {
+          const raw = await __instinctKv(['GET', __epKey('XAUUSD', 'Scalping', id)], 1200);
+          let ep = null; try { ep = raw ? JSON.parse(raw) : null; } catch {}
+          if (!ep || !ep.nowBounce || ep.nowBounce.variant !== __nbVariant || ep.nowBounce.outcome) { await __epKvAll(['SREM', __nbOpenKey, id]); continue; }
+          const fo = __nbEvalOutcome(ep, rows, nowMs);
+          if (!fo) continue;
+          const claim = await __instinctKv(['SET', 'ep:v2:nbdone:' + id, '1', 'NX', 'EX', String(180 * 86400)], 1500);
+          if (!claim) { await __epKvAll(['SREM', __nbOpenKey, id]); continue; }
+          ep.nowBounce.outcome = fo;
+          await __epKvAll(['SET', __epKey('XAUUSD', 'Scalping', id), JSON.stringify(ep), 'EX', String(180 * 86400)]);
+          await __nbAggAdd(ep.nowBounce.lane, fo);
+          await __epKvAll(['SREM', __nbOpenKey, id]);
+          hasil.nowBounceClosed++;
+        }
+      }
+    }
   } catch (e) { hasil.error = String((e && e.message) || e).slice(0, 160); }
   return hasil;
 }
@@ -7666,7 +7987,9 @@ async function episodeReportSummary() {
     }
     out[style] = { indexedSample: Array.isArray(ids) ? ids.length : 0, openSample: eps.filter(e => !e.outcome).length, closedSample: eps.filter(e => e.outcome).length, recent: eps };
   }
-  return { shadow: true, symbol: 'XAUUSD', catatan: 'Tahap 1 shadow: episode dicatat + outcome dievaluasi latar, keputusan tidak diubah. Sampel 20 terakhir per style.', styles: out };
+  const forwardTest = await forwardReportSummary().catch(() => null); // v406
+  const nowBounce = await nowBounceReportSummary().catch(() => null); // v407
+  return { shadow: true, symbol: 'XAUUSD', catatan: 'Tahap 1 shadow: episode dicatat + outcome dievaluasi latar, keputusan tidak diubah. Sampel 20 terakhir per style.', forwardTest, nowBounce, styles: out };
 }
 // v405: field memori internal tidak boleh bocor ke response client;
 // salinan tersimpan server tetap membawanya untuk lifecycle/insting.
@@ -14521,7 +14844,14 @@ const _sharedKey = `sig_shared_v1:${ctx.symbol}:${style}:${_sharedBucket}${newsS
         return { candidateRank: __rank, topScore: __ks.length ? (Number(__ks[0].skor) ?? null) : null,
           chosenScore: __chosen ? (Number(__chosen.skor) ?? null) : null,
           convictionRaw: aiRes.__epConvictionRaw ?? null, regime: aiRes.__epRegime || null,
-          distAtr: aiRes.entry_dist_atr ?? null };
+          distAtr: aiRes.entry_dist_atr ?? null,
+          // v407 shadow dua jalur: harga live, reaksi/kekuatan zona
+          // kandidat terpilih, halangan sebelum TP1. Internal saja.
+          nbPrice: Number(ctx.price) || null, nbPip: Number(ctx.pip) || null,
+          nbBounceProb: (__chosen && __chosen.zona && Number.isFinite(Number(__chosen.zona.pantul))) ? Number(__chosen.zona.pantul) : null,
+          nbZoneStrength: Number.isFinite(Number(aiRes.zone_strength)) ? Number(aiRes.zone_strength) : ((__chosen && __chosen.zona && Number.isFinite(Number(__chosen.zona.kekuatan))) ? Number(__chosen.zona.kekuatan) : null),
+          nbZoneTouches: Number.isFinite(Number(aiRes.zone_touches)) ? Number(aiRes.zone_touches) : null,
+          nbRunwayBlockedTp1: __chosen && Array.isArray(__chosen.halangan) ? __chosen.halangan.some(h => Number(h.tp_terhalang) === 1) : null };
       } catch { return { candidateRank: null, topScore: null, chosenScore: null, convictionRaw: aiRes.__epConvictionRaw ?? null, regime: aiRes.__epRegime || null, distAtr: aiRes.entry_dist_atr ?? null }; } })() }, // v396+v405
     ai_models: { primary: usedAi ? LOCKED_MODEL : null, auditor: aiRes.cowork ? aiRes.cowork.auditorModel : null },
     fatalIssues: aiRes.fatalIssues || [],
@@ -17553,7 +17883,7 @@ __exp.botDynamicDecision = botDynamicDecision;
 // cache/memori insting hidup di scope modul api/generate.js ini.
 // Tanpa ekspor jembatan ini rapot crash ReferenceError
 // "__instinctCache is not defined" (screenshot pemilik 2027-01-01).
-__exp.instinctReportApi = { VERSION, LOCKED_MODEL, coworkAuditorModels, loadInstinctMemory, __instinctCache, __instinctKey, __instinctStats, __instinctBucket, __instinctKvPairs, httpJson, evaluateEpisodesShadow, episodeReportSummary }; // v405
+__exp.instinctReportApi = { VERSION, LOCKED_MODEL, coworkAuditorModels, loadInstinctMemory, __instinctCache, __instinctKey, __instinctStats, __instinctBucket, __instinctKvPairs, httpJson, evaluateEpisodesShadow, episodeReportSummary, __ftEvalOutcome, forwardReportSummary, __nbClassify, __nbEvalOutcome, nowBounceReportSummary }; // v405+v406+v407
 return __exp;
 })();
 __m['api/clients.js'] = (() => {
@@ -22317,7 +22647,7 @@ function makeRes(out) {
 __exp.default = {
   async fetch(request, env, ctx) {
     if (env && typeof env === 'object') {
-      for (const k of ['ONESIGNAL_APP_ID', 'ONESIGNAL_REST_KEY', 'KV_REST_API_URL', 'KV_REST_API_TOKEN', 'UPSTASH_REDIS_REST_URL', 'UPSTASH_REDIS_REST_TOKEN', 'KV_REST_API_URL_BACKUP', 'KV_REST_API_TOKEN_BACKUP', 'UPSTASH_REDIS_REST_URL_BACKUP', 'UPSTASH_REDIS_REST_TOKEN_BACKUP', 'ADMIN_CODE', 'MUSE_LOGIN_PASSWORD', 'DATABASE_URL', 'POSTGRES_URL', 'NEON_DATABASE_URL', 'DATABASE_URL_BACKUP', 'POSTGRES_URL_BACKUP', 'DATABASE_BACKUP_URL', 'BACKUP_DATABASE_URL', 'NEON_DATABASE_URL_BACKUP', 'DB_PROVIDER', 'DB_PROVIDER_BACKUP', 'SUPABASE_URL', 'SUPABASE_SERVICE_ROLE_KEY', 'SUPABASE_KEY', 'VISION_AI_MODEL_COWORK', 'AI_AUDITOR_MODEL', 'AI_COWORK', 'AI_COWORK_UNTIL', 'AI_COWORK_MS', 'INSTINCT_V2']) {
+      for (const k of ['ONESIGNAL_APP_ID', 'ONESIGNAL_REST_KEY', 'KV_REST_API_URL', 'KV_REST_API_TOKEN', 'UPSTASH_REDIS_REST_URL', 'UPSTASH_REDIS_REST_TOKEN', 'KV_REST_API_URL_BACKUP', 'KV_REST_API_TOKEN_BACKUP', 'UPSTASH_REDIS_REST_URL_BACKUP', 'UPSTASH_REDIS_REST_TOKEN_BACKUP', 'ADMIN_CODE', 'MUSE_LOGIN_PASSWORD', 'DATABASE_URL', 'POSTGRES_URL', 'NEON_DATABASE_URL', 'DATABASE_URL_BACKUP', 'POSTGRES_URL_BACKUP', 'DATABASE_BACKUP_URL', 'BACKUP_DATABASE_URL', 'NEON_DATABASE_URL_BACKUP', 'DB_PROVIDER', 'DB_PROVIDER_BACKUP', 'SUPABASE_URL', 'SUPABASE_SERVICE_ROLE_KEY', 'SUPABASE_KEY', 'VISION_AI_MODEL_COWORK', 'AI_AUDITOR_MODEL', 'AI_COWORK', 'AI_COWORK_UNTIL', 'AI_COWORK_MS', 'INSTINCT_V2', 'FORWARD_SHADOW']) {
         if (typeof env[k] === 'string' && env[k]) process.env[k] = env[k];
       }
     }
