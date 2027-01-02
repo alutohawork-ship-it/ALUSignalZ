@@ -7017,7 +7017,7 @@ const { monitorLTFStructure, calculatePreciseSL, LTF_TF } = __m['lib/ltf-dynamic
 const { renderSignalChart } = __m['lib/chart-render.js'];
 
 const config = { maxDuration: 60 };
-const VERSION = 'v412-history-calendar-sync';
+const VERSION = 'v413-redis-backup2-circuit';
 const HYBRID = process.env.HYBRID_VISION !== '0';
 const TL_BASE = 'https://api.tickerlayer.com';
 
@@ -7394,17 +7394,24 @@ async function loadOutcome(key) {
 // Simpan di KV cadangan lebih dulu (sumber utama sejak v366), KV lama
 // cermin/failover; baca dibatasi waktu agar tidak menembus deadline v391.
 const __instinctCache = new Map();
+// v413: Redis cadangan (sumber utama sejak v366) kena suspend pemilik
+// 2027-01-02. Env *_BACKUP2 = Redis pengganti, jadi endpoint teratas
+// begitu diisi pemilik di ketiga worker; tanpa env itu urutan lama.
 const __instinctKvPairs = () => [
+  [process.env.KV_REST_API_URL_BACKUP2 || process.env.UPSTASH_REDIS_REST_URL_BACKUP2, process.env.KV_REST_API_TOKEN_BACKUP2 || process.env.UPSTASH_REDIS_REST_TOKEN_BACKUP2],
   [process.env.KV_REST_API_URL_BACKUP || process.env.UPSTASH_REDIS_REST_URL_BACKUP, process.env.KV_REST_API_TOKEN_BACKUP || process.env.UPSTASH_REDIS_REST_TOKEN_BACKUP],
   [process.env.KV_REST_API_URL || process.env.UPSTASH_REDIS_REST_URL, process.env.KV_REST_API_TOKEN || process.env.UPSTASH_REDIS_REST_TOKEN],
 ].map(([u, t]) => [String(u || '').replace(/\/+$/, ''), String(t || '')]).filter(([u, t]) => u && t)
   .filter((x, i, a) => a.findIndex(y => y[0] === x[0]) === i);
+const __instinctKvDownUntil = new Map(); // v413 circuit-breaker per endpoint
 async function __instinctKv(args, ms = 1500) {
   for (const [u, t] of __instinctKvPairs()) {
+    if (Date.now() < (__instinctKvDownUntil.get(u) || 0)) continue; // endpoint suspend: jangan ditembak tiap generate
     try {
       const r = await httpJson(u, { method: 'POST', headers: { Authorization: 'Bearer ' + t, 'Content-Type': 'application/json' }, body: JSON.stringify(args) }, ms);
-      if (r.ok) return r.data && r.data.result !== undefined ? r.data.result : null;
-    } catch {}
+      if (r.ok) { __instinctKvDownUntil.delete(u); return r.data && r.data.result !== undefined ? r.data.result : null; }
+      __instinctKvDownUntil.set(u, Date.now() + 60000);
+    } catch { __instinctKvDownUntil.set(u, Date.now() + 60000); }
   }
   return null;
 }
@@ -18186,12 +18193,22 @@ async function readPricing() {
   // settings), timeout 1,5 dtk, hasil di-cache 60 dtk per isolate.
   if (Date.now() - __pricingCache.at < 60000) return __pricingCache.val;
   try {
-    const u = (process.env.KV_REST_API_URL_BACKUP || process.env.UPSTASH_REDIS_REST_URL_BACKUP || process.env.KV_REST_API_URL || process.env.UPSTASH_REDIS_REST_URL || '').replace(/\/+$/, '');
-    const t = process.env.KV_REST_API_TOKEN_BACKUP || process.env.UPSTASH_REDIS_REST_TOKEN_BACKUP || process.env.KV_REST_API_TOKEN || process.env.UPSTASH_REDIS_REST_TOKEN || '';
-    if (!u || !t) return null;
-    const r = await fetch(u, { method: 'POST', headers: { Authorization: 'Bearer ' + t, 'Content-Type': 'application/json' }, body: JSON.stringify(['GET', 'settings:pricing']), signal: AbortSignal.timeout(1500) });
-    const j = await r.json();
-    const val = j && j.result ? JSON.parse(j.result) : null;
+    // v413: coba berurutan BACKUP2 -> BACKUP (suspend) -> lama; dulu
+    // hanya endpoint pertama, harga audit jadi null saat ia mati.
+    const eps = [
+      [process.env.KV_REST_API_URL_BACKUP2 || process.env.UPSTASH_REDIS_REST_URL_BACKUP2, process.env.KV_REST_API_TOKEN_BACKUP2 || process.env.UPSTASH_REDIS_REST_TOKEN_BACKUP2],
+      [process.env.KV_REST_API_URL_BACKUP || process.env.UPSTASH_REDIS_REST_URL_BACKUP, process.env.KV_REST_API_TOKEN_BACKUP || process.env.UPSTASH_REDIS_REST_TOKEN_BACKUP],
+      [process.env.KV_REST_API_URL || process.env.UPSTASH_REDIS_REST_URL, process.env.KV_REST_API_TOKEN || process.env.UPSTASH_REDIS_REST_TOKEN],
+    ].map(([u, t]) => [String(u || '').replace(/\/+$/, ''), String(t || '')]).filter(([u, t]) => u && t);
+    let val = null;
+    for (const [u, t] of eps) {
+      try {
+        const r = await fetch(u, { method: 'POST', headers: { Authorization: 'Bearer ' + t, 'Content-Type': 'application/json' }, body: JSON.stringify(['GET', 'settings:pricing']), signal: AbortSignal.timeout(1500) });
+        if (!r.ok) continue;
+        const j = await r.json();
+        if (j && j.result) { val = JSON.parse(j.result); break; }
+      } catch {}
+    }
     __pricingCache = { at: Date.now(), val };
     return val;
   } catch { __pricingCache = { at: Date.now(), val: null }; return null; }
@@ -18350,8 +18367,8 @@ return __exp;
 __m['api/settings.js'] = (() => {
 const __exp = {};
 // api/settings.js — harga akses & pop up pengumuman. Penyimpanan: Upstash (KV_REST_API_*).
-const KV_URL = process.env.KV_REST_API_URL_BACKUP || process.env.UPSTASH_REDIS_REST_URL_BACKUP || process.env.KV_REST_API_URL || process.env.UPSTASH_REDIS_REST_URL || '';
-const KV_TOK = process.env.KV_REST_API_TOKEN_BACKUP || process.env.UPSTASH_REDIS_REST_TOKEN_BACKUP || process.env.KV_REST_API_TOKEN || process.env.UPSTASH_REDIS_REST_TOKEN || '';
+const KV_URL = process.env.KV_REST_API_URL_BACKUP2 || process.env.UPSTASH_REDIS_REST_URL_BACKUP2 || process.env.KV_REST_API_URL_BACKUP || process.env.UPSTASH_REDIS_REST_URL_BACKUP || process.env.KV_REST_API_URL || process.env.UPSTASH_REDIS_REST_URL || '';
+const KV_TOK = process.env.KV_REST_API_TOKEN_BACKUP2 || process.env.UPSTASH_REDIS_REST_TOKEN_BACKUP2 || process.env.KV_REST_API_TOKEN_BACKUP || process.env.UPSTASH_REDIS_REST_TOKEN_BACKUP || process.env.KV_REST_API_TOKEN || process.env.UPSTASH_REDIS_REST_TOKEN || '';
 const adminKey = () => (process.env.ADMIN_CODE || '').trim();
 const isAdmin = (req) => {
   const k = String((req.headers && (req.headers['x-admin-code'] || req.headers['X-Admin-Code'])) || '').trim();
@@ -18362,17 +18379,24 @@ const DEF_PRICING = { topupStep: 50, crypto: { topup50: '', monthly: '', lifetim
 // v364: settings (harga/pop up) ikut aturan semua-update-otomatis:
 // tulis ganda utama+cadangan, baca failover ke cadangan, dan data
 // cadangan yang mengisi kekosongan utama dimigrasikan pulang.
-const KV_URL_B = (process.env.KV_REST_API_URL_BACKUP || process.env.UPSTASH_REDIS_REST_URL_BACKUP) ? (process.env.KV_REST_API_URL || process.env.UPSTASH_REDIS_REST_URL || '') : '';
-const KV_TOK_B = (process.env.KV_REST_API_URL_BACKUP || process.env.UPSTASH_REDIS_REST_URL_BACKUP) ? (process.env.KV_REST_API_TOKEN || process.env.UPSTASH_REDIS_REST_TOKEN || '') : '';
+// v413: cermin = KV lama (salinan tulis-ganda yang masih terbaca);
+// Redis BACKUP yang suspend dilewati begitu BACKUP2 terisi.
+const KV_URL_B = (process.env.KV_REST_API_URL_BACKUP2 || process.env.UPSTASH_REDIS_REST_URL_BACKUP2 || process.env.KV_REST_API_URL_BACKUP || process.env.UPSTASH_REDIS_REST_URL_BACKUP) ? (process.env.KV_REST_API_URL || process.env.UPSTASH_REDIS_REST_URL || '') : '';
+const KV_TOK_B = (process.env.KV_REST_API_URL_BACKUP2 || process.env.UPSTASH_REDIS_REST_URL_BACKUP2 || process.env.KV_REST_API_URL_BACKUP || process.env.UPSTASH_REDIS_REST_TOKEN_BACKUP) ? (process.env.KV_REST_API_TOKEN || process.env.UPSTASH_REDIS_REST_TOKEN || '') : '';
+const __kvDownUntil = new Map(); // v413 circuit-breaker 60 dtk per endpoint
 async function kvCall(url, tok, arr) {
-  const r = await fetch(url, {
+  if (Date.now() < (__kvDownUntil.get(url) || 0)) throw new Error('KV circuit-open (endpoint baru gagal/suspend)');
+  let r;
+  try { r = await fetch(url, {
     method: 'POST',
     headers: { Authorization: 'Bearer ' + tok, 'Content-Type': 'application/json' },
     body: JSON.stringify(arr),
     signal: AbortSignal.timeout(5000),
   });
+  } catch (e) { __kvDownUntil.set(url, Date.now() + 60000); throw e; }
   const j = await r.json();
-  if (!r.ok || (j && j.error)) throw new Error('KV HTTP ' + r.status);
+  if (!r.ok || (j && j.error)) { __kvDownUntil.set(url, Date.now() + 60000); throw new Error('KV HTTP ' + r.status); }
+  __kvDownUntil.delete(url);
   return j.result;
 }
 async function kvCmd(arr) {
@@ -18455,20 +18479,25 @@ return __exp;
 })();
 
 // ── Endpoint tambahan: notices, monitor/bot-signals (stub aman), push (nonaktif) ──
-const __xKV_URL = process.env.KV_REST_API_URL_BACKUP || process.env.UPSTASH_REDIS_REST_URL_BACKUP || process.env.KV_REST_API_URL || process.env.UPSTASH_REDIS_REST_URL || '';
-const __xKV_TOK = process.env.KV_REST_API_TOKEN_BACKUP || process.env.UPSTASH_REDIS_REST_TOKEN_BACKUP || process.env.KV_REST_API_TOKEN || process.env.UPSTASH_REDIS_REST_TOKEN || '';
+const __xKV_URL = process.env.KV_REST_API_URL_BACKUP2 || process.env.UPSTASH_REDIS_REST_URL_BACKUP2 || process.env.KV_REST_API_URL_BACKUP || process.env.UPSTASH_REDIS_REST_URL_BACKUP || process.env.KV_REST_API_URL || process.env.UPSTASH_REDIS_REST_URL || '';
+const __xKV_TOK = process.env.KV_REST_API_TOKEN_BACKUP2 || process.env.UPSTASH_REDIS_REST_TOKEN_BACKUP2 || process.env.KV_REST_API_TOKEN_BACKUP || process.env.UPSTASH_REDIS_REST_TOKEN_BACKUP || process.env.KV_REST_API_TOKEN || process.env.UPSTASH_REDIS_REST_TOKEN || '';
 function __xAdmin(req) {
   const k = String((req.headers && (req.headers['x-admin-code'] || req.headers['X-Admin-Code'])) || '').trim();
   return !!((process.env.ADMIN_CODE || '').trim()) && k === (process.env.ADMIN_CODE || '').trim();
 }
 // v364: notices/trader-chat/presence juga tulis ganda + failover +
 // migrasi pulang, sama seperti KV bot dan settings.
-const __xKV_URL_B = (process.env.KV_REST_API_URL_BACKUP || process.env.UPSTASH_REDIS_REST_URL_BACKUP) ? (process.env.KV_REST_API_URL || process.env.UPSTASH_REDIS_REST_URL || '') : '';
-const __xKV_TOK_B = (process.env.KV_REST_API_URL_BACKUP || process.env.UPSTASH_REDIS_REST_URL_BACKUP) ? (process.env.KV_REST_API_TOKEN || process.env.UPSTASH_REDIS_REST_TOKEN || '') : '';
+const __xKV_URL_B = (process.env.KV_REST_API_URL_BACKUP2 || process.env.UPSTASH_REDIS_REST_URL_BACKUP2 || process.env.KV_REST_API_URL_BACKUP || process.env.UPSTASH_REDIS_REST_URL_BACKUP) ? (process.env.KV_REST_API_URL || process.env.UPSTASH_REDIS_REST_URL || '') : '';
+const __xKV_TOK_B = (process.env.KV_REST_API_URL_BACKUP2 || process.env.UPSTASH_REDIS_REST_URL_BACKUP2 || process.env.KV_REST_API_URL_BACKUP || process.env.UPSTASH_REDIS_REST_URL_BACKUP) ? (process.env.KV_REST_API_TOKEN || process.env.UPSTASH_REDIS_REST_TOKEN || '') : '';
+const __xKvDownUntil = new Map(); // v413 circuit-breaker 60 dtk per endpoint
 async function __xKvCall(url, tok, arr) {
-  const r = await fetch(url, { method: 'POST', headers: { Authorization: 'Bearer ' + tok, 'Content-Type': 'application/json' }, body: JSON.stringify(arr), signal: AbortSignal.timeout(5000) });
+  if (Date.now() < (__xKvDownUntil.get(url) || 0)) throw new Error('KV circuit-open (endpoint baru gagal/suspend)');
+  let r;
+  try { r = await fetch(url, { method: 'POST', headers: { Authorization: 'Bearer ' + tok, 'Content-Type': 'application/json' }, body: JSON.stringify(arr), signal: AbortSignal.timeout(5000) }); }
+  catch (e) { __xKvDownUntil.set(url, Date.now() + 60000); throw e; }
   const j = await r.json();
-  if (!r.ok || (j && j.error)) throw new Error('KV HTTP ' + r.status);
+  if (!r.ok || (j && j.error)) { __xKvDownUntil.set(url, Date.now() + 60000); throw new Error('KV HTTP ' + r.status); }
+  __xKvDownUntil.delete(url);
   return j.result;
 }
 async function __xKv(arr) {
@@ -20147,6 +20176,16 @@ function __autoKvEndpoints() {
     url: (process.env.KV_REST_API_URL_BACKUP || process.env.UPSTASH_REDIS_REST_URL_BACKUP || '').replace(/\/+$/, ''),
     tok: process.env.KV_REST_API_TOKEN_BACKUP || process.env.UPSTASH_REDIS_REST_TOKEN_BACKUP || '',
   };
+  // v413: Redis cadangan (bakKv, sumber utama v366) kena suspend.
+  // BACKUP2 = Redis pengganti pemilik: jadi utama, KV lama tetap
+  // cermin/failover (salinan tulis-ganda bot), bakKv suspend dilewati.
+  // Rekonsiliasi/migrasi pulang mengisi BACKUP2 dari KV lama otomatis.
+  const bak2Kv = {
+    name: 'utama',
+    url: (process.env.KV_REST_API_URL_BACKUP2 || process.env.UPSTASH_REDIS_REST_URL_BACKUP2 || '').replace(/\/+$/, ''),
+    tok: process.env.KV_REST_API_TOKEN_BACKUP2 || process.env.UPSTASH_REDIS_REST_TOKEN_BACKUP2 || '',
+  };
+  if (bak2Kv.url && bak2Kv.tok) return { primary: bak2Kv, backup: (oldKv.url && oldKv.tok && oldKv.url !== bak2Kv.url) ? oldKv : null };
   if (bakKv.url && bakKv.tok) return { primary: bakKv, backup: (oldKv.url && oldKv.tok && oldKv.url !== bakKv.url) ? oldKv : null };
   return { primary: { ...oldKv, name: 'utama' }, backup: null };
 }
@@ -20163,12 +20202,19 @@ function __autoKvStatus() {
     kvSnapshotAt: __autoKvState.snapshotAt,
   };
 }
+const __autoKvDownUntil = new Map(); // v413 circuit-breaker 60 dtk per endpoint
 async function __autoKvCall(ep, arr) {
   if (!ep || !ep.url || !ep.tok) throw new Error('KV ' + (ep ? ep.name : '?') + ' env belum terisi');
-  const r = await fetch(ep.url, { method: 'POST', headers: { Authorization: 'Bearer ' + ep.tok, 'Content-Type': 'application/json' }, body: JSON.stringify(arr), signal: AbortSignal.timeout(5000) });
+  // Endpoint suspend tidak ditembak tiap poll/scan: gagal sekali,
+  // lewati 60 dtk (baca/tulis jatuh ke cermin), coba lagi sesudahnya.
+  if (Date.now() < (__autoKvDownUntil.get(ep.url) || 0)) throw new Error('KV ' + ep.name + ' circuit-open (endpoint baru gagal/suspend)');
+  let r;
+  try { r = await fetch(ep.url, { method: 'POST', headers: { Authorization: 'Bearer ' + ep.tok, 'Content-Type': 'application/json' }, body: JSON.stringify(arr), signal: AbortSignal.timeout(5000) }); }
+  catch (e) { __autoKvDownUntil.set(ep.url, Date.now() + 60000); throw e; }
   let j = null;
-  try { j = await r.json(); } catch { throw new Error('KV ' + ep.name + ' HTTP ' + r.status); }
-  if (!r.ok || (j && j.error)) throw new Error('KV ' + ep.name + ': ' + String((j && j.error) || ('HTTP ' + r.status)).slice(0, 160));
+  try { j = await r.json(); } catch { __autoKvDownUntil.set(ep.url, Date.now() + 60000); throw new Error('KV ' + ep.name + ' HTTP ' + r.status); }
+  if (!r.ok || (j && j.error)) { __autoKvDownUntil.set(ep.url, Date.now() + 60000); throw new Error('KV ' + ep.name + ': ' + String((j && j.error) || ('HTTP ' + r.status)).slice(0, 160)); }
+  __autoKvDownUntil.delete(ep.url);
   return j ? j.result : null;
 }
 function __autoKvNote(epName, ok, err) {
@@ -21729,7 +21775,7 @@ function __autoPerPairSnap(analysis, status, reason) {
 async function __autoBotScheduled(env, only) {
   const __only = only && __AUTO_SYMBOLS.includes(only.symbol) && (only.mode === 'scalping' || only.mode === 'intraday') ? only : null;
   if (env && typeof env === 'object') {
-    for (const k of ['KV_REST_API_URL', 'KV_REST_API_TOKEN', 'UPSTASH_REDIS_REST_URL', 'UPSTASH_REDIS_REST_TOKEN', 'KV_REST_API_URL_BACKUP', 'KV_REST_API_TOKEN_BACKUP', 'UPSTASH_REDIS_REST_URL_BACKUP', 'UPSTASH_REDIS_REST_TOKEN_BACKUP', 'ONESIGNAL_APP_ID', 'ONESIGNAL_REST_KEY']) {
+    for (const k of ['KV_REST_API_URL', 'KV_REST_API_TOKEN', 'UPSTASH_REDIS_REST_URL', 'UPSTASH_REDIS_REST_TOKEN', 'KV_REST_API_URL_BACKUP', 'KV_REST_API_TOKEN_BACKUP', 'UPSTASH_REDIS_REST_URL_BACKUP', 'UPSTASH_REDIS_REST_TOKEN_BACKUP', 'KV_REST_API_URL_BACKUP2', 'KV_REST_API_TOKEN_BACKUP2', 'UPSTASH_REDIS_REST_URL_BACKUP2', 'UPSTASH_REDIS_REST_TOKEN_BACKUP2', 'ONESIGNAL_APP_ID', 'ONESIGNAL_REST_KEY']) {
       if (env[k] && !process.env[k]) process.env[k] = String(env[k]);
     }
   }
@@ -22887,7 +22933,7 @@ function makeRes(out) {
 __exp.default = {
   async fetch(request, env, ctx) {
     if (env && typeof env === 'object') {
-      for (const k of ['ONESIGNAL_APP_ID', 'ONESIGNAL_REST_KEY', 'KV_REST_API_URL', 'KV_REST_API_TOKEN', 'UPSTASH_REDIS_REST_URL', 'UPSTASH_REDIS_REST_TOKEN', 'KV_REST_API_URL_BACKUP', 'KV_REST_API_TOKEN_BACKUP', 'UPSTASH_REDIS_REST_URL_BACKUP', 'UPSTASH_REDIS_REST_TOKEN_BACKUP', 'ADMIN_CODE', 'MUSE_LOGIN_PASSWORD', 'DATABASE_URL', 'POSTGRES_URL', 'NEON_DATABASE_URL', 'DATABASE_URL_BACKUP', 'POSTGRES_URL_BACKUP', 'DATABASE_BACKUP_URL', 'BACKUP_DATABASE_URL', 'NEON_DATABASE_URL_BACKUP', 'DB_PROVIDER', 'DB_PROVIDER_BACKUP', 'SUPABASE_URL', 'SUPABASE_SERVICE_ROLE_KEY', 'SUPABASE_KEY', 'VISION_AI_MODEL_COWORK', 'AI_AUDITOR_MODEL', 'AI_COWORK', 'AI_COWORK_UNTIL', 'AI_COWORK_MS', 'INSTINCT_V2', 'FORWARD_SHADOW', 'NOW_BOUNCE_SHADOW', 'BTC_FLOOR_SHADOW']) {
+      for (const k of ['ONESIGNAL_APP_ID', 'ONESIGNAL_REST_KEY', 'KV_REST_API_URL', 'KV_REST_API_TOKEN', 'UPSTASH_REDIS_REST_URL', 'UPSTASH_REDIS_REST_TOKEN', 'KV_REST_API_URL_BACKUP', 'KV_REST_API_TOKEN_BACKUP', 'UPSTASH_REDIS_REST_URL_BACKUP', 'UPSTASH_REDIS_REST_TOKEN_BACKUP', 'KV_REST_API_URL_BACKUP2', 'KV_REST_API_TOKEN_BACKUP2', 'UPSTASH_REDIS_REST_URL_BACKUP2', 'UPSTASH_REDIS_REST_TOKEN_BACKUP2', 'ADMIN_CODE', 'MUSE_LOGIN_PASSWORD', 'DATABASE_URL', 'POSTGRES_URL', 'NEON_DATABASE_URL', 'DATABASE_URL_BACKUP', 'POSTGRES_URL_BACKUP', 'DATABASE_BACKUP_URL', 'BACKUP_DATABASE_URL', 'NEON_DATABASE_URL_BACKUP', 'DB_PROVIDER', 'DB_PROVIDER_BACKUP', 'SUPABASE_URL', 'SUPABASE_SERVICE_ROLE_KEY', 'SUPABASE_KEY', 'VISION_AI_MODEL_COWORK', 'AI_AUDITOR_MODEL', 'AI_COWORK', 'AI_COWORK_UNTIL', 'AI_COWORK_MS', 'INSTINCT_V2', 'FORWARD_SHADOW', 'NOW_BOUNCE_SHADOW', 'BTC_FLOOR_SHADOW']) {
         if (typeof env[k] === 'string' && env[k]) process.env[k] = env[k];
       }
     }
