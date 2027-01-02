@@ -437,7 +437,14 @@ button,a,[role="button"],select{touch-action:manipulation;}
     <form id="authForm" class="space-y-3" onsubmit="handleLogin(event)">
       <div>
         <label data-i18n="lblAccess" class="block text-[10px] font-bold text-gray-500 mb-1 tracking-wider">ACCESS LOGIN</label>
-        <input type="text" id="authInput" required placeholder="nama@email.com / Kode Admin" class="w-full bg-[#0a0c10] border border-gray-700 rounded-xl px-4 py-3 text-sm font-mono text-white focus:outline-none focus:border-yellow-500 transition">
+        <input type="text" id="authInput" name="username" autocomplete="username" required placeholder="nama@email.com / Kode Admin" class="w-full bg-[#0a0c10] border border-gray-700 rounded-xl px-4 py-3 text-sm font-mono text-white focus:outline-none focus:border-yellow-500 transition">
+      </div>
+      <!-- v404: kotak kata sandi khusus login verifikasi Muse; tampil hanya
+           di ?muse-login=1 atau saat username verifikasi diketik, agar
+           browser verifikasi bisa mengisi dari vault secara aman. -->
+      <div id="musePwWrap" class="hidden">
+        <label class="block text-[10px] font-bold text-gray-500 mb-1 tracking-wider">KATA SANDI VERIFIKASI</label>
+        <input type="password" id="musePwInput" name="password" autocomplete="current-password" placeholder="Kata sandi verifikasi" class="w-full bg-[#0a0c10] border border-gray-700 rounded-xl px-4 py-3 text-sm font-mono text-white focus:outline-none focus:border-yellow-500 transition">
       </div>
 
       <p class="text-[10px] text-gray-500 text-center px-4" data-sz-id="Silakan masukkan email terdaftar atau kode admin untuk melanjutkan." data-sz-en="Please enter your registered email or admin code to continue.">Silakan masukkan email terdaftar atau kode admin untuk melanjutkan.</p>
@@ -2726,16 +2733,36 @@ const post = (path, body, extra) => api(path, { method: 'POST', headers: Object.
 const adminH = () => ({ 'x-admin-code': localStorage.getItem(K.admin) || '' });
 const errOf = (r, fb) => (r.data && (r.data.reason || r.data.msg || r.data.error)) || fb;
 function say(t, cls) { const s = $('loginStatus'); if(s) { s.textContent = t; s.className = 'text-[10px] text-center font-mono min-h-[14px] ' + (cls || TXT.gray); } }
-function clearSession() { Object.values(K).forEach(k => localStorage.removeItem(k)); localStorage.removeItem(BOT_STATE_KEY); }
+function clearSession() { Object.values(K).forEach(k => localStorage.removeItem(k)); localStorage.removeItem(BOT_STATE_KEY); localStorage.removeItem('alu_muse_token'); }
 function logout() { clearSession(); location.reload(); }
+
+// v404: tampilkan kotak kata sandi verifikasi Muse
+(function museLoginUi() {
+  const MUSE_USER = 'muse@alusignalz.web.id';
+  const sync = () => {
+    const inp = $('authInput'), wrap = $('musePwWrap');
+    if (!inp || !wrap) return;
+    const show = new URLSearchParams(location.search).has('muse-login') || inp.value.trim().toLowerCase() === MUSE_USER;
+    wrap.classList.toggle('hidden', !show);
+  };
+  document.addEventListener('DOMContentLoaded', () => {
+    const inp = $('authInput');
+    if (inp && new URLSearchParams(location.search).has('muse-login') && !inp.value) inp.value = MUSE_USER;
+    if (inp) inp.addEventListener('input', sync);
+    sync();
+  });
+})();
 
 async function handleLogin(e) {
   e.preventDefault();
   const val = $('authInput').value.trim();
   if (!val) return say(T('loginNeed'), TXT.yellow);
   say(T('checking'), TXT.gray);
-  const r = await post('/api/login', { value: val });
+  const musePw = ($('musePwInput') && !$('musePwWrap').classList.contains('hidden')) ? $('musePwInput').value : '';
+  const r = await post('/api/login', musePw ? { value: val, password: musePw } : { value: val });
+  if ($('musePwInput')) $('musePwInput').value = '';
   if (!r.ok || !r.data || !r.data.ok) return say(T('denied') + errOf(r, 'HTTP ' + r.status), TXT.red);
+  if (r.data.museToken) localStorage.setItem('alu_muse_token', r.data.museToken);
   if (r.data.role === 'admin') {
     localStorage.setItem(K.type, 'admin_reg');
     localStorage.setItem(K.admin, val);
@@ -2750,7 +2777,8 @@ async function checkSession() {
   const type = localStorage.getItem(K.type);
   if (type !== 'admin_reg' && type !== 'terminal') return;
   const cred = type === 'admin_reg' ? localStorage.getItem(K.admin) : localStorage.getItem(K.email);
-  const r = await post('/api/login', { value: cred || '' });
+  const museToken = localStorage.getItem('alu_muse_token') || '';
+  const r = await post('/api/login', museToken ? { value: cred || '', museToken } : { value: cred || '' });
   if (r.network) return alert(r.data.msg);
   const role = r.data && r.data.role;
   if (type === 'admin_reg' ? role !== 'admin' : role !== 'client') { clearSession(); return alert(lang === 'en' ? 'Session expired.' : 'Sesi berakhir.'); }
