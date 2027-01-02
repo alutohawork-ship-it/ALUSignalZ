@@ -7016,7 +7016,7 @@ const { monitorLTFStructure, calculatePreciseSL, LTF_TF } = __m['lib/ltf-dynamic
 const { renderSignalChart } = __m['lib/chart-render.js'];
 
 const config = { maxDuration: 60 };
-const VERSION = 'v405-memory-agent-shadow';
+const VERSION = 'v406-forward-shadow-runner-be';
 const HYBRID = process.env.HYBRID_VISION !== '0';
 const TL_BASE = 'https://api.tickerlayer.com';
 
@@ -7526,6 +7526,22 @@ function instinctAdjustment(mem, dims) {
 // memori. Tanpa PII client. Kill-switch env INSTINCT_V2=off mematikan
 // pencatatan+evaluator (perilaku keputusan kembali persis v404).
 const __epOn = () => String(process.env.INSTINCT_V2 || 'on').trim().toLowerCase() !== 'off';
+// ── v406 FORWARD TEST SHADOW 50% RUNNER BE (keputusan pemilik 2027-01-02) ──
+// Varian BEKU ft-xau-scalp-50be-v1, XAUUSD Scalping saja: 50% exit TP1
+// (1R), runner 50% ke TP2 (1,5R) dengan SL runner digeser BE sesudah
+// TP1, slot bebas sesudah TP1 hanya akuntansi shadow. SHADOW MURNI:
+// tidak mengubah sinyal/level/charge/notifikasi client, tanpa panggilan
+// AI tambahan. Pembanding paired di episode sama: exit penuh TP1 dan
+// penuh TP2 (SL asli). R kotor tanpa spread/slippage, sama seperti
+// outcome episode. Runner/pembanding TP2 dievaluasi maks 240 menit
+// sesudah fill lalu ditutup mark-to-market (TIME). Target evaluasi
+// 100 trade terisi tertutup; ubah varian = varian baru, hitungan ulang.
+// Kill-switch env FORWARD_SHADOW=off menghentikan tag+evaluasi baru.
+const __ftVariant = 'ft-xau-scalp-50be-v1';
+const __ftOn = () => String(process.env.FORWARD_SHADOW || 'on').trim().toLowerCase() !== 'off';
+const __ftOpenKey = 'ep:v2:ft:open';
+const __ftAggKey = 'ep:v2:ft:agg:' + __ftVariant;
+const __ftGenKey = 'ep:v2:ft:generated:' + __ftVariant;
 const __epKey = (symbol, style, id) => 'ep:v2:' + symbol + '|' + style + '|' + id;
 const __epIdxKey = (symbol, style) => 'ep:v2:idx:' + symbol + '|' + style;
 function __epHash(str) { let h1 = 0x811c9dc5, h2 = 0x01000193; for (let i = 0; i < str.length; i++) { h1 = Math.imul(h1 ^ str.charCodeAt(i), 0x01000193) >>> 0; h2 = Math.imul(h2 + str.charCodeAt(i), 31) >>> 0; } return h1.toString(16).padStart(8, '0') + h2.toString(16).padStart(8, '0'); }
@@ -7562,6 +7578,7 @@ async function recordEpisodeShadow(sig) {
       counterTrend: !!c.counterTrend, regime: sig.htf_regime || c.regime || null,
       distAtr: sig.entryDistAtr ?? c.distAtr ?? null, slPips: Number(sig.riskPips) || null,
       instinctContext: c, outcome: null,
+      forward: (style === 'Scalping' && __ftOn()) ? { variant: __ftVariant, taggedAt: createdAt, outcome: null } : null, // v406
     };
     const key = __epKey('XAUUSD', style, id);
     const setRes = await __instinctKv(['SET', key, JSON.stringify(ep), 'NX', 'EX', String(180 * 86400)], 2000);
@@ -7570,6 +7587,11 @@ async function recordEpisodeShadow(sig) {
     await __epKvAll(['LPUSH', __epIdxKey('XAUUSD', style), id]);
     await __epKvAll(['LTRIM', __epIdxKey('XAUUSD', style), '0', '199']);
     await __epKvAll(['EXPIRE', __epIdxKey('XAUUSD', style), String(180 * 86400)]);
+    if (ep.forward) { // v406: set terbuka + counter generated forward test
+      await __epKvAll(['SADD', __ftOpenKey, id]);
+      await __epKvAll(['EXPIRE', __ftOpenKey, String(180 * 86400)]);
+      await __epKvAll(['INCR', __ftGenKey]);
+    }
     return ep;
   } catch { return null; }
 }
@@ -7609,6 +7631,106 @@ function __epEvalOutcome(ep, rows, nowMs) {
     mfeR: Number(mfe.toFixed(3)), maeR: Number(mae.toFixed(3)),
     menitKeFill: filledAt ? Math.round((filledAt - ep.createdAt) / 60000) : null,
     menitKeClose: Math.round((closedAt - ep.createdAt) / 60000), evaluatedAt: nowMs };
+}
+
+// v406: evaluasi forward shadow satu episode XAUUSD Scalping dari candle
+// m1 server. Konservatif sama seperti outcome episode: dalam satu candle
+// SL/BE dinilai sebelum TP. Mengembalikan null bila belum tertutup.
+function __ftEvalOutcome(ep, rows, nowMs) {
+  const dir = ep.direction === 'BUY' ? 1 : -1;
+  const risk = Math.abs(ep.entry - ep.sl);
+  if (!(risk > 0) || !rows.length) return null;
+  const tp1 = Number(ep.tp1) || (ep.entry + dir * risk);
+  const tp2 = Number(ep.tp2) || (ep.entry + dir * risk * 1.5);
+  const firstCt = tsMs(rows[0].t);
+  if (firstCt > ep.createdAt + 180000) // candle awal hilang: jangan tebak fill/outcome
+    return { status: 'DATA_GAP', filled: false, rShadow: 0, rTp1: 0, rTp2: 0, runnerOut: null, closedAt: nowMs, evaluatedAt: nowMs };
+  let filled = ep.orderType === 'NOW', filledAt = filled ? ep.createdAt : 0;
+  let tp1Hit = false, tp1At = 0, runnerDone = false, runnerOut = null;
+  let rShadow = null, rTp1 = null, rTp2 = null, lastClose = null, lastCt = 0;
+  const capAt = () => filledAt + 240 * 60000;
+  const closeTime = (markClose, at) => {
+    const markR = dir * (markClose - ep.entry) / risk;
+    if (tp1Hit) { if (!runnerDone) { runnerOut = 'TIME'; rShadow = 0.5 + 0.5 * Math.max(0, Math.min(1.5, markR)); } if (rTp2 === null) rTp2 = Math.max(-1, Math.min(1.5, markR)); }
+    else { const r = Math.max(-1, Math.min(1, markR)); rShadow = r; rTp1 = r; rTp2 = r; runnerOut = 'TIME'; }
+    return { status: 'CLOSED', filled: true, filledAt, tp1At: tp1At || null, rShadow: Number(rShadow.toFixed(3)), rTp1, rTp2: Number(rTp2.toFixed(3)), runnerOut, closedAt: at, evaluatedAt: nowMs };
+  };
+  for (const c of rows) {
+    const ct = tsMs(c.t);
+    if (ct < ep.createdAt - 60000 || ct > nowMs) continue;
+    if (!filled) {
+      if (ct > ep.expiresAt) return { status: 'NOFILL', filled: false, rShadow: 0, rTp1: 0, rTp2: 0, runnerOut: null, closedAt: ep.expiresAt, evaluatedAt: nowMs };
+      if (dir === 1 ? c.l <= ep.sl : c.h >= ep.sl) return { status: 'NOFILL', filled: false, rShadow: 0, rTp1: 0, rTp2: 0, runnerOut: 'CANCELLED', closedAt: ct, evaluatedAt: nowMs };
+      if (dir === 1 ? c.l <= ep.entry : c.h >= ep.entry) { filled = true; filledAt = ct; } else continue;
+    }
+    if (ct > capAt() && lastClose !== null) return closeTime(lastClose, capAt());
+    lastClose = Number(c.c); lastCt = ct;
+    // 1) BE runner (sesudah TP1 candle sebelumnya) sebelum TP candle ini
+    if (tp1Hit && !runnerDone && (dir === 1 ? c.l <= ep.entry : c.h >= ep.entry)) { runnerDone = true; runnerOut = 'BE'; rShadow = 0.5; }
+    // 2) SL asli: membunuh pembanding TP2; sebelum TP1 membunuh semua
+    if (rTp2 === null && (dir === 1 ? c.l <= ep.sl : c.h >= ep.sl)) {
+      rTp2 = -1;
+      if (!tp1Hit) { rTp1 = -1; rShadow = -1; runnerDone = true; runnerOut = 'SL'; }
+    }
+    // 3) TP sesudah SL/BE candle yang sama
+    if (rTp2 === null && (dir === 1 ? c.h >= tp2 : c.l <= tp2)) {
+      if (!tp1Hit) { tp1Hit = true; tp1At = ct; rTp1 = 1; }
+      rTp2 = 1.5;
+      if (!runnerDone) { runnerDone = true; runnerOut = 'TP2'; rShadow = 1.25; }
+    } else if (!tp1Hit && rTp1 === null && (dir === 1 ? c.h >= tp1 : c.l <= tp1)) { tp1Hit = true; tp1At = ct; rTp1 = 1; }
+    if (rShadow !== null && rTp2 !== null)
+      return { status: 'CLOSED', filled: true, filledAt, tp1At: tp1At || null, rShadow, rTp1, rTp2, runnerOut, closedAt: ct, evaluatedAt: nowMs };
+  }
+  if (!filled && nowMs > ep.expiresAt) return { status: 'NOFILL', filled: false, rShadow: 0, rTp1: 0, rTp2: 0, runnerOut: null, closedAt: ep.expiresAt, evaluatedAt: nowMs };
+  if (filled && nowMs > capAt() + 1800000 && lastClose !== null) return closeTime(lastClose, capAt());
+  return null;
+}
+// v406: agregat forward test diperbarui hanya di evaluator (di bawah lock
+// lintas worker) sesudah klaim tutup idempoten, jadi tidak dobel hitung.
+async function __ftAggAdd(fo) {
+  try {
+    const raw = await __instinctKv(['GET', __ftAggKey], 1500);
+    const a = raw ? JSON.parse(raw) : {};
+    const agg = { closedFilled: a.closedFilled || 0, nofill: a.nofill || 0, dataGap: a.dataGap || 0,
+      winsShadow: a.winsShadow || 0, netShadow: a.netShadow || 0, netTp1: a.netTp1 || 0, netTp2: a.netTp2 || 0,
+      equity: a.equity || 0, peak: a.peak || 0, maxDD: a.maxDD || 0,
+      firstClosedAt: a.firstClosedAt || null, lastClosedAt: a.lastClosedAt || null };
+    if (fo.status === 'DATA_GAP') agg.dataGap++;
+    else if (!fo.filled) agg.nofill++;
+    else {
+      agg.closedFilled++; if (fo.rShadow > 0) agg.winsShadow++;
+      agg.netShadow += fo.rShadow; agg.netTp1 += fo.rTp1; agg.netTp2 += fo.rTp2;
+      agg.equity += fo.rShadow; agg.peak = Math.max(agg.peak, agg.equity);
+      agg.maxDD = Math.min(agg.maxDD, agg.equity - agg.peak);
+      if (!agg.firstClosedAt) agg.firstClosedAt = fo.closedAt;
+      agg.lastClosedAt = fo.closedAt;
+    }
+    for (const k of ['netShadow', 'netTp1', 'netTp2', 'equity', 'peak', 'maxDD']) agg[k] = Number(agg[k].toFixed(3));
+    await __epKvAll(['SET', __ftAggKey, JSON.stringify(agg), 'EX', String(180 * 86400)]);
+    return agg;
+  } catch { return null; }
+}
+// v406: ringkasan forward test untuk rapot admin saja.
+async function forwardReportSummary() {
+  const [genRaw, aggRaw, openRaw] = await Promise.all([
+    __instinctKv(['GET', __ftGenKey], 1500).catch(() => null),
+    __instinctKv(['GET', __ftAggKey], 1500).catch(() => null),
+    __instinctKv(['SCARD', __ftOpenKey], 1500).catch(() => null),
+  ]);
+  const a = aggRaw ? JSON.parse(aggRaw) : {};
+  const n = a.closedFilled || 0;
+  const avg = v => n ? Number(((v || 0) / n).toFixed(3)) : null;
+  return { shadow: true, variant: __ftVariant, symbol: 'XAUUSD', style: 'Scalping',
+    definisi: '50% exit TP1 (1R), runner 50% TP2 (1,5R) SL runner BE sesudah TP1, slot bebas sesudah TP1 (akuntansi shadow), maks 240 menit sesudah fill lalu TIME mark-to-market. R kotor tanpa spread/slippage.',
+    targetTerisiTertutup: 100,
+    verdict: n >= 100 ? 'LAYAK EVALUASI' : n >= 30 ? 'DATA AWAL' : 'BELUM CUKUP BUKTI',
+    generated: Number(genRaw) || 0, open: Number(openRaw) || 0,
+    closedFilled: n, nofill: a.nofill || 0, dataGap: a.dataGap || 0,
+    winrateShadow: n ? Number(((a.winsShadow || 0) / n).toFixed(3)) : null,
+    netShadowR: a.netShadow || 0, avgShadowR: avg(a.netShadow),
+    netTp1R: a.netTp1 || 0, avgTp1R: avg(a.netTp1),
+    netTp2R: a.netTp2 || 0, avgTp2R: avg(a.netTp2),
+    maxDDShadowR: a.maxDD || 0, firstClosedAt: a.firstClosedAt || null, lastClosedAt: a.lastClosedAt || null };
 }
 // Evaluator latar (cron tiap menit, lock lintas worker 50 dtk): tutup
 // episode terbuka XAUUSD dari candle server tanpa menunggu generate
@@ -7651,6 +7773,29 @@ async function evaluateEpisodesShadow() {
         hasil.closed++;
       }
     }
+    // v406: pass forward shadow XAUUSD Scalping dari set episode terbuka
+    if (__ftOn()) {
+      const ftIds = await __instinctKv(['SMEMBERS', __ftOpenKey], 1500);
+      if (Array.isArray(ftIds) && ftIds.length) {
+        const fb = await fetchFallbackCandles('XAUUSD', 'm1', 400).catch(() => null);
+        const rows = clean((fb && fb.rows) || []);
+        hasil.forwardOpen = ftIds.length; hasil.forwardClosed = 0;
+        if (rows.length) for (const id of ftIds.slice(0, 100)) {
+          const raw = await __instinctKv(['GET', __epKey('XAUUSD', 'Scalping', id)], 1200);
+          let ep = null; try { ep = raw ? JSON.parse(raw) : null; } catch {}
+          if (!ep || !ep.forward || ep.forward.variant !== __ftVariant || ep.forward.outcome) { await __epKvAll(['SREM', __ftOpenKey, id]); continue; }
+          const fo = __ftEvalOutcome(ep, rows, nowMs);
+          if (!fo) continue;
+          const claim = await __instinctKv(['SET', 'ep:v2:ftdone:' + id, '1', 'NX', 'EX', String(180 * 86400)], 1500);
+          if (!claim) { await __epKvAll(['SREM', __ftOpenKey, id]); continue; }
+          ep.forward.outcome = fo;
+          await __epKvAll(['SET', __epKey('XAUUSD', 'Scalping', id), JSON.stringify(ep), 'EX', String(180 * 86400)]);
+          await __ftAggAdd(fo);
+          await __epKvAll(['SREM', __ftOpenKey, id]);
+          hasil.forwardClosed++;
+        }
+      }
+    }
   } catch (e) { hasil.error = String((e && e.message) || e).slice(0, 160); }
   return hasil;
 }
@@ -7666,7 +7811,8 @@ async function episodeReportSummary() {
     }
     out[style] = { indexedSample: Array.isArray(ids) ? ids.length : 0, openSample: eps.filter(e => !e.outcome).length, closedSample: eps.filter(e => e.outcome).length, recent: eps };
   }
-  return { shadow: true, symbol: 'XAUUSD', catatan: 'Tahap 1 shadow: episode dicatat + outcome dievaluasi latar, keputusan tidak diubah. Sampel 20 terakhir per style.', styles: out };
+  const forwardTest = await forwardReportSummary().catch(() => null); // v406
+  return { shadow: true, symbol: 'XAUUSD', catatan: 'Tahap 1 shadow: episode dicatat + outcome dievaluasi latar, keputusan tidak diubah. Sampel 20 terakhir per style.', forwardTest, styles: out };
 }
 // v405: field memori internal tidak boleh bocor ke response client;
 // salinan tersimpan server tetap membawanya untuk lifecycle/insting.
@@ -17553,7 +17699,7 @@ __exp.botDynamicDecision = botDynamicDecision;
 // cache/memori insting hidup di scope modul api/generate.js ini.
 // Tanpa ekspor jembatan ini rapot crash ReferenceError
 // "__instinctCache is not defined" (screenshot pemilik 2027-01-01).
-__exp.instinctReportApi = { VERSION, LOCKED_MODEL, coworkAuditorModels, loadInstinctMemory, __instinctCache, __instinctKey, __instinctStats, __instinctBucket, __instinctKvPairs, httpJson, evaluateEpisodesShadow, episodeReportSummary }; // v405
+__exp.instinctReportApi = { VERSION, LOCKED_MODEL, coworkAuditorModels, loadInstinctMemory, __instinctCache, __instinctKey, __instinctStats, __instinctBucket, __instinctKvPairs, httpJson, evaluateEpisodesShadow, episodeReportSummary, __ftEvalOutcome, forwardReportSummary }; // v405+v406
 return __exp;
 })();
 __m['api/clients.js'] = (() => {
@@ -22317,7 +22463,7 @@ function makeRes(out) {
 __exp.default = {
   async fetch(request, env, ctx) {
     if (env && typeof env === 'object') {
-      for (const k of ['ONESIGNAL_APP_ID', 'ONESIGNAL_REST_KEY', 'KV_REST_API_URL', 'KV_REST_API_TOKEN', 'UPSTASH_REDIS_REST_URL', 'UPSTASH_REDIS_REST_TOKEN', 'KV_REST_API_URL_BACKUP', 'KV_REST_API_TOKEN_BACKUP', 'UPSTASH_REDIS_REST_URL_BACKUP', 'UPSTASH_REDIS_REST_TOKEN_BACKUP', 'ADMIN_CODE', 'MUSE_LOGIN_PASSWORD', 'DATABASE_URL', 'POSTGRES_URL', 'NEON_DATABASE_URL', 'DATABASE_URL_BACKUP', 'POSTGRES_URL_BACKUP', 'DATABASE_BACKUP_URL', 'BACKUP_DATABASE_URL', 'NEON_DATABASE_URL_BACKUP', 'DB_PROVIDER', 'DB_PROVIDER_BACKUP', 'SUPABASE_URL', 'SUPABASE_SERVICE_ROLE_KEY', 'SUPABASE_KEY', 'VISION_AI_MODEL_COWORK', 'AI_AUDITOR_MODEL', 'AI_COWORK', 'AI_COWORK_UNTIL', 'AI_COWORK_MS', 'INSTINCT_V2']) {
+      for (const k of ['ONESIGNAL_APP_ID', 'ONESIGNAL_REST_KEY', 'KV_REST_API_URL', 'KV_REST_API_TOKEN', 'UPSTASH_REDIS_REST_URL', 'UPSTASH_REDIS_REST_TOKEN', 'KV_REST_API_URL_BACKUP', 'KV_REST_API_TOKEN_BACKUP', 'UPSTASH_REDIS_REST_URL_BACKUP', 'UPSTASH_REDIS_REST_TOKEN_BACKUP', 'ADMIN_CODE', 'MUSE_LOGIN_PASSWORD', 'DATABASE_URL', 'POSTGRES_URL', 'NEON_DATABASE_URL', 'DATABASE_URL_BACKUP', 'POSTGRES_URL_BACKUP', 'DATABASE_BACKUP_URL', 'BACKUP_DATABASE_URL', 'NEON_DATABASE_URL_BACKUP', 'DB_PROVIDER', 'DB_PROVIDER_BACKUP', 'SUPABASE_URL', 'SUPABASE_SERVICE_ROLE_KEY', 'SUPABASE_KEY', 'VISION_AI_MODEL_COWORK', 'AI_AUDITOR_MODEL', 'AI_COWORK', 'AI_COWORK_UNTIL', 'AI_COWORK_MS', 'INSTINCT_V2', 'FORWARD_SHADOW']) {
         if (typeof env[k] === 'string' && env[k]) process.env[k] = env[k];
       }
     }
