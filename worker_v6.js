@@ -3987,7 +3987,7 @@ const config = { maxDuration: 60 };
 const CHART_SYMBOLS = RAW_CHART_SYMBOLS.map(o =>
   Object.fromEntries(Object.entries(o).map(([k, v]) => [k.trim(), typeof v === 'string' ? v.trim() : v]))
 );
-const ADDED_PAIRS = ['ETHUSD', 'GBPJPY', 'USDJPY', 'EURUSD', 'XAGUSD', 'GBPUSD', 'USTEC', 'USTEC_X100', 'US30', 'US500', 'DE30', 'JP225'];
+const ADDED_PAIRS = ['ETHUSD', 'GBPJPY', 'USDJPY', 'EURUSD', 'XAGUSD', 'GBPUSD', 'USTEC', 'USTEC_X100', 'US30', 'US500', 'DE30', 'UK100', 'JP225']; // v412 UK100
 const SYMBOL_ALIAS = {
   XAUUSD: 'XAUUSD', GOLD: 'XAUUSD',
   BTCUSD: 'BTCUSD', BTC: 'BTCUSD',
@@ -4003,6 +4003,7 @@ const SYMBOL_ALIAS = {
   US30: 'US30', USA30: 'US30', US30_X10: 'US30_X10', US30X10: 'US30_X10',
   US500: 'US500', SPX500: 'US500', US500_X100: 'US500_X100', US500X100: 'US500_X100',
   DE30: 'DE30', GER40: 'DE30',
+  UK100: 'UK100', FTSE100: 'UK100',
   JP225: 'JP225', JPN225: 'JP225',
 };
 const TF_MAP = { m1: 'M1', m5: 'M5', m15: 'M15', m30: 'M30', h1: 'H1', h4: 'H4', d1: 'D1' };
@@ -7016,7 +7017,7 @@ const { monitorLTFStructure, calculatePreciseSL, LTF_TF } = __m['lib/ltf-dynamic
 const { renderSignalChart } = __m['lib/chart-render.js'];
 
 const config = { maxDuration: 60 };
-const VERSION = 'v411-bot-poll-quota-brake';
+const VERSION = 'v412-history-calendar-sync';
 const HYBRID = process.env.HYBRID_VISION !== '0';
 const TL_BASE = 'https://api.tickerlayer.com';
 

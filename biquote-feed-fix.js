@@ -83,7 +83,7 @@
   };
 
   // =========================================================================
-  // 1. 14 PAIR RESMI
+  // 1. 15 PAIR RESMI
   // =========================================================================
   const PAIR_LISTING = [
     { symbol: 'XAUUSD', providerSymbol: 'XAUUSD', label: 'Gold / USD', category: 'Metals', aliases: ['XAUUSD', 'GOLD', 'XAU'], min: 100, max: 50000, pip: 0.1, tv: 'OANDA:XAUUSD', h24: false },
@@ -99,6 +99,7 @@
     { symbol: 'US30', providerSymbol: 'US30', label: 'Dow Jones', category: 'Index', aliases: ['US30', 'USA30', 'DJI'], min: 1000, max: 200000, pip: 1, tv: 'DJ:DJI', h24: false },
     { symbol: 'US500', providerSymbol: 'US500', label: 'S&P 500', category: 'Index', aliases: ['US500', 'SPX500', 'SPX'], min: 500, max: 50000, pip: 1, tv: 'SP:SPX', h24: false },
     { symbol: 'DE30', providerSymbol: 'DE30', label: 'DAX 40 / GER40', category: 'Index', aliases: ['DE30', 'GER40', 'DAX'], min: 1000, max: 100000, pip: 1, tv: 'XETR:DAX', h24: false },
+    { symbol: 'UK100', providerSymbol: 'UK100', label: 'FTSE 100', category: 'Index', aliases: ['UK100', 'FTSE100'], min: 1000, max: 50000, pip: 1, tv: 'TVC:UKX', h24: false },
     { symbol: 'JP225', providerSymbol: 'JP225', label: 'Nikkei 225', category: 'Index', aliases: ['JP225', 'JPN225', 'NI225'], min: 1000, max: 200000, pip: 1, tv: 'TVC:NI225', h24: false },
   ];
 

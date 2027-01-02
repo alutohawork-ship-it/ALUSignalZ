@@ -14,7 +14,7 @@
   ];
   var TYPES = [['candle', 'Candle'], ['hollow', 'Hollow'], ['ha', 'Heikin Ashi'], ['bar', 'OHLC Bar'], ['line', 'Line'], ['area', 'Area']];
   var TOOLS = [['pan', 'Geser'], ['trend', 'Trend'], ['hline', 'H-Line'], ['rect', 'Kotak'], ['text', 'Teks']];
-  var SEED = ['XAUUSD', 'XAGUSD', 'BTCUSD', 'ETHUSD', 'EURUSD', 'GBPUSD', 'USDJPY', 'GBPJPY', 'USTEC', 'US30', 'US500', 'DE30', 'JP225'];
+  var SEED = ['XAUUSD', 'XAGUSD', 'BTCUSD', 'ETHUSD', 'EURUSD', 'GBPUSD', 'USDJPY', 'GBPJPY', 'USTEC', 'US30', 'US500', 'DE30', 'UK100', 'JP225'];
   var KEY_STATE = 'alu_chartz_state_v1';
   var KEY_DRAW = 'alu_chartz_draw_v1';
   var PAX = 66;   // lebar sumbu harga

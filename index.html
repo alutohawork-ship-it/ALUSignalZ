@@ -1630,6 +1630,7 @@ const MARKETS = {
   US30: { aliases: ['US30', 'USA30', 'DJI'], min: 1000, max: 200000, pip: 1, tv: 'DJ:DJI', h24: false },
   US500: { aliases: ['US500', 'SPX500', 'SPX'], min: 500, max: 50000, pip: 1, tv: 'SP:SPX', h24: false },
   DE30: { aliases: ['DE30', 'GER40', 'DAX'], min: 1000, max: 100000, pip: 1, tv: 'XETR:DAX', h24: false },
+  UK100: { aliases: ['UK100', 'FTSE100'], min: 1000, max: 50000, pip: 1, tv: 'TVC:UKX', h24: false }, // v412: dulu hanya di SIG_PAIRS, quote dibuang ALIAS_MAP
   JP225: { aliases: ['JP225', 'JPN225', 'NI225'], min: 1000, max: 200000, pip: 1, tv: 'TVC:NI225', h24: false },
   VISION: { aliases: ['VISION', 'IMAGE'], min: 0, max: 0, pip: 1, tv: '', h24: true }
 };
@@ -5219,21 +5220,34 @@ function calEntry(t) {
     if (t.result === 'CANCEL') res = 'CANCEL';
     else { pips = Math.round((Number(t.pips) || 0) * 10) / 10; res = pips > 0 ? 'W' : pips < 0 ? 'L' : 'BE'; }
   }
+  // v412: basis tanggal sama dengan filter History Today (closedAt untuk
+  // trade tertutup), bukan createdAt — trade lintas hari tidak lagi beda hari.
+  const ts = t.status === 'CLOSED' ? (t.closedAt || t.createdAt || Date.now()) : (t.createdAt || Date.now());
   return {
-    id: t.id, date: ymd(new Date(t.createdAt || Date.now())), key: t.key,
-    style: styleKeyOf(t), res, pips, at: t.closedAt || t.createdAt || 0,
+    id: t.id, date: ymd(new Date(ts)), key: t.key,
+    style: styleKeyOf(t), res, pips, at: ts,
   };
 }
 function calSync() {
   const since = Number(localStorage.getItem(CAL_SINCE_KEY)) || 0;
   const cal = calLoad();
   let ch = false;
+  // v412: kalender dibangun ulang dari trades saat ini. Dulu calSync hanya
+  // upsert, jadi entri yang trade-nya sudah dihapus/ter-prune/berganti id
+  // (mirror Bot) tetap dihitung selamanya dan kalender > History.
+  const keep = new Set();
   for (const t of trades) {
-    if ((t.createdAt || 0) < since || t.key === 'VISION') continue;
+    if (t.key === 'VISION') continue;
+    const ts = t.status === 'CLOSED' ? (t.closedAt || t.createdAt || 0) : (t.createdAt || 0);
+    if (ts < since) continue;
+    keep.add(String(t.id));
     const e = calEntry(t), o = cal[t.id];
     if (!o || o.res !== e.res || o.pips !== e.pips || o.date !== e.date || o.key !== e.key || o.style !== e.style || o.at !== e.at) {
       cal[t.id] = e; ch = true;
     }
+  }
+  for (const id of Object.keys(cal)) {
+    if (!keep.has(id)) { delete cal[id]; ch = true; }
   }
   if (ch) calSave(cal);
   renderCalendar();
@@ -10738,7 +10752,7 @@ mountAluSignalZLogo('#aluHeaderLogo', { showText: false, width: 42 });
     }
     const uGrid = document.getElementById('homeUnifiedGrid');
     if (!uGrid || uGrid.offsetParent === null) return;
-    const ALL_LIST = ['XAUUSD', 'BTCUSD', 'ETHUSD', 'GBPJPY', 'USDJPY', 'EURUSD', 'XAGUSD', 'GBPUSD', 'USTEC', 'USTEC_X100', 'US30', 'US500', 'DE30', 'JP225'];
+    const ALL_LIST = ['XAUUSD', 'BTCUSD', 'ETHUSD', 'GBPJPY', 'USDJPY', 'EURUSD', 'XAGUSD', 'GBPUSD', 'USTEC', 'USTEC_X100', 'US30', 'US500', 'DE30', 'UK100', 'JP225']; // v412 UK100
     const calcSparkPts = (cArr) => {
       const pts = (cArr && cArr.length >= 2) ? cArr.slice(-18).map(b => Number(b.close ?? b.c)).filter(Number.isFinite) : [];
       if (pts.length < 2) return '2,10 52,10';
@@ -10749,7 +10763,7 @@ mountAluSignalZLogo('#aluHeaderLogo', { showText: false, width: 42 });
     if (!uGrid.dataset.built) {
       uGrid.innerHTML = ALL_LIST.map(sym => {
         const lbl = sym === 'USTEC_X100' ? 'USTEC_x100' : sym;
-        const isIdx = ['USTEC', 'USTEC_X100', 'US30', 'US500', 'DE30', 'JP225'].includes(sym);
+        const isIdx = ['USTEC', 'USTEC_X100', 'US30', 'US500', 'DE30', 'UK100', 'JP225'].includes(sym);
         const symCls = isIdx ? 'text-amber-300' : 'text-white';
         const aliasTxt = (typeof pairAliasOf === 'function' ? pairAliasOf(sym) : '') || (isIdx ? 'INDEX' : 'LIVE');
         return '<div data-unified-sym="' + sym + '" class="cursor-pointer min-w-[228px] sm:min-w-[242px] shrink-0 snap-start bg-[#0e1422] border border-panelborder hover:border-gray-500 rounded-xl px-2.5 py-2 flex items-center justify-between gap-2 transition">'
@@ -14810,7 +14824,7 @@ if (window.__aluChartZBridge && typeof window.__aluChartZBridge.subscribe === 'f
 })();
 </script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/microsoft-signalr/8.0.7/signalr.min.js"></script>
-<script src="./biquote-stable.js?v=402"></script>
+<script src="./biquote-stable.js?v=412"></script>
 <script src="./signalz-live.js"></script>
 <script>
 // Sembunyikan navigasi bawah (Home, Signal Z, Bot, dll) saat Dashboard Admin terbuka
