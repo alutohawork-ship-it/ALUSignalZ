@@ -7016,7 +7016,7 @@ const { monitorLTFStructure, calculatePreciseSL, LTF_TF } = __m['lib/ltf-dynamic
 const { renderSignalChart } = __m['lib/chart-render.js'];
 
 const config = { maxDuration: 60 };
-const VERSION = 'v408-btc-floor-shadow';
+const VERSION = 'v409-news-atrref-fix';
 const HYBRID = process.env.HYBRID_VISION !== '0';
 const TL_BASE = 'https://api.tickerlayer.com';
 
@@ -17416,14 +17416,22 @@ async function handleCandles(body, lang, res, isBot, email, genDeadlineMs) { // 
         } else {
           const __dir = signal.signal === 'BUY' ? 1 : -1;
           const __risk0 = Math.abs(Number(signal.entry) - Number(signal.sl)) || Math.abs(price * 0.002);
-          const __m5Post = (Array.isArray(serverData.m5) ? serverData.m5 : (Array.isArray(d.m5) ? d.m5 : []))
+          // v409: atrRef hanya lokal runManual dan `d` tidak ada di
+          // handleCandles — cabang ini selalu ReferenceError yang
+          // ditelan catch, sehingga konversi NOW + lock tidak pernah
+          // tersimpan. ATR dihitung lokal dari candle server (M15
+          // intraday, fallback M5), fallback candle data.m5.
+          const __atrNews = atr(Array.isArray(serverData.m15) ? serverData.m15 : [], 14)
+            || atr(Array.isArray(serverData.m5) ? serverData.m5 : [], 14)
+            || ctx.pip * 20;
+          const __m5Post = (Array.isArray(serverData.m5) && serverData.m5.length ? serverData.m5 : (Array.isArray(data.m5) ? data.m5 : []))
             .filter(r => r && tsMs(r.t) >= Number(__npWinAt || 0) - 300000);
           const __inv = __m5Post.length
             ? (__dir === 1 ? Math.min(...__m5Post.map(r => Number(r.l))) : Math.max(...__m5Post.map(r => Number(r.h))))
             : NaN;
-          const __newsBuf = Math.max(ctx.pip * 20, (atrRef || ctx.pip * 20) * 0.6);
+          const __newsBuf = Math.max(ctx.pip * 20, __atrNews * 0.6);
           const __riskStruct = Number.isFinite(__inv) ? Math.abs(price - (__inv - __dir * __newsBuf)) : NaN;
-          const __riskCap = Math.max(__risk0, (atrRef || ctx.pip * 20) * 3.5);
+          const __riskCap = Math.max(__risk0, __atrNews * 3.5);
           const __risk = Math.min(Math.max(__risk0, Number.isFinite(__riskStruct) ? __riskStruct : 0), __riskCap);
           signal.entry = Number(price.toFixed(dec));
           signal.sl = Number((price - __dir * __risk).toFixed(dec));
