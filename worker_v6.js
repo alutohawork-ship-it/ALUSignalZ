@@ -251,6 +251,245 @@ async function __r2KvCmd(args, ms = 5000) {
 globalThis.__r2KvCmd = __r2KvCmd;
 globalThis.__r2KvOn = __r2On;
 
+// ── v415 ADAPTER KV DI ATAS NEON KEDUA (sementara ±seminggu) ──
+// Keputusan pemilik 2027-01-02: tanpa sewa/bayar dulu. Dua Neon
+// dipisah tegas: Neon PERTAMA (DATABASE_URL_BACKUP utama +
+// DATABASE_URL cermin) fokus database client/kuota seperti sekarang,
+// Neon KEDUA (project terpisah, env DATABASE_URL_KV) jadi pengganti
+// Redis suspend untuk bot + insting/episode + settings + notices/chat.
+// Guard: bila DATABASE_URL_KV sama persis dengan conn client mana pun,
+// adapter MATI (beban poll KV tidak boleh menjatuhkan database client).
+// Batas jujur Neon Free per project: 100 CU-jam/bln, egress 5 GB/bln,
+// storage 1 GB; compute/egress habis = project KV suspend sampai
+// periode berikutnya (client tetap aman di project pertama, KV lama
+// tetap cermin tulis-ganda/failover). Poll terus mencegah
+// scale-to-zero, jadi ini jembatan seminggu menuju VPS/R2, bukan
+// rumah permanen. Hemat: MGET satu query, cache baca 10 dtk khusus
+// settings:/notices:list per isolate, circuit-breaker 60 dtk.
+// Aktif HANYA bila DATABASE_URL_KV (alias NEON_KV_DATABASE_URL /
+// KV_DATABASE_URL) terisi sama di ketiga worker. Tanpa env itu
+// perilaku persis v414. Bila Neon KV dan R2 sama-sama terisi, Neon
+// KV yang dipakai (pilihan sementara pemilik); cabut env-nya untuk
+// kembali ke R2/Redis tanpa patch.
+// Model sama seperti adapter R2: satu baris per key di tabel
+// redis_kv(k,v,exp,ver), v = envelope JSON {t,v,exp}. Mutasi
+// read-modify-write memakai CAS kolom ver (retry maks 6x), SET NX
+// create-only atomik lewat CAS yang sama.
+const __neonKvConn = () => {
+  const conn = String(process.env.DATABASE_URL_KV || process.env.NEON_KV_DATABASE_URL || process.env.KV_DATABASE_URL || '').trim();
+  if (!conn) return '';
+  const clientConns = ['DATABASE_URL', 'POSTGRES_URL', 'NEON_DATABASE_URL', 'DATABASE_URL_BACKUP', 'POSTGRES_URL_BACKUP', 'DATABASE_BACKUP_URL', 'BACKUP_DATABASE_URL', 'NEON_DATABASE_URL_BACKUP']
+    .map(n => String(process.env[n] || '').trim()).filter(Boolean);
+  if (clientConns.includes(conn)) return ''; // guard pisah project
+  return conn;
+};
+const __neonKvOn = () => !!__neonKvConn();
+const __neonKvDownUntil = { at: 0 };
+let __neonKvReady = false;
+const __neonKvCache = new Map(); // settings/notices saja, 10 dtk
+async function __neonKvQuery(conn, text, params, ms) {
+  const u = new URL(conn);
+  const r = await fetch('https://' + u.host + '/sql', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'Neon-Connection-String': conn },
+    body: JSON.stringify({ query: text, params: params || [] }),
+    signal: AbortSignal.timeout(ms || 5000),
+  });
+  if (!r.ok) throw new Error('NeonKV HTTP ' + r.status + ': ' + (await r.text()).slice(0, 160));
+  const j = await r.json();
+  return { rows: j.rows || [], rowCount: j.rowCount };
+}
+async function __neonKvInit(conn, ms) {
+  if (__neonKvReady) return;
+  await __neonKvQuery(conn, 'create table if not exists redis_kv (k text primary key, v text not null, exp bigint not null default 0, ver bigint not null default 1)', [], ms);
+  __neonKvReady = true;
+}
+// Baca envelope + ver. null = tidak ada; {expired} = kedaluwarsa.
+async function __neonKvRead(conn, key, ms) {
+  const r = await __neonKvQuery(conn, 'select v, exp, ver from redis_kv where k = $1', [key], ms);
+  const row = r.rows[0];
+  if (!row) return null;
+  let env = null;
+  try { env = JSON.parse(row.v); } catch { return null; }
+  if (!env || typeof env !== 'object' || !('v' in env)) return null;
+  const exp = Number(row.exp) || env.exp || 0;
+  if (exp && Date.now() >= exp) return { expired: true, ver: Number(row.ver) || 1, env };
+  return { ver: Number(row.ver) || 1, env };
+}
+// Tulis CAS. cur=null -> insert create-only; cur ada -> update ver cocok.
+async function __neonKvWrite(conn, key, env, cur, ms) {
+  const exp = env.exp || 0;
+  if (!cur) {
+    const r = await __neonKvQuery(conn,
+      'insert into redis_kv (k, v, exp, ver) values ($1, $2, $3, 1) on conflict (k) do nothing returning k',
+      [key, JSON.stringify(env), exp], ms);
+    return r.rows.length > 0;
+  }
+  const r = await __neonKvQuery(conn,
+    'update redis_kv set v = $2, exp = $3, ver = ver + 1 where k = $1 and ver = $4 returning k',
+    [key, JSON.stringify(env), exp, cur.ver], ms);
+  return r.rows.length > 0;
+}
+async function __neonKvMutate(conn, key, fn, ms) {
+  for (let attempt = 0; attempt < 6; attempt++) {
+    const cur = await __neonKvRead(conn, key, ms);
+    const live = cur && !cur.expired ? cur : null;
+    const out = fn(live ? live.env : null);
+    if (!out || !out.env) return out ? out.result : null;
+    if (await __neonKvWrite(conn, key, out.env, cur, ms)) return out.result;
+    await new Promise(r => setTimeout(r, 30 + Math.random() * 120));
+  }
+  throw new Error('NeonKV CAS konflik berulang: ' + key);
+}
+const __neonKvCacheable = (key) => key.startsWith('settings:') || key === 'notices:list';
+async function __neonKvCmd(args, ms = 5000) {
+  const conn = __neonKvConn();
+  if (!conn) throw new Error('DATABASE_URL_KV belum terisi / sama dengan Neon client');
+  if (Date.now() < __neonKvDownUntil.at) throw new Error('NeonKV circuit-open (baru gagal)');
+  try {
+    await __neonKvInit(conn, ms);
+    const cmd = String((args && args[0]) || '').toUpperCase();
+    const key = args && args[1] != null ? String(args[1]) : '';
+    let result;
+    if (cmd === 'PING') result = 'PONG';
+    else if (cmd === 'GET') {
+      const hit = __neonKvCacheable(key) ? __neonKvCache.get(key) : null;
+      if (hit && Date.now() - hit.at < 10000) result = hit.v;
+      else {
+        const cur = await __neonKvRead(conn, key, ms);
+        result = cur && !cur.expired && cur.env.t === 's' ? cur.env.v : null;
+        if (__neonKvCacheable(key)) __neonKvCache.set(key, { at: Date.now(), v: result });
+      }
+    } else if (cmd === 'MGET') {
+      const keys = args.slice(1).map(String);
+      if (!keys.length) result = [];
+      else {
+        const ph = keys.map((_, i) => '$' + (i + 1)).join(',');
+        const r = await __neonKvQuery(conn, 'select k, v, exp from redis_kv where k in (' + ph + ')', keys, ms);
+        const byKey = new Map();
+        for (const row of r.rows) {
+          if (Number(row.exp) > 0 && Date.now() >= Number(row.exp)) continue;
+          try { const env = JSON.parse(row.v); if (env && env.t === 's') byKey.set(row.k, env.v); } catch {}
+        }
+        result = keys.map(k => byKey.has(k) ? byKey.get(k) : null);
+      }
+    } else if (cmd === 'SET') {
+      let exp = 0, nx = false;
+      for (let i = 3; i < args.length; i++) {
+        const o = String(args[i]).toUpperCase();
+        if (o === 'EX') exp = Date.now() + Number(args[++i]) * 1000;
+        else if (o === 'PX') exp = Date.now() + Number(args[++i]);
+        else if (o === 'NX') nx = true;
+      }
+      const env = { t: 's', v: String(args[2] == null ? '' : args[2]), exp };
+      if (!nx) {
+        // Upsert langsung (tanpa CAS): penulis terakhir menang, sama Redis SET.
+        await __neonKvQuery(conn,
+          'insert into redis_kv (k, v, exp, ver) values ($1, $2, $3, 1) on conflict (k) do update set v = excluded.v, exp = excluded.exp, ver = redis_kv.ver + 1',
+          [key, JSON.stringify(env), exp], ms);
+        result = 'OK';
+      } else {
+        result = await __neonKvMutate(conn, key, (cur) => cur ? { result: null } : { env, result: 'OK' }, ms);
+      }
+      __neonKvCache.delete(key);
+    } else if (cmd === 'DEL') {
+      const r = await __neonKvQuery(conn, 'delete from redis_kv where k = $1', [key], ms);
+      __neonKvCache.delete(key);
+      result = Number(r.rowCount) || 0;
+    } else if (cmd === 'EXPIRE') {
+      result = await __neonKvMutate(conn, key, (cur) => cur
+        ? { env: { ...cur, exp: Date.now() + Number(args[2]) * 1000 }, result: 1 } : { result: 0 }, ms);
+    } else if (cmd === 'INCR') {
+      result = await __neonKvMutate(conn, key, (cur) => {
+        const n = (cur && cur.t === 's' ? Number(cur.v) || 0 : 0) + 1;
+        return { env: { t: 's', v: String(n), exp: cur ? cur.exp || 0 : 0 }, result: n };
+      }, ms);
+    } else if (cmd === 'LPUSH') {
+      result = await __neonKvMutate(conn, key, (cur) => {
+        const list = cur && cur.t === 'l' ? [...cur.v] : [];
+        for (const x of args.slice(2)) list.unshift(String(x));
+        return { env: { t: 'l', v: list, exp: cur ? cur.exp || 0 : 0 }, result: list.length };
+      }, ms);
+    } else if (cmd === 'LTRIM') {
+      result = await __neonKvMutate(conn, key, (cur) => {
+        if (!cur || cur.t !== 'l') return { result: 'OK' };
+        const start = Number(args[2]) || 0, stop = Number(args[3]);
+        const list = cur.v.slice(start, stop < 0 ? undefined : stop + 1);
+        return { env: { t: 'l', v: list, exp: cur.exp || 0 }, result: 'OK' };
+      }, ms);
+    } else if (cmd === 'LRANGE') {
+      const cur = await __neonKvRead(conn, key, ms);
+      if (!cur || cur.expired || cur.env.t !== 'l') result = [];
+      else {
+        const start = Number(args[2]) || 0, stop = Number(args[3]);
+        result = cur.env.v.slice(start, stop < 0 ? undefined : stop + 1);
+      }
+    } else if (cmd === 'SADD' || cmd === 'SREM') {
+      result = await __neonKvMutate(conn, key, (cur) => {
+        const set = new Set(cur && cur.t === 'set' ? cur.v : []);
+        let changed = 0;
+        for (const x of args.slice(2)) {
+          if (cmd === 'SADD' && !set.has(String(x))) { set.add(String(x)); changed++; }
+          if (cmd === 'SREM' && set.delete(String(x))) changed++;
+        }
+        return { env: { t: 'set', v: [...set], exp: cur ? cur.exp || 0 : 0 }, result: changed };
+      }, ms);
+    } else if (cmd === 'SMEMBERS' || cmd === 'SCARD') {
+      const cur = await __neonKvRead(conn, key, ms);
+      const members = cur && !cur.expired && cur.env.t === 'set' ? cur.env.v : [];
+      result = cmd === 'SCARD' ? members.length : members;
+    } else if (cmd === 'ZADD') {
+      result = await __neonKvMutate(conn, key, (cur) => {
+        const z = { ...(cur && cur.t === 'z' ? cur.v : {}) };
+        const member = String(args[3]);
+        const isNew = !(member in z);
+        z[member] = Number(args[2]) || 0;
+        return { env: { t: 'z', v: z, exp: cur ? cur.exp || 0 : 0 }, result: isNew ? 1 : 0 };
+      }, ms);
+    } else if (cmd === 'ZREMRANGEBYSCORE') {
+      const lo = __r2Score(args[2]), hi = __r2Score(args[3]);
+      result = await __neonKvMutate(conn, key, (cur) => {
+        if (!cur || cur.t !== 'z') return { result: 0 };
+        const z = { ...cur.v }; let removed = 0;
+        for (const [m, s] of Object.entries(z)) if (s >= lo && s <= hi) { delete z[m]; removed++; }
+        return { env: { t: 'z', v: z, exp: cur.exp || 0 }, result: removed };
+      }, ms);
+    } else if (cmd === 'ZCOUNT') {
+      const lo = __r2Score(args[2]), hi = __r2Score(args[3]);
+      const cur = await __neonKvRead(conn, key, ms);
+      result = cur && !cur.expired && cur.env.t === 'z'
+        ? Object.values(cur.env.v).filter(s => s >= lo && s <= hi).length : 0;
+    } else if (cmd === 'EVAL') {
+      const script = String(args[1] || '');
+      if (!/redis\.call\('get'/.test(script) || !/redis\.call\('del'/.test(script)) throw new Error('NeonKV EVAL tidak didukung: ' + script.slice(0, 60));
+      const lockKey = String(args[3]), token = String(args[4]);
+      result = await __neonKvMutate(conn, lockKey, (cur) => cur && cur.t === 's' && cur.v === token
+        ? { env: { t: 's', v: '', exp: 1 }, result: 1 } : { result: 0 }, ms);
+    } else if (cmd === 'SCAN') {
+      const count = Math.min(1000, Math.max(1, Number(args[args.findIndex(a => String(a).toUpperCase() === 'COUNT') + 1]) || 100));
+      const cursor = String(args[1] || '0');
+      const r = await __neonKvQuery(conn,
+        'select k from redis_kv where ($1 = \'0\' or k > $1) order by k limit $2',
+        [cursor, count + 1], ms);
+      const keys = r.rows.map(row => row.k);
+      const next = keys.length > count ? keys[count - 1] : '0';
+      result = [next, keys.slice(0, count)];
+    } else throw new Error('NeonKV perintah tidak didukung: ' + cmd);
+    __neonKvDownUntil.at = 0;
+    return result;
+  } catch (e) {
+    __neonKvDownUntil.at = Date.now() + 60000;
+    throw e;
+  }
+}
+// Endpoint eksternal utama: Neon KV (sementara) di atas R2.
+const __extKvOn = () => __neonKvOn() || __r2On();
+const __extKvCmd = (args, ms) => __neonKvOn() ? __neonKvCmd(args, ms) : __r2KvCmd(args, ms);
+globalThis.__neonKvCmd = __neonKvCmd;
+globalThis.__neonKvOn = __neonKvOn;
+globalThis.__extKvCmd = __extKvCmd;
+globalThis.__extKvOn = __extKvOn;
+
 
 // ============================================================================
 // SUMBER KATALIS TUNGGAL: kalender (ForexFactory + Biquote) dan berita (Biquote).
@@ -7267,7 +7506,7 @@ const { monitorLTFStructure, calculatePreciseSL, LTF_TF } = __m['lib/ltf-dynamic
 const { renderSignalChart } = __m['lib/chart-render.js'];
 
 const config = { maxDuration: 60 };
-const VERSION = 'v414-r2-kv-adapter';
+const VERSION = 'v415-neon-kv-temporary';
 const HYBRID = process.env.HYBRID_VISION !== '0';
 const TL_BASE = 'https://api.tickerlayer.com';
 
@@ -7654,14 +7893,14 @@ const __instinctKvPairs = () => [
 ].map(([u, t]) => [String(u || '').replace(/\/+$/, ''), String(t || '')]).filter(([u, t]) => u && t)
   .filter((x, i, a) => a.findIndex(y => y[0] === x[0]) === i)
   // v414: R2 utama -> Redis BACKUP/BACKUP2 dilewati, KV lama cermin.
-  .filter(([u]) => !(globalThis.__r2KvOn && globalThis.__r2KvOn()) ||
+  .filter(([u]) => !(globalThis.__extKvOn && globalThis.__extKvOn()) ||
     u === String(process.env.KV_REST_API_URL || process.env.UPSTASH_REDIS_REST_URL || '').replace(/\/+$/, ''));
 const __instinctKvDownUntil = new Map(); // v413 circuit-breaker per endpoint
 async function __instinctKv(args, ms = 1500) {
   // v414: R2 utama bila env terisi; hasil null (key kosong/lock
   // dipegang) BUKAN kegagalan, jangan jatuh ke Redis untuk SET NX.
-  if (globalThis.__r2KvOn && globalThis.__r2KvOn()) {
-    try { return await globalThis.__r2KvCmd(args, ms); } catch {}
+  if (globalThis.__extKvOn && globalThis.__extKvOn()) {
+    try { return await globalThis.__extKvCmd(args, ms); } catch {}
   }
   for (const [u, t] of __instinctKvPairs()) {
     if (Date.now() < (__instinctKvDownUntil.get(u) || 0)) continue; // endpoint suspend: jangan ditembak tiap generate
@@ -7745,7 +7984,7 @@ async function recordInstinctOutcome(prev, life, style) {
   __instinctCache.set(__instinctKey(dims.symbol, dims.style), { at: Date.now(), mem });
   // Tulis ke semua KV yang terkonfigurasi (cadangan utama + lama cermin).
   await Promise.all([
-    ...(globalThis.__r2KvOn && globalThis.__r2KvOn() ? [globalThis.__r2KvCmd(['SET', __instinctKey(dims.symbol, dims.style), JSON.stringify(mem), 'EX', String(180 * 86400)], 2000).catch(() => {})] : []),
+    ...(globalThis.__extKvOn && globalThis.__extKvOn() ? [globalThis.__extKvCmd(['SET', __instinctKey(dims.symbol, dims.style), JSON.stringify(mem), 'EX', String(180 * 86400)], 2000).catch(() => {})] : []),
     ...__instinctKvPairs().map(async ([u, t]) => {
       try { await httpJson(u, { method: 'POST', headers: { Authorization: 'Bearer ' + t, 'Content-Type': 'application/json' }, body: JSON.stringify(['SET', __instinctKey(dims.symbol, dims.style), JSON.stringify(mem), 'EX', String(180 * 86400)]) }, 2000); } catch {}
     }),
@@ -8114,7 +8353,7 @@ const __epIdxKey = (symbol, style) => 'ep:v2:idx:' + symbol + '|' + style;
 function __epHash(str) { let h1 = 0x811c9dc5, h2 = 0x01000193; for (let i = 0; i < str.length; i++) { h1 = Math.imul(h1 ^ str.charCodeAt(i), 0x01000193) >>> 0; h2 = Math.imul(h2 + str.charCodeAt(i), 31) >>> 0; } return h1.toString(16).padStart(8, '0') + h2.toString(16).padStart(8, '0'); }
 async function __epKvAll(args, ms = 2000) {
   await Promise.all([
-    ...(globalThis.__r2KvOn && globalThis.__r2KvOn() ? [globalThis.__r2KvCmd(args, ms).catch(() => {})] : []),
+    ...(globalThis.__extKvOn && globalThis.__extKvOn() ? [globalThis.__extKvCmd(args, ms).catch(() => {})] : []),
     ...__instinctKvPairs().map(async ([u, t]) => {
       try { await httpJson(u, { method: 'POST', headers: { Authorization: 'Bearer ' + t, 'Content-Type': 'application/json' }, body: JSON.stringify(args) }, ms); } catch {}
     }),
@@ -8327,7 +8566,7 @@ async function forwardReportSummary() {
 async function evaluateEpisodesShadow() {
   const hasil = { checked: 0, closed: 0, styles: {} };
   try {
-    if (!__epOn() || (!__instinctKvPairs().length && !(globalThis.__r2KvOn && globalThis.__r2KvOn()))) return hasil; // v414 R2 saja cukup
+    if (!__epOn() || (!__instinctKvPairs().length && !(globalThis.__extKvOn && globalThis.__extKvOn()))) return hasil; // v414 R2 saja cukup
     const lock = await __instinctKv(['SET', 'ep:v2:eval-lock', String(Date.now()), 'NX', 'EX', '50'], 1500);
     if (!lock) return { ...hasil, skipped: 'lock-worker-lain' };
     const nowMs = Date.now();
@@ -18465,8 +18704,8 @@ async function readPricing() {
       [process.env.KV_REST_API_URL || process.env.UPSTASH_REDIS_REST_URL, process.env.KV_REST_API_TOKEN || process.env.UPSTASH_REDIS_REST_TOKEN],
     ].map(([u, t]) => [String(u || '').replace(/\/+$/, ''), String(t || '')]).filter(([u, t]) => u && t);
     let val = null;
-    if (globalThis.__r2KvOn && globalThis.__r2KvOn()) { // v414
-      try { const raw = await globalThis.__r2KvCmd(['GET', 'settings:pricing'], 1500); if (raw) val = JSON.parse(raw); } catch {}
+    if (globalThis.__extKvOn && globalThis.__extKvOn()) { // v414
+      try { const raw = await globalThis.__extKvCmd(['GET', 'settings:pricing'], 1500); if (raw) val = JSON.parse(raw); } catch {}
     }
     for (const [u, t] of val ? [] : eps) {
       try {
@@ -18634,7 +18873,7 @@ return __exp;
 __m['api/settings.js'] = (() => {
 const __exp = {};
 // api/settings.js — harga akses & pop up pengumuman. Penyimpanan: Upstash (KV_REST_API_*).
-const KV_URL = (globalThis.__r2KvOn && globalThis.__r2KvOn()) ? 'r2://' : process.env.KV_REST_API_URL_BACKUP2 || process.env.UPSTASH_REDIS_REST_URL_BACKUP2 || process.env.KV_REST_API_URL_BACKUP || process.env.UPSTASH_REDIS_REST_URL_BACKUP || process.env.KV_REST_API_URL || process.env.UPSTASH_REDIS_REST_URL || '';
+const KV_URL = (globalThis.__extKvOn && globalThis.__extKvOn()) ? 'extkv://' : process.env.KV_REST_API_URL_BACKUP2 || process.env.UPSTASH_REDIS_REST_URL_BACKUP2 || process.env.KV_REST_API_URL_BACKUP || process.env.UPSTASH_REDIS_REST_URL_BACKUP || process.env.KV_REST_API_URL || process.env.UPSTASH_REDIS_REST_URL || '';
 const KV_TOK = process.env.KV_REST_API_TOKEN_BACKUP2 || process.env.UPSTASH_REDIS_REST_TOKEN_BACKUP2 || process.env.KV_REST_API_TOKEN_BACKUP || process.env.UPSTASH_REDIS_REST_TOKEN_BACKUP || process.env.KV_REST_API_TOKEN || process.env.UPSTASH_REDIS_REST_TOKEN || '';
 const adminKey = () => (process.env.ADMIN_CODE || '').trim();
 const isAdmin = (req) => {
@@ -18648,11 +18887,11 @@ const DEF_PRICING = { topupStep: 50, crypto: { topup50: '', monthly: '', lifetim
 // cadangan yang mengisi kekosongan utama dimigrasikan pulang.
 // v413: cermin = KV lama (salinan tulis-ganda yang masih terbaca);
 // Redis BACKUP yang suspend dilewati begitu BACKUP2 terisi.
-const KV_URL_B = (globalThis.__r2KvOn && globalThis.__r2KvOn()) ? (process.env.KV_REST_API_URL || process.env.UPSTASH_REDIS_REST_URL || '') : ((process.env.KV_REST_API_URL_BACKUP2 || process.env.UPSTASH_REDIS_REST_URL_BACKUP2 || process.env.KV_REST_API_URL_BACKUP || process.env.UPSTASH_REDIS_REST_URL_BACKUP) ? (process.env.KV_REST_API_URL || process.env.UPSTASH_REDIS_REST_URL || '') : '');
-const KV_TOK_B = (globalThis.__r2KvOn && globalThis.__r2KvOn()) ? (process.env.KV_REST_API_TOKEN || process.env.UPSTASH_REDIS_REST_TOKEN || '') : ((process.env.KV_REST_API_URL_BACKUP2 || process.env.UPSTASH_REDIS_REST_URL_BACKUP2 || process.env.KV_REST_API_URL_BACKUP || process.env.UPSTASH_REDIS_REST_TOKEN_BACKUP) ? (process.env.KV_REST_API_TOKEN || process.env.UPSTASH_REDIS_REST_TOKEN || '') : '');
+const KV_URL_B = (globalThis.__extKvOn && globalThis.__extKvOn()) ? (process.env.KV_REST_API_URL || process.env.UPSTASH_REDIS_REST_URL || '') : ((process.env.KV_REST_API_URL_BACKUP2 || process.env.UPSTASH_REDIS_REST_URL_BACKUP2 || process.env.KV_REST_API_URL_BACKUP || process.env.UPSTASH_REDIS_REST_URL_BACKUP) ? (process.env.KV_REST_API_URL || process.env.UPSTASH_REDIS_REST_URL || '') : '');
+const KV_TOK_B = (globalThis.__extKvOn && globalThis.__extKvOn()) ? (process.env.KV_REST_API_TOKEN || process.env.UPSTASH_REDIS_REST_TOKEN || '') : ((process.env.KV_REST_API_URL_BACKUP2 || process.env.UPSTASH_REDIS_REST_URL_BACKUP2 || process.env.KV_REST_API_URL_BACKUP || process.env.UPSTASH_REDIS_REST_TOKEN_BACKUP) ? (process.env.KV_REST_API_TOKEN || process.env.UPSTASH_REDIS_REST_TOKEN || '') : '');
 const __kvDownUntil = new Map(); // v413 circuit-breaker 60 dtk per endpoint
 async function kvCall(url, tok, arr) {
-  if (url === 'r2://') return globalThis.__r2KvCmd(arr, 5000); // v414 R2 utama
+  if (url === 'extkv://') return globalThis.__extKvCmd(arr, 5000); // v414 R2 utama
   if (Date.now() < (__kvDownUntil.get(url) || 0)) throw new Error('KV circuit-open (endpoint baru gagal/suspend)');
   let r;
   try { r = await fetch(url, {
@@ -18670,8 +18909,8 @@ async function kvCall(url, tok, arr) {
 async function kvCmd(arr) {
   const cmd = String((arr && arr[0]) || '').toUpperCase();
   // v414: pilih endpoint per request (env bisa baru tersalin handler).
-  const __r2 = globalThis.__r2KvOn && globalThis.__r2KvOn();
-  const P_URL = __r2 ? 'r2://' : KV_URL, P_TOK = __r2 ? 'r2' : KV_TOK;
+  const __r2 = globalThis.__extKvOn && globalThis.__extKvOn();
+  const P_URL = __r2 ? 'extkv://' : KV_URL, P_TOK = __r2 ? 'r2' : KV_TOK;
   const B_URL = __r2 ? (process.env.KV_REST_API_URL || process.env.UPSTASH_REDIS_REST_URL || '') : KV_URL_B;
   const B_TOK = __r2 ? (process.env.KV_REST_API_TOKEN || process.env.UPSTASH_REDIS_REST_TOKEN || '') : KV_TOK_B;
   const hasB = !!(B_URL && B_TOK && B_URL !== P_URL);
@@ -18752,7 +18991,7 @@ return __exp;
 })();
 
 // ── Endpoint tambahan: notices, monitor/bot-signals (stub aman), push (nonaktif) ──
-const __xKV_URL = (globalThis.__r2KvOn && globalThis.__r2KvOn()) ? 'r2://' : process.env.KV_REST_API_URL_BACKUP2 || process.env.UPSTASH_REDIS_REST_URL_BACKUP2 || process.env.KV_REST_API_URL_BACKUP || process.env.UPSTASH_REDIS_REST_URL_BACKUP || process.env.KV_REST_API_URL || process.env.UPSTASH_REDIS_REST_URL || '';
+const __xKV_URL = (globalThis.__extKvOn && globalThis.__extKvOn()) ? 'extkv://' : process.env.KV_REST_API_URL_BACKUP2 || process.env.UPSTASH_REDIS_REST_URL_BACKUP2 || process.env.KV_REST_API_URL_BACKUP || process.env.UPSTASH_REDIS_REST_URL_BACKUP || process.env.KV_REST_API_URL || process.env.UPSTASH_REDIS_REST_URL || '';
 const __xKV_TOK = process.env.KV_REST_API_TOKEN_BACKUP2 || process.env.UPSTASH_REDIS_REST_TOKEN_BACKUP2 || process.env.KV_REST_API_TOKEN_BACKUP || process.env.UPSTASH_REDIS_REST_TOKEN_BACKUP || process.env.KV_REST_API_TOKEN || process.env.UPSTASH_REDIS_REST_TOKEN || '';
 function __xAdmin(req) {
   const k = String((req.headers && (req.headers['x-admin-code'] || req.headers['X-Admin-Code'])) || '').trim();
@@ -18760,11 +18999,11 @@ function __xAdmin(req) {
 }
 // v364: notices/trader-chat/presence juga tulis ganda + failover +
 // migrasi pulang, sama seperti KV bot dan settings.
-const __xKV_URL_B = (globalThis.__r2KvOn && globalThis.__r2KvOn()) ? (process.env.KV_REST_API_URL || process.env.UPSTASH_REDIS_REST_URL || '') : ((process.env.KV_REST_API_URL_BACKUP2 || process.env.UPSTASH_REDIS_REST_URL_BACKUP2 || process.env.KV_REST_API_URL_BACKUP || process.env.UPSTASH_REDIS_REST_URL_BACKUP) ? (process.env.KV_REST_API_URL || process.env.UPSTASH_REDIS_REST_URL || '') : '');
-const __xKV_TOK_B = (globalThis.__r2KvOn && globalThis.__r2KvOn()) ? (process.env.KV_REST_API_TOKEN || process.env.UPSTASH_REDIS_REST_TOKEN || '') : ((process.env.KV_REST_API_URL_BACKUP2 || process.env.UPSTASH_REDIS_REST_URL_BACKUP2 || process.env.KV_REST_API_URL_BACKUP || process.env.UPSTASH_REDIS_REST_TOKEN_BACKUP) ? (process.env.KV_REST_API_TOKEN || process.env.UPSTASH_REDIS_REST_TOKEN || '') : '');
+const __xKV_URL_B = (globalThis.__extKvOn && globalThis.__extKvOn()) ? (process.env.KV_REST_API_URL || process.env.UPSTASH_REDIS_REST_URL || '') : ((process.env.KV_REST_API_URL_BACKUP2 || process.env.UPSTASH_REDIS_REST_URL_BACKUP2 || process.env.KV_REST_API_URL_BACKUP || process.env.UPSTASH_REDIS_REST_URL_BACKUP) ? (process.env.KV_REST_API_URL || process.env.UPSTASH_REDIS_REST_URL || '') : '');
+const __xKV_TOK_B = (globalThis.__extKvOn && globalThis.__extKvOn()) ? (process.env.KV_REST_API_TOKEN || process.env.UPSTASH_REDIS_REST_TOKEN || '') : ((process.env.KV_REST_API_URL_BACKUP2 || process.env.UPSTASH_REDIS_REST_URL_BACKUP2 || process.env.KV_REST_API_URL_BACKUP || process.env.UPSTASH_REDIS_REST_TOKEN_BACKUP) ? (process.env.KV_REST_API_TOKEN || process.env.UPSTASH_REDIS_REST_TOKEN || '') : '');
 const __xKvDownUntil = new Map(); // v413 circuit-breaker 60 dtk per endpoint
 async function __xKvCall(url, tok, arr) {
-  if (url === 'r2://') return globalThis.__r2KvCmd(arr, 5000); // v414 R2 utama
+  if (url === 'extkv://') return globalThis.__extKvCmd(arr, 5000); // v414 R2 utama
   if (Date.now() < (__xKvDownUntil.get(url) || 0)) throw new Error('KV circuit-open (endpoint baru gagal/suspend)');
   let r;
   try { r = await fetch(url, { method: 'POST', headers: { Authorization: 'Bearer ' + tok, 'Content-Type': 'application/json' }, body: JSON.stringify(arr), signal: AbortSignal.timeout(5000) }); }
@@ -18776,8 +19015,8 @@ async function __xKvCall(url, tok, arr) {
 }
 async function __xKv(arr) {
   const cmd = String((arr && arr[0]) || '').toUpperCase();
-  const __r2 = globalThis.__r2KvOn && globalThis.__r2KvOn(); // v414 per request
-  const P_URL = __r2 ? 'r2://' : __xKV_URL, P_TOK = __r2 ? 'r2' : __xKV_TOK;
+  const __r2 = globalThis.__extKvOn && globalThis.__extKvOn(); // v414 per request
+  const P_URL = __r2 ? 'extkv://' : __xKV_URL, P_TOK = __r2 ? 'r2' : __xKV_TOK;
   const B_URL = __r2 ? (process.env.KV_REST_API_URL || process.env.UPSTASH_REDIS_REST_URL || '') : __xKV_URL_B;
   const B_TOK = __r2 ? (process.env.KV_REST_API_TOKEN || process.env.UPSTASH_REDIS_REST_TOKEN || '') : __xKV_TOK_B;
   const hasB = !!(B_URL && B_TOK && B_URL !== P_URL);
@@ -20464,7 +20703,7 @@ function __autoKvEndpoints() {
     tok: process.env.KV_REST_API_TOKEN_BACKUP2 || process.env.UPSTASH_REDIS_REST_TOKEN_BACKUP2 || '',
   };
   // v414: R2 utama, KV lama cermin; Redis BACKUP/BACKUP2 dilewati.
-  if (globalThis.__r2KvOn && globalThis.__r2KvOn()) return { primary: { name: 'utama', url: 'r2://', tok: 'r2' }, backup: (oldKv.url && oldKv.tok) ? oldKv : null };
+  if (globalThis.__extKvOn && globalThis.__extKvOn()) return { primary: { name: 'utama', url: 'extkv://', tok: 'extkv' }, backup: (oldKv.url && oldKv.tok) ? oldKv : null };
   if (bak2Kv.url && bak2Kv.tok) return { primary: bak2Kv, backup: (oldKv.url && oldKv.tok && oldKv.url !== bak2Kv.url) ? oldKv : null };
   if (bakKv.url && bakKv.tok) return { primary: bakKv, backup: (oldKv.url && oldKv.tok && oldKv.url !== bakKv.url) ? oldKv : null };
   return { primary: { ...oldKv, name: 'utama' }, backup: null };
@@ -20485,7 +20724,7 @@ function __autoKvStatus() {
 const __autoKvDownUntil = new Map(); // v413 circuit-breaker 60 dtk per endpoint
 async function __autoKvCall(ep, arr) {
   if (!ep || !ep.url || !ep.tok) throw new Error('KV ' + (ep ? ep.name : '?') + ' env belum terisi');
-  if (ep.url === 'r2://') return globalThis.__r2KvCmd(arr, 5000); // v414
+  if (ep.url === 'extkv://') return globalThis.__extKvCmd(arr, 5000); // v414
   // Endpoint suspend tidak ditembak tiap poll/scan: gagal sekali,
   // lewati 60 dtk (baca/tulis jatuh ke cermin), coba lagi sesudahnya.
   if (Date.now() < (__autoKvDownUntil.get(ep.url) || 0)) throw new Error('KV ' + ep.name + ' circuit-open (endpoint baru gagal/suspend)');
@@ -20857,7 +21096,7 @@ const __csvCell366 = v => {
 async function __backupKvRows366(diag) {
   const { primary: backup } = __autoKvEndpoints(); // v366: KV cadangan = sumber utama
   diag.kvBackupConfigured = !!backup;
-  diag.kvBackupEnvNames = (globalThis.__r2KvOn && globalThis.__r2KvOn()) ? 'R2_ACCOUNT_ID+R2_BUCKET+R2_ACCESS_KEY_ID+R2_SECRET_ACCESS_KEY' : 'KV_REST_API_URL_BACKUP+KV_REST_API_TOKEN_BACKUP|UPSTASH_REDIS_REST_URL_BACKUP+UPSTASH_REDIS_REST_TOKEN_BACKUP'; // v414
+  diag.kvBackupEnvNames = (globalThis.__extKvOn && globalThis.__extKvOn()) ? 'R2_ACCOUNT_ID+R2_BUCKET+R2_ACCESS_KEY_ID+R2_SECRET_ACCESS_KEY' : 'KV_REST_API_URL_BACKUP+KV_REST_API_TOKEN_BACKUP|UPSTASH_REDIS_REST_URL_BACKUP+UPSTASH_REDIS_REST_TOKEN_BACKUP'; // v414
   if (!backup) { diag.errors.kvCadangan = 'env KV cadangan kosong di worker ini'; return []; }
   const keys = [];
   let cursor = '0';
@@ -22056,7 +22295,7 @@ function __autoPerPairSnap(analysis, status, reason) {
 async function __autoBotScheduled(env, only) {
   const __only = only && __AUTO_SYMBOLS.includes(only.symbol) && (only.mode === 'scalping' || only.mode === 'intraday') ? only : null;
   if (env && typeof env === 'object') {
-    for (const k of ['KV_REST_API_URL', 'KV_REST_API_TOKEN', 'UPSTASH_REDIS_REST_URL', 'UPSTASH_REDIS_REST_TOKEN', 'KV_REST_API_URL_BACKUP', 'KV_REST_API_TOKEN_BACKUP', 'UPSTASH_REDIS_REST_URL_BACKUP', 'UPSTASH_REDIS_REST_TOKEN_BACKUP', 'KV_REST_API_URL_BACKUP2', 'KV_REST_API_TOKEN_BACKUP2', 'UPSTASH_REDIS_REST_URL_BACKUP2', 'UPSTASH_REDIS_REST_TOKEN_BACKUP2', 'R2_ACCOUNT_ID', 'R2_BUCKET', 'R2_ACCESS_KEY_ID', 'R2_SECRET_ACCESS_KEY', 'R2_ENDPOINT', 'R2_PREFIX', 'ONESIGNAL_APP_ID', 'ONESIGNAL_REST_KEY']) { // v414
+    for (const k of ['KV_REST_API_URL', 'KV_REST_API_TOKEN', 'UPSTASH_REDIS_REST_URL', 'UPSTASH_REDIS_REST_TOKEN', 'KV_REST_API_URL_BACKUP', 'KV_REST_API_TOKEN_BACKUP', 'UPSTASH_REDIS_REST_URL_BACKUP', 'UPSTASH_REDIS_REST_TOKEN_BACKUP', 'KV_REST_API_URL_BACKUP2', 'KV_REST_API_TOKEN_BACKUP2', 'UPSTASH_REDIS_REST_URL_BACKUP2', 'UPSTASH_REDIS_REST_TOKEN_BACKUP2', 'R2_ACCOUNT_ID', 'R2_BUCKET', 'R2_ACCESS_KEY_ID', 'R2_SECRET_ACCESS_KEY', 'R2_ENDPOINT', 'R2_PREFIX', 'DATABASE_URL_KV', 'NEON_KV_DATABASE_URL', 'KV_DATABASE_URL', 'ONESIGNAL_APP_ID', 'ONESIGNAL_REST_KEY']) { // v414
       if (env[k] && !process.env[k]) process.env[k] = String(env[k]);
     }
   }
@@ -23214,7 +23453,7 @@ function makeRes(out) {
 __exp.default = {
   async fetch(request, env, ctx) {
     if (env && typeof env === 'object') {
-      for (const k of ['ONESIGNAL_APP_ID', 'ONESIGNAL_REST_KEY', 'KV_REST_API_URL', 'KV_REST_API_TOKEN', 'UPSTASH_REDIS_REST_URL', 'UPSTASH_REDIS_REST_TOKEN', 'KV_REST_API_URL_BACKUP', 'KV_REST_API_TOKEN_BACKUP', 'UPSTASH_REDIS_REST_URL_BACKUP', 'UPSTASH_REDIS_REST_TOKEN_BACKUP', 'KV_REST_API_URL_BACKUP2', 'KV_REST_API_TOKEN_BACKUP2', 'UPSTASH_REDIS_REST_URL_BACKUP2', 'UPSTASH_REDIS_REST_TOKEN_BACKUP2', 'R2_ACCOUNT_ID', 'R2_BUCKET', 'R2_ACCESS_KEY_ID', 'R2_SECRET_ACCESS_KEY', 'R2_ENDPOINT', 'R2_PREFIX', 'ADMIN_CODE', 'MUSE_LOGIN_PASSWORD', 'DATABASE_URL', 'POSTGRES_URL', 'NEON_DATABASE_URL', 'DATABASE_URL_BACKUP', 'POSTGRES_URL_BACKUP', 'DATABASE_BACKUP_URL', 'BACKUP_DATABASE_URL', 'NEON_DATABASE_URL_BACKUP', 'DB_PROVIDER', 'DB_PROVIDER_BACKUP', 'SUPABASE_URL', 'SUPABASE_SERVICE_ROLE_KEY', 'SUPABASE_KEY', 'VISION_AI_MODEL_COWORK', 'AI_AUDITOR_MODEL', 'AI_COWORK', 'AI_COWORK_UNTIL', 'AI_COWORK_MS', 'INSTINCT_V2', 'FORWARD_SHADOW', 'NOW_BOUNCE_SHADOW', 'BTC_FLOOR_SHADOW']) {
+      for (const k of ['ONESIGNAL_APP_ID', 'ONESIGNAL_REST_KEY', 'KV_REST_API_URL', 'KV_REST_API_TOKEN', 'UPSTASH_REDIS_REST_URL', 'UPSTASH_REDIS_REST_TOKEN', 'KV_REST_API_URL_BACKUP', 'KV_REST_API_TOKEN_BACKUP', 'UPSTASH_REDIS_REST_URL_BACKUP', 'UPSTASH_REDIS_REST_TOKEN_BACKUP', 'KV_REST_API_URL_BACKUP2', 'KV_REST_API_TOKEN_BACKUP2', 'UPSTASH_REDIS_REST_URL_BACKUP2', 'UPSTASH_REDIS_REST_TOKEN_BACKUP2', 'R2_ACCOUNT_ID', 'R2_BUCKET', 'R2_ACCESS_KEY_ID', 'R2_SECRET_ACCESS_KEY', 'R2_ENDPOINT', 'R2_PREFIX', 'DATABASE_URL_KV', 'NEON_KV_DATABASE_URL', 'KV_DATABASE_URL', 'ADMIN_CODE', 'MUSE_LOGIN_PASSWORD', 'DATABASE_URL', 'POSTGRES_URL', 'NEON_DATABASE_URL', 'DATABASE_URL_BACKUP', 'POSTGRES_URL_BACKUP', 'DATABASE_BACKUP_URL', 'BACKUP_DATABASE_URL', 'NEON_DATABASE_URL_BACKUP', 'DB_PROVIDER', 'DB_PROVIDER_BACKUP', 'SUPABASE_URL', 'SUPABASE_SERVICE_ROLE_KEY', 'SUPABASE_KEY', 'VISION_AI_MODEL_COWORK', 'AI_AUDITOR_MODEL', 'AI_COWORK', 'AI_COWORK_UNTIL', 'AI_COWORK_MS', 'INSTINCT_V2', 'FORWARD_SHADOW', 'NOW_BOUNCE_SHADOW', 'BTC_FLOOR_SHADOW']) {
         if (typeof env[k] === 'string' && env[k]) process.env[k] = env[k];
       }
     }
