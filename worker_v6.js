@@ -6979,7 +6979,7 @@ const { monitorLTFStructure, calculatePreciseSL, LTF_TF } = __m['lib/ltf-dynamic
 const { renderSignalChart } = __m['lib/chart-render.js'];
 
 const config = { maxDuration: 60 };
-const VERSION = 'v402-chartz-biquote-error';
+const VERSION = 'v403-signalz-ai-simple';
 const HYBRID = process.env.HYBRID_VISION !== '0';
 const TL_BASE = 'https://api.tickerlayer.com';
 
@@ -8859,7 +8859,10 @@ async function aiJson(sys, obj, ms, opts = {}) {
   if (!AI_KEYS.length) { lastAiErr = { status: 'no-key', stage: 'ai-config', model: AI_MODELS[0] || '-', keysTried: 0, keyAttempts: [], msg: 'API key AI kosong di env (VISION_API_KEY / QWEN_MANUAL_API_KEY / QWEN_API_KEY / QWEN_API_KEY_2 / AI_API_KEY / OPENAI_API_KEY)' }; return null; }
   const end = Date.now() + ms;
   const _keyAttempts = [];
-  const _entries = _orderedKeyEntries(AI_KEY_ENTRIES);
+  // v403: jalur AI disederhanakan seperti lama (v269.3) — maksimal 2 kunci
+  // dicoba (kunci terakhir berhasil tetap paling depan lewat urutan ini),
+  // bukan sampai 6 env berurutan dalam satu generate.
+  const _entries = _orderedKeyEntries(AI_KEY_ENTRIES).slice(0, 2);
   const _finish = () => {
     if (!lastAiErr) lastAiErr = { status: 'unknown', msg: 'AI tidak menghasilkan respons' };
     lastAiErr.keysTried = _keyAttempts.length;
@@ -8898,29 +8901,22 @@ async function aiJson(sys, obj, ms, opts = {}) {
       let _sysUse = sys;
       for (let _retry = 0; _retry < 2; _retry++) {
       try {
-        // v282: model gateway baru bisa menolak max_tokens/temperature (400)
-        // seperti jalur vision; coba varian body sebelum menyerah ke fallback.
-        // v375: AI utama menerima gambar chart real (render server dari
-        // candle Biquote, 3 panel HTF/MTF/LTF seperti chart MT5) + payload
-        // angka. Bila gateway/model menolak gambar (400/422), varian
-        // berikutnya teks saja dengan kunci yang sama.
-        const _img = (opts && typeof opts.imageDataUrl === 'string' && opts.imageDataUrl.startsWith('data:image/')) ? opts.imageDataUrl : null;
+        // v403: satu varian body utama teks saja seperti lama (v269.3),
+        // tanpa gambar chart di panggilan AI utama. Reasoning rendah tetap
+        // dipakai agar model reasoning menjawab sebelum timeout (v289).
+        // Satu-satunya cadangan adalah body gaya lama
+        // (max_tokens + temperature 0), dan hanya bila gateway menolak
+        // bentuk utama dengan 400/422 — bukan mengulang pada
+        // 408/429/5xx yang memperpanjang generate dan bisa ikut ditagih.
         const _msgs = [{ role: 'system', content: _sysUse }, { role: 'user', content: JSON.stringify(obj) }];
-        const _msgsImg = _img ? [{ role: 'system', content: _sysUse }, { role: 'user', content: [{ type: 'text', text: JSON.stringify(obj) }, { type: 'image_url', image_url: { url: _img } }] }] : null;
-        // v289: reasoning rendah agar model reasoning menjawab sebelum timeout.
-        // Bila gateway menolak parameter (400/422), varian berikutnya tanpa
-        // parameter itu memakai kunci yang sama sebelum pindah kunci/fallback.
         const _effort = opts.reasoningEffort === undefined ? 'low' : opts.reasoningEffort;
         const _variants = [
-          ...(_msgsImg ? [{ model: (opts.modelsOverride ? m : lockModel(m)), max_completion_tokens: _maxTokens, ...(_effort ? { reasoning_effort: _effort, __effort: _effort } : {}), messages: _msgsImg, __img: true }] : []),
-          ...(_effort ? [{ model: (opts.modelsOverride ? m : lockModel(m)), max_completion_tokens: _maxTokens, reasoning_effort: _effort, messages: _msgs, __effort: _effort }] : []),
-          { model: (opts.modelsOverride ? m : lockModel(m)), max_completion_tokens: _maxTokens, messages: _msgs },
-          { model: (opts.modelsOverride ? m : lockModel(m)), max_tokens: _maxTokens, temperature: 0, messages: _msgs },
-          { model: (opts.modelsOverride ? m : lockModel(m)), messages: _msgs },
+          { model: (opts.modelsOverride ? m : lockModel(m)), max_completion_tokens: _maxTokens, ...(_effort ? { reasoning_effort: _effort, __effort: _effort } : {}), messages: _msgs },
+          { model: (opts.modelsOverride ? m : lockModel(m)), max_tokens: _maxTokens, temperature: 0, messages: _msgs, __backup: true },
         ];
         let r = null;
         for (const _vb0 of _variants) {
-          const { __effort, __img, ..._vb } = _vb0;
+          const { __effort, __backup, ..._vb } = _vb0;
           const _left2 = Math.min(end, _attemptEnd) - Date.now();
           if (_left2 < 2500) break;
           r = await httpJson(_ke.base + '/chat/completions', {
@@ -8928,13 +8924,14 @@ async function aiJson(sys, obj, ms, opts = {}) {
             headers: { Authorization: 'Bearer ' + k, 'Content-Type': 'application/json' },
             body: JSON.stringify(_vb),
           }, _left2);
-          if (r.ok) { r.__effort = __effort || null; r.__img = !!__img; break; }
+          if (r.ok) { r.__effort = __effort || null; r.__img = false; break; }
           if (__effort && [400, 422].includes(Number(r.status))) _keyAttempts.push(_ke.env + '@' + _ke.host + ':reasoning-' + __effort + '-ditolak-' + r.status);
           lastAiErr = { status: r.status, stage: 'ai-gateway', model: m, base: _ke.base, keyEnv: _ke.env, reasoningEffort: __effort || null, msg: String(r.data?.error?.message || r.data?.message || r.text || '').slice(0, 160) };
-          // 401/403 = kunci ini ditolak di base pasangannya; varian body dengan
-          // kunci sama tidak menolong. Catat env@host lalu langsung kunci berikut.
-          if ([401, 403].includes(Number(r.status))) break;
-          if (![400, 408, 422, 429, 500, 502, 503, 504].includes(Number(r.status))) break;
+          // v403: varian cadangan hanya untuk penolakan bentuk body
+          // 400/422. Status lain (401/403 auth, 408/429/5xx gateway)
+          // tidak diulang dengan body lain pada kunci yang sama —
+          // langsung kunci berikutnya (maks 2) atau fallback.
+          if (![400, 422].includes(Number(r.status))) break;
           await new Promise(res => setTimeout(res, 300));
         }
         if (!r || !r.ok) {
@@ -13619,29 +13616,14 @@ const _sharedKey = `sig_shared_v1:${ctx.symbol}:${style}:${_sharedBucket}${newsS
       aiRaw = await aiToolLoop(SYS_SIGNAL + AI_TOOL_SUFFIX, payloadAI, aiToolDefs(), makeAiToolExec(ctx, d, smcMap, f), Math.floor(__mainBudgetMs * 0.7)).catch(() => null);
       if (aiRaw) delete aiRaw.__toolCalls;
     }
-    // v375: render chart real 3 panel dari candle server Biquote (panel
-    // HTF/MTF/LTF hierarki style) agar AI utama menganalisa chart seperti
-    // di MT5, bukan hanya angka payload. Ini bukan chart MT5 broker:
-    // feed-nya Biquote, sama dengan candle/tick terminal. Gagal render =
-    // teks saja, generate tetap jalan.
-    let __chartImg = null;
-    try {
-      const __panels375 = style === 'Scalping'
-        ? [['M15', 'm15', 90], ['M5', 'm5', 90], ['M1', 'm1', 70]]
-        : style === 'Swing'
-          ? [['D1', 'd1', 90], ['H4', 'h4', 90], ['H1', 'h1', 70]]
-          : [['H4', 'h4', 90], ['H1', 'h1', 90], ['M15', 'm15', 70]];
-      const __panels = __panels375
-        .map(([label, tf, n]) => ({ label: label + (label === __panels375[0][0] ? ' HTF' : label === __panels375[1][0] ? ' MTF' : ' LTF'), rows: (Array.isArray(d[tf]) ? d[tf] : []).slice(-n), zones: [], pools: [] }))
-        .filter(p => p.rows.length >= 10);
-      if (__panels.length >= 2) __chartImg = renderSignalChart({ dec: ctx.dec, live: ctx.price, panels: __panels, width: 640, panelH: 220 }); // v396 gambar lebih kecil = token vision+latensi turun
-      if (__chartImg) payloadAI.chart_image = 'Gambar terlampir: chart real 3 panel (' + __panels.map(p => p.label).join(', ') + ') render server dari candle Biquote yang sama dengan data angka; garis harga live tertera. Baca struktur/wick/displacement dari gambar DAN angka; bila bertentangan, angka candle closed yang menang.';
-    } catch (e) { __chartImg = null; }
-    __timing.chartImageRendered = !!__chartImg;
+    // v403: gambar chart tidak lagi dirender/dikirim ke AI utama
+    // (jalur sederhana seperti lama, teks saja) — payload angka tetap
+    // lengkap, dan tidak ada klaim gambar terlampir ke AI.
+    __timing.chartImageRendered = false;
     // v391: sisa budget AI <4 dtk = AI dilewati, fallback deterministik
     // langsung terbit berlabel (always-signal) sebelum deadline habis.
     const __aiCallMs = __mainBudgetMs - (Date.now() - __t0);
-    if (!aiRaw && __aiCallMs >= 4000) aiRaw = await aiJson(__audit ? SYS_SIGNAL + SYS_AUDIT_SUFFIX : SYS_SIGNAL, payloadAI, __aiCallMs, { maxTokens: __audit ? 2500 : 3500, reasoningEffort: 'low', imageDataUrl: __chartImg }); // v396 maxTokens 3500 // v287 token; v385/v391 budget dari sisa deadline total
+    if (!aiRaw && __aiCallMs >= 4000) aiRaw = await aiJson(__audit ? SYS_SIGNAL + SYS_AUDIT_SUFFIX : SYS_SIGNAL, payloadAI, __aiCallMs, { maxTokens: __audit ? 2500 : 3500, reasoningEffort: 'low' }); // v396 maxTokens 3500 // v287 token; v385/v391 budget dari sisa deadline total
     else if (!aiRaw) { lastAiErr = { status: 'deadline', stage: 'ai-budget', model: LOCKED_MODEL, msg: 'Budget AI habis sebelum panggilan (tahap awal lambat); fallback rule-based diterbitkan agar kartu keluar sebelum batas waktu.' }; }
     __timing.chartImageUsed = !!(aiRaw && aiRaw.__chartImageUsed);
     __timing.aiMs = Date.now() - __t0;
