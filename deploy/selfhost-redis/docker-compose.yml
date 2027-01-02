@@ -1,0 +1,75 @@
+# ALUSignalZ self-host Redis pengganti Upstash yang suspend (bandwidth).
+# Valkey (fork open-source Redis) + SRH (proxy REST kompatibel Upstash)
+# + Caddy (HTTPS otomatis). Worker tidak berubah: isi env *_BACKUP2
+# (v413) dengan URL https://<domain> dan SRH_TOKEN yang sama.
+#
+# Persiapan di VPS (Singapore disarankan, dekat Indonesia):
+#   1. Arahkan DNS A record <domain> ke IP VPS.
+#   2. cp .env.example .env  lalu isi DOMAIN + SRH_TOKEN (acak panjang).
+#   3. docker compose up -d
+#   4. Uji: curl -s https://<domain>/  -> health SRH
+#           curl -s -X POST https://<domain>/ \
+#             -H "Authorization: Bearer <SRH_TOKEN>" \
+#             -H "Content-Type: application/json" -d '["PING"]'
+#      Harus membalas {"result":"PONG"}.
+# Port Valkey TIDAK dibuka ke publik; hanya SRH lewat Caddy HTTPS.
+services:
+  valkey:
+    image: valkey/valkey:8-alpine
+    restart: unless-stopped
+    command:
+      - valkey-server
+      - --appendonly
+      - "yes"
+      - --appendfsync
+      - everysec
+      - --maxmemory
+      - 512mb
+      - --maxmemory-policy
+      - noeviction
+      - --save
+      - "3600 1 300 100 60 10000"
+    volumes:
+      - valkey-data:/data
+    networks:
+      - internal
+
+  srh:
+    image: hiett/serverless-redis-http:latest
+    restart: unless-stopped
+    environment:
+      SRH_MODE: env
+      SRH_TOKEN: ${SRH_TOKEN:?isi SRH_TOKEN di .env}
+      SRH_CONNECTION_STRING: redis://valkey:6379
+    depends_on:
+      - valkey
+    networks:
+      - internal
+      - edge
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    environment:
+      DOMAIN: ${DOMAIN:?isi DOMAIN di .env}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on:
+      - srh
+    networks:
+      - edge
+
+volumes:
+  valkey-data:
+  caddy-data:
+  caddy-config:
+
+networks:
+  internal:
+    internal: true
+  edge:
