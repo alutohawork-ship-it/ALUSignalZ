@@ -12,7 +12,7 @@
   // ditolak jaringan HP, LongPolling mati) percobaan sambung menumpuk dan
   // kegagalannya bocor jadi banner PROMISE ERROR berulang di Chart-Z.
   var retryAt = 0, retryMs = 5000;
-  var syms = function () { return window.SIG_PAIRS || ['XAUUSD', 'XAGUSD', 'BTCUSD', 'ETHUSD', 'EURUSD', 'GBPUSD', 'USDJPY', 'GBPJPY', 'USTEC', 'US30', 'US500', 'DE30', 'JP225']; };
+  var syms = function () { return window.SIG_PAIRS || ['XAUUSD', 'XAGUSD', 'BTCUSD', 'ETHUSD', 'EURUSD', 'GBPUSD', 'USDJPY', 'GBPJPY', 'USTEC', 'US30', 'US500', 'DE30', 'UK100', 'JP225']; };
 
   function feed(q, fromWs) {
     var s = String((q && q.symbol) || '').toUpperCase(), now = Date.now();
