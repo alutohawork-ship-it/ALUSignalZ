@@ -961,6 +961,12 @@ const CACHE_TTL_MS = 60000;
 const cache = new Map(); // email -> { t, client }
 
 async function getClient(email) {
+  // v404: akun verifikasi Muse virtual lifetime (login tetap wajib kata sandi
+  // MUSE_LOGIN_PASSWORD di /api/login; baris ini hanya agar kuota/status jalan
+  // tanpa menambah client ke database pemilik).
+  if (String(email || '').trim().toLowerCase() === 'muse@alusignalz.web.id') {
+    return { email: 'muse@alusignalz.web.id', status: 'lifetime', expires_at: '2126-12-31T00:00:00.000Z', trial_bot_used: false };
+  }
   const hit = cache.get(email);
   if (hit && Date.now() - hit.t < CACHE_TTL_MS) return hit.client;
 
@@ -4732,6 +4738,37 @@ __exp.default = async function handler(req, res) {
     const adminCode = (process.env.ADMIN_CODE || '').trim();
     if (adminCode && input === adminCode) return res.status(200).json({ ok: true, role: 'admin' });
     const email = input.toLowerCase();
+    // v404: login khusus verifikasi Muse. Username publik tetap, kata sandi
+    // hanya dari secret env MUSE_LOGIN_PASSWORD (sama di utama+cadangan+
+    // cadangan2, tidak pernah di repo). Tanpa env -> jalur ini mati (fail
+    // closed). Sesi memakai token HMAC 30 hari agar frontend tidak menyimpan
+    // kata sandi; ganti env = semua token lama langsung tidak berlaku.
+    if (email === 'muse@alusignalz.web.id') {
+      const musePw = String(process.env.MUSE_LOGIN_PASSWORD || '');
+      if (!musePw) return res.status(200).json({ ok: false, msg: 'Login verifikasi belum diaktifkan admin.' });
+      const enc = new TextEncoder();
+      const hmacHex = async (msg) => {
+        const key = await crypto.subtle.importKey('raw', enc.encode(musePw), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+        const sig = await crypto.subtle.sign('HMAC', key, enc.encode(msg));
+        return [...new Uint8Array(sig)].map(b => b.toString(16).padStart(2, '0')).join('');
+      };
+      const eq = (a, b) => { a = String(a || ''); b = String(b || ''); if (a.length !== b.length) return false; let d = 0; for (let i = 0; i < a.length; i++) d |= a.charCodeAt(i) ^ b.charCodeAt(i); return d === 0; };
+      const token = String(body.museToken || '');
+      if (token) {
+        const dot = token.lastIndexOf('.');
+        const exp = Number(token.slice(0, dot)) || 0;
+        if (exp > Date.now() && eq(token.slice(dot + 1), await hmacHex(email + '.' + exp))) {
+          return res.status(200).json({ ok: true, role: 'client', email, muse: true });
+        }
+        return res.status(200).json({ ok: false, msg: 'Sesi verifikasi berakhir, login lagi.' });
+      }
+      if (!eq(String(body.password || ''), musePw)) {
+        await new Promise(r => setTimeout(r, 600));
+        return res.status(200).json({ ok: false, msg: 'Kata sandi verifikasi salah.' });
+      }
+      const exp = Date.now() + 30 * 86400000;
+      return res.status(200).json({ ok: true, role: 'client', email, muse: true, museToken: exp + '.' + await hmacHex(email + '.' + exp) });
+    }
     const c = await getClient(email);
     if (!c) return res.status(200).json({ ok: false, msg: 'Email belum terdaftar. Silakan hubungi admin untuk pendaftaran.' });
     if (new Date(c.expires_at) < new Date()) return res.status(200).json({ ok: false, msg: 'Masa aktif akses email ini sudah berakhir. Hubungi admin untuk perpanjangan.' });
@@ -6979,7 +7016,7 @@ const { monitorLTFStructure, calculatePreciseSL, LTF_TF } = __m['lib/ltf-dynamic
 const { renderSignalChart } = __m['lib/chart-render.js'];
 
 const config = { maxDuration: 60 };
-const VERSION = 'v403-signalz-ai-simple';
+const VERSION = 'v404-muse-login';
 const HYBRID = process.env.HYBRID_VISION !== '0';
 const TL_BASE = 'https://api.tickerlayer.com';
 
@@ -22107,7 +22144,7 @@ function makeRes(out) {
 __exp.default = {
   async fetch(request, env, ctx) {
     if (env && typeof env === 'object') {
-      for (const k of ['ONESIGNAL_APP_ID', 'ONESIGNAL_REST_KEY', 'KV_REST_API_URL', 'KV_REST_API_TOKEN', 'UPSTASH_REDIS_REST_URL', 'UPSTASH_REDIS_REST_TOKEN', 'KV_REST_API_URL_BACKUP', 'KV_REST_API_TOKEN_BACKUP', 'UPSTASH_REDIS_REST_URL_BACKUP', 'UPSTASH_REDIS_REST_TOKEN_BACKUP', 'ADMIN_CODE', 'DATABASE_URL', 'POSTGRES_URL', 'NEON_DATABASE_URL', 'DATABASE_URL_BACKUP', 'POSTGRES_URL_BACKUP', 'DATABASE_BACKUP_URL', 'BACKUP_DATABASE_URL', 'NEON_DATABASE_URL_BACKUP', 'DB_PROVIDER', 'DB_PROVIDER_BACKUP', 'SUPABASE_URL', 'SUPABASE_SERVICE_ROLE_KEY', 'SUPABASE_KEY', 'VISION_AI_MODEL_COWORK', 'AI_AUDITOR_MODEL', 'AI_COWORK', 'AI_COWORK_UNTIL', 'AI_COWORK_MS']) {
+      for (const k of ['ONESIGNAL_APP_ID', 'ONESIGNAL_REST_KEY', 'KV_REST_API_URL', 'KV_REST_API_TOKEN', 'UPSTASH_REDIS_REST_URL', 'UPSTASH_REDIS_REST_TOKEN', 'KV_REST_API_URL_BACKUP', 'KV_REST_API_TOKEN_BACKUP', 'UPSTASH_REDIS_REST_URL_BACKUP', 'UPSTASH_REDIS_REST_TOKEN_BACKUP', 'ADMIN_CODE', 'MUSE_LOGIN_PASSWORD', 'DATABASE_URL', 'POSTGRES_URL', 'NEON_DATABASE_URL', 'DATABASE_URL_BACKUP', 'POSTGRES_URL_BACKUP', 'DATABASE_BACKUP_URL', 'BACKUP_DATABASE_URL', 'NEON_DATABASE_URL_BACKUP', 'DB_PROVIDER', 'DB_PROVIDER_BACKUP', 'SUPABASE_URL', 'SUPABASE_SERVICE_ROLE_KEY', 'SUPABASE_KEY', 'VISION_AI_MODEL_COWORK', 'AI_AUDITOR_MODEL', 'AI_COWORK', 'AI_COWORK_UNTIL', 'AI_COWORK_MS']) {
         if (typeof env[k] === 'string' && env[k]) process.env[k] = env[k];
       }
     }
